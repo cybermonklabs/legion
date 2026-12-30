@@ -2,11 +2,8 @@ import { expect } from "bun:test";
 import { focusManager, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 
-/**
- * Reads `queryKey` in a hidden tab with a first attempt that fails, so the read waits to retry until
- * `resumeReads`. Reads of other keys still run, as they do in a hidden tab: a page taken offline
- * would pause those too, and a write that also reads one of them would wait for it.
- */
+import { NetworkError } from "../api/client";
+
 export async function pauseRead(client: QueryClient, queryKey: QueryKey): Promise<void> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined) throw new Error(`no query is drawn for ${JSON.stringify(queryKey)}`);
@@ -21,7 +18,7 @@ export async function pauseRead(client: QueryClient, queryKey: QueryKey): Promis
         ...own,
         queryFn: (context) => {
           attempts += 1;
-          if (attempts === 1) throw new Error("the first attempt failed");
+          if (attempts === 1) throw new NetworkError("/", new Error("the first attempt failed"));
           return queryFn(context);
         },
         retry: 1,

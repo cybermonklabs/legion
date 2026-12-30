@@ -1,20 +1,22 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { projectDefaultAssigneesQuery } from "../../api/queries";
+import { projectDefaultAssigneesQuery, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   AuthenticatedUser,
   DispatchUser,
@@ -164,14 +166,18 @@ function renderSection({
     ),
     whoAmI: spyOn(api, "whoAmI").mockImplementation(whoAmI),
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <ProjectsSection />
+      <main>
+        <ProjectsSection />
+        <button type="button">Next section</button>
+      </main>
     </QueryClientProvider>
   );
   return {
     ...stubs,
+    queryClient,
     done: () => {
       cleanup();
       queryClient.clear();
@@ -276,6 +282,65 @@ test("a project's Default assignee list says the people could not be loaded, and
   }
 });
 
+test("New project keeps the focus, and its form, through its own refresh that gets no answer and its live event's read", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Project[]>();
+  const view = renderSection();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const create = await screen.findByRole("button", { name: "New project" });
+    await user.type(screen.getByLabelText("Key"), "WEB");
+    await user.type(screen.getByLabelText("Name"), "Web");
+    view.listProjects.mockReturnValueOnce(read.promise);
+    act(() => create.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(2));
+    refreshQueries(view.queryClient, [{ queryKey: projectsQuery().queryKey }]);
+    const eventRead = Promise.withResolvers<Project[]>();
+    view.listProjects.mockReturnValueOnce(eventRead.promise);
+    await act(async () => read.reject(noAnswer()));
+    await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(3));
+    await afterFrameAndTasks();
+    expectKept("the projects", create, "New project");
+
+    await act(async () => eventRead.resolve([core, { ...core, key: "WEB", name: "Web" }]));
+    await screen.findByText("WEB");
+    await afterFrameAndTasks();
+    expect(screen.queryByText(/Could not refresh the projects/)).toBeNull();
+    expect(focusedName(create, "New project")).toBe("New project");
+  } finally {
+    read.resolve([core]);
+    stopFixup();
+    view.done();
+  }
+});
+
+test("New project hands the focus on when Dispatch refuses the refresh after it", async () => {
+  const user = userEvent.setup();
+  const view = renderSection();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const create = await screen.findByRole("button", { name: "New project" });
+    await user.type(screen.getByLabelText("Key"), "WEB");
+    await user.type(screen.getByLabelText("Name"), "Web");
+    const read = Promise.withResolvers<Project[]>();
+    view.listProjects.mockReturnValue(read.promise);
+    act(() => create.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(view.listProjects).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => read.reject(new ApiError(403, { error: "no" })));
+    await screen.findByText("Couldn't load projects.");
+    await afterFrameAndTasks();
+    expect(create).not.toBeInTheDocument();
+    expect(document.body).not.toHaveFocus();
+  } finally {
+    stopFixup();
+    view.done();
+  }
+});
+
 test("with no default assignee picked, New project files nothing", async () => {
   const user = userEvent.setup();
   const view = renderSection({ whoAmI: () => new Promise(() => {}) });
@@ -317,10 +382,10 @@ function projectServer(initial: Project[]): ProjectServer {
   };
 }
 
-function renderOverServer(server: ProjectServer) {
+function renderOverServer(server: ProjectServer, defaults: ProjectDefaultAssignee[] = []) {
   const listProjects = spyOn(api, "listProjects").mockImplementation(server.list);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue(defaults);
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={queryClient}>
@@ -465,6 +530,226 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
     put.mockRestore();
   }
 });
+
+test.each([
+  ["Save", () => screen.getByRole("button", { name: "Save the default repository of CORE" })],
+  ["Enter in the box", () => screen.getByLabelText("Default repository of CORE")],
+] as const)(
+  "%s keeps the focus, and the form, when the refresh after a default repository's save gets no answer, and hands it on when Dispatch refuses the next one",
+  async (press, control) => {
+    const user = userEvent.setup();
+    const read = Promise.withResolvers<Project[]>();
+    const server = projectServer(withDefault);
+    const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(server.put);
+    const stopFixup = emulateChromiumFocusFixup();
+    const { done, listProjects } = renderOverServer(server);
+    try {
+      const box = await repositoryBox("CORE");
+      await user.clear(box);
+      await user.type(box, "acme/gadgets");
+      const pressed = control();
+      act(() => pressed.focus());
+      listProjects.mockReturnValue(read.promise);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(2));
+      await afterFrameAndTasks();
+      expect(pressed).toHaveFocus();
+
+      await act(async () => read.reject(noAnswer()));
+      await afterFrameAndTasks();
+      expectKept("the projects", pressed, press);
+
+      const refused = Promise.withResolvers<Project[]>();
+      listProjects.mockReturnValue(refused.promise);
+      await user.clear(box);
+      await user.type(box, "acme/widgets");
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(3));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => refused.reject(refusal()));
+      await waitFor(() => expect(pressed).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expectReplaced("Couldn't load projects.");
+    } finally {
+      read.resolve(withDefault);
+      done();
+      stopFixup();
+      put.mockRestore();
+    }
+  }
+);
+
+type ReachPress = (
+  user: UserEvent,
+  writes: {
+    readonly assign: Mock<typeof api.putProjectDefaultAssignee>;
+    readonly create: Mock<typeof api.createProject>;
+    readonly put: Mock<typeof api.putProjectDefaultRepository>;
+  }
+) => Promise<HTMLElement>;
+
+async function heldAnswer<T>(answer: () => T | Promise<T>): Promise<T> {
+  await frameAndTasks();
+  await frameAndTasks();
+  return answer();
+}
+
+const savedBefore = () =>
+  heldAnswer<never>(() => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+
+async function fillNewProject(user: UserEvent): Promise<HTMLElement> {
+  await user.type(screen.getByLabelText("Key"), "WEB");
+  await user.type(screen.getByLabelText("Name"), "Web");
+  return screen.getByRole("button", { name: "New project" });
+}
+
+async function fillRepository(user: UserEvent): Promise<HTMLElement> {
+  const field = await repositoryBox("CORE");
+  await user.clear(field);
+  await user.type(field, "acme/gadgets");
+  return field;
+}
+
+async function typeAssignee(user: UserEvent): Promise<HTMLElement> {
+  const trigger = screen.getByLabelText("Default assignee of CORE");
+  await waitFor(() => expect(trigger).toHaveTextContent("alice"));
+  act(() => trigger.focus());
+  await user.keyboard("{Enter}");
+  const panel = within(panelOf(trigger));
+  await panel.findByRole("option", { name: "bob" });
+  await user.keyboard("bo");
+  return panel.getByRole("combobox");
+}
+
+const PRESSES_READ_AFTER: readonly (readonly [string, number, ReachPress])[] = [
+  ["New project", 403, fillNewProject],
+  [
+    "Save of a default repository",
+    404,
+    async (user) => {
+      await fillRepository(user);
+      return screen.getByRole("button", { name: "Save the default repository of CORE" });
+    },
+  ],
+  ["Enter in a default repository's box", 403, fillRepository],
+  [
+    "New project, saved before,",
+    404,
+    (user, { create }) => {
+      create.mockImplementation(savedBefore);
+      return fillNewProject(user);
+    },
+  ],
+  [
+    "Enter in the new project's Key",
+    403,
+    async (user) => {
+      await fillNewProject(user);
+      return screen.getByLabelText("Key");
+    },
+  ],
+  [
+    "Enter in the new project's Name",
+    404,
+    async (user) => {
+      await fillNewProject(user);
+      return screen.getByLabelText("Name");
+    },
+  ],
+  [
+    "Clear of a default repository",
+    403,
+    async () => screen.getByRole("button", { name: "Clear the default repository of CORE" }),
+  ],
+  [
+    "Retry of a refused new project",
+    404,
+    async (user, { create }) => {
+      create.mockRejectedValueOnce(refusal());
+      await user.click(await fillNewProject(user));
+      return screen.findByRole("button", { name: "Retry" });
+    },
+  ],
+  [
+    "Retry of a refused default repository",
+    403,
+    async (user, { put }) => {
+      put.mockRejectedValueOnce(refusal());
+      await user.click(
+        screen.getByRole("button", { name: "Clear the default repository of CORE" })
+      );
+      return screen.findByRole("button", { name: "Retry" });
+    },
+  ],
+  [
+    "a picked default assignee, saved before,",
+    404,
+    (user, { assign }) => {
+      assign.mockImplementation(savedBefore);
+      return typeAssignee(user);
+    },
+  ],
+  [
+    "Retry of a refused default assignee, saved before,",
+    403,
+    async (user, { assign }) => {
+      assign.mockRejectedValueOnce(refusal()).mockImplementation(savedBefore);
+      await typeAssignee(user);
+      await user.keyboard("{Enter}");
+      return screen.findByRole("button", { name: "Retry" });
+    },
+  ],
+];
+
+test.each(PRESSES_READ_AFTER)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  async (_press, status, reach) => {
+    const user = userEvent.setup();
+    const read = Promise.withResolvers<Project[]>();
+    const server = projectServer(withDefault);
+    const writes = {
+      assign: spyOn(api, "putProjectDefaultAssignee"),
+      create: spyOn(api, "createProject").mockImplementation(({ key, name }) =>
+        heldAnswer(() => ({ ...core, default_assignee: "alice", key, name }))
+      ),
+      put: spyOn(api, "putProjectDefaultRepository").mockImplementation((project, input) =>
+        heldAnswer(() => server.put(project, input))
+      ),
+    };
+    const people = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const stopFixup = emulateChromiumFocusFixup();
+    const { done, listProjects } = renderOverServer(server, [
+      { assignee: "alice", project: "CORE" },
+    ]);
+    try {
+      await repositoryBox("CORE");
+      const pressed = await reach(user, writes);
+      await afterFrameAndTasks();
+      const reads = listProjects.mock.calls.length;
+      listProjects.mockReturnValue(read.promise);
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+      await screen.findByText("Couldn't load projects.");
+      await afterFrameAndTasks();
+      expectReplaced("Couldn't load projects.");
+    } finally {
+      done();
+      stopFixup();
+      for (const stub of [...Object.values(writes), people]) stub.mockRestore();
+    }
+  }
+);
 
 test("Clear the default repository of CORE, held while a save is out, keeps the focus, and a press sends nothing", async () => {
   const server = projectServer(withDefault);

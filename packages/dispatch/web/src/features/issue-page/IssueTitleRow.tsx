@@ -2,6 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { hearPresses, InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { armAcceptedPress } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
@@ -17,7 +18,7 @@ function titleLine(text: string): string {
 }
 
 const EDITOR_FILLS_BOX =
-  "[&_textarea]:-inset-x-[5px] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+10px)] [&_textarea]:px-[5px] [&_textarea]:py-px";
+  "[&_textarea]:-inset-x-[calc(var(--spacing)+1px)] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+2*var(--spacing)+2px)] [&_textarea]:px-[calc(var(--spacing)+1px)] [&_textarea]:py-px";
 
 export function IssueTitleRow({
   drafts,
@@ -125,7 +126,7 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0">
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
@@ -174,6 +175,7 @@ export function IssueTitleRow({
               }
               if (event.key === "Enter") {
                 event.preventDefault();
+                armAcceptedPress(event.currentTarget);
                 returning.current = true;
                 event.currentTarget.blur();
               }

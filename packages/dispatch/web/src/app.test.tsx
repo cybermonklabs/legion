@@ -1,11 +1,11 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { nextFrame } from "./__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
@@ -18,6 +18,7 @@ import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
+import { pageLoadedAgainFor, renderApp } from "./app-sign-out-fixture";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -176,48 +177,17 @@ function aliceWrite(
 
 test("a sign-in from another tab drops every write of the person before, stops it and sends nothing", async () => {
   jest.useFakeTimers();
-  const sockets = installFakeLiveSockets();
   let login = "alice";
-  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => ({
-    event_head: "0",
-    kind: "user",
-    login,
-  }));
-  const spies = [
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-  ];
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
   const otherTab = new BroadcastChannel("dispatch-sign-in");
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const attempts: string[] = [];
-    const out = aliceWrite(queryClient, attempts);
-    const refused = aliceWrite(queryClient, attempts, true);
+    const out = aliceWrite(app.queryClient, attempts);
+    const refused = aliceWrite(app.queryClient, attempts, true);
     await waitFor(() =>
       expect(
-        writesOf(queryClient)
+        writesOf(app.queryClient)
           .rows()
           .map((row) => row.status)
       ).toEqual(["sending", "refused"])
@@ -227,24 +197,19 @@ test("a sign-in from another tab drops every write of the person before, stops i
 
     login = "bob";
     act(() => otherTab.postMessage("bob"));
-    await screen.findByText(wholeText("Signed in as bob"));
-    await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
+    await pageLoadedAgainFor("bob");
+    expect(app.reload).toHaveBeenCalledTimes(1);
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
     const made = attempts.length;
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
-    expect(whoAmI.mock.calls.length).toBeGreaterThan(1);
   } finally {
     realClock();
     otherTab.close();
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    whoAmI.mockRestore();
-    for (const spy of spies) spy.mockRestore();
-    window.matchMedia = originalMatchMedia;
+    app.teardown();
   }
 });
 
@@ -868,6 +833,63 @@ test("a failed identity refetch keeps the cached user's sidebar preference", asy
     }
   }
 });
+
+test.each([
+  ["the app", "its main region"],
+  ["the app, after a second failure and a read that the window's focus starts", "its main region"],
+  ["the sign-in page", "Sign in with Google"],
+] as const)(
+  "Retry on the page that could not reach Dispatch is held while it reads, and hands the focus on to %s",
+  async (comes, landing) => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<{ event_head: string; kind: "user"; login: string }>();
+    const failures = comes.includes("second failure") ? 2 : 1;
+    let reads = 0;
+    const app = renderApp({
+      whoAmI: () => {
+        reads += 1;
+        return reads <= failures ? Promise.reject(new Error("temporary outage")) : answer.promise;
+      },
+    });
+    try {
+      await screen.findByRole("heading", { name: "Couldn't reach Dispatch." });
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      if (failures === 2) {
+        await waitFor(() => expect(reads).toBe(2));
+        await afterFrameAndTasks();
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+      }
+      await waitFor(() => expect(reads).toBe(failures + 1));
+      expect(retry).toHaveAccessibleName("Retrying…");
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(failures + 1);
+      expect(document.activeElement).toBe(retry);
+
+      if (comes === "the sign-in page") {
+        await act(async () => answer.reject(new ApiError(401, { error: "no session" })));
+        await screen.findByRole("link", { name: "Sign in with Google" });
+      } else {
+        await act(async () => answer.resolve({ event_head: "0", kind: "user", login: "alice" }));
+        await screen.findByText(wholeText("Signed in as alice"));
+      }
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      const places = {
+        "Sign in with Google": screen.queryByRole("link", { name: "Sign in with Google" }),
+        "its main region": document.getElementById("main-content"),
+      };
+      expect(places[landing]).not.toBeNull();
+      expect(document.activeElement).toBe(places[landing]);
+    } finally {
+      focusManager.setFocused(undefined);
+      app.teardown();
+    }
+  }
+);
 
 test("a whoami 401 drops every other read the page holds", async () => {
   const originalMatchMedia = window.matchMedia;

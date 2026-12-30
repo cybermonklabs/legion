@@ -26,7 +26,7 @@ import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfSave, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
@@ -731,7 +731,7 @@ export class HeldSends {
     mutationKey: MutationKey,
     request: SentRequest,
     visibleDraft = request.draft,
-    focus: WritePress = pressOfWrite()
+    focus: WritePress = pressOfSave()
   ): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;

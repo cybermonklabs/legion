@@ -16,6 +16,7 @@ import {
   viewOwnSendOrders,
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -658,45 +659,67 @@ test("a thread's own Send from the reading column, its row taken from the reader
   }
 });
 
-test("a thread's own Send from the reading column, its thread dismissed elsewhere while the write is out, leaves the focus on the body as the column moves on", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const own = heldThreadSend();
-  const scrolls: WatchedScroll[] = [];
-  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const { queryClient, unmount } = renderInbox();
-  try {
-    await own.sendFromColumn(user);
-    const send = within(screen.getByTestId("inbox-pane")).getByRole("button", {
-      name: /^(Send|Sending…)$/,
-    });
-    expect(send).toHaveFocus();
+test.each([false, true])(
+  "a thread's own Send from the reading column, its thread dismissed elsewhere while the write is out, leaves focus on the body as the column moves on (scrolled away: %j)",
+  async (scrolledAway) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const own = heldThreadSend();
+    const scrolls: WatchedScroll[] = [];
+    const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    const { queryClient, unmount } = renderInbox();
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let restoreSendBox = () => {};
+    try {
+      await own.sendFromColumn(user);
+      const send = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+        name: /^(Send|Sending…)$/,
+      });
+      expect(send).toHaveFocus();
+      if (scrolledAway) {
+        const sendBox = spyOn(send, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, -900, 100, 40)
+        );
+        restoreSendBox = () => sendBox.mockRestore();
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await afterFrameAndTasks();
+        expect(send).toHaveFocus();
+      }
 
-    own.leaveThreadOut();
-    await act(async () => {
-      await queryClient.invalidateQueries();
-    });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await afterFrameAndTasks();
-    expect(rowIds()).toEqual(["ask-b"]);
-    expect(send).toHaveFocus();
+      own.leaveThreadOut();
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(["ask-b"]);
+      expect(send).toHaveFocus();
 
-    await act(own.land);
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await afterFrameAndTasks();
-    expect(send.isConnected).toBe(false);
-    expect(document.activeElement).toBe(document.body);
-    expect(scrolls).toEqual([]);
-  } finally {
-    unmount();
-    stopWatching();
-    narrow();
-    own.restore();
+      await act(own.land);
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect(send.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+      expect(scrolls).toEqual([]);
+    } finally {
+      unmount();
+      stopWatching();
+      restoreSendBox();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      narrow();
+      own.restore();
+    }
   }
-});
+);
 
-test("a thread's own Send from the reading column hands the focus to the thread's pane when the thread's read after it gets no answer, and leaves it there when a later one does", async () => {
+test("a thread's own Send from the reading column keeps the focus, and the thread, when the thread's read after it gets no answer, and when a later one does", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const own = heldThreadSend();
@@ -723,18 +746,16 @@ test("a thread's own Send from the reading column hands the focus to the thread'
     await afterFrameAndTasks();
     expect(send).toHaveFocus();
 
-    await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await act(async () => reread.reject(noAnswer()));
+    await screen.findByText("Could not refresh this thread. Showing what was last loaded.");
     await afterFrameAndTasks();
-    const pane = screen.getByRole("region", { name: "Question body" });
-    expect(pane).toHaveTextContent("Could not load this thread.");
-    expect(pane).toHaveFocus();
+    expectKept("this thread", send, "Send");
 
     getComment.mockResolvedValue(answered);
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).not.toHaveTextContent("Could not load this thread."));
+    await waitFor(() => expect(screen.queryByText(/^Could not refresh this thread/)).toBeNull());
     await afterFrameAndTasks();
-    expect(pane).toHaveFocus();
+    expect(send).toHaveFocus();
   } finally {
     reread.reject(new Error("closed"));
     unmount();

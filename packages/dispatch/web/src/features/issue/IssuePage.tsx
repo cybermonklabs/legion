@@ -18,11 +18,13 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { usePageRead } from "../../api/page-error";
+import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
@@ -112,6 +114,7 @@ function ItemLandingFailure({
       <NotFoundPage
         backLabel={`Back to ${route.key}`}
         backTo={`/issues/${route.key}`}
+        reads={landing.read === undefined ? [] : [landing.read]}
         detail={`That link doesn't name ${route.kind === "ask" ? "an" : "a"} ${noun.toLowerCase()} on ${route.key} — it may have been deleted.`}
         title={`${noun} not found`}
       />
@@ -126,11 +129,7 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError
-          message={`Couldn't load this ${noun.toLowerCase()}.`}
-          onRetry={landing.retry}
-          retrying={landing.retrying}
-        />
+        <PageError message={`Couldn't load this ${noun.toLowerCase()}.`} reads={[landing.read]} />
       </div>
     </section>
   );
@@ -278,9 +277,8 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
-    artifactFailure,
-    artifactMissing,
-    artifactPending,
+    artifactRead,
+    artifactReadKey,
     activeTab,
     artifactRoute,
     askId,
@@ -302,7 +300,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
-  const answered = issue.data !== undefined || issue.isError;
+  const issueRead = usePageRead(issueQuery(route.key).queryKey, issue);
+  const stateRead = usePageRead(userStateQuery().queryKey, state);
+  const answered = issueRead.kind !== "loading";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
@@ -315,9 +315,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issue.isError &&
-      !state.isError &&
-      (issue.isPending || state.isPending || artifactPending) &&
+    !issueRead.replaced &&
+      !stateRead.replaced &&
+      (issue.isPending || state.isPending || artifactRead?.kind === "loading") &&
       activeTab in drawn
   );
   const navigate = useNavigate();
@@ -465,20 +465,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   );
 
   useDocumentTitle(
-    issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
+    issue.data === undefined || issueRead.replaced
+      ? "Dispatch"
+      : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issue.isError || state.isError) {
+  if (issueRead.replaced || stateRead.replaced) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={issue.error}
+        error={issueRead.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
-        retrying={issue.isFetching || state.isFetching}
+        reads={[issueRead, stateRead]}
       />
     );
   }
@@ -529,6 +527,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
       ref={page}
     >
+      <RefreshFailed
+        className="mb-3"
+        reads={
+          landing?.kind === "turn" ? [issueRead, stateRead, landing.read] : [issueRead, stateRead]
+        }
+        what="this issue"
+      />
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
@@ -671,9 +676,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={artifactMissing ? undefined : routeDocument}
-        artifactFailure={artifactFailure}
-        artifactPending={artifactPending}
+        artifact={routeDocument}
+        artifactRead={artifactRead}
+        artifactReadKey={artifactReadKey}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

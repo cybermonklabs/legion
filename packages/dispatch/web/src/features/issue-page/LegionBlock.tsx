@@ -164,7 +164,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           message={ANSWER_LINES.legion_unreadable}
           onRetry={retryRead(query)}
           {...retry}
-          retrying={query.isFetching}
+          retrying={query.fetchStatus !== "idle"}
         />
       ) : null}
     </section>

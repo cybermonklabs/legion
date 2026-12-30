@@ -2,7 +2,7 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
-import { heldChoice, heldField } from "../../components/held-press";
+import { armHeldClick, heldChoice, heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
@@ -114,7 +114,7 @@ export function EditTokenDialog({
         {editable ? (
           <>
             <Button onClick={onCancel}>Cancel</Button>
-            <Button pending={saving} type="submit" variant="primary">
+            <Button onClick={armHeldClick} pending={saving} type="submit" variant="primary">
               {saving ? "Saving…" : "Save"}
             </Button>
           </>

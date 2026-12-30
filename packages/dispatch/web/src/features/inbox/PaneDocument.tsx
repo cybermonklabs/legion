@@ -3,10 +3,12 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -145,7 +147,11 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className={sectionBar === undefined ? "xl:pl-3" : "pl-3"} data-inbox-pane-content="" ref={content}>
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
             {children}
           </div>
         </div>
@@ -161,6 +167,7 @@ interface DocumentAtBlock {
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onUnavailable: () => void;
+  readonly reads: readonly PageRead[];
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
@@ -198,10 +205,12 @@ function useDocumentAtBlock({
   });
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const textRead = usePageRead(liveTextQueryOptions(artifactId).queryKey, textQuery);
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
+  const failed = artifactRead.replaced || textRead.replaced || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -285,6 +294,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
+    reads: [artifactRead, textRead],
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
@@ -391,7 +401,12 @@ export function DocumentPane({
           user={user}
         />
       );
-    return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
+    return (
+      <>
+        <RefreshFailed className="mb-3" reads={document.reads} what="this document" />
+        {paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>}
+      </>
+    );
   };
 
   return (

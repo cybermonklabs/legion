@@ -9,12 +9,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -23,12 +26,14 @@ import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureComponentRead,
+  ArchitectureSource,
   ArchitectureTree,
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { ProjectPage } from "../project/ProjectPage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -183,14 +188,14 @@ function renderPane(
   search = "",
   {
     inMain = false,
+    page = <ArchitecturePage project="CORE" />,
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  }: { inMain?: boolean; queryClient?: QueryClient } = {}
+  }: { inMain?: boolean; page?: ReactNode; queryClient?: QueryClient } = {}
 ) {
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const page = <ArchitecturePage project="CORE" />;
   const view = render(
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
       <QueryClientProvider client={queryClient}>
@@ -657,12 +662,44 @@ test("a refused Refresh goes to the shell's pending writes, and the button is re
   }
 });
 
-test("Refresh whose tree read fails hands the focus to the error's Retry", async () => {
+test.each([
+  ["accepted", () => Promise.resolve(undefined as never)],
+  [
+    "refused",
+    () =>
+      Promise.reject(new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })),
+  ],
+] as const)(
+  "a Refresh Dispatch %s keeps the focus, and the page, when the read after it gets no answer",
+  async (_answer, sync) => {
+    const user = userEvent.setup();
+    const pane = renderPane(fixture(), "", { inMain: true });
+    pane.syncArchitectureSource.mockImplementation(sync);
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const name = "Refresh legion/legion";
+      const refresh = await screen.findByRole("button", { name });
+      pane.getArchitecture.mockRejectedValue(noAnswer());
+      act(() => refresh.focus());
+      await user.keyboard("{Enter}");
+      expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+      await screen.findByText("Could not refresh the architecture. Showing what was last loaded.");
+      await afterFrameAndTasks();
+      expectKept("the architecture", refresh, name);
+    } finally {
+      stopFixup();
+      pane.restore();
+    }
+  }
+);
+
+test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it is refused too", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", { inMain: true });
-  const answer = Promise.withResolvers<never>();
   const read = Promise.withResolvers<ArchitectureTree>();
-  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  pane.syncArchitectureSource.mockRejectedValue(
+    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
+  );
   const stopFixup = emulateChromiumFocusFixup();
   try {
     const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
@@ -670,13 +707,13 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
     act(() => refresh.focus());
     await user.keyboard("{Enter}");
     expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
-    await act(async () => answer.resolve(undefined as never));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
+    await act(async () => read.reject(new ApiError(403, { error: "the read was refused" })));
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
     expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     read.resolve(fixture());
     stopFixup();
@@ -684,7 +721,7 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
   }
 });
 
-test("Refresh hands the focus to the error's Retry when an earlier read of the tree was paused at its landing", async () => {
+test("Refresh hands the focus to the error's Retry when Dispatch refuses the tree read after it and an earlier one was paused at its landing", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", {
     inMain: true,
@@ -706,7 +743,7 @@ test("Refresh hands the focus to the error's Retry when an earlier read of the t
 
     resumeReads();
     await waitFor(() => expect(pane.getArchitecture).toHaveBeenCalledTimes(3));
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await act(async () => read.reject(new ApiError(403, { error: "the read was refused" })));
     await waitFor(() => expect(refresh).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
@@ -716,34 +753,6 @@ test("Refresh hands the focus to the error's Retry when an earlier read of the t
     stopFixup();
     pane.restore();
     pane.queryClient.clear();
-  }
-});
-
-test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it fails", async () => {
-  const user = userEvent.setup();
-  const pane = renderPane(fixture(), "", { inMain: true });
-  const read = Promise.withResolvers<ArchitectureTree>();
-  pane.syncArchitectureSource.mockRejectedValue(
-    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
-  );
-  const stopFixup = emulateChromiumFocusFixup();
-  try {
-    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
-    pane.getArchitecture.mockReturnValue(read.promise);
-    act(() => refresh.focus());
-    await user.keyboard("{Enter}");
-    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
-    await afterFrameAndTasks();
-    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
-    expect(document.activeElement).toBe(document.body);
-  } finally {
-    read.resolve(fixture());
-    stopFixup();
-    pane.restore();
   }
 });
 
@@ -1184,6 +1193,209 @@ test("while Reconsider's write is out, Reconsider is held and a second press sen
     pane.restore();
   }
 });
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+async function pickWebFrom(user: UserEvent, picker: string, closing: string): Promise<void> {
+  act(() => screen.getByRole("button", { name: picker }).focus());
+  await user.keyboard("{Enter}");
+  await screen.findByRole("combobox", { name: "Search components" });
+  await user.keyboard("dispatch web{Enter}");
+  await user.keyboard(closing);
+}
+
+async function openReason(user: UserEvent): Promise<void> {
+  act(() => screen.getByRole("button", { name: "Not architectural…" }).focus());
+  await user.keyboard("{Enter}");
+  act(() => screen.getByRole("textbox", { name: "Why CORE-7 is not architectural" }).focus());
+  await user.keyboard("Not code");
+}
+
+const pressButton = async (user: UserEvent, name: string) => {
+  act(() => screen.getByRole("button", { name }).focus());
+  await user.keyboard("{Enter}");
+};
+
+const TREE_PRESSES = {
+  Refresh: ["", (user: UserEvent) => pressButton(user, "Refresh legion/legion")],
+  "Attach to…, closed with Escape,": [
+    "?view=unassigned",
+    (user: UserEvent) => pickWebFrom(user, "Attach CORE-7 to components", "{Escape}"),
+  ],
+  "Attach to…, closed with Tab,": [
+    "?view=unassigned",
+    (user: UserEvent) => pickWebFrom(user, "Attach CORE-7 to components", "{Tab}"),
+  ],
+  "Re-attach to…, closed with Escape,": [
+    "?view=retired",
+    (user: UserEvent) => pickWebFrom(user, "Re-attach CORE-2 to components", "{Escape}"),
+  ],
+  "Re-attach to…, closed with Tab,": [
+    "?view=retired",
+    (user: UserEvent) => pickWebFrom(user, "Re-attach CORE-2 to components", "{Tab}"),
+  ],
+  "Save reason": [
+    "?view=unassigned",
+    async (user: UserEvent) => {
+      await openReason(user);
+      await pressButton(user, "Save reason");
+    },
+  ],
+  "Control+Enter in the reason": [
+    "?view=unassigned",
+    async (user: UserEvent) => {
+      await openReason(user);
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+  ],
+  Reconsider: ["?view=none", (user: UserEvent) => pressButton(user, "Reconsider")],
+} as const;
+
+const ATTACHED_TREE = fixture({
+  retired_links: [{ ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" }],
+});
+
+test.each([
+  ["Refresh", 403, "saved now"],
+  ["Refresh", 404, "saved before"],
+  ["Attach to…, closed with Escape,", 403, "saved now"],
+  ["Attach to…, closed with Escape,", 404, "saved before"],
+  ["Attach to…, closed with Tab,", 403, "saved now"],
+  ["Re-attach to…, closed with Escape,", 404, "saved now"],
+  ["Re-attach to…, closed with Tab,", 403, "saved now"],
+  ["Save reason", 404, "saved now"],
+  ["Control+Enter in the reason", 403, "saved now"],
+  ["Reconsider", 404, "saved now"],
+] as const)(
+  "%s hands the focus to the error's Retry when Dispatch answers the tree read after it with %i, its write %s",
+  async (name, status, answer) => {
+    const user = userEvent.setup();
+    const [search, press] = TREE_PRESSES[name];
+    const pane = renderPane(ATTACHED_TREE, search, {
+      inMain: true,
+      queryClient: appQueryClient(),
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    const read = Promise.withResolvers<ArchitectureTree>();
+    const writes = [pane.patchIssue, pane.syncArchitectureSource];
+    const written = Promise.withResolvers<never>();
+    for (const write of writes) write.mockReturnValue(written.promise);
+    try {
+      await screen.findByTestId("architecture-scope");
+      pane.getArchitecture.mockClear();
+      pane.getArchitecture.mockReturnValue(read.promise);
+      await press(user);
+      await waitFor(() =>
+        expect(writes.reduce((sent, { mock }) => sent + mock.calls.length, 0)).toBe(1)
+      );
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => {
+        if (answer === "saved before") written.reject(savedBefore);
+        else written.resolve({} as never);
+      });
+      await waitFor(() => expect(pane.getArchitecture).toHaveBeenCalled());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+      await screen.findByText("Could not load the architecture.");
+      await screen.findByRole("button", { name: "Retry" });
+      await afterFrameAndTasks();
+      expectReplaced("Could not load the architecture.");
+    } finally {
+      stopFixup();
+      pane.restore();
+      pane.queryClient.clear();
+    }
+  }
+);
+
+const LEGION_SOURCE: ArchitectureSource = {
+  branch: "main",
+  components: 6,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: "3be61df5be90",
+  last_error: null,
+  last_sync_at: "2026-09-17T00:00:00Z",
+  project: "CORE",
+  repo: "legion/legion",
+};
+
+test.each([
+  ["Refresh", "the sources alone", "saved now"],
+  ["Refresh", "the tree, then the sources", "saved now"],
+  ["Attach to…, closed with Escape,", "the sources alone", "saved before"],
+  ["Attach to…, closed with Tab,", "the sources alone", "saved before"],
+] as const)(
+  "on the project's Architecture tab, %s hands the focus to the error's Retry when Dispatch refuses to read %s after it, its write %s",
+  async (name, refused, answer) => {
+    const user = userEvent.setup();
+    const [search, press] = TREE_PRESSES[name];
+    const sources = Promise.withResolvers<ArchitectureSource[]>();
+    const reads = [
+      spyOn(api, "listProjects").mockResolvedValue([
+        {
+          created_at: "2026-09-10T00:00:00Z",
+          gated_steps: [],
+          key: "CORE",
+          name: "Core",
+          open_asks: 0,
+          proven_sessions: false,
+        },
+      ]),
+      spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 0 }),
+      spyOn(api, "getMyState").mockResolvedValue({}),
+    ];
+    const listSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
+      LEGION_SOURCE,
+    ]);
+    const pane = renderPane(ATTACHED_TREE, search, {
+      inMain: true,
+      page: <ProjectPage />,
+      queryClient: appQueryClient(),
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    const writes = [pane.patchIssue, pane.syncArchitectureSource];
+    const written = Promise.withResolvers<never>();
+    for (const write of writes) write.mockReturnValue(written.promise);
+    try {
+      await screen.findByTestId("architecture-scope");
+      listSources.mockClear();
+      listSources.mockReturnValue(sources.promise);
+      if (refused === "the tree, then the sources") {
+        pane.getArchitecture.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+      }
+      await press(user);
+      await waitFor(() =>
+        expect(writes.reduce((sent, { mock }) => sent + mock.calls.length, 0)).toBe(1)
+      );
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => {
+        if (answer === "saved before") written.reject(savedBefore);
+        else written.resolve({} as never);
+      });
+      await waitFor(() => expect(listSources).toHaveBeenCalled());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      await act(async () => sources.reject(new ApiError(403, { error: "not yours" })));
+      await screen.findByText("Could not load this project's architecture sources.");
+      await screen.findByRole("button", { name: "Retry" });
+      await afterFrameAndTasks();
+      expectReplaced("Could not load this project's architecture sources.");
+    } finally {
+      stopFixup();
+      pane.restore();
+      pane.queryClient.clear();
+      listSources.mockRestore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
 
 test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();

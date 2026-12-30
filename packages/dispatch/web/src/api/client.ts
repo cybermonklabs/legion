@@ -481,11 +481,6 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
   );
 }
 
-/**
- * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
- * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
- * under a 200, says nothing about what was asked for.
- */
 export function isReadRefusal(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -771,8 +766,6 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
     | { readonly file?: undefined; readonly uploadSource?: never }
   );
 
-/**
- *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -2156,8 +2149,10 @@ export class DispatchApiClient {
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
+    if (disposition.trim().toLowerCase() !== "attachment") {
+      if (mime.includes("application/json")) return (await response.json()) as ArtifactVersionText;
+      await response.body?.cancel();
+      throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
     }
 
     return { blob: await response.blob(), mime, version };

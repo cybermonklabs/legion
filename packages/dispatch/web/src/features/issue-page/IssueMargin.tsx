@@ -3,7 +3,7 @@ import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
+import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
@@ -459,7 +459,7 @@ export function IssueMarginPanel({
               failure={blockerTitles.errorUpdateCount}
               message={TITLES_READ_FAILED}
               {...titlesRetry}
-              retrying={blockerTitles.isFetching}
+              retrying={blockerTitles.fetchStatus !== "idle"}
             />
           ) : null}
         </Row>
@@ -472,7 +472,7 @@ export function IssueMarginPanel({
               message="Could not read what this issue blocks."
               onRetry={retryRead(blocking)}
               {...blockingRetry}
-              retrying={blocking.isFetching}
+              retrying={blocking.fetchStatus !== "idle"}
             />
           ) : blocking.isPending ? null : blocks.length === 0 ? (
             <span
@@ -492,7 +492,7 @@ export function IssueMarginPanel({
                   failure={waitingTitles.errorUpdateCount}
                   message={TITLES_READ_FAILED}
                   {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
+                  retrying={waitingTitles.fetchStatus !== "idle"}
                 />
               ) : null}
             </>
@@ -640,6 +640,7 @@ export function IssueMarginPanel({
               actions={!approvalWaits}
               entries={approvalEntries}
               primaryArtifactId={issue.primary_artifact_id}
+              read={issueQuery(issue.key, true).queryKey}
               reasons
               size="compact"
               testId="issue-details-approval-steps"

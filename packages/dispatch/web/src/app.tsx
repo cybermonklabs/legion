@@ -26,18 +26,30 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
+import { readFailed } from "./api/page-error";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askSignInAgain } from "./api/query-client";
+import { askAfterSignInNews, signInToldAt } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
+import {
+  armHandOff,
+  endPressOnLeaving,
+  endSavesOfPage,
+  firstFocusableIn,
+  takeFocusOfReplaced,
+  useFocusOfReplaced,
+  useFocusPlace,
+  writtenByThePage,
+} from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { RETRYING } from "./components/QueryError";
+import { type ButtonRead, useReadButton } from "./components/read-button";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -109,7 +121,12 @@ import {
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
+import {
+  reloadAfterSave,
+  SAVE_BOUND_MS,
+  UNSAVED_HOLD_WORDS,
+  usePersonReload,
+} from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -125,6 +142,7 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
+import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
@@ -195,10 +213,14 @@ const CloseFormerPush = lazy(() =>
   )
 );
 
-async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout();
+async function signOutWithDeviceCleanup(
+  login: string,
+  takenOver: () => boolean
+): Promise<{ ok: true }> {
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout());
+  const revoke = () =>
+    (revocation ??= takenOver() ? Promise.reject(new SendStoppedError()) : api.logout());
+  if (!navigator.serviceWorker) return revoke();
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -314,6 +336,7 @@ function IssueFrameFallback(): ReactNode {
 }
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
+  useDocumentTitle("Dispatch");
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -355,12 +378,27 @@ function SignInPage(): ReactNode {
   );
 }
 
-function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
+function ConnectionErrorPage({
+  onRetry,
+  read,
+}: {
+  onRetry: () => void;
+  read: ButtonRead;
+}): ReactNode {
+  const retry = useReadButton({
+    landing: () => {
+      const page = document.querySelector("main");
+      return page === null ? undefined : firstFocusableIn(page, () => true);
+    },
+    reads: [read],
+    start: onRetry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4 flex" role="alert">
-        <Button onClick={onRetry} variant="link">
-          Retry
+        <Button {...retry.props} pending={retry.out} variant="link">
+          {retry.label}
         </Button>
       </div>
     </ShellMessagePage>
@@ -736,7 +774,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     void (async () => {
       const old = legacyPinnedIds(kept);
       for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
+        if ((await writtenByThePage(() => writePin(sessionId, true))) === "failed") return;
         window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
       }
       window.localStorage.removeItem(key);
@@ -745,6 +783,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const focusGoes = useFocusOfReplaced();
+  const takeMain = useCallback(
+    (main: HTMLElement | null) => {
+      mainRef.current = main;
+      if (main !== null) takeFocusOfReplaced(main, focusGoes.current);
+    },
+    [focusGoes]
+  );
   useKeyboardFit(mainRef, fillsViewport);
   useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -906,22 +952,25 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      forgetReads(queryClient);
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
     method: "POST",
     write: (signingOut) =>
-      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
-        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      signOutWithDeviceCleanup(signingOut, () => writesOf(queryClient).takenOver()).catch(
+        (error) => (isNoIdentity(error) ? { ok: true as const } : Promise.reject(error))
       ),
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
+  const projectRoute = parseProjectPath(location.pathname);
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
-    parseProjectPath(location.pathname)?.project ??
+    projectRoute?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  const savesPage = projectRoute?.kind === "document" ? location.pathname : pageIdentity;
+  useLayoutEffect(() => endSavesOfPage, [savesPage]);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
 
   const previousPage = useRef(pageIdentity);
@@ -951,9 +1000,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         setAskingTabs(true);
         void signIns.unsentElsewhere(login).then((elsewhere) => {
           setAskingTabs(false);
+          const writes = writesOf(queryClient);
+          if (writes.takenOver()) return;
           const unsent = new Map<string, string>();
           for (const { key, label } of [
-            ...unsentChanges(writesOf(queryClient).rows(), login),
+            ...unsentChanges(writes.rows(), login),
             ...elsewhere.unsent,
           ]) {
             if (!unsent.has(key)) unsent.set(key, label);
@@ -1150,7 +1201,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
             data-testid="main-content"
             id="main-content"
-            ref={mainRef}
+            ref={takeMain}
             tabIndex={-1}
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
@@ -1273,17 +1324,62 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who === null) writes.dropLogin(login);
   else if (who === login) writes.releaseUnsettled(login, held);
   else writes.release(login, held);
-  if (who !== login) void askSignInAgain(queryClient);
+  if (who !== login) void askAfterSignInNews(queryClient);
 }
+
+function forgetReads(queryClient: QueryClient): void {
+  queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+}
+
+function ReloadForAnotherPerson(): ReactNode {
+  useDocumentTitle("Dispatch");
+  const [stillHere, setStillHere] = useState(false);
+  useEffect(() => {
+    const bound = window.setTimeout(() => setStillHere(true), SAVE_BOUND_MS);
+    return () => window.clearTimeout(bound);
+  }, []);
+  if (!stillHere) return <ShellSkeleton />;
+  return (
+    <ShellMessagePage title="Another person signed in.">
+      <div className="mt-4" role="alert">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
+        <button
+          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
+          onClick={() => void reloadAfterSave()}
+          type="button"
+        >
+          Reload
+        </button>
+      </div>
+    </ShellMessagePage>
+  );
+}
+
+const SIGN_IN_ASKED_AGAIN_MS = 10_000;
 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
-  const whoAmI = useQuery(whoAmIQuery());
-  const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const [lastEnd, setLastEnd] = useState<Error | null>(null);
+  const whoAmI = useQuery({
+    ...whoAmIQuery(),
+    refetchInterval: ({ state: { data, dataUpdatedAt, error } }) => {
+      const unanswered =
+        dataUpdatedAt < signInToldAt(queryClient) && error !== null && !isReadRefusal(error);
+      const showsPerson = lastEnd === null && data !== undefined;
+      return unanswered && showsPerson ? SIGN_IN_ASKED_AGAIN_MS : false;
+    },
+  });
+  const sessionEnd = isUnauthorized(whoAmI.error)
+    ? whoAmI.error
+    : whoAmI.isSuccess
+      ? null
+      : lastEnd;
+  if (sessionEnd !== lastEnd) setLastEnd(sessionEnd);
+  const signedOut = sessionEnd !== null;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    forgetReads(queryClient);
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1301,18 +1397,25 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+  const [reloading, setReloading] = useState(false);
   useEffect(() => {
-    if (!known) return;
-    writesOf(queryClient).signedIn(login);
+    if (!known || reloading) return;
+    const writes = writesOf(queryClient);
+    writes.signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
+    if (writes.takenOver()) {
+      setReloading(true);
+      void reloadAfterSave();
+      return;
+    }
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
-  }, [known, login, queryClient]);
+  }, [known, login, queryClient, reloading]);
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
+      changed: () => void askAfterSignInNews(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
@@ -1324,10 +1427,11 @@ export function AuthGate(): ReactNode {
     });
   }, [queryClient]);
 
-  if (whoAmI.isPending) {
+  if (reloading) return <ReloadForAnotherPerson />;
+  if (!known && !readFailed(whoAmI)) {
     return <ShellSkeleton />;
   }
-  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const identity = sessionEnd instanceof ApiError ? sessionEnd.body : whoAmI.data;
   const canonical =
     identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
   if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {
@@ -1356,7 +1460,7 @@ export function AuthGate(): ReactNode {
       <ShellSkeleton />
     );
   }
-  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
+  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} read={whoAmI} />;
 }
 
 export function App(): ReactNode {

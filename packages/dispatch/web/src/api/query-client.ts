@@ -9,6 +9,7 @@ import {
   hashKey,
   notifyManager,
   type Query,
+  type QueryCache,
   type QueryCacheNotifyEvent,
   QueryClient,
   type QueryClientConfig,
@@ -31,6 +32,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { otherReadsOf } from "./other-reads";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
@@ -143,7 +145,9 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
-    this.getQueryCache().subscribe((event) => {
+    const cache = this.getQueryCache();
+    cache.subscribe((event) => noteRead(cache, event));
+    cache.subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
       if (event.action.manual === true) return;
@@ -356,6 +360,63 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
+export interface FailedRead {
+  readonly refused: boolean;
+  readonly error: unknown;
+}
+
+const refusedAttempts = new WeakMap<Query, unknown>();
+const failedReads = new WeakMap<Query, FailedRead>();
+
+export function endsRead(event: QueryCacheNotifyEvent): boolean {
+  if (event.type !== "updated") return false;
+  const { action } = event;
+  if (action.type === "success") return action.manual !== true;
+  return action.type === "error" && !(action.error instanceof CancelledError);
+}
+
+function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated") return;
+  const { action, query } = event;
+  if (action.type === "fetch") {
+    refusedAttempts.delete(query);
+    return;
+  }
+  const ended = endsRead(event);
+  if (action.type === "success") {
+    if (ended) failedReads.delete(query);
+    return;
+  }
+  if (!ended && action.type !== "failed") return;
+  const { error } = action as { readonly error: unknown };
+  if (isReadRefusal(error) && !refusedAttempts.has(query)) refusedAttempts.set(query, error);
+  if (!ended) return;
+  if (!refusedAttempts.has(query)) {
+    noteFailure(query, { error, refused: false });
+    return;
+  }
+  const failed = { error: refusedAttempts.get(query), refused: true };
+  for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
+}
+
+function noteFailure(query: Query, failed: FailedRead): void {
+  const standing = failedReads.get(query);
+  if (standing?.refused === true && !(failed.refused && isNotOfferedYet(standing.error))) return;
+  failedReads.set(query, failed);
+}
+
+function failureOf(query: Query): FailedRead | undefined {
+  const { error, status } = query.state;
+  const noted = failedReads.get(query);
+  if (noted !== undefined || status !== "error") return noted;
+  return { error, refused: isReadRefusal(error) };
+}
+
+export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().get(hashKey(queryKey));
+  return query === undefined ? undefined : failureOf(query);
+}
+
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {
@@ -369,11 +430,6 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
 
 const notes = new WeakMap<QueryClient, Promise<void>[]>();
 
-/**
- * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
- * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
- * an earlier one, or a later read of the same query when that one got no answer.
- */
 export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
   const outer = notes.get(client);
   notes.set(client, reads);
@@ -392,10 +448,7 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
-    const action = event.type === "updated" ? event.action : undefined;
-    const answered =
-      (action?.type === "success" && action.manual !== true) ||
-      (action?.type === "error" && isReadRefusal(action.error));
+    const answered = endsRead(event) && failureOf(query)?.refused !== false;
     if (!answered && drawn()) return;
     stop();
     resolve();
@@ -403,19 +456,26 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
   return promise;
 }
 
-/**
- * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
- * answer. A refusal is an answer; a value that a write puts into the query is none.
- */
 export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query?.state.status === "error" && !isReadRefusal(query.state.error)
+  return query !== undefined && failureOf(query)?.refused === false
     ? nextAnswer(client, query)
     : Promise.resolve();
 }
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+const signInNews = new WeakMap<QueryClient, number>();
+
+export function signInToldAt(client: QueryClient): number {
+  return signInNews.get(client) ?? 0;
+}
+
+export function askAfterSignInNews(client: QueryClient): Promise<void> {
+  signInNews.set(client, Date.now());
+  return askSignInAgain(client);
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

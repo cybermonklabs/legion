@@ -1,30 +1,38 @@
-import { expect, jest, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { expect, jest, spyOn, test } from "bun:test";
+import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: a press beside every control, which user-event has no form for
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { ReplacingError } from "../../__tests__/replacing-error";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
+  armHandOff,
   armHeldControl,
+  endPressOnLeaving,
+  endSavesOfPage,
+  FOCUS_ENDS_WITH_PRESS,
   pressLive,
   pressOfWrite,
   useFocusPlace,
+  writtenByThePage,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { plainWrite, pressStillReaders, writesOf } from "./write-store";
+import { defineWriteKind, plainWrite, pressStillReaders, writesOf } from "./write-store";
 
-function drawn(ui: ReactNode) {
-  const client = signedInClient();
+function drawn(ui: ReactNode, client = signedInClient()) {
   const view = render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -687,6 +695,276 @@ test("a write begun in a dialog that closes at its press follows the press to th
   }
 });
 
+function Failed(): ReactNode {
+  return (
+    <main>
+      <ReplacingError label="Retry" />
+    </main>
+  );
+}
+
+function SaveFromDialog({
+  attempt,
+  closes,
+  failed,
+}: {
+  attempt: () => Promise<unknown>;
+  closes: "at its press" | "once its save lands";
+  failed: boolean;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Move them with it",
+    method: "PATCH",
+    write: () => attempt(),
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main>
+      <button onClick={() => setOpen(true)} ref={opener} type="button">
+        Issue actions
+      </button>
+      {open ? (
+        <RenameDialog
+          opener={opener}
+          save={() => {
+            if (closes === "at its press") setOpen(false);
+            save.mutateAsync().then(
+              () => setOpen(false),
+              () => undefined
+            );
+          }}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+function HeldSave({
+  attempt,
+  failed,
+}: {
+  attempt: () => Promise<unknown>;
+  failed: boolean;
+}): ReactNode {
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Save",
+    method: "PATCH",
+    write: () => attempt(),
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.target instanceof HTMLElement) event.target.blur();
+      }}
+    >
+      <button {...heldPress(save.isPending, () => save.mutate())} type="button">
+        Save
+      </button>
+      <input
+        aria-label="Name"
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          armHandOff(event.currentTarget);
+          save.mutate();
+        }}
+      />
+    </main>
+  );
+}
+
+test.each([
+  ["a reader who stays on a pressed control is handed on to", "Save", "", "Retry"],
+  [
+    "a reader who left a pressed control with Escape is not moved to",
+    "Save",
+    "{Escape}",
+    "the page",
+  ],
+  ["a reader who stays in the box they sent is handed on to", "Name", "", "Retry"],
+  ["a reader who types on in the box they sent is not moved to", "Name", "more", "the page"],
+] as const)(
+  "%s an error that takes the page's place while its write is out",
+  async (_who, from, then, lands) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
+    const view = drawn(ui(false));
+    try {
+      const user = userOnFakeClock();
+      act(() => screen.getByRole(from === "Name" ? "textbox" : "button", { name: from }).focus());
+      await user.keyboard("{Enter}");
+      expect(pressLive(pressOfWrite())).toBe(true);
+      if (then !== "") await user.keyboard(then);
+      if (then === "{Escape}") expect(document.body).toHaveFocus();
+      await tick(100, 100);
+      view.rerender(ui(true));
+      const focused = document.activeElement;
+      expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+    } finally {
+      await act(async () => answer.resolve({ id: "saved" }));
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+      realClock();
+    }
+  }
+);
+
+test.each(["at its press", "once its save lands"] as const)(
+  "a save from a dialog that closes %s hands the focus to an error that takes the page's place after it",
+  async (closes) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const ui = (failed: boolean) => (
+      <SaveFromDialog attempt={() => answer.promise} closes={closes} failed={failed} />
+    );
+    const view = drawn(ui(false));
+    try {
+      const user = userOnFakeClock();
+      const opener = screen.getByRole("button", { name: "Issue actions" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      await act(async () => answer.resolve({ id: "saved" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await tick(1_000);
+      expect(opener).toHaveFocus();
+      expect(pressOfWrite()).toBeNull();
+      view.rerender(ui(true));
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+      realClock();
+    }
+  }
+);
+
+function Define({ failed }: { readonly failed: boolean }): ReactNode {
+  const writes = writesOf(useQueryClient());
+  useQuery({ queryFn: async () => "read", queryKey: ["words"] });
+  const define = () => {
+    const lost = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+    void writes.run({
+      detail: null,
+      kind: plainWrite,
+      label: "Define",
+      method: "POST",
+      presentation: "quiet",
+      write: () => Promise.reject(lost),
+    });
+  };
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main>
+      <button {...heldPress(false, define)} type="button">
+        Define
+      </button>
+      <button type="button">Next</button>
+    </main>
+  );
+}
+
+test("a quiet write under a press is no save, also where its answer was lost and the page reads everything again", async () => {
+  jest.useFakeTimers();
+  const view = drawn(<Define failed={false} />);
+  try {
+    const user = userOnFakeClock();
+    act(() => screen.getByRole("button", { name: "Define" }).focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000, 100);
+    await user.tab();
+    expect(pressLive(pressOfWrite())).toBe(false);
+    view.rerender(<Define failed />);
+    expect(document.body).toHaveFocus();
+  } finally {
+    disarm();
+    endPressOnLeaving();
+    view.unmount();
+    realClock();
+  }
+});
+
+const THINGS = ["things"];
+const readsAgain = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  landed: (client) => void client.invalidateQueries({ queryKey: THINGS }),
+  name: "press-reads-again",
+  undone: (client) => void client.invalidateQueries({ queryKey: THINGS }),
+});
+
+test.each([
+  ["lands", null, true],
+  ["ends with no answer", new SendStoppedError(), true],
+  ["is refused by Dispatch", new ApiError(403, { code: "FORBIDDEN", error: "no" }), false],
+] as const)(
+  "the press of a write that %s ends as the read that its kind starts allows",
+  async (_ends, error, lasts) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const reread = Promise.withResolvers<string>();
+    const reads = [Promise.resolve("before"), reread.promise];
+    function Things(): ReactNode {
+      const writes = writesOf(useQueryClient());
+      const things = useQuery({ queryFn: () => reads.shift() ?? "after", queryKey: THINGS });
+      const save = () =>
+        void writes
+          .run({
+            detail: null,
+            inline: true,
+            kind: readsAgain,
+            label: "Save",
+            method: "POST",
+            presentation: "indicator",
+            write: () => answer.promise,
+          })
+          .catch(() => undefined);
+      return (
+        <main>
+          <p>{things.data}</p>
+          <button {...heldPress(false, save)} type="button">
+            Save
+          </button>
+        </main>
+      );
+    }
+    const view = drawn(
+      <Things />,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    const user = userOnFakeClock();
+    try {
+      await tick(0);
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      const press = pressOfWrite();
+      expect(pressLive(press)).toBe(true);
+      await act(async () => {
+        if (error === null) answer.resolve({ id: "saved" });
+        else answer.reject(error);
+      });
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(reads).toHaveLength(0);
+      expect(pressLive(press)).toBe(lasts);
+      await act(async () => reread.resolve("after"));
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      disarm();
+      view.unmount();
+      view.client.clear();
+      realClock();
+    }
+  }
+);
+
 test("guard: after a dialog's close moves the press to its opener, a reader who presses elsewhere is not moved by the write's late landing", async () => {
   const rename = await renameFromDialog();
   try {
@@ -787,3 +1065,605 @@ test("guard: a reader who moves on from the walk-back landing is not moved when 
     await retry.end();
   }
 });
+
+function Follow({
+  attempt,
+  followed,
+  neighbour,
+}: {
+  attempt: () => Promise<unknown>;
+  followed: boolean;
+  neighbour: boolean;
+}): ReactNode {
+  const follow = useKeyedWrite({
+    inline: true,
+    label: () => "Follow",
+    method: "POST",
+    write: () => attempt(),
+  });
+  return (
+    <main>
+      <button type="button">Back</button>
+      {neighbour ? <button type="button">Share</button> : null}
+      <button
+        {...heldPress(follow.isPending, () => follow.mutate())}
+        disabled={followed}
+        type="button"
+      >
+        Follow
+      </button>
+    </main>
+  );
+}
+
+test.each([
+  ["while its press lasts, hands it on again", 0, "Back"],
+  ["once its press has ended, leaves it on the body", ACTION_BOUND_MS + 1_000, "body"],
+] as const)(
+  "a landing that disables the pressed control hands the focus on, and a removal of the control it went to, %s",
+  async (_named, after, lands) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<{ readonly id: string }>();
+    const attempt = () => answer.promise;
+    const page = (followed: boolean, neighbour: boolean) => (
+      <Follow attempt={attempt} followed={followed} neighbour={neighbour} />
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = drawn(page(false, true));
+    try {
+      const user = userOnFakeClock();
+      act(() => screen.getByRole("button", { name: "Follow" }).focus());
+      await user.keyboard("{Enter}");
+      await act(async () => answer.resolve({ id: "followed" }));
+      view.rerender(page(true, true));
+      const share = screen.getByRole("button", { name: "Share" });
+      await onRealTurns(() => document.activeElement === share, "Share has the focus");
+      await tick(after, 5_000);
+      view.rerender(page(true, false));
+      await tick(500);
+      const focused = document.activeElement;
+      expect(focused === document.body ? "body" : focused?.textContent).toBe(lands);
+    } finally {
+      disarm();
+      view.unmount();
+      stopFixup();
+      realClock();
+    }
+  }
+);
+
+const LATER_MS = 1_000;
+
+function Unarmed({
+  attempt,
+  failed,
+  inInbox = false,
+  throughMenu = false,
+}: {
+  attempt: (name: string) => Promise<unknown>;
+  failed: boolean;
+  inInbox?: boolean;
+  throughMenu?: boolean;
+}): ReactNode {
+  const save = useKeyedWrite({
+    inline: true,
+    label: (name: string) => name,
+    method: "PATCH",
+    write: (name) => attempt(name),
+  });
+  const writes = writesOf(useQueryClient());
+  useQuery({ queryFn: async () => "read", queryKey: THINGS });
+  const run = (label: string, presentation: "indicator" | "quiet") =>
+    void writes
+      .run({
+        detail: null,
+        inline: true,
+        kind: readsAgain,
+        label,
+        method: "POST",
+        presentation,
+        write: () => attempt(label),
+      })
+      .catch(() => undefined);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "2") save.mutate("key");
+      if (event.key === "Escape") (document.activeElement as HTMLElement | null)?.blur();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main tabIndex={-1} {...(inInbox ? FOCUS_ENDS_WITH_PRESS : {})}>
+      <button ref={trigger} type="button">
+        Actions
+      </button>
+      <button
+        onClick={() => {
+          save.mutate("close");
+          if (throughMenu) trigger.current?.focus();
+        }}
+        type="button"
+      >
+        Close issue
+      </button>
+      <input
+        aria-label="Title"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") save.mutate("title");
+        }}
+      />
+      <input aria-label="Route" onBlur={() => save.mutate("route")} />
+      <input aria-label="Day" type="date" />
+      <button onClick={() => run("straight", "indicator")} type="button">
+        Straight
+      </button>
+      <button onClick={() => run("mark", "quiet")} type="button">
+        Mark
+      </button>
+      <button onClick={() => writtenByThePage(() => save.mutate("page"))} type="button">
+        Page
+      </button>
+      <input
+        aria-label="Due"
+        onKeyDown={(event) => {
+          if (event.key === "Enter") window.setTimeout(() => save.mutate("due"), LATER_MS);
+        }}
+      />
+      <button onClick={() => window.setTimeout(() => save.mutate("later"), LATER_MS)} type="button">
+        Later
+      </button>
+    </main>
+  );
+}
+
+interface UnarmedWrite {
+  readonly answer: () => Promise<void>;
+  readonly refuse: (error: Error) => Promise<void>;
+  readonly user: ReturnType<typeof userOnFakeClock>;
+}
+
+const VERDICT = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+
+const focusOn = (name: string) => act(() => screen.getByRole("button", { name }).focus());
+
+function takeAway(name: string): void {
+  act(() => screen.getByRole("button", { name }).remove());
+}
+
+const UNARMED_WRITES: Record<
+  string,
+  {
+    readonly click?: string;
+    readonly from?: string;
+    readonly inInbox?: boolean;
+    readonly key?: string;
+    readonly lands: "Retry" | "the page";
+    readonly happens: (write: UnarmedWrite) => Promise<unknown> | unknown;
+    readonly throughMenu?: boolean;
+  }
+> = {
+  "after the write landed": { lands: "Retry", happens: ({ answer }) => answer() },
+  "after a write that may have landed": {
+    lands: "Retry",
+    happens: ({ refuse }) => refuse(new SendStoppedError()),
+  },
+  "before the write has its own answer": { lands: "Retry", happens: () => undefined },
+  "after a write that was out for longer than a press can last": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      await answer();
+    },
+  },
+  "just before the bound from the landing": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await tick(20_000, 5_000);
+      await answer();
+      await tick(ACTION_BOUND_MS - 5_000, 5_000);
+    },
+  },
+  "past the bound from the landing": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      await tick(ACTION_BOUND_MS + 5_000, 5_000);
+    },
+  },
+  "after Dispatch refused the write": {
+    lands: "the page",
+    happens: ({ refuse }) => refuse(VERDICT),
+  },
+  "after a second write of the same control landed, the first refused": {
+    lands: "Retry",
+    happens: async ({ answer, refuse, user }) => {
+      await user.keyboard("{Enter}");
+      await refuse(VERDICT);
+      await answer();
+    },
+  },
+  "after a second write was refused, the first landed": {
+    lands: "Retry",
+    happens: async ({ answer, refuse, user }) => {
+      await answer();
+      await user.keyboard("{Enter}");
+      await tick(100, 100);
+      await refuse(VERDICT);
+    },
+  },
+  "after the reader had gone on to another control": {
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      await user.tab();
+      await answer();
+    },
+  },
+  "after its control had gone while the write was out": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      takeAway("Close issue");
+      await answer();
+    },
+  },
+  "after a second write, made once somebody else had taken the control of the first away": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await tick(500);
+      takeAway("Actions");
+      await user.keyboard("2");
+      await tick(100, 100);
+      await answer();
+    },
+  },
+  "after a second write, made from the page past the bound of the first, whose control had gone": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      takeAway("Actions");
+      await answer();
+      await tick(ACTION_BOUND_MS + 5_000, 5_000);
+      await user.keyboard("2");
+      await tick(100, 100);
+      await answer();
+    },
+  },
+  "after its control had gone and the reader pressed beside its place": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      takeAway("Close issue");
+      fireEvent.pointerDown(screen.getByRole("main"));
+      await answer();
+    },
+  },
+  "after somebody else took its control away once the write had landed": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      await tick(500);
+      takeAway("Close issue");
+    },
+  },
+  "after the reader left the control with Escape while the write was out": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
+      await answer();
+    },
+  },
+  "after the reader left the control with Escape once the write had landed": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await tick(500);
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
+    },
+  },
+  "after a second click on the same control": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Close issue" }));
+      await answer();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Close issue" }));
+    },
+  },
+  "after the reader left for another page": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      await answer();
+      endSavesOfPage();
+    },
+  },
+  "after a write of a menu that gave the focus to its trigger": {
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+    throughMenu: true,
+  },
+  "after a write of a menu that the space bar pressed and that gave the focus to its trigger": {
+    key: "[Space]",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+    throughMenu: true,
+  },
+  "after the app moved the focus at the landing": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      await answer();
+      focusOn("Actions");
+    },
+  },
+  "after a write that a box sent with Enter": {
+    from: "Title",
+    key: "Lamp{Enter}",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after the reader typed on in the box that sent the write": {
+    from: "Title",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await user.keyboard("more");
+    },
+  },
+  "after the reader typed the day of a date, which its box does not report before the date is whole":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        await answer();
+        const box = screen.getByLabelText("Day");
+        act(() => box.focus());
+        const reported = jest.fn();
+        box.addEventListener("input", reported);
+        await user.keyboard("13");
+        expect(reported).not.toHaveBeenCalled();
+      },
+    },
+  "after the reader typed in a box, where a write that had waited then started": {
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      focusOn("Later");
+      await user.keyboard("{Enter}");
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+      await user.keyboard("more");
+      await tick(LATER_MS, 100);
+      await answer();
+      await answer();
+    },
+  },
+  "after the reader typed in a box, went to a button and back, and a write that had waited then started":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        focusOn("Later");
+        await user.keyboard("{Enter}");
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        act(() => box.focus());
+        await tick(LATER_MS, 100);
+        await answer();
+        await answer();
+      },
+    },
+  "after a write that waited, sent with Enter from a box": {
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      act(() => screen.getByRole("textbox", { name: "Due" }).focus());
+      await user.keyboard("Friday{Enter}");
+      await tick(LATER_MS, 100);
+      await answer();
+      await answer();
+    },
+  },
+  "after the reader typed in a box and clicked in it once more, and the reads of the write then went out":
+    {
+      from: "Straight",
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        focusOn("Actions");
+        await user.click(box);
+        await answer();
+        await tick(100, 50);
+      },
+    },
+  "after the reader typed in a box and clicked in it once more, and a write that had waited then started":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        focusOn("Later");
+        await user.keyboard("{Enter}");
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        await user.click(box);
+        await tick(LATER_MS, 100);
+        await answer();
+        await answer();
+      },
+    },
+  "after the reader typed in two boxes and came back to the first": {
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      for (const name of ["Title", "Due"]) {
+        act(() => screen.getByRole("textbox", { name }).focus());
+        await user.keyboard("more");
+      }
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+    },
+  },
+  "after the reader typed in a box and went on to a button": {
+    lands: "Retry",
+    happens: async ({ answer, user }) => {
+      await answer();
+      act(() => screen.getByRole("textbox", { name: "Title" }).focus());
+      await user.keyboard("more");
+      focusOn("Actions");
+    },
+  },
+  "after a write that a box sent as the reader left it by Tab": {
+    from: "Route",
+    key: "{Tab}",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write that a box sent as the reader left it by a click on a button": {
+    click: "Actions",
+    from: "Route",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write of a key pressed on a control": {
+    from: "Actions",
+    key: "2",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write of a key pressed with the focus on the page": {
+    from: "",
+    key: "2",
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write that went straight to the store": {
+    from: "Straight",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a quiet write": { from: "Mark", lands: "the page", happens: ({ answer }) => answer() },
+  "after a write that the page made by itself": {
+    from: "Page",
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+  "in the Inbox, after the write landed": {
+    inInbox: true,
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
+};
+
+test.each(Object.keys(UNARMED_WRITES))(
+  "a write made with no press armed, on a page that an error replaces %s",
+  async (when) => {
+    const row = UNARMED_WRITES[when];
+    if (row === undefined) throw new Error(`no row "${when}"`);
+    const {
+      click,
+      from = "Close issue",
+      inInbox,
+      key = "{Enter}",
+      lands,
+      happens,
+      throughMenu,
+    } = row;
+    jest.useFakeTimers();
+    const out: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+    const attempt = () => {
+      const settled = Promise.withResolvers<unknown>();
+      out.push(settled);
+      return settled.promise;
+    };
+    const next = () => {
+      const settled = out.shift();
+      if (settled === undefined) throw new Error("no write is out");
+      return settled;
+    };
+    const ui = (failed: boolean) => (
+      <Unarmed
+        attempt={attempt}
+        failed={failed}
+        inInbox={inInbox ?? false}
+        throughMenu={throughMenu ?? false}
+      />
+    );
+    const view = drawn(
+      ui(false),
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    try {
+      const user = userOnFakeClock();
+      if (from !== "") {
+        const control =
+          screen.queryByRole("textbox", { name: from }) ??
+          screen.getByRole("button", { name: from });
+        act(() => control.focus());
+      }
+      if (click === undefined) await user.keyboard(key);
+      else await user.click(screen.getByRole("button", { name: click }));
+      await tick(100, 100);
+      expect(pressOfWrite()).toBeNull();
+      expect(out).toHaveLength(1);
+      await happens({
+        answer: () => act(async () => next().resolve({ id: "saved" })),
+        refuse: (error) => act(async () => next().reject(error)),
+        user,
+      });
+      await tick(0);
+      view.rerender(ui(true));
+      const focused = document.activeElement;
+      expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+    } finally {
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+      view.client.clear();
+      realClock();
+    }
+  }
+);
+
+test.each([
+  ["stood in sight", 100, true],
+  ["was scrolled out of sight", -900, false],
+] as const)(
+  "an error after a save takes the focus of a control that %s, and scrolls to its Retry only where the reader was looking there",
+  async (_where, top, scrolls) => {
+    jest.useFakeTimers();
+    const view = drawn(<Unarmed attempt={async () => ({ id: "saved" })} failed={false} />);
+    const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.textContent === "Close issue") return new DOMRect(0, top, 100, 40);
+      if (this.textContent === "Retry") return new DOMRect(0, -500, 100, 40);
+      return new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+    });
+    let scrolled = false;
+    const stopWatching = watchScrolls(() => {
+      scrolled = true;
+    });
+    try {
+      focusOn("Close issue");
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(100, 100);
+      expect(scrolled).toBe(false);
+      view.rerender(<Unarmed attempt={async () => ({ id: "saved" })} failed />);
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+      expect(scrolled).toBe(scrolls);
+    } finally {
+      stopWatching();
+      box.mockRestore();
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+    }
+  }
+);

@@ -51,6 +51,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  documentRefusal?: string | null;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
@@ -73,6 +74,7 @@ export const AskCard = memo(function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  documentRefusal = null,
   showHighUrgency = false,
   onAnswered,
   mode = "answer",
@@ -86,6 +88,7 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    documentRefusal,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,

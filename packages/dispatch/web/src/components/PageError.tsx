@@ -1,0 +1,68 @@
+import { type ReactNode, type RefCallback, useCallback, useLayoutEffect, useRef } from "react";
+
+import type { PageRead, ReadState } from "../api/page-error";
+import {
+  errorGoes,
+  giveFocusBack,
+  oweFocusOfReplaced,
+  takeFocusOfReplaced,
+  useFocusOfReplaced,
+} from "./focus-place";
+import { QueryError } from "./QueryError";
+
+export function useErrorControl(
+  reads: readonly Pick<PageRead, "hash" | "replaced" | "stateNow">[],
+  stands: (read: ReadState) => boolean = ({ replaced }) => replaced
+): RefCallback<HTMLElement> {
+  const standsNow = useRef<() => boolean>(() => false);
+  standsNow.current = () => reads.some((read) => stands(read.stateNow()));
+  const goes = useFocusOfReplaced(standsNow.current());
+  const drawn = useRef<HTMLElement | null>(null);
+  const replaced = useRef<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    const before = replaced.current;
+    replaced.current = new Set(reads.flatMap((read) => (read.replaced ? [read.hash] : [])));
+    const oneMore = [...replaced.current].some((hash) => !before.has(hash));
+    const went = goes.current;
+    goes.current = { goes: false };
+    if (!oneMore) return;
+    if (drawn.current === null) oweFocusOfReplaced(went);
+    else takeFocusOfReplaced(drawn.current, went);
+  });
+  return useCallback(
+    (control: HTMLElement | null) => {
+      if (control === null) return undefined;
+      drawn.current = control;
+      takeFocusOfReplaced(control, goes.current);
+      return () => {
+        drawn.current = null;
+        errorGoes(control);
+        giveFocusBack(control, () => !standsNow.current());
+      };
+    },
+    [goes]
+  );
+}
+
+export function PageError({
+  error,
+  message,
+  reads,
+}: {
+  readonly error?: unknown;
+  readonly message: string;
+  readonly reads: readonly PageRead[];
+}): ReactNode {
+  const control = useErrorControl(reads);
+  return (
+    <QueryError
+      error={error}
+      message={message}
+      onRetry={() => {
+        for (const read of reads) if (read.replaced) void read.refetch();
+      }}
+      reads={reads}
+      retryRef={control}
+    />
+  );
+}

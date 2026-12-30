@@ -79,6 +79,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         >
           {actions.map((action) => (
             <button
+              data-acts-at-once=""
               aria-pressed={action.pressed}
               data-issue-action={action.id}
               className={`flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0 ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}

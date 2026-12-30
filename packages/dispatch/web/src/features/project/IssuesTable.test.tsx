@@ -10,11 +10,13 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
@@ -26,7 +28,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
@@ -52,6 +54,7 @@ import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { STRIP_TEST_ID } from "./issues-table-page";
+import { ProjectPage } from "./ProjectPage";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -138,6 +141,7 @@ function table(
     open,
     whole,
     inMain = false,
+    page,
   }: {
     agents?: Promise<Agent[]>;
     client?: QueryClient;
@@ -145,6 +149,7 @@ function table(
     open?: Promise<IssueSummary[]>;
     whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
+    page?: ReactNode;
   } = {},
   props: {
     layout?: ComponentProps<typeof IssuesTable>["layout"];
@@ -200,7 +205,7 @@ function table(
     },
   });
   client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
-  const list = <IssuesTable listing={{ project: "CORE" }} {...props} />;
+  const list = page ?? <IssuesTable listing={{ project: "CORE" }} {...props} />;
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
       <QueryClientProvider client={client}>
@@ -624,12 +629,16 @@ test("the open table read waits behind an unanswered Board move", async () => {
     .execute(undefined);
   await started.promise;
   const calls = listing.mock.calls.length;
-  const reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
-  await Promise.resolve();
+  let reading: Promise<IssueSummary[]> | undefined;
+  await act(async () => {
+    reading = client.fetchQuery(projectIssuesQuery("CORE", [], true));
+  });
   expect(listing.mock.calls.length).toBe(calls);
-  gate.resolve();
-  await move;
-  await reading;
+  await act(async () => {
+    gate.resolve();
+    await move;
+    await reading;
+  });
   expect(listing.mock.calls.length).toBe(calls + 1);
 });
 
@@ -642,9 +651,149 @@ test("a failed project listing can be retried without navigating away", async ()
     await client.invalidateQueries({ queryKey: ["issues"] });
   });
   await screen.findByRole("alert");
-  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
 });
+
+const tableOnApp = (search = "", options: Parameters<typeof table>[2] = {}) => {
+  restores.push(emulateChromiumFocusFixup());
+  return table([issue("CORE-1")], search, {
+    client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    inMain: true,
+    ...options,
+  });
+};
+
+const issuesDrawn = () => screen.queryByRole("table", { name: "Project issues table" });
+
+test("Retry loading issues of a list that never loaded stays while its read is out, sends one read for two presses, and gives the focus to a control of the table", async () => {
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1")]));
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading issues pressed with no network is held, and reads once when the network is back", async () => {
+  const user = userEvent.setup();
+  const unread = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("", { open: unread.promise });
+  await act(async () => unread.reject(noAnswer()));
+  const retry = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Retry loading issues",
+  });
+  listing.mockClear();
+  listing.mockResolvedValue([issue("CORE-1")]);
+  try {
+    act(() => onlineManager.setOnline(false));
+    await pressWithEnter(user, retry);
+    await afterFrameAndTasks();
+    expect(heldNotDisabled(retry, "Retry loading issues")).toBe(true);
+    await user.keyboard("{Enter}");
+    expect(focusedName()).toBe("Retrying…");
+    expect(listing).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => onlineManager.setOnline(true));
+  }
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await afterFrameAndTasks();
+  expect(listing).toHaveBeenCalledTimes(1);
+  expect(issuesDrawn()?.contains(document.activeElement)).toBe(true);
+});
+
+test("Retry loading closed issues stays while its read is out, sends one read for two presses, and leaves the focus in the list", async () => {
+  const closed = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = tableOnApp("?nofilter=1", { full: closed.promise });
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  await act(async () => closed.reject(noAnswer()));
+  const retry = await screen.findByRole("button", { name: "Retry loading closed issues" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listing.mockClear();
+  listing.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading closed issues",
+    sent: () => listing.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve([issue("CORE-1"), issue("CORE-2", { status: "done" })]));
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await afterFrameAndTasks();
+  expect(retry).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("region", { name: "Project issues" }).contains(document.activeElement)
+  ).toBe(true);
+});
+
+test("Retry loading ancestors stays while its read is out, sends one read for two presses, and leaves the focus in the list", async () => {
+  const get = spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+  restores.push(() => get.mockRestore());
+  const { client } = tableOnApp();
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      issue("CORE-1", { parent: "CORE-9" }),
+    ]);
+  });
+  const retry = await screen.findByRole("button", { name: "Retry loading ancestors" });
+  const read = Promise.withResolvers<IssueDetails>();
+  get.mockClear();
+  get.mockReturnValue(read.promise);
+  await pressHeld(userEvent.setup(), retry, {
+    name: "Retry loading ancestors",
+    sent: () => get.mock.calls.length,
+  });
+  expect(retry).toHaveTextContent("Retrying…");
+
+  await act(async () => read.resolve(epicIssue("CORE-9", "Platform", "in_progress") as never));
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(
+    screen.getByRole("region", { name: "Project issues" }).contains(document.activeElement)
+  ).toBe(true);
+});
+
+test.each([
+  ["the reader's marks", "getMyState", userStateQuery().queryKey],
+  ["the list", "listIssues", projectIssuesQuery("CORE", [], true).queryKey],
+] as const)(
+  "the table stays when a later read of %s gets no answer, and goes when Dispatch refuses it, until it loads again",
+  async (_what, method, queryKey) => {
+    const user = userEvent.setup();
+    const { client } = tableOnApp();
+    const mark = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+    act(() => mark.focus());
+    const read = spyOn(api, method);
+    const readAgain = () => act(() => client.refetchQueries({ exact: true, queryKey }));
+
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expectKept("the issues", mark, "Select CORE-1");
+
+    read.mockRejectedValue(refusal());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+    read.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(issuesDrawn()).toBeNull();
+
+    read.mockResolvedValue((method === "listIssues" ? [issue("CORE-1")] : {}) as never);
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  }
+);
 
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
@@ -2760,7 +2909,10 @@ test("Start next and Next say the issues could not be loaded once the whole read
   const { listing } = table(
     rows,
     "?size=25&page=8",
-    { whole: Promise.reject(new Error("offline")) },
+    {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      whole: Promise.reject(new Error("offline")),
+    },
     { listing: { advances: "ship-it" } }
   );
   try {
@@ -3268,9 +3420,13 @@ const sortedPicks = (["Unset", "P3"] as const).flatMap((picked) =>
   ).map(([words, ending]) => [picked, words, ending] as const)
 );
 
-test.each(sortedPicks)(
-  "in the List sorted by priority, a pick of %s on the first row that %s hands the focus to that row's own Priority trigger past the drawn window",
-  async (picked, _ending, ending) => {
+test.each([
+  ...sortedPicks.map((row) => [...row, "in sight"] as const),
+  ["Unset", "lands with Dispatch's answer", "answer", "scrolled away"] as const,
+  ["Unset", "lands with Dispatch's answer", "answer", "reader left"] as const,
+])(
+  "in the List sorted by priority, a pick of %s on the first row that %s (%s) recovers focus with the trigger %s",
+  async (picked, _ending, ending, sight) => {
     sizeVirtualRows();
     jest.useFakeTimers();
     try {
@@ -3289,6 +3445,11 @@ test.each(sortedPicks)(
       await tick(100);
       const box = tableBox();
       if (box === null) throw new Error("The List drew no box for its rows");
+      const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+      restores.push(() => {
+        if (originalScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+        else Object.defineProperty(window, "scrollY", originalScrollY);
+      });
       Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
       const scrolledTo: number[] = [];
       const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
@@ -3303,10 +3464,35 @@ test.each(sortedPicks)(
         within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
           name: pickNamed(`Priority of ${key}`),
         });
+      const trigger = priority("CORE-1");
+      const triggerBox = spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 100, 100, 40)
+      );
+      restores.push(() => triggerBox.mockRestore());
       act(() => priority("CORE-1").focus());
       await user.keyboard("{Enter}");
       await user.keyboard(picked);
       await user.keyboard("{Enter}");
+      const elsewhere = screen.getByRole("link", { name: "Inbox" });
+      if (sight === "scrolled away") {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 900,
+          writable: true,
+        });
+        triggerBox.mockReturnValue(new DOMRect(0, -800, 100, 40));
+        act(() => void document.dispatchEvent(new Event("scroll")));
+        await tick(100);
+        expect(trigger).toHaveFocus();
+      } else if (sight === "reader left") {
+        act(() => elsewhere.focus());
+      }
+      const scrolls: unknown[] = [];
+      const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+      restores.push(stopWatching);
+      const priorScrolls = scrolledTo.length;
+      const moves = watchMoves();
+      restores.push(moves.restore);
       const level = picked === "Unset" ? null : 3;
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
       rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
@@ -3322,6 +3508,30 @@ test.each(sortedPicks)(
         await tick(1_000);
       }
       expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
+      if (sight === "scrolled away") {
+        const section = screen.getByRole("region", { name: "Project issues" });
+        expect(section).toHaveFocus();
+        expect(moves.focused.at(-1)).toEqual({
+          options: { preventScroll: true },
+          target: section,
+        });
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        expect(scrolls).toEqual([]);
+        const writes = patchIssue.mock.calls.length;
+        await user.keyboard("{Enter} ");
+        expect(section).toHaveFocus();
+        expect(patchIssue).toHaveBeenCalledTimes(writes);
+        await user.tab();
+        expect(
+          within(section).getByRole("group", { name: "Issues by status" }).querySelector("button")
+        ).toHaveFocus();
+        return;
+      }
+      if (sight === "reader left") {
+        expect(elsewhere).toHaveFocus();
+        expect(scrolledTo.slice(priorScrolls)).toEqual([]);
+        return;
+      }
       const end = rows.length * 64 - 600;
       scrollListBoxTo(box, end);
       await tick(100);
@@ -4207,6 +4417,168 @@ test.each([
     expect(target?.contains(document.activeElement)).toBe(true);
     await afterFrameAndTasks();
     expect(target?.contains(document.activeElement)).toBe(true);
+  }
+);
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+
+const pressWithEnter = async (user: UserEvent, control: HTMLElement) => {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+};
+
+async function pressInBar(user: UserEvent, key: string, name: string): Promise<void> {
+  await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  await pressWithEnter(user, within(bar).getByRole("button", { name }));
+}
+
+async function pressInEpicActions(user: UserEvent, name: string): Promise<void> {
+  const heading = (await screen.findByRole("link", { name: /^CORE-1 · / })).closest("tr");
+  if (heading === null) throw new Error("The epic CORE-1 has no heading row");
+  await pressWithEnter(user, within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await pressWithEnter(user, screen.getByRole("button", { name }));
+}
+
+async function nameWithEnter(user: UserEvent, title: string, name: string): Promise<void> {
+  const dialog = await screen.findByRole("dialog", { name: title });
+  const field = within(dialog).getByRole("textbox", { name: "Name" });
+  await waitFor(() => expect(field).toHaveFocus());
+  await user.clear(field);
+  await user.keyboard(`${name}{Enter}`);
+}
+
+const TABLE_PRESSES = {
+  "Start next": ["", (user: UserEvent) => pressInBar(user, "CORE-4", "Start next")],
+  "Move to epic": [
+    "",
+    async (user: UserEvent) => {
+      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
+      await pick(user, "Move to epic", "Target");
+      await pressWithEnter(user, screen.getByRole("button", { name: "Move" }));
+    },
+  ],
+  "Take out of epic": ["", (user: UserEvent) => pressInBar(user, "CORE-3", "Take out of epic")],
+  "New epic from these": [
+    "",
+    async (user: UserEvent) => {
+      await pressInBar(user, "CORE-3", "New epic from these");
+      await nameWithEnter(user, "Name the new epic", "Platform");
+    },
+  ],
+  "Rename epic": [
+    "?group=epic",
+    async (user: UserEvent) => {
+      await pressInEpicActions(user, "Rename");
+      await nameWithEnter(user, "Rename the epic", "Payments");
+    },
+  ],
+  "Start all its queued issues next": [
+    "?group=epic",
+    (user: UserEvent) => pressInEpicActions(user, "Start all its queued issues next"),
+  ],
+  "Merge into another epic": [
+    "?group=epic",
+    async (user: UserEvent) => {
+      await mergeInto(user, "CORE-1", "Target");
+      const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+      await afterFrameAndTasks();
+      await pressWithEnter(user, within(question).getByRole("button", { name: "Merge" }));
+    },
+  ],
+} as const;
+
+async function actionSavedBefore(
+  name: keyof typeof TABLE_PRESSES,
+  order: "before" | "after",
+  refused: "getMyState" | "listProjects",
+  page?: ReactNode
+) {
+  const user = userEvent.setup();
+  restores.push(emulateChromiumFocusFixup());
+  const [search, press] = TABLE_PRESSES[name];
+  answerEpicWrites([
+    epicIssue("CORE-1", "Source", "in_progress"),
+    epicIssue("CORE-2", "Target", "in_progress"),
+    epicIssue("CORE-10", "Platform", "in_progress"),
+  ]);
+  spyOn(api, "createIssue").mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    return epicIssue("CORE-10", "Platform", "in_progress");
+  });
+  const list = Promise.withResolvers<IssueSummary[]>();
+  const patch = answerIssuePatches();
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
+    issue("CORE-2", { labels: ["epic"], status: "in_progress", title: "Target" }),
+    issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
+    issue("CORE-5", { labels: ["legion"], rank: "a" }),
+    issue("CORE-4", { labels: ["legion"], parent: "CORE-1", rank: "b" }),
+  ];
+  const { listing } = table(rows, search, { client: appQueryClient(), inMain: true, page });
+  patch.mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    if (order === "before") listing.mockReturnValue(list.promise);
+    throw savedBefore;
+  });
+  const reads = spyOn(api, refused);
+  await screen.findByRole("table", { name: "Project issues table" });
+  await screen.findByRole("checkbox", { name: "Select CORE-3" });
+  const read = Promise.withResolvers<never>();
+  reads.mockClear();
+  reads.mockReturnValue(read.promise);
+  await press(user);
+  await waitFor(() => expect(patch).toHaveBeenCalled());
+  await waitFor(() => expect(reads).toHaveBeenCalled());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(focusedName()).not.toBe("the body");
+  await act(async () => read.reject(new ApiError(403, { error: "not yours" })));
+  await waitFor(() =>
+    expect(screen.queryByRole("table", { name: "Project issues table" })).not.toBeInTheDocument()
+  );
+  await afterFrameAndTasks();
+}
+
+test.each(
+  (Object.keys(TABLE_PRESSES) as (keyof typeof TABLE_PRESSES)[]).flatMap(
+    (name) =>
+      [
+        [name, "before"],
+        [name, "after"],
+      ] as const
+  )
+)(
+  "%s, saved before, hands the focus to the error's Retry when Dispatch refuses the reader's marks %s it answers the list",
+  async (name, order) => {
+    await actionSavedBefore(name, order, "getMyState");
+    await screen.findByRole("button", { name: "Retry loading issues" });
+    expect(focusedName()).toBe("Retry loading issues");
+  }
+);
+
+test.each(Object.keys(TABLE_PRESSES) as (keyof typeof TABLE_PRESSES)[])(
+  "on the project's page, %s, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it",
+  async (name) => {
+    const project = {
+      created_at: "2026-09-10T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    };
+    const projects = spyOn(api, "listProjects").mockResolvedValue([project]);
+    const sources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+    restores.push(
+      () => projects.mockRestore(),
+      () => sources.mockRestore()
+    );
+    await actionSavedBefore(name, "before", "listProjects", <ProjectPage />);
+    await screen.findByRole("button", { name: "Retry" });
+    expectReplaced("Could not load this project.");
   }
 );
 

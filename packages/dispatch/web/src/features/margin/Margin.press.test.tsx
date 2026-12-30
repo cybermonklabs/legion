@@ -1,15 +1,19 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { marginClient } from "../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
-import { api } from "../../api/client";
+import { type ApiError, api } from "../../api/client";
 import type { Ask, Comment, DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -92,6 +96,7 @@ const placed = (tops: Tops) =>
 let sizes: ResizeControl;
 let restore: () => void;
 let readDecisions: ReturnType<typeof spyDecisions>;
+const readSpies: { mockRestore: () => void }[] = [];
 
 const spyDecisions = () =>
   spyOn(api, "getIssueDecisions").mockResolvedValue({
@@ -128,6 +133,7 @@ beforeEach(() => {
     route_status_reason: null,
   });
   restore = () => {
+    for (const read of readSpies.splice(0)) read.mockRestore();
     readAsk.mockRestore();
     readDecisions.mockRestore();
     boxes.mockRestore();
@@ -285,6 +291,136 @@ test("a pressed decision card keeps its place and its turn while the comments ab
     await user.pointer({ keys: "[/MouseLeft]", target: list });
     await waitFor(() => expect(turns()).toEqual([...before.turns].reverse()));
     expect(above()).not.toBe(before.above);
+  } finally {
+    view.unmount();
+  }
+});
+
+const DECISIONS = ["p-1", "p-2"].map(
+  (block) => `decision:${decision.node.id}:${specArtifact.ref_key}#${block}`
+);
+const EVERY_ITEM = [anchoredAsk.id, first.id, ...DECISIONS];
+const drawnItems = () =>
+  [
+    ...screen
+      .getByRole("region", { name: "Margin review items" })
+      .querySelectorAll<HTMLElement>("[data-margin-item]"),
+  ].map((card) => card.dataset.marginItem);
+
+function listAsks(client: QueryClient, asks: readonly Ask[]): void {
+  client.setQueryData(["asks", issue.key], asks);
+  client.setQueryData(["asks", issue.key, "document", specArtifact.id, "include-open"], asks);
+}
+
+async function drawEveryList(client: QueryClient): Promise<void> {
+  readDecisions.mockResolvedValue({
+    decisions: [],
+    document: null,
+    entries: [decision],
+    open_questions: [],
+  });
+  await act(async () => {
+    listAsks(client, [anchoredAsk]);
+    report.current({ first: 0 }, { "p-1": 10, "p-2": 20 });
+  });
+  await waitFor(() => expect(drawnItems()).toEqual(EVERY_ITEM));
+}
+
+const FAILS = {
+  asks: (error: ApiError) => spyOn(api, "listIssueAsks").mockRejectedValue(error),
+  comments: (error: ApiError) => spyOn(api, "listCommentThreads").mockRejectedValue(error),
+  decisions: (error: ApiError) => readDecisions.mockRejectedValue(error),
+  issue: (error: ApiError) => spyOn(api, "getIssue").mockRejectedValue(error),
+};
+
+async function failReads(
+  client: QueryClient,
+  error: ApiError,
+  kinds: readonly (keyof typeof FAILS)[]
+): Promise<void> {
+  for (const kind of kinds) readSpies.push(FAILS[kind](error));
+  await act(async () => {
+    await Promise.all(kinds.map((kind) => client.invalidateQueries({ queryKey: [kind] })));
+  });
+  await afterFrameAndTasks();
+}
+
+const PRESSED_LISTS = {
+  asks: {
+    control: () =>
+      within(screen.getByTestId(`ask-${anchoredAsk.id}`)).findByRole("radio", { name: /^Ship/ }),
+    message: "Could not load this document's asks.",
+    stays: [first.id, ...DECISIONS],
+  },
+  comments: {
+    control: async () => openerOf(first),
+    message: "Could not load this document's comments.",
+    stays: [anchoredAsk.id],
+  },
+  decisions: {
+    control: async () =>
+      within(screen.getByRole("region", { name: "Decisions" })).getAllByRole("link")[0],
+    message: "Could not load this issue's decisions.",
+    stays: [anchoredAsk.id, first.id],
+  },
+};
+
+test.each(Object.keys(PRESSED_LISTS) as (keyof typeof PRESSED_LISTS)[])(
+  "the margin's %s, refused after a save while the reader still presses one of them, go at once, and their error's Retry takes the focus",
+  async (list) => {
+    const { control, message, stays } = PRESSED_LISTS[list];
+    const { client, user, view } = drawMargin([first]);
+    try {
+      await drawEveryList(client);
+      readSpies.push(
+        spyOn(api, "getIssue").mockResolvedValue(issue),
+        spyOn(api, "getMyState").mockResolvedValue({}),
+        spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([first])),
+        spyOn(api, "listIssueAsks").mockResolvedValue([{ ...anchoredAsk, last_reply: null }])
+      );
+      await savePriority(client);
+      await afterFrameAndTasks();
+      expect(drawnItems()).toEqual(EVERY_ITEM);
+      const pressed = await control();
+      await user.pointer({ keys: "[MouseLeft>]", target: pressed });
+      expect(pressed).toHaveFocus();
+      await failReads(client, refusal(), [list]);
+      expect(drawnItems()).toEqual(stays);
+      expectReplaced(message);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("the margin's questions, comments and decisions go at once when Dispatch refuses their issue while the reader still presses a card", async () => {
+  const { client, user, view } = drawMargin([first]);
+  try {
+    await drawEveryList(client);
+    await user.pointer({ keys: "[MouseLeft>]", target: openerOf(first) });
+    await failReads(client, refusal(), ["issue"]);
+    expect(drawnItems()).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pressed card keeps its turn while the reads of its issue, questions and decisions get no answer, and its click opens it", async () => {
+  const { client, user, view } = drawMargin([first]);
+  try {
+    await drawEveryList(client);
+    const opener = openerOf(first);
+    await user.pointer({ keys: "[MouseLeft>]", target: opener });
+    const answered: Ask = { ...anchoredAsk, id: "ask-2", state: "answered" };
+    await act(async () => listAsks(client, [anchoredAsk, answered]));
+    await failReads(client, noAnswer(), ["asks", "decisions", "issue"]);
+    expect(screen.getByText("Could not load this document's asks.")).toBeInTheDocument();
+    expect(drawnItems()).toEqual(EVERY_ITEM);
+    await user.pointer({ keys: "[/MouseLeft]", target: opener });
+    expect(cardOf(first)).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() =>
+      expect(drawnItems()).toEqual([anchoredAsk.id, answered.id, first.id, ...DECISIONS])
+    );
   } finally {
     view.unmount();
   }

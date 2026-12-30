@@ -179,6 +179,7 @@ export function CreateDocument({
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
     <Button
+      data-acts-at-once=""
       onClick={(event) => {
         armHeldClick(event);
         create.start();

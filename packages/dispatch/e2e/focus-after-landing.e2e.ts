@@ -50,6 +50,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -85,6 +86,10 @@ async function pressAndRelease(
   } = {}
 ) {
   const page = control.page();
+  await expect(control, "the control is free before its press").not.toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
   const pressed = await captureControl(control, "before the write");
   const held = await holdRequests(page, method, path);
   try {
@@ -308,6 +313,102 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo);
+});
+
+async function pickP3OnTheBoard(page: Page, others: number) {
+  const key = `PAGE-${others + 1}`;
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank, priority)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0'), case when n > ${others} then 0 else 3 end
+      from generate_series(1, ${others + 1}) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  await page.getByRole("button", { name: "Show lanes" }).click();
+  const lane = (name: string) => page.getByRole("region", { exact: true, name: `${name} lane` });
+  const priorityIn = (name: string) => listTrigger(lane(name), `Priority of ${key}`);
+  const picked = priorityIn("P0");
+  await expect(lane("P3").getByRole("article"), "the lanes are drawn").toHaveCount(others);
+  return {
+    link: lane("P3").getByRole("link", { exact: true, name: `${key} Card ${others + 1}` }),
+    pick: async () => {
+      await picked.focus();
+      await page.keyboard.press("Enter");
+      await expect(listOf(picked)).toBeVisible();
+      await page.keyboard.type("P3");
+      await page.keyboard.press("Enter");
+    },
+    picked,
+    priority: priorityIn("P3"),
+  };
+}
+
+for (const [goes, keys, control] of [
+  ["stays on the card's Priority button", [], "Priority button"],
+  ["goes to the card's link", ["Shift+Tab"], "link"],
+] as const) {
+  test(`a reader who ${goes} after a Priority pick has the focus there once the card is drawn in its new lane`, async ({
+    page,
+  }) => {
+    const board = await pickP3OnTheBoard(page, 5);
+    const holdLane = (priority: string) =>
+      holdRequests(
+        page,
+        "GET",
+        /\/api\/v2\/projects\/PAGE\/issues\?/,
+        (request) => new URL(request.url()).searchParams.get("priority") === priority
+      );
+    const joined = await holdLane("3");
+    const left = await holdLane("0");
+    try {
+      await board.pick();
+      await expect
+        .poll(() => Math.min(joined.count(), left.count()), { message: "both lanes are read" })
+        .toBeGreaterThan(0);
+      await expect(board.priority, "the pick draws the card in its new lane").toBeFocused();
+      for (const key of keys) await page.keyboard.press(key);
+      await left.release();
+      await expect(board.priority, "the old lane's answer takes the card away").toHaveCount(0);
+      await expect(board.picked, "no lane draws the card").toHaveCount(0);
+    } finally {
+      await left.release();
+      await joined.release();
+    }
+    await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
+    await expectHandoff(
+      control === "link" ? board.link : board.priority,
+      `the moved card's ${control}`
+    );
+  });
+}
+
+test("a Priority pick that moves its card below the window scrolls the card's Priority button into sight", async ({
+  page,
+}) => {
+  const board = await pickP3OnTheBoard(page, 40);
+  await board.pick();
+  await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
+  await expectHandoff(board.priority, "the moved card's Priority button");
+  await expect(board.priority).toBeInViewport();
+});
+
+test("a Priority pick that Dispatch refuses gives the focus back to the card's Priority button", async ({
+  page,
+}) => {
+  const board = await pickP3OnTheBoard(page, 5);
+  await page.route("**/api/v1/issues/PAGE-6", (route) =>
+    route.request().method() === "PATCH"
+      ? route.fulfill({ json: { code: "FORBIDDEN", error: "not your project" }, status: 403 })
+      : route.fallback()
+  );
+  await board.pick();
+  await expect(pendingWrites(page), "the refusal is said").toContainText("not your project");
+  await afterPress(page);
+  await expectHandoff(board.picked, "the card's Priority button in its old lane");
 });
 
 const inboxWrites = [
@@ -792,6 +893,41 @@ async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<T
   return { ...change, movesTo: change.thread };
 }
 
+for (const way of ["Ask back instead", "`b` in More actions"] as const) {
+  test(`below 1280 px, ${way} in Blocked on you moves the view to the next question and hands the focus to its scroller`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const next = await createIssue({ project: "CORE", title: "Replay mirror" });
+    const mirror = await createAsk(next.key, { question: "Which mirror?" }, asSession());
+    const { key } = await createIssue({ project: "CORE", title: "Lease handover" });
+    const ask = await createAsk(key, { question: "Ship the lease handover?" }, asSession());
+    await page.goto("/?section=needs-you");
+    const card = await askCard(page, ask.id);
+    await card.locator("[data-ask-answer]").fill("Which lease moves first?");
+    if (way === "Ask back instead") {
+      await card.locator("[data-ask-action]").focus();
+      await page.keyboard.press("Enter");
+      await card.getByRole("button", { exact: true, name: way }).focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await card.getByRole("button", { exact: true, name: "More actions" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator('[data-ask-menu-item="ask-back"]')).toBeVisible();
+      await page.keyboard.press("b");
+    }
+    await expect.poll(async () => (await getAsk(ask.id)).ask.waiting_on).toBe("agent");
+    await expect(card).toHaveCount(0);
+    await expect(inboxPane(page).getByTestId(`ask-${mirror.id}`)).toBeVisible();
+    await expectFocus(paneScroller(page), {
+      message: "focus goes to the next question's scroller",
+      timeout: 1000,
+    });
+  });
+}
+
 test("Cancel of Change answer pressed from the keyboard in a row the column keeps after the list dropped it hands the focus on", async ({
   page,
 }) => {
@@ -1060,3 +1196,82 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
   await expectHandoffInPlace(page, before, field, "the thread box's field");
 });
+
+const ENDS_OF_A_QUESTION: Readonly<
+  Record<string, { readonly options: boolean; readonly end: (item: Locator) => Promise<void> }>
+> = {
+  Answer: {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("radio", { name: "Ship" }).press("Space");
+      await item.getByRole("button", { exact: true, name: "Answer" }).press("Enter");
+    },
+  },
+  "Answer with it anyway": {
+    options: false,
+    end: async (item) => {
+      await item.getByRole("textbox").fill("Is it the first one?");
+      await item.getByRole("button", { exact: true, name: "Answer" }).press("Enter");
+      await item.getByRole("button", { name: "Answer with it anyway" }).press("Enter");
+    },
+  },
+  "Ask back": {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("textbox").fill("Which one do you mean?");
+      await item.getByRole("button", { exact: true, name: "Ask back" }).press("Enter");
+    },
+  },
+  "Decline to answer": {
+    options: true,
+    end: async (item) => {
+      await item.getByRole("button", { exact: true, name: "More actions" }).press("Enter");
+      const page = item.page();
+      await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+      await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
+    },
+  },
+};
+
+for (const [way, { end, options }] of Object.entries(ENDS_OF_A_QUESTION)) {
+  // SLOW(>=2s): Open the new issue page and end two questions, each with its write and the reads after it.
+  test(`${way} on the new issue page's Dashboard hands the focus to the question beside it, and after the last one to a control of the page`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await seedProject();
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The plan.",
+      title: "Lease handover",
+    });
+    for (const question of ["Which mirror?", "How far back?"]) {
+      await createAsk(
+        issue.key,
+        { ...(options ? { options: [{ label: "Ship" }, { label: "Hold" }] } : {}), question },
+        asSession()
+      );
+    }
+    await withIssuePage(page.context(), "alice");
+    await page.goto(`/issues/${issue.key}`);
+    const items = page.getByRole("region", { name: "Waiting on you" }).locator("ol > li");
+    const focusIn = (selector: string) =>
+      page.evaluate((within) => {
+        const focused = document.activeElement;
+        return focused?.matches("a[href], button") === true && focused.closest(within) !== null;
+      }, selector);
+
+    await expect(items).toHaveCount(2);
+    await end(items.first());
+    await expect(items).toHaveCount(1);
+    await expect
+      .poll(() => focusIn("ol > li"), { message: "the other question has the focus" })
+      .toBe(true);
+    await end(items.first());
+    await expect(items).toHaveCount(0);
+    await expect
+      .poll(() => focusIn("main"), { message: "a control of the page has the focus" })
+      .toBe(true);
+  });
+}

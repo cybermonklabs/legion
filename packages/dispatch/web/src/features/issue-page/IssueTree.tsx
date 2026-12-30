@@ -880,6 +880,7 @@ export function IssueTree({
         <div className="mb-2 flex min-w-0 flex-col gap-2" ref={lines}>
           {failedReads.map((read) => (
             <FailedReadLine
+              error={read.error}
               failure={read.failure}
               key={read.key}
               message={read.message}

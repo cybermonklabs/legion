@@ -60,7 +60,9 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import * as focusPlace from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -91,7 +93,7 @@ import type {
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
-import { MentionComposer } from "./MentionComposer";
+import { DiscardDraftPrompt, MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -2352,6 +2354,33 @@ test("an edit whose body read fails sends nothing, its Save and its Retry each o
   }
 });
 
+test("Retry of an edit's failed read keeps the focus, held, while it reads, and hands it on inside the editor once the read is in", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ReturnType<typeof bodyRead>>();
+  const getCommentBody = spyOn(api, "getCommentBody")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" }, inMain: true });
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Retrying…" });
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(retry);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(getCommentBody).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer.resolve(bodyRead("Original")));
+    await afterFrameAndTasks();
+    expect(retry.isConnected).toBe(false);
+    expect(screen.getByRole("form", { name: "Comment composer" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
@@ -3272,6 +3301,62 @@ test("an owner mention the reader edited is their prose and stays", async () => 
     await waitFor(() => expect(field.value).toBe("@Plannr hello"));
   } finally {
     view.unmount();
+  }
+});
+
+test("the draft prompt skips Discard during idle focus recovery and neither action submits its form", async () => {
+  let discarded = 0;
+  let kept = 0;
+  let submitted = 0;
+  const error = new Error("The read got no answer.");
+  function PromptPage(): ReactNode {
+    const [failed, setFailed] = useState(true);
+    return (
+      <main>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitted += 1;
+          }}
+        >
+          {failed ? (
+            <QueryError
+              message="Could not read the draft."
+              onRetry={() => setFailed(false)}
+              reads={[{ error, fetchStatus: "idle" }]}
+            />
+          ) : null}
+          <DiscardDraftPrompt
+            onDiscard={() => {
+              discarded += 1;
+            }}
+            onKeep={() => {
+              kept += 1;
+            }}
+          />
+        </form>
+      </main>
+    );
+  }
+  const restoreFocus = emulateChromiumFocusFixup();
+  const view = render(<PromptPage />);
+  try {
+    const user = userEvent.setup();
+    const discard = screen.getByRole("button", { name: "Discard" });
+    const keep = screen.getByRole("button", { name: "Keep" });
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(keep).toHaveFocus();
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 0, kept: 0, submitted: 0 });
+    await user.keyboard("{Enter}");
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 0, kept: 1, submitted: 0 });
+    await user.click(discard);
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 1, kept: 1, submitted: 0 });
+  } finally {
+    disarm();
+    view.unmount();
+    restoreFocus();
   }
 });
 
@@ -4746,6 +4831,82 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("recovery beside the outline composer's refused send skips its sending Retry", async () => {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    inMain: true,
+    outline: hostLook,
+  });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Agreed");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const notice = document.createElement("button");
+    notice.textContent = "Retry read";
+    retry.parentElement?.append(notice);
+    focusPlace.errorGoes(notice);
+    const recover = focusPlace.returnFromPlaceOf(notice);
+    act(() => {
+      notice.focus();
+      notice.remove();
+      recover();
+    });
+    await afterFrameAndTasks();
+    expect(retry).not.toHaveFocus();
+    expect(document.body).not.toHaveFocus();
+    expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    await user.click(retry);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("recovery beside the outline composer's failed read can choose its read-only Retry", async () => {
+  const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    edit: { body: "Original", id: "comment-1" },
+    inMain: true,
+    outline: hostLook,
+  });
+  try {
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    const notice = document.createElement("button");
+    notice.textContent = "Retry read";
+    retry.parentElement?.append(notice);
+    focusPlace.errorGoes(notice);
+    const recover = focusPlace.returnFromPlaceOf(notice);
+    act(() => {
+      notice.focus();
+      notice.remove();
+      recover();
+    });
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(getCommentBody).toHaveBeenCalledTimes(1);
+    expect(saveCommentBody).not.toHaveBeenCalled();
+    await user.click(retry);
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(2));
+    expect(saveCommentBody).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 

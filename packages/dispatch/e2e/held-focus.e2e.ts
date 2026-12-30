@@ -461,6 +461,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const dialog = page.getByRole("dialog", { name: "Create issue" });
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
+    await expect(
+      listTrigger(dialog, "Project"),
+      `${label}: the dialog has its project`
+    ).toHaveAccessibleName(/^Project CORE · /);
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
@@ -1011,6 +1015,7 @@ async function issuePageChange(page: Page) {
   return { artifact, composer, issue, row, words };
 }
 
+// SLOW(>=2s): Seed a decision, send its change with no network, then reload past the resume window before the kept change goes.
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
   const { artifact, composer, issue, row, words } = await issuePageChange(page);

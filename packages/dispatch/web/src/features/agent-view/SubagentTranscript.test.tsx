@@ -11,6 +11,8 @@ import {
   useNavigate,
 } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -21,6 +23,7 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentConversationPage } from "./AgentConversationPage";
 import { liveViewsOf } from "./live-views";
@@ -159,7 +162,8 @@ function subscription(socket: FakeLiveSocket, session = SESSION): string {
 function openLiveView(
   read: (before: string) => PageAnswer | Promise<PageAnswer>,
   entries: readonly (string | { pathname: string; state: unknown })[] = ENTRIES,
-  sessions: readonly string[] = [SESSION]
+  sessions: readonly string[] = [SESSION],
+  { inMain = false }: { inMain?: boolean } = {}
 ) {
   const { listAgentStates, listAgents } = answerRegistry(
     sessions.map((session_id, index) => ({
@@ -189,15 +193,16 @@ function openLiveView(
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(client);
+  const views = sessions.map((session) => (
+    <div data-testid={`view-${session}`} key={session}>
+      <AgentConversationPage front sessionId={session} />
+    </div>
+  ));
   render(
     <MemoryRouter initialEntries={[...entries]} initialIndex={entries.length - 1}>
       <QueryClientProvider client={client}>
         <Navigation />
-        {sessions.map((session) => (
-          <div data-testid={`view-${session}`} key={session}>
-            <AgentConversationPage front sessionId={session} />
-          </div>
-        ))}
+        {inMain ? <main>{views}</main> : views}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -344,6 +349,44 @@ describe("a subagent's transcript", () => {
     await waitFor(() => expect(transcript()).toBeNull());
   });
 
+  test("Load earlier turns stays while its read is out, sends one read for two presses, can be pressed again after a read that failed, and gives the focus to the subagent's own transcript once no earlier turn is left", async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<PageAnswer>();
+    const last = Promise.withResolvers<PageAnswer>();
+    const older = [refused.promise, last.promise];
+    spies.push({ mockRestore: emulateChromiumFocusFixup() });
+    const view = openLiveView(
+      (before) =>
+        before === EARLIER
+          ? (older.shift() ?? page([]))
+          : page([CHILD_PROMPT, CHILD_ANSWER], EARLIER),
+      ENTRIES,
+      [SESSION],
+      { inMain: true }
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const name = "Load earlier turns";
+    const button = await within(child).findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => view.reads().length - 1 });
+    expect(button).toHaveTextContent("Loading earlier turns…");
+
+    await act(async () => refused.reject(new ApiError(503, { code: "STREAM_UNAVAILABLE" })));
+    await within(child).findByText("Could not load earlier turns. Try again.");
+    await afterFrameAndTasks();
+    expect(button).toHaveTextContent(name);
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(focusedName(button, name)).toBe(name);
+
+    await pressHeld(user, button, { name, sent: () => view.reads().length - 2 });
+    await act(async () => last.resolve(page([CHILD_OLDER])));
+    await within(child).findByText("Reading the relay's tests first.");
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(within(child).getByTestId("agent-subagent-thread")).toHaveFocus();
+    expect(view.reads()).toEqual([CURSOR, EARLIER, EARLIER]);
+  });
+
   test("a subagent with no recorded turns says so in words, for one that runs and one that ended", async () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout()));
@@ -373,32 +416,74 @@ describe("a subagent's transcript", () => {
     expect(within(list).queryByRole("button", { name: /Write the parser/u })).toBeNull();
   });
 
-  test("a read that gets no answer or fails says so in words, and Try again reads the page again", async () => {
-    const answers: (() => PageAnswer)[] = [
+  test("a read that gets no answer or fails says so in words, and Try again keeps the focus while it reads the page again, sends one read for two presses, can be pressed again after another failure, and leaves the focus in the subagent's view once the page is in", async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<PageAnswer>();
+    const answered = Promise.withResolvers<PageAnswer>();
+    const answers: (() => PageAnswer | Promise<PageAnswer>)[] = [
       () => {
         throw new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" });
       },
-      () => {
-        throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
-      },
-      () => page([CHILD_PROMPT, CHILD_ANSWER]),
+      () => refused.promise,
+      () => answered.promise,
     ];
-    const view = openLiveView(() => (answers.shift() ?? answers.at(-1) ?? (() => page([])))());
+    const view = openLiveView(() => (answers.shift() ?? (() => page([])))(), ENTRIES, [SESSION], {
+      inMain: true,
+    });
     view.frame(subagents(1, scout()));
     const child = await openFromPill(/Map the relay/u);
     expect(
       await within(child).findByText("The session did not send this subagent's transcript.")
     ).toBeVisible();
-    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    const again = within(child).getByRole("button", { name: "Try again" });
+    await pressHeld(user, again, { name: "Try again", sent: () => view.reads().length - 1 });
+    expect(again).toHaveTextContent("Trying again…");
+
+    await act(async () => refused.reject(new ApiError(503, { code: "STREAM_UNAVAILABLE" })));
     expect(
       await within(child).findByText("Could not read this subagent's transcript.")
     ).toBeVisible();
-    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    await afterFrameAndTasks();
+    expect(again).toHaveTextContent("Try again");
+    expect(again).not.toHaveAttribute("aria-disabled");
+    expect(focusedName(again, "Try again")).toBe("Try again");
+
+    await pressHeld(user, again, { name: "Try again", sent: () => view.reads().length - 2 });
+    await act(async () => answered.resolve(page([CHILD_PROMPT, CHILD_ANSWER])));
     await within(child).findByText("The relay passes pages through.");
+    await afterFrameAndTasks();
+    expect(again).not.toBeInTheDocument();
     expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(child).toHaveFocus();
     expect(view.reads()).toEqual([CURSOR, CURSOR, CURSOR]);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(transcript()).toBeNull());
+  });
+
+  test("Try again returns focus to its transcript when the answer has no recorded turn", async () => {
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<PageAnswer>();
+    let reads = 0;
+    const view = openLiveView(
+      () => {
+        reads += 1;
+        if (reads === 1) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+        return answered.promise;
+      },
+      ENTRIES,
+      [SESSION],
+      { inMain: true }
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const again = await within(child).findByRole("button", { name: "Try again" });
+    await pressHeld(user, again, { name: "Try again", sent: () => reads - 1 });
+    await act(async () => answered.resolve(page([])));
+    await within(child).findByText(/No transcript is recorded yet/u);
+    await afterFrameAndTasks();
+    expect(again).not.toBeInTheDocument();
+    expect(child).toHaveFocus();
+    expect(reads).toBe(2);
   });
 
   test("a second subagent opened over the first shows none of the first's rows, and one Escape from where the press left focus reaches the parent's own history entry", async () => {

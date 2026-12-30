@@ -1,0 +1,917 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { signedInHolding } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskDeclines,
+  answerIssueComments,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import type {
+  ArchitectureComponentRead,
+  ArchitectureSource,
+  Ask,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  PriorityRow,
+} from "../../api/types";
+import asksOpenBody from "../dashboard/fixtures/asks-open.json";
+import { Margin } from "../margin/Margin";
+import { DESKTOP_WIDTH } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { blockedByControlName } from "./details-names";
+import { IssueOutlinePage } from "./IssueOutlinePage";
+import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
+import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
+import { stubWindow } from "./threads/threads-view-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const issue: IssueDetails = { ...issueDetails(), artifacts: [], title: "Hang the lanterns" };
+
+function BesideDetails({ children }: { readonly children: ReactNode }): ReactNode {
+  const drawer = useMarginDrawerState("CORE-1");
+  const { setOpen } = drawer;
+  useEffect(() => setOpen(true, "reader"), [setOpen]);
+  return (
+    <MarginSlotProvider drawer={drawer} drawsSlot>
+      {children}
+      <Margin />
+    </MarginSlotProvider>
+  );
+}
+
+function openOutlinePage({
+  at = "/issues/CORE-1",
+  details = false,
+  of = issue,
+  firstRead = () => Promise.resolve(of),
+}: {
+  at?: string;
+  details?: boolean;
+  firstRead?: () => Promise<IssueDetails>;
+  of?: IssueDetails;
+} = {}) {
+  const getIssue = spyOn(api, "getIssue").mockImplementation(firstRead);
+  const restoreReads = stubViewRowReads([
+    ...stubReads(),
+    getIssue,
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "CORE-1", kind: "issue" }),
+    }),
+  ]);
+  const outlineViewport = details ? undefined : stubWindow(DESKTOP_WIDTH);
+  const queryClient = signedInHolding();
+  const page = (
+    <main>
+      <IssueOutlinePage />
+    </main>
+  );
+  const view = render(
+    <MemoryRouter initialEntries={[at]}>
+      <AppProviders client={queryClient}>
+        {details ? <BesideDetails>{page}</BesideDetails> : page}
+      </AppProviders>
+    </MemoryRouter>
+  );
+  return {
+    getIssue,
+    queryClient,
+    restore: () => {
+      view.unmount();
+      queryClient.clear();
+      outlineViewport?.restore();
+      restoreReads();
+    },
+  };
+}
+
+async function fillAnswer(card: HTMLElement, user: UserEvent, words: string): Promise<void> {
+  await user.click(within(card).getByRole("textbox"));
+  await user.paste(words);
+}
+
+async function pressIn(card: HTMLElement, user: UserEvent, name: string): Promise<void> {
+  const button = await within(card).findByRole("button", { name });
+  act(() => button.focus());
+  await user.keyboard("{Enter}");
+}
+
+test.each(["Retry", "a live event of the issue"])(
+  "a question answered as an outage begins leaves the Dashboard once %s brings the page back",
+  async (by) => {
+    const user = userEvent.setup();
+    const page = openOutlinePage();
+    const [ask] = asksOpenBody.filter(
+      ({ waiting_on, waiting_on_person }) => waiting_on === "human" && waiting_on_person === "alice"
+    );
+    if (ask === undefined) throw new Error("the fixture holds no question for alice");
+    let asks = async () => [{ ...ask, issue_key: "CORE-1", options: [] }];
+    const reads = [
+      spyOn(api, "listIssueAsks").mockImplementation(async () => (await asks()) as never),
+      spyOn(api, "getAsk").mockImplementation(() => new Promise(() => undefined)),
+    ];
+    answerAskAnswers().mockImplementation(async () => {
+      asks = () => Promise.reject(noAnswer());
+      page.getIssue.mockRejectedValue(noAnswer());
+      return { ...ask, state: "answered" } as unknown as Ask;
+    });
+    try {
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["asks"] }));
+      const item = `dashboard-item-question-${ask.id}`;
+      await ENDS_OF_A_QUESTION.Answer?.(await screen.findByTestId(item), user);
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      const line = await screen.findByText(
+        "Could not refresh this issue. Showing what was last loaded."
+      );
+      expect(screen.getByTestId(item)).toBeInTheDocument();
+
+      asks = async () => [];
+      page.getIssue.mockResolvedValue(issue);
+      if (by === "Retry") {
+        const alert = line.closest<HTMLElement>('[role="alert"]');
+        if (alert === null) throw new Error("the line stands in no alert");
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      } else await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      await waitFor(() => expect(screen.queryByTestId(item)).toBeNull());
+      expect(line).not.toBeInTheDocument();
+    } finally {
+      for (const read of reads) read.mockRestore();
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  ["gets no answer", noAnswer, "Could not refresh this issue. Showing what was last loaded."],
+  ["is refused", refusal, "Couldn't load this issue."],
+] as const)(
+  "Approve of a stale document on the Dashboard sends nothing once a read of the issue %s, and is free again once Retry has answered",
+  async (_how, failure, words) => {
+    const user = userEvent.setup();
+    const [document] = issueDetails().artifacts ?? [];
+    if (document === undefined) throw new Error("the fixture's issue has no document");
+    const approval = {
+      at: "2026-11-25T10:00:00Z",
+      by: { id: "alice", kind: "user" as const },
+      carries_version: null,
+      latest_version: 2,
+      state: "stale" as const,
+      version: 1,
+    };
+    const of = {
+      ...issue,
+      artifacts: [{ ...document, approval }],
+      primary_artifact_id: document.id,
+    };
+    const review = answerArtifactReviews();
+    const page = openOutlinePage({ of });
+    try {
+      const item = `dashboard-item-stale-${document.id}`;
+      const card = () => screen.getByTestId(item);
+      await screen.findByTestId(item);
+      const approve = () => within(card()).getByRole("button", { name: "Approve v2" });
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+
+      page.getIssue.mockRejectedValue(failure());
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["issue"] }));
+      const line = await screen.findByText(words);
+      if (failure === noAnswer) {
+        expect(approve()).toHaveAttribute("aria-disabled", "true");
+        await user.click(approve());
+        expect(review).not.toHaveBeenCalled();
+      } else expect(screen.queryByTestId(item)).toBeNull();
+
+      page.getIssue.mockResolvedValue(of);
+      const alert = line.closest<HTMLElement>('[role="alert"]');
+      if (alert === null) throw new Error("the line stands in no alert");
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(line).not.toBeInTheDocument());
+      await screen.findByTestId(item);
+      expect(approve()).not.toHaveAttribute("aria-disabled");
+      await user.click(approve());
+      await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    } finally {
+      page.restore();
+      review.mockRestore();
+    }
+  }
+);
+
+const CHOICES = [{ label: "Newest first" }, { label: "Oldest first" }];
+
+const ENDS_OF_A_QUESTION: Record<string, (card: HTMLElement, user: UserEvent) => Promise<void>> = {
+  Answer: async (card, user) => {
+    await fillAnswer(card, user, "Newest first");
+    await pressIn(card, user, "Answer");
+  },
+  "Answer with it anyway": async (card, user) => {
+    await fillAnswer(card, user, "Is it newest first?");
+    await pressIn(card, user, "Answer");
+    await pressIn(card, user, "Answer with it anyway");
+  },
+  "Ask back": async (card, user) => {
+    await fillAnswer(card, user, "Which list?");
+    await pressIn(card, user, "Ask back");
+  },
+  "Ask back instead": async (card, user) => {
+    await fillAnswer(card, user, "Which list?");
+    await pressIn(card, user, "Answer");
+    await pressIn(card, user, "Ask back instead");
+  },
+  "Ctrl+Enter in the answer": async (card, user) => {
+    await fillAnswer(card, user, "Newest first");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+  "Decline to answer": async (card, user) => {
+    await pressIn(card, user, "More actions");
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await pressIn(
+      await screen.findByRole("dialog", { name: "Decline to answer" }),
+      user,
+      "Decline to answer"
+    );
+  },
+};
+
+const ACTS_BEFORE_THE_READS: Record<string, (user: UserEvent, card: HTMLElement) => Promise<void>> =
+  {
+    "a click on plain text before the reads after it": (user) =>
+      user.click(screen.getByText("What does the line say when nothing waits?")),
+    "a Tab before the reads after it": async (user, card) => {
+      do await user.tab();
+      while (card.contains(document.activeElement));
+    },
+    "the space bar on the page before the reads after it": (user) => user.keyboard(" "),
+  };
+
+test.each([
+  ...Object.keys(ENDS_OF_A_QUESTION).flatMap((way) => [
+    [way, "with another question below it", "a control of the next question", 2] as const,
+    [way, "as the last question", "Dashboard", 1] as const,
+    [way, "a Tab before the reads after it", "no other control", 2] as const,
+  ]),
+  ["Answer", "a click on plain text before the reads after it", "no other control", 2] as const,
+  ["Answer", "the space bar on the page before the reads after it", "no other control", 2] as const,
+])(
+  "%s on the Dashboard, %s, hands the focus to %s once its card goes",
+  async (way, where, lands, count) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage();
+    let asks = asksOpenBody
+      .filter((ask) => ask.waiting_on === "human" && ask.waiting_on_person === "alice")
+      .slice(0, count)
+      .map((ask) => ({ ...ask, issue_key: "CORE-1", options: way === "Ask back" ? CHOICES : [] }));
+    const readAgain = Promise.withResolvers<void>();
+    let ended = false;
+    const end = async (id: string, state: string) => {
+      const ask = asks.find((each) => each.id === id);
+      asks = asks.filter((each) => each !== ask);
+      ended = true;
+      return { ...ask, state } as unknown as Ask;
+    };
+    const reads = [
+      spyOn(api, "listIssueAsks").mockImplementation(async () => {
+        if (ended) await readAgain.promise;
+        return asks as never;
+      }),
+      spyOn(api, "getAsk").mockImplementation(() => new Promise(() => undefined)),
+    ];
+    answerAskAnswers().mockImplementation((id) => end(id, "answered"));
+    answerAskDeclines().mockImplementation((id) => end(id, "declined"));
+    answerIssueComments().mockImplementation(async (_key, { ask_id }) => {
+      await end(ask_id ?? "", "open");
+      return { ...commentDeliveryFields(), id: "reply-1" } as unknown as Comment;
+    });
+    await act(() => page.queryClient.invalidateQueries({ queryKey: ["asks"] }));
+    const main = document.querySelector("main");
+    main?.setAttribute("tabindex", "-1");
+    try {
+      const cards = (await screen.findAllByRole("button", { name: "More actions" })).map((more) =>
+        more.closest("li")
+      );
+      const [card, below] = cards;
+      if (card == null) throw new Error("the Dashboard draws no question");
+      await ENDS_OF_A_QUESTION[way]?.(card, user);
+      await waitFor(() => expect(ended).toBe(true));
+      await afterFrameAndTasks();
+      if (lands === "no other control") await ACTS_BEFORE_THE_READS[where]?.(user, card);
+      const went = document.activeElement;
+      await act(async () => readAgain.resolve());
+      await waitFor(() => expect(card).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      const focused = document.activeElement;
+      if (lands === "no other control") {
+        expect(focused).toBe(went);
+        return;
+      }
+      expect(focused).not.toBe(main);
+      if (below == null) expect(focused).toHaveAccessibleName(lands);
+      else expect(below).toContainElement(focused as HTMLElement);
+    } finally {
+      for (const read of reads) read.mockRestore();
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("Priority keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const answer = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
+  const page = openOutlinePage();
+  try {
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    page.getIssue.mockRejectedValue(noAnswer());
+    act(() => priority.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("P1{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
+    );
+    await act(async () => answer.resolve({ ...issue, priority: 1, resolved_priority: 1 }));
+    await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this issue", priority, "Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 P1");
+  } finally {
+    page.restore();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+  }
+});
+
+test.each([404, 403])(
+  "Priority hands the focus to the error's Back to inbox when Dispatch answers the read after it with %i",
+  async (status) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage();
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      return { ...issue, priority: 1, resolved_priority: 1 };
+    });
+    try {
+      const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+      act(() => priority.focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard("P1{Enter}");
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(priority).not.toBeInTheDocument();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+const ANSWERED_FROM_THE_REPLY: ReadonlySet<string> = new Set([
+  "Issue title",
+  "Messages go to",
+  "Parent",
+  "Issues CORE-1 waits on",
+]);
+const DATED = "2027-03-04";
+const CLEAR_DATE = "Clear the due date of CORE-1";
+const CLEAR_REPOSITORY = "Clear the repository of CORE-1";
+
+test.each([
+  ["Issue title", "Edit title", "Hang more lanterns", 404, {}],
+  ["Issues CORE-1 waits on", blockedByControlName("CORE-1", 0), "CORE-9", 403, {}],
+  ["Messages go to", "Messages default to no route", "role:reviewer", 404, {}],
+  ["Parent", "Set parent issue", "CORE-9", 403, {}],
+  ["Due date of CORE-1", "None, Due date of CORE-1", DATED, 403, {}],
+  ["Repository of CORE-1", "None, Repository of CORE-1", "acme/gadgets", 404, {}],
+  ["Due date of CORE-1", `${DATED}, Due date of CORE-1`, CLEAR_DATE, 404, { due_date: DATED }],
+  [
+    "Repository of CORE-1",
+    "acme/gadgets, Repository of CORE-1",
+    CLEAR_REPOSITORY,
+    403,
+    { repo: "acme/gadgets", resolved_repo: "acme/gadgets" },
+  ],
+] as const)(
+  "%s, opened from %s, then %s, hands the focus to the error's Back to inbox when Dispatch answers the read after it with %i",
+  async (field, opener, pressed, status, stored) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ details: true, of: { ...issue, ...stored } });
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      if (ANSWERED_FROM_THE_REPLY.has(field)) throw savedBefore;
+      return issue;
+    });
+    try {
+      const text = await screen.findByRole("button", { name: opener });
+      act(() => text.focus());
+      await user.keyboard("{Enter}");
+      const box = screen.getByLabelText(field);
+      expect(focusedName(box, field)).toBe(field);
+      if (pressed.startsWith("Clear")) {
+        act(() => screen.getByRole("button", { name: pressed }).focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await user.keyboard(`${pressed}{Enter}`);
+      }
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+const EVALS: PriorityRow = {
+  description: "",
+  id: "evals-now",
+  made_at: "2026-11-01T00:00:00Z",
+  made_by: { id: "alice", kind: "user" },
+  owner: "INFRA controller",
+  rank: "a",
+  state: "live",
+  title: "Evals collecting data now",
+  work: {
+    by_status: {},
+    claimed: 0,
+    closed_last_7_days: 0,
+    newest_event_at: null,
+    open_asks: 0,
+  },
+};
+const LIBRARY: ArchitectureSource = {
+  branch: "main",
+  components: 1,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: "3be61df5be90",
+  last_error: null,
+  last_sync_at: "2026-09-17T00:00:00Z",
+  project: "CORE",
+  repo: "acme/widgets",
+};
+const SERVER: ArchitectureComponentRead = {
+  dependencies: [],
+  depends_on: [],
+  done: 0,
+  external: false,
+  id: "server",
+  issues: [],
+  own_done: 0,
+  own_total: 0,
+  parent: null,
+  paths: [],
+  prose: "",
+  source: LIBRARY.repo,
+  title: "Server",
+  total: 0,
+};
+
+test.each([
+  ["Add a priority to CORE-1", "Evals", 403, false],
+  ["Set components of CORE-1", "Server", 404, false],
+  ["Add a label to CORE-1", "urgent", 403, true],
+] as const)(
+  "%s, saved as its list closes, hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
+  async (name, typed, status, committed) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ details: true });
+    const reads = [
+      spyOn(api, "listPriorities").mockResolvedValue({
+        priorities: [EVALS],
+        priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+        work_under_no_priority: { by_project: {}, count: 0, issues: [] },
+      }),
+      spyOn(api, "listProjectArchitectureSources").mockResolvedValue([LIBRARY]),
+      spyOn(api, "getArchitecture").mockResolvedValue({
+        components: [SERVER],
+        not_architectural: [],
+        retired_links: [],
+        sources: [],
+        totals: {
+          components_without_work: 1,
+          issues_done: 0,
+          issues_total: 0,
+          not_architectural: 0,
+          retired_links: 0,
+          unassigned: 0,
+        },
+        unassigned: [],
+      }),
+      spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["urgent"] }),
+    ];
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      if (committed) throw savedBefore;
+      return issue;
+    });
+    try {
+      const trigger = await screen.findByRole("button", { name });
+      act(() => trigger.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("option", { name: new RegExp(typed) });
+      await user.keyboard(`${typed}{Enter}`);
+      expect(patchIssue).not.toHaveBeenCalled();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test("a picked Status hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const page = openOutlinePage({ of: { ...issue, status: "todo" } });
+  const patchIssue = answerIssuePatches().mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    throw savedBefore;
+  });
+  try {
+    const status = await screen.findByLabelText("Status");
+    act(() => status.focus());
+    await user.selectOptions(status, "in_progress");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    page.restore();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+  }
+});
+
+const HEADER_SAVES = {
+  "Close issue": { from: { ...issue, status: "todo" }, by: "the menu", to: { status: "done" } },
+  Release: {
+    from: {
+      ...issue,
+      claim: { actor: { id: "session-one", kind: "session" }, at: "2026-10-02T09:00:00Z" },
+      status: "in_progress",
+    },
+    by: "Release the claim on CORE-1",
+    to: { claim: null },
+  },
+  "Reopen into Backlog": {
+    from: { ...issue, closed_at: "2026-10-02T09:00:00Z", status: "done" },
+    by: "the menu",
+    to: { closed_at: null, status: "backlog" },
+  },
+  "The key 2 for a priority": {
+    from: { ...issue, status: "todo" },
+    by: "2",
+    to: { priority: 2, resolved_priority: 2 },
+  },
+} as const satisfies Record<string, { from: IssueDetails; by: string; to: Partial<IssueDetails> }>;
+
+async function saveFromHeader(name: keyof typeof HEADER_SAVES, user: UserEvent) {
+  const { by, from, to } = HEADER_SAVES[name];
+  const inMenu = by === "the menu";
+  const page = openOutlinePage({ details: name === "Release", of: from });
+  const answer = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
+  const release = spyOn(api, "releaseIssueClaim").mockReturnValue(answer.promise);
+  const control = await screen.findByRole("button", {
+    name: name === "Release" ? by : "Issue actions",
+  });
+  act(() => control.focus());
+  if (inMenu) {
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("button", { name });
+    act(() => item.focus());
+  }
+  await user.keyboard(by === "2" ? "2" : "{Enter}");
+  await waitFor(() => expect(patchIssue.mock.calls.length + release.mock.calls.length).toBe(1));
+  const opener = document.activeElement;
+  return {
+    land: () => act(async () => answer.resolve({ ...from, ...to })),
+    opener,
+    page,
+    readAgain: async (failure: ApiError) => {
+      page.getIssue.mockRejectedValue(failure);
+      await act(() =>
+        page.queryClient.invalidateQueries({ queryKey: issueQuery("CORE-1", true).queryKey })
+      );
+      await afterFrameAndTasks();
+    },
+    restore: () => {
+      page.restore();
+      patchIssue.mockRestore();
+      release.mockRestore();
+    },
+  };
+}
+
+const headerSaves = Object.keys(HEADER_SAVES) as (keyof typeof HEADER_SAVES)[];
+
+test.each(
+  headerSaves.flatMap((name) => [
+    [name, "after its save"] as const,
+    [name, "before its save has an answer"] as const,
+  ])
+)(
+  "%s hands the focus to the error's Back to inbox when Dispatch refuses the live event's read %s",
+  async (name, when) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const save = await saveFromHeader(name, userEvent.setup());
+    try {
+      if (when === "after its save") {
+        await save.land();
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        expect(document.activeElement).not.toBe(document.body);
+      }
+      await save.readAgain(new ApiError(403, { error: "not yours" }));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+      await save.land();
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      save.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(headerSaves)(
+  "%s keeps the page, and the focus on a control of it, when the live event's read gets no answer",
+  async (name) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const save = await saveFromHeader(name, userEvent.setup());
+    try {
+      await save.land();
+      await afterFrameAndTasks();
+      const kept = document.activeElement;
+      expect(kept).not.toBe(document.body);
+      await save.readAgain(noAnswer());
+      await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+      expect(document.activeElement).toBe(kept);
+    } finally {
+      save.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("a reader who has gone on by Tab while Close issue is out gets the error's Back to inbox when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const save = await saveFromHeader("Close issue", user);
+  try {
+    await user.tab();
+    expect(document.activeElement).not.toBe(save.opener);
+    await save.land();
+    await afterFrameAndTasks();
+    await save.readAgain(new ApiError(403, { error: "not yours" }));
+    expect(await screen.findByRole("link", { name: "Back to inbox" })).toHaveFocus();
+  } finally {
+    save.restore();
+    stopFocusFixup();
+  }
+});
+
+test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
+  const page = openOutlinePage();
+  const readAgain = () =>
+    act(() => page.queryClient.refetchQueries({ queryKey: issueQuery("CORE-1", true).queryKey }));
+  try {
+    await waitFor(() => expect(document.title).toBe("CORE-1 · Hang the lanterns · Dispatch"));
+
+    page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    page.getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    page.getIssue.mockResolvedValue(issue);
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Hang the lanterns · Dispatch");
+
+    page.getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Hang the lanterns · Dispatch");
+  } finally {
+    page.restore();
+  }
+});
+
+test("the page goes when Dispatch refuses the issue's short read after its own got no answer, and comes back when its own succeeds", async () => {
+  const page = openOutlinePage();
+  const { queryClient } = page;
+  const drawn = () => screen.queryByRole("heading", { name: "Hang the lanterns" }) !== null;
+  const readOwn = () =>
+    act(() => queryClient.refetchQueries({ queryKey: issueQuery("CORE-1", true).queryKey }));
+  try {
+    await waitFor(() => expect(drawn()).toBe(true));
+    await act(() => queryClient.fetchQuery({ ...issueQuery("CORE-1"), staleTime: 0 }));
+
+    page.getIssue.mockRejectedValue(noAnswer());
+    await readOwn();
+    expect(drawn()).toBe(true);
+    page.getIssue.mockRejectedValue(new ApiError(404, { error: "Issue not found" }));
+    await act(() =>
+      queryClient.fetchQuery({ ...issueQuery("CORE-1"), staleTime: 0 }).catch(() => undefined)
+    );
+    await waitFor(() => expect(drawn()).toBe(false));
+
+    page.getIssue.mockRejectedValue(noAnswer());
+    await readOwn();
+    expect(drawn()).toBe(false);
+    page.getIssue.mockImplementation(async (_key, query) => {
+      if (query?.versions !== undefined) throw noAnswer();
+      return issue;
+    });
+    await readOwn();
+    expect(drawn()).toBe(true);
+    await act(() =>
+      queryClient.fetchQuery({ ...issueQuery("CORE-1"), staleTime: 0 }).catch(() => undefined)
+    );
+    await act(afterFrameAndTasks);
+    expect(drawn()).toBe(true);
+  } finally {
+    page.restore();
+  }
+});
+
+const COMMENT_ID = "4c9f3e12-1111-4222-8333-444444444444";
+const readComment: CommentRead = {
+  comment: {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body: "Hang them higher.",
+    created_at: "2026-11-05T00:00:00Z",
+    edited_at: null,
+    id: COMMENT_ID,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  },
+  replies: [],
+};
+
+function focusedWords(): string | null | undefined {
+  const { activeElement } = document;
+  if (activeElement?.matches("body, main") === true) return activeElement.tagName;
+  return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+}
+
+async function pressRetryWithNoNetwork(retry: HTMLElement, reads: () => number): Promise<void> {
+  const user = userEvent.setup();
+  const before = reads();
+  act(() => onlineManager.setOnline(false));
+  act(() => retry.focus());
+  for (const _press of [1, 2]) {
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(focusedName(retry, "Retry")).toBe("Retry");
+    expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+    expect(retry).toHaveTextContent("Retrying…");
+  }
+  expect(reads()).toBe(before);
+  await act(async () => onlineManager.setOnline(true));
+  await waitFor(() => expect(reads()).toBe(before + 1));
+}
+
+test.each([
+  ["answers", async () => issue, "a control of the page"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  [
+    "is refused with a 404",
+    () => Promise.reject(new ApiError(404, { error: "Issue not found" })),
+    "Back to inbox",
+  ],
+] as const)(
+  "Retry of an issue that could not be loaded is held with no network, reads once when it is back, and leaves the focus on a control when that read %s",
+  async (_ending, answer, landing) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ firstRead: () => Promise.reject(noAnswer()) });
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      page.getIssue.mockImplementation(answer);
+      await pressRetryWithNoNetwork(retry, () => page.getIssue.mock.calls.length);
+      await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+      await afterFrameAndTasks();
+      if (landing === "a control of the page") {
+        expect(document.activeElement?.matches("main a[href], main button")).toBe(true);
+      } else expect(focusedWords()).toBe(landing);
+    } finally {
+      onlineManager.setOnline(true);
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+for (const network of [true, false]) {
+  test.each([
+    ["answers", undefined, "Issue tree"],
+    ["says that there is no such comment", 404, "Comment not found"],
+    ["gives no answer again", 503, "Retry"],
+  ] as const)(
+    `at a comment's address, Retry of a read with no answer stays, held, ${network ? "while it reads again" : "with no network"}, and leaves the focus on a named place once Dispatch %s`,
+    async (_ending, status, landing) => {
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const getComment = spyOn(api, "getComment").mockRejectedValue(noAnswer());
+      const page = openOutlinePage({ at: `/issues/CORE-1/comments/${COMMENT_ID}` });
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        const again = Promise.withResolvers<CommentRead>();
+        getComment.mockReturnValue(again.promise);
+        const before = getComment.mock.calls.length;
+        if (network) {
+          await pressHeld(userEvent.setup(), retry, {
+            name: "Retry",
+            sent: () => getComment.mock.calls.length - before,
+          });
+          expect(retry).toHaveTextContent("Retrying…");
+        } else await pressRetryWithNoNetwork(retry, () => getComment.mock.calls.length);
+
+        await act(async () => {
+          if (status === undefined) again.resolve(readComment);
+          else again.reject(new ApiError(status, { error: "no such comment" }));
+        });
+        await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+        await afterFrameAndTasks();
+        expect(focusedWords()).toBe(landing);
+      } finally {
+        onlineManager.setOnline(true);
+        page.restore();
+        stopFocusFixup();
+        getComment.mockRestore();
+      }
+    }
+  );
+}

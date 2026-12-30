@@ -7,7 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
@@ -23,7 +23,13 @@ export type ThreadLookup =
       readonly thread: readonly ThreadRecord[];
     }
   | { readonly kind: "missing" }
-  | { readonly kind: "failed"; readonly retry: () => void };
+  | {
+      readonly kind: "failed";
+      readonly error?: unknown;
+      readonly failures: number;
+      readonly retry: () => void;
+      readonly retrying: boolean;
+    };
 
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -115,6 +121,9 @@ export function useThreadLookup(
       void queryClient.resetQueries({ exact: true, queryKey });
     }
   });
+  const [retried, setRetried] = useState<string>();
+  const out = answers.some((answer) => answer.out);
+  if (retried !== undefined && (retried !== named || !out)) setRetried(undefined);
   if (named === undefined) return { kind: "missing" };
   if (held === true) return { kind: "held" };
 
@@ -124,14 +133,23 @@ export function useThreadLookup(
     const record = records.find((one) => one.id === named);
     if (record !== undefined) return { kind: "found", record, thread: records };
   }
-  if (answers.some((answer) => answer.out)) return { kind: "reading" };
+  const failures = answers.reduce((count, answer) => count + answer.failures, 0);
+  if (out) {
+    return retried === named
+      ? { failures, kind: "failed", retry: () => undefined, retrying: true }
+      : { kind: "reading" };
+  }
   const failed = answers.filter((answer) => answer.failed);
   if (failed.length === 0) return { kind: "missing" };
   return {
+    error: failed[0]?.error,
+    failures,
     kind: "failed",
     retry: () => {
+      setRetried(named);
       for (const answer of failed) answer.retry();
     },
+    retrying: false,
   };
 }
 
@@ -140,7 +158,9 @@ interface Answer {
   readonly source: ThreadSource | undefined;
   readonly issue: string | null | undefined;
   readonly out: boolean;
+  readonly error: unknown;
   readonly failed: boolean;
+  readonly failures: number;
   readonly retry: () => void;
 }
 
@@ -150,7 +170,9 @@ function answerOf(
   issue: string | null | undefined
 ): Answer {
   return {
+    error: read.error,
     failed: read.isError && !isRefusal(read.error),
+    failures: read.errorUpdateCount,
     issue,
     out: read.isPending,
     queryKey,

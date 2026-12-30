@@ -4,13 +4,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -55,8 +58,12 @@ export function ArchitectureSourcesSection(): ReactNode {
   const [repository, setRepository] = useState("");
   const [branch, setBranch] = useState("main");
   const submitGuard = useSubmitGuard();
+  const readKey = architectureSourcesQuery().queryKey;
   const sources = useQuery(architectureSourcesQuery());
+  const sourcesRead = usePageRead(readKey, sources);
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const replaced = sourcesRead.replaced || projectsRead.replaced;
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -66,13 +73,12 @@ export function ArchitectureSourcesSection(): ReactNode {
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: readKey });
       setProject("");
       setRepository("");
       setBranch("main");
     },
   });
-  const readKey = architectureSourcesQuery().queryKey;
   const [, holdThrough] = useReadBound(readKey);
   const deleteSource = useKeyedWrite({
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
@@ -91,8 +97,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () =>
-      void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: readKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -130,20 +135,24 @@ export function ArchitectureSourcesSection(): ReactNode {
         repository the project already has changes its branch.
       </p>
 
-      {sources.isPending || projects.isPending ? (
+      {!replaced && (sources.data === undefined || projects.data === undefined) ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
       ) : null}
-      {sources.isError ? (
+      {replaced ? (
         <div className="mt-6">
-          <QueryError
+          <PageError
             message="Couldn't load architecture sources."
-            onRetry={() => void sources.refetch()}
-            retrying={sources.isFetching}
+            reads={[sourcesRead, projectsRead]}
           />
         </div>
       ) : null}
-      {sources.isSuccess && projects.isSuccess ? (
+      {replaced || sources.data === undefined || projects.data === undefined ? null : (
         <>
+          <RefreshFailed
+            className="mt-6"
+            reads={[sourcesRead, projectsRead]}
+            what="the architecture sources"
+          />
           <TableShell
             className="mt-6"
             holdsControls={sources.data.length > 0}
@@ -276,7 +285,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                 value={branch}
               />
             </Field>
-            <Button pending={formHeld} type="submit" variant="primary">
+            <Button onClick={armHeldClick} pending={formHeld} type="submit" variant="primary">
               Add source
             </Button>
           </form>
@@ -324,7 +333,7 @@ export function ArchitectureSourcesSection(): ReactNode {
             </div>
           )}
         </>
-      ) : null}
+      )}
     </section>
   );
 }

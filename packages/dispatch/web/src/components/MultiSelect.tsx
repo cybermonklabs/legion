@@ -24,7 +24,13 @@ import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
-import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
+import {
+  armHeldControl,
+  armPickFrom,
+  focusLost,
+  focusNoScroll,
+  useFocusLossOwner,
+} from "./focus-place";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -188,6 +194,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const opensWith = useRef("");
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
+  const afterOptionsRef = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(
+    afterOptionsRef,
+    () => inputRef.current !== null && focusNoScroll(inputRef.current)
+  );
 
   const searchText = query.trim();
   const needle = normalizeValue(searchText);
@@ -264,6 +275,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         ? selected.filter((current) => normalizeValue(current) !== normalizeValue(value))
         : [...selected, value]
     );
+  };
+  const close = (how: ListClosing) => {
+    const trigger = triggerRef.current;
+    if (!single && trigger !== null && (how === "escape" || how === "tab" || how === "trigger")) {
+      armPickFrom(trigger);
+    }
+    onOpenChange(false, how);
   };
   const create = (value: string) => {
     setActiveValue(value);
@@ -456,7 +474,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (event.key === "Tab") {
       event.preventDefault();
       if (anchorRef !== undefined) giveBack();
-      onOpenChange(false, "tab");
+      close("tab");
     }
   };
 
@@ -492,7 +510,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {
-          if (open) onOpenChange(false, "trigger");
+          if (open) close("trigger");
           else onOpenChange(true);
         }}
         onFocus={(event) => {
@@ -541,7 +559,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           className={`max-h-72 w-[294px] max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border p-1 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
           id={panelId}
-          onDismiss={(how) => onOpenChange(false, how)}
+          onDismiss={close}
           onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
           staysPut={staysPut}
@@ -624,7 +642,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               />
             )}
           </Listbox>
-          {props.afterOptions}
+          {props.afterOptions === undefined ? null : (
+            <div ref={afterOptionsRef}>{props.afterOptions}</div>
+          )}
           {error === null ? null : <FieldFailure id={errorId} message={error} />}
           {props.mode === "single" || !drawsFoot ? null : (
             <FieldClear

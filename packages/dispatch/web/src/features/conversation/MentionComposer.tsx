@@ -3,6 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -31,9 +32,10 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { useHeldThroughAnswer } from "../../components/held-press";
+import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { ownRead, useReadButton } from "../../components/read-button";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -205,7 +207,7 @@ import { createDiscard, useComposerMoves } from "./useComposerMoves";
 import { useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
-import { useEditBlocks } from "./useEditBlocks";
+import { type FailedEditRead, useEditBlocks } from "./useEditBlocks";
 import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { usePressedReason } from "./usePressedReason";
 import { useReplyPrefill } from "./useReplyPrefill";
@@ -231,12 +233,12 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
+      <Button data-acts-at-once="" onClick={onDiscard} type="button" variant="link-danger">
         Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
+      </Button>
+      <Button onClick={onKeep} type="button" variant="link">
         Keep
-      </button>
+      </Button>
     </div>
   );
 }
@@ -484,14 +486,17 @@ const ISSUE_COMMENT_ACTION = {
 function OutlineRefusal({
   message,
   onRetry,
+  reads,
   retryLabel,
-  retrying,
-}: {
-  readonly message: string;
-  readonly onRetry?: () => void;
+  retrying = false,
+}: Pick<QueryErrorProps, "message" | "onRetry" | "reads" | "retrying"> & {
   readonly retryLabel: string;
-  readonly retrying: boolean;
 }): ReactNode {
+  const retry = useReadButton({
+    reads: reads ?? [ownRead(retrying)],
+    start: () => onRetry?.(),
+    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+  });
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
@@ -502,10 +507,11 @@ function OutlineRefusal({
       {onRetry === undefined ? null : (
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
+          {...retry.props}
+          data-acts-at-once={reads === undefined ? "" : undefined}
           type="button"
         >
-          {retryLabel}
+          {retry.label}
         </button>
       )}
     </div>
@@ -805,7 +811,7 @@ export function MentionComposer({
     editRead.failed === undefined
       ? undefined
       : {
-          error: editRead.failed.error,
+          ...editRead.failed,
           words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
         };
   useComposerFocus(
@@ -1447,7 +1453,7 @@ function ComposerSendStateSection({
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
   readonly changedSave: number | undefined;
-  readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
+  readonly readFailure: (FailedEditRead & { readonly words: string }) | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
@@ -1478,13 +1484,17 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        message={readFailureText}
+        onRetry={rereadComment}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
         retryLabel={outline.retry}
-        retrying={false}
       />
     );
   const keptCheckRefusal =

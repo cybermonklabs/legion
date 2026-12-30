@@ -4,6 +4,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { readFailed } from "../../api/page-error";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
@@ -250,9 +251,10 @@ export function useMarginSheet(
   );
   const {
     actionFailure,
+    answeredAsksReads,
     answeredAsksPending,
-    commentsError,
-    commentsFetching,
+    commentsFailure,
+    decisionsFailure,
     commentsPending,
     decisions,
     editComment,
@@ -262,12 +264,12 @@ export function useMarginSheet(
     needsYou,
     pendingActionIds,
     openAskCount,
+    ownerRefused,
     pinned,
     pinnedConversations,
+    pinnedReads,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
-    retryComments,
     retryItem,
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
@@ -679,8 +681,6 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
-      onRetryComments: retryComments,
       onRetryIssue: () => void issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
@@ -688,19 +688,20 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailure,
+      answeredAsksReads,
       answeredAsksPending,
       arriving,
-      commentsError,
-      commentsFetching,
+      commentsFailure,
+      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
-      issueFetching: issue.isFetching,
+      issueFailure: readFailed(issue) ? issue : undefined,
       owner,
+      ownerRefused,
       issuePending: issue.isPending,
       needsYou,
       onSelectCard,
@@ -708,6 +709,7 @@ export function useMarginSheet(
       pendingActionIds,
       pinned,
       pinnedConversations,
+      pinnedReads,
       pinnedIds,
       resolvedThreads,
       foldedAskCount,

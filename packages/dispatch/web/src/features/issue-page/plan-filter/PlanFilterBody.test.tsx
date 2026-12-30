@@ -1264,7 +1264,7 @@ test("a refused read's line stays drawn while its Retry waits for the network", 
     expect(
       line()?.querySelector("button")?.textContent,
       "the statements line drops its Retry while its Retry waits for the network"
-    ).toBe(CONTROL_LABELS.retry);
+    ).toBe("Retrying…");
     expect(
       view.container
         .querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`)

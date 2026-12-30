@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef } from "react";
 
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
@@ -62,8 +62,12 @@ export function useComposerSend(
   const pending = useSending(preparationKey);
   const preparationOptions = useStableMutationOptions({
     mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
-      const ready = await prepare(request);
-      store.send(mutationKey, ready, visibleDraft, focus);
+      const out = pressSaveStarts(focus);
+      try {
+        store.send(mutationKey, await prepare(request), visibleDraft, focus);
+      } finally {
+        out(false);
+      }
     },
     mutationKey: preparationKey,
     networkMode: "always",
@@ -109,7 +113,7 @@ export function useComposerSend(
         store.send(key, request, visibleDraft);
       } else {
         preparation.mutate({
-          focus: pressOfWrite(),
+          focus: pressOfSave(),
           mutationKey: key,
           prepare,
           request,

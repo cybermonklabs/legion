@@ -1,6 +1,11 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { notifyManager, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import {
+  type FetchStatus,
+  notifyManager,
+  type QueryKey,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -110,9 +115,9 @@ export type AddressFallback =
     }
   | {
       readonly failure: number;
+      readonly fetchStatus: FetchStatus;
       readonly kind: "landing";
       readonly landing: Exclude<ItemLanding, { kind: "pending" | "turn" }>;
-      readonly retrying: boolean;
       readonly route: ItemRoute;
     }
   | {
@@ -229,14 +234,15 @@ export function useAddressFallback({
   const state = useSyncExternalStore(subscribe, () =>
     readKey === undefined ? undefined : client.getQueryState(readKey)
   );
-  const retrying = state?.fetchStatus === "fetching";
+  const fetchStatus = state?.fetchStatus ?? "idle";
   const failures = state?.errorUpdateCount ?? 0;
   const failedBefore = before?.failedBefore ?? (readKey === undefined ? undefined : failures);
   const refused = landing?.kind === "pending" ? ambiguousItems(state?.error) : undefined;
+  const readsAgain = landing?.kind === "unavailable" && landing.read.fetchStatus !== "idle";
   const settled: Following["settled"] =
     refused !== undefined
       ? { candidates: refused, kind: "ambiguous" }
-      : landing?.kind === "pending"
+      : landing?.kind === "pending" || readsAgain
         ? before?.settled
         : landing;
   const target = address.target;
@@ -267,9 +273,9 @@ export function useAddressFallback({
   if (read === undefined || settled === undefined || settled.kind === "turn") return undefined;
   return {
     failure: failures - (failedBefore ?? failures),
+    fetchStatus,
     kind: "landing",
     landing: settled,
-    retrying,
     route: read,
   };
 }

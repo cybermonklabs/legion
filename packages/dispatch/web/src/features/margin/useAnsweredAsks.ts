@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
@@ -70,8 +71,11 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
-  const scopedAsks = query.data ?? NO_ASKS;
-  const everyAsk = reachedEvery === undefined ? undefined : every.data;
+  const scopedState = usePageRead(scoped?.queryKey ?? ["asks", undefined], query);
+  const everyState = usePageRead(reachedEvery?.queryKey ?? ["asks", undefined], every);
+  const scopedData = scopedState.replaced ? undefined : query.data;
+  const scopedAsks = scopedData ?? NO_ASKS;
+  const everyAsk = reachedEvery === undefined || everyState.replaced ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
     client instanceof DispatchQueryClient && read !== undefined
       ? client.askListReadTime(read.queryKey)
@@ -88,7 +92,7 @@ export function useAnsweredAsks(
     everyTime !== undefined && scopedTime !== undefined
       ? everyTime.startedOrder > scopedTime.startedOrder
       : everyAt > scopedAt;
-  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyStartedLater);
+  const preferEvery = everyAsk !== undefined && (scopedData === undefined || everyStartedLater);
   const preferred = preferEvery ? everyAsk : scopedAsks;
   const alternate = preferEvery ? scopedAsks : everyAsk;
   const preferredAt = preferEvery ? everyAt : scopedAt;
@@ -152,10 +156,10 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error: query.isError ? query : every.isError ? every : undefined,
     listed,
     listedAnswered,
     listedReadAt,
     pending: query.isPending,
+    reads: reachedEvery === undefined ? [scopedState] : [scopedState, everyState],
   };
 }

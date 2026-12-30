@@ -6,6 +6,7 @@ import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
+import { readFailed } from "../../api/page-error";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
@@ -139,11 +140,11 @@ export function CreateIssueDialog({
               emptyMessage={
                 projects.isPending
                   ? "Loading projects…"
-                  : projects.isError || available.length > 0
+                  : readFailed(projects) || available.length > 0
                     ? "No project matches that."
                     : "No projects yet"
               }
-              error={projects.isError ? "Could not load projects." : null}
+              error={readFailed(projects) ? "Could not load projects." : null}
               label="Project"
               mode="single"
               onOpenChange={setProjectListOpen}
@@ -167,11 +168,11 @@ export function CreateIssueDialog({
               No projects yet — create one under Settings first.
             </p>
           ) : null}
-          {projects.isError ? (
+          {readFailed(projects) ? (
             <QueryError
               message="Could not load projects."
               onRetry={() => void projects.refetch()}
-              retrying={projects.isFetching}
+              reads={[projects]}
             />
           ) : null}
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>

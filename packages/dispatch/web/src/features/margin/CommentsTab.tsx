@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
@@ -42,11 +43,12 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
+  answeredAsksReads: readonly PageRead[];
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
-  commentsFetching: boolean;
+  commentsFailure: PageRead | undefined;
+  decisionsFailure: PageRead | undefined;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -58,14 +60,13 @@ interface CommentsTabProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
+  ownerRefused: boolean;
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
   needsYou: Ask[];
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -226,11 +227,12 @@ export const MarginAskCard = memo(function MarginAskCard({
 
 export function CommentsTab({
   actionFailure,
+  answeredAsksReads,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
-  commentsFetching,
+  commentsFailure,
+  decisionsFailure,
   commentsPending,
   expandedThreadKey,
   editingCommentId,
@@ -240,13 +242,12 @@ export function CommentsTab({
   hoveredMarkId,
   isClosed,
   owner,
+  ownerRefused,
   blockPlacements,
   markPlacements,
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
-  onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
@@ -258,10 +259,13 @@ export function CommentsTab({
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
-  const { decisions, historicalAsks, needsYou, resolvedThreads, threads } = drawn;
-  const decided = commentsError
-    ? []
-    : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
+  const { decisions, resolvedThreads, threads } = ownerRefused ? current : drawn;
+  const asksRefused = answeredAsksReads.some(({ kind }) => kind === "refused");
+  const { historicalAsks, needsYou } = ownerRefused || asksRefused ? current : drawn;
+  const decided =
+    commentsFailure !== undefined
+      ? []
+      : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
   const askRows: ReactNode[] = [];
   if (needsYou.length > 0) {
     askRows.push(
@@ -299,18 +303,13 @@ export function CommentsTab({
         onPointerDownCapture={holdThroughPress}
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
-          <QueryError
-            message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
-            retrying={answeredAsksPending}
-          />
-        )}
-        {commentsError ? (
-          <QueryError
+        {answeredAsksReads.some(({ error }) => error !== undefined) ? (
+          <SectionError message="Could not load this document's asks." reads={answeredAsksReads} />
+        ) : null}
+        {commentsFailure !== undefined ? (
+          <SectionError
             message="Could not load this document's comments."
-            onRetry={onRetryComments}
-            retrying={commentsFetching}
+            reads={[commentsFailure]}
           />
         ) : (
           <CardPlacesHeld.Provider value={held}>
@@ -342,7 +341,12 @@ export function CommentsTab({
               viewerLogin={viewerLogin}
             />
             {}
-            {owner.kind === "issue" ? (
+            {decisionsFailure !== undefined ? (
+              <SectionError
+                message="Could not load this issue's decisions."
+                reads={[decisionsFailure]}
+              />
+            ) : owner.kind === "issue" ? (
               <DecisionList
                 blockPlacements={blockPlacements}
                 decisions={decisions}
@@ -358,6 +362,7 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
+            decisionsFailure === undefined &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState

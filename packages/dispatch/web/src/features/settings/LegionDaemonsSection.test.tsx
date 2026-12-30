@@ -1,20 +1,31 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the in-the-step row submits and checks in one synchronous step, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
+import {
+  expectKept,
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
@@ -66,12 +77,11 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
   };
 }
 
-/**
- *  kind but `user`, which the SPA's contract cannot type, hence the cast. */
 async function renderSection(
   server: LegionServer,
   human = true,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  nextSection = true
 ) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(
     human
@@ -93,7 +103,10 @@ async function renderSection(
   spies.push({ mockRestore: () => queryClient.clear() });
   render(
     <QueryClientProvider client={queryClient}>
-      <LegionDaemonsSection />
+      <main>
+        <LegionDaemonsSection />
+        {nextSection ? <button type="button">Next section</button> : null}
+      </main>
     </QueryClientProvider>
   );
   return within(await screen.findByRole("region", { name: "Legion" }));
@@ -158,6 +171,200 @@ test("naming a project's daemon sends the PUT and lists what the server stored",
   expect(await section.findByRole("cell", { name: "http://127.0.0.1:9731" })).toBeDefined();
   expect(section.getByLabelText("Legion daemon state URL")).toHaveProperty("value", "");
 });
+
+test("Save Legion daemon keeps the focus, and its form, through its own refresh that gets no answer after an earlier read was paused, and its live event's read", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting]);
+  const written = Promise.withResolvers<void>();
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(
+    async (project, stateUrl) => {
+      await written.promise;
+      return server.put(project, stateUrl);
+    }
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const section = await renderSection(server, true, client);
+  const key = legionDaemonQuery("ACME").queryKey;
+  const read = Promise.withResolvers<LegionSetting>();
+  const stopFixup = emulateChromiumFocusFixup();
+  spies.push(putLegionDaemon, { mockRestore: resumeReads }, { mockRestore: stopFixup });
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  const save = section.getByRole("button", { name: "Save Legion daemon" });
+  act(() => save.focus());
+  const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
+  let reads = 0;
+  getLegionDaemon.mockImplementation(async (project) => {
+    if (project !== "ACME") return server.get(project);
+    reads += 1;
+    return reads === 1 ? server.get(project) : read.promise;
+  });
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(putLegionDaemon).toHaveBeenCalledTimes(1));
+  await pauseRead(client, key);
+  await act(async () => written.resolve());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(save).toHaveFocus();
+
+  resumeReads();
+  await waitFor(() => expect(reads).toBe(2));
+  refreshQueries(client, [{ queryKey: key }]);
+  const eventRead = Promise.withResolvers<LegionSetting>();
+  read.promise.catch(() => undefined);
+  getLegionDaemon.mockReturnValueOnce(eventRead.promise);
+  await act(async () => read.reject(noAnswer()));
+  await screen.findByText("Could not refresh the Legion daemons. Showing what was last loaded.");
+  await afterFrameAndTasks();
+  expectKept("the Legion daemons", save, "Save Legion daemon");
+
+  await act(async () =>
+    eventRead.resolve({ ...setting, project: "ACME", state_url: "http://127.0.0.1:9732" })
+  );
+  await waitFor(() => expect(screen.queryByText(/Could not refresh the Legion/)).toBeNull());
+  await afterFrameAndTasks();
+  expect(focusedName(save, "Save Legion daemon")).toBe("Save Legion daemon");
+});
+
+test("Save Legion daemon hands the focus on when Dispatch refuses the refresh after it", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting]);
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(server.put);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const section = await renderSection(server, true, client);
+  const stopFixup = emulateChromiumFocusFixup();
+  spies.push(putLegionDaemon, { mockRestore: stopFixup });
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  const save = section.getByRole("button", { name: "Save Legion daemon" });
+  act(() => save.focus());
+  const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
+  const refused = Promise.withResolvers<LegionSetting>();
+  getLegionDaemon.mockReturnValue(refused.promise);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(putLegionDaemon).toHaveBeenCalledTimes(1));
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  await act(async () => refused.reject(new ApiError(403, { error: "no" })));
+  await section.findByText("Couldn't load the Legion daemons.");
+  await afterFrameAndTasks();
+  expect(save).not.toBeInTheDocument();
+  expect(document.body).not.toHaveFocus();
+});
+
+type ReachPress = (
+  user: UserEvent,
+  writes: {
+    readonly put: Mock<typeof api.putLegionDaemon>;
+    readonly remove: Mock<typeof api.deleteLegionDaemon>;
+  }
+) => Promise<HTMLElement>;
+
+async function heldAnswer<T>(answer: () => T | Promise<T>): Promise<T> {
+  await frameAndTasks();
+  await frameAndTasks();
+  return answer();
+}
+
+async function fillDaemon(user: UserEvent): Promise<HTMLElement> {
+  await pickFromLabelled(user, "Legion project", "ACME · ACME");
+  await user.click(screen.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  return screen.getByRole("button", { name: "Save Legion daemon" });
+}
+
+const PRESSES_READ_AFTER: readonly (readonly [string, number, ReachPress])[] = [
+  ["Save Legion daemon", 403, fillDaemon],
+  [
+    "Save Legion daemon, saved before,",
+    404,
+    (user, { put }) => {
+      put.mockImplementation(() =>
+        heldAnswer<never>(() => {
+          throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+        })
+      );
+      return fillDaemon(user);
+    },
+  ],
+  [
+    "Enter in the daemon's URL",
+    403,
+    async (user) => {
+      await fillDaemon(user);
+      return screen.getByLabelText("Legion daemon state URL");
+    },
+  ],
+  [
+    "Remove of the second daemon",
+    404,
+    () => screen.findByRole("button", { name: "Remove the Legion daemon of CORE" }),
+  ],
+  [
+    "Retry of a refused daemon save",
+    403,
+    async (user, { put }) => {
+      put.mockRejectedValueOnce(refusal());
+      await user.click(await fillDaemon(user));
+      return screen.findByRole("button", { name: "Retry" });
+    },
+  ],
+  [
+    "Retry of a refused daemon removal",
+    404,
+    async (user, { remove }) => {
+      remove.mockRejectedValueOnce(refusal());
+      await user.click(
+        await screen.findByRole("button", { name: "Remove the Legion daemon of CORE" })
+      );
+      return screen.findByRole("button", { name: "Retry" });
+    },
+  ],
+];
+
+test.each(PRESSES_READ_AFTER)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Remove of a row once the list answers",
+  async (_press, status, reach) => {
+    const user = userEvent.setup();
+    const server = legionServer([setting, { ...setting, project: "CORE" }]);
+    const writes = {
+      put: spyOn(api, "putLegionDaemon").mockImplementation((project, url) =>
+        heldAnswer(() => server.put(project, url))
+      ),
+      remove: spyOn(api, "deleteLegionDaemon").mockImplementation((project) =>
+        heldAnswer(() => server.remove(project))
+      ),
+    };
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    spies.push(...Object.values(writes), { mockRestore: emulateChromiumFocusFixup() });
+    await renderSection(server, true, client, false);
+    const pressed = await reach(user, writes);
+    await afterFrameAndTasks();
+    const getLegionDaemon = api.getLegionDaemon as unknown as Mock<typeof api.getLegionDaemon>;
+    const reads = getLegionDaemon.mock.calls.length;
+    const refused = Promise.withResolvers<LegionSetting>();
+    getLegionDaemon.mockReturnValue(refused.promise);
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(getLegionDaemon.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => refused.reject(new ApiError(status, { error: "not yours" })));
+    await screen.findByText("Couldn't load the Legion daemons.");
+    await afterFrameAndTasks();
+    expectReplaced("Couldn't load the Legion daemons.");
+    const sent = writes.put.mock.calls.length + writes.remove.mock.calls.length;
+    getLegionDaemon.mockImplementation(server.get);
+    await act(async () => void client.invalidateQueries());
+    await waitFor(() => expect(screen.queryByText("Couldn't load the Legion daemons.")).toBeNull());
+    await afterFrameAndTasks();
+    expectNothingActsAtOnce();
+    await user.keyboard(" ");
+    expect(writes.put.mock.calls.length + writes.remove.mock.calls.length).toBe(sent);
+  }
+);
 
 test("removing a project's daemon sends the DELETE and drops its row", async () => {
   const user = userEvent.setup();

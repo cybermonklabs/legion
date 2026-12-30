@@ -4,7 +4,7 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
+import { ACTION_BOUND_MS, ARM_ON_PRESS, landWhole } from "../../components/focus-place";
 import { borderDefault, surfaceBg, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
@@ -38,6 +38,7 @@ function NewPriorityForm({
   const refusal = title.trim() === "" ? UNTITLED_REFUSAL : undefined;
   return (
     <form
+      {...ARM_ON_PRESS}
       aria-label={NEW_PRIORITY_LABEL}
       className="flex basis-full flex-wrap items-center gap-2"
       onSubmit={(event) => {
@@ -80,12 +81,18 @@ export function useNewPriority({
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   const keptTitle = useRef("");
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (adding || !returning.current) return;
+    returning.current = false;
+    const button = opener();
+    if (button !== null) landWhole(button);
+  });
   if (!canWrite) return { form: null };
   const close = () => {
     keptTitle.current = "";
+    returning.current = true;
     setAdding(false);
-    const button = opener();
-    if (button !== null) landWhole(button);
   };
   return {
     action: {

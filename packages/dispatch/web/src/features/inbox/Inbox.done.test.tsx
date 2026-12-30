@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,6 +7,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
@@ -15,6 +17,7 @@ import {
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
   Ask,
@@ -29,6 +32,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -40,7 +44,13 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, selectWords } from "./inbox-fixture";
+import { DONE_WORDS } from "./done-words";
+import {
+  installInboxApiMocks,
+  mockCommentThreadReads,
+  postedComment,
+  selectWords,
+} from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -1096,6 +1106,200 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
     expect(marks.mock.calls.length).toBeGreaterThan(reads);
   } finally {
     unmount();
+  }
+});
+
+test.each(["answers", "dismissed", "marks"] as const)(
+  "Done's %s Retry keeps focus through a paused read, refuses another press, survives another failure and lands after recovery",
+  async (failed) => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      if (reads === 1) throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (reads === 2) await refused.promise;
+      if (reads === 3) await answered.promise;
+    };
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(mockIssueReads(), mockCommentThreadReads([]));
+    restores.push(
+      spyOn(api, "listMyAnswers").mockImplementation(async () => {
+        if (failed === "answers") await read();
+        return answersPage(failed === "answers" ? [] : [answerEntry({ event_id: 101 })]);
+      }),
+      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) => {
+        if (failed === "dismissed" && state === "dismissed") await read();
+        return dismissedPage(
+          failed === "answers" ? [replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })] : []
+        );
+      }),
+      spyOn(api, "listMyAgreements").mockImplementation(async () => {
+        if (failed === "marks") await read();
+        return NO_MARKS;
+      })
+    );
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const { unmount } = renderInbox("/?show=done", { client, main: true });
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-done-${failed}-failed]`);
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
+      const rows = rowIds();
+      const retry = within(line).getByRole("button", { name: "Retry" });
+      const before = reads;
+      act(() => onlineManager.setOnline(false));
+      act(() => retry.focus());
+      for (const _press of [1, 2]) {
+        await user.keyboard("{Enter}");
+        await afterFrameAndTasks();
+        expect(focusedName(retry, "Retry")).toBe("Retry");
+        expect(retry.isConnected).toBe(true);
+        expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+        expect(retry).toHaveTextContent("Retrying…");
+        expect(rowIds()).toEqual(rows);
+        expect(reads).toBe(before);
+      }
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(reads).toBe(before + 1));
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(before + 1);
+      expect(retry).toHaveFocus();
+      expect(retry.isConnected).toBe(true);
+      await act(async () =>
+        refused.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Still refused" }))
+      );
+      await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/u));
+      await afterFrameAndTasks();
+      expect(retry).toHaveFocus();
+      expect(retry).not.toHaveAttribute("aria-disabled");
+      expect(reads).toBe(before + 1);
+      await pressHeld(user, retry, { name: "Retry", sent: () => reads - before - 1 });
+      expect(retry).toHaveTextContent("Retrying…");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(line.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+      expect(rowIds()).toEqual(rows);
+      expect(reads).toBe(before + 2);
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("Done does not say nothing is there while Retry reads answers that failed without data", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<MyAnswersResponse>();
+  const reads = doneReads({ answers: async () => Promise.reject(new ApiError(403, {})) });
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { unmount } = renderInbox("/?show=done", { client, main: true });
+  try {
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-answers-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    reads.mockImplementation(() => answer.promise);
+    const retry = within(line).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.queryByText(DONE_WORDS.empty)).toBeNull();
+    expect(screen.queryByText(DONE_WORDS.emptyLoaded)).toBeNull();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => answer.resolve(answersPage([])));
+    await waitFor(() => expect(screen.getByText(DONE_WORDS.empty)).toBeVisible());
+    expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+  } finally {
+    unmount();
+  }
+});
+
+test("Done's Agree marks Retry owns both failed pages until the last held read ends", async () => {
+  const user = userEvent.setup();
+  const widthWas = widenToReadingPane();
+  const first = Promise.withResolvers<void>();
+  const last = Promise.withResolvers<void>();
+  const counts = { first: 0, last: 0 };
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const answers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  answers.mockImplementation(async ({ offset }) =>
+    offset === 0
+      ? answersPage(firstPage, 51, 0)
+      : answersPage(
+          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          51,
+          50
+        )
+  );
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    ),
+    spyOn(api, "listMyAgreements").mockImplementation(async ({ ask }) => {
+      const side = ask === "ask-last" ? "last" : "first";
+      counts[side] += 1;
+      if (counts[side] === 1) throw new ApiError(403, {});
+      await (side === "first" ? first.promise : last.promise);
+      return NO_MARKS;
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const { unmount } = renderInbox("/?show=done", { client, main: true });
+  try {
+    const more = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    await waitFor(() => expect(counts.first).toBe(1));
+    await user.click(more);
+    await waitFor(() => expect(counts.last).toBe(1));
+    const line = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+    expect(line).not.toBeNull();
+    const retry = within(line as HTMLElement).getByRole("button", { name: "Retry" });
+    await pressHeld(user, retry, {
+      name: "Retry",
+      sent: () => Math.min(counts.first, counts.last) - 1,
+    });
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => first.resolve());
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry.isConnected).toBe(true);
+    expect(retry).toHaveTextContent("Retrying…");
+    expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(counts).toEqual({ first: 2, last: 2 });
+    await act(async () => last.resolve());
+    await waitFor(() => expect(line?.isConnected).toBe(false));
+    expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+    expect(shortRow("ask-0")).toHaveAttribute("aria-setsize", "51");
+  } finally {
+    unmount();
+    widthWas();
   }
 });
 
@@ -2208,3 +2412,32 @@ test.each([
     }
   }
 );
+
+test("in Done, Reply keeps the focus, and the question, when the read after it gets no answer", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER])
+  );
+  restores.push(getAsk);
+  answerIssueComments().mockResolvedValue(postedComment("CORE-1", "ask-1", "Raise it."));
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    const box = await within(await screen.findByTestId("inbox-pane")).findByRole("textbox", {
+      name: "Reply",
+    });
+    act(() => box.focus());
+    await user.paste("Raise it.");
+    getAsk.mockRejectedValue(noAnswer());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByText("Could not refresh this question. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this question", box, "Reply");
+  } finally {
+    unmount();
+    stopFixup();
+    width();
+  }
+});

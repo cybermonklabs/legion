@@ -2542,9 +2542,11 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   const sidebar = page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
     name: /^Inbox/,
   });
-  await expect(sidebar, "the sidebar's Inbox entry draws no number").toHaveText(/\d/);
-  const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
-  expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
+  await expect
+    .poll(async () => Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0"), {
+      message: "the sidebar's number does not add the unread thread",
+    })
+    .toBeGreaterThan(4);
 
   await page.goto(
     "/?assignee=bob&type=question&priority=P2&urgency=med&project=CORE&q=lease&sort=urgency&group=waiting-on&show=inbox"

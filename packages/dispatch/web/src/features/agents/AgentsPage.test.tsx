@@ -33,11 +33,13 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
+import { savePriority } from "../../__tests__/save-priority";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -207,6 +209,7 @@ function renderAgents({
   initialEntry = "/agents",
   listedAgents = agents,
   issues = [],
+  login = "alice",
   messages = [],
   pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -216,6 +219,7 @@ function renderAgents({
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
+  login?: string;
   messages?: AgentConversationRead[];
   pods?: AgentPodRow[];
   queryClient?: QueryClient;
@@ -223,7 +227,7 @@ function renderAgents({
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
-    login: "alice",
+    login,
   });
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
     Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
@@ -369,7 +373,6 @@ function renderAgents({
       whoAmI.mockRestore();
     },
     view,
-    whoAmI,
   };
 }
 
@@ -5581,17 +5584,11 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
   }
 
   reloadTab(alice);
-  const bob = renderAgents();
-  bob.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
-  act(() => {
-    bob.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
-  });
+  const bob = renderAgents({ login: "bob" });
   try {
-    await waitFor(() => {
-      const check = bob.queryClient.getQueryState<{ login: string }>(["whoami"]);
-      expect(check?.fetchStatus).toBe("idle");
-      expect(check?.data?.login).toBe("bob");
-    });
+    await waitFor(() =>
+      expect(bob.queryClient.getQueryData<{ login: string }>(["whoami"])?.login).toBe("bob")
+    );
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
@@ -6234,6 +6231,71 @@ test("an agent's session ending under the focus hands it to no other agent's row
     for (const each of marks) expect(each).not.toBeChecked();
   } finally {
     page.view.unmount();
+    page.restore();
+  }
+});
+
+test.each([
+  ["the messages", ["agents", "planner-session", "messages"]],
+  ["the reader's own state", ["user-agent-state"]],
+] as const)(
+  "an agent's exchanges hand the focus to their error's Retry when Dispatch refuses %s after a save",
+  async (_what, queryKey) => {
+    const user = userEvent.setup();
+    const root = message("Can this ship?", { deliveries: [failedAttempt("message-1", "btw")] });
+    const page = renderAgents({
+      listedAgents: steerCapableAgents(),
+      messages: [{ message: root, replies: [] }],
+      queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+      await expand(user, planner, "Planner");
+      const retry = await within(planner).findByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      await savePriority(page.queryClient);
+      page.listAgentMessages.mockRejectedValue(refusal());
+      page.getMyAgentState.mockRejectedValue(refusal());
+      await act(() => page.queryClient.invalidateQueries({ queryKey }));
+      const words = await within(planner).findByText("Could not load this conversation.");
+      const error = words.closest<HTMLElement>('[role="alert"]');
+      if (error === null) throw new Error("the refused conversation stands in no alert");
+      await waitFor(() =>
+        expect(within(error).getByRole("button", { name: "Retry" })).toHaveFocus()
+      );
+    } finally {
+      stopFixup();
+      page.view.unmount();
+      page.queryClient.clear();
+      page.restore();
+    }
+  }
+);
+
+test("Retry of an agent's exchanges that never loaded stays, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({
+    listedAgents: steerCapableAgents(),
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  page.listAgentMessages.mockRejectedValue(noAnswer());
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const words = await within(planner).findByText("Could not load this conversation.");
+    const error = words.closest<HTMLElement>('[role="alert"]');
+    if (error === null) throw new Error("the failed conversation stands in no alert");
+    const retry = within(error).getByRole("button", { name: "Retry" });
+    page.listAgentMessages.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    page.view.unmount();
+    page.queryClient.clear();
     page.restore();
   }
 });

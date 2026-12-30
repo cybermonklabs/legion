@@ -8,12 +8,13 @@ import {
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-
+import { readFailed, usePageRead } from "../../api/page-error";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { SectionError } from "../../components/SectionError";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -451,23 +452,21 @@ function Checks({
   issueKey: string;
   markEmpty: boolean;
 }): ReactNode {
-  const results = useQuery({
-    ...standingResultsQuery(issueKey, true),
-    enabled: active,
-    staleTime: 0,
-  });
+  const standing = standingResultsQuery(issueKey, true);
+  const results = useQuery({ ...standing, enabled: active, staleTime: 0 });
+  const read = usePageRead(standing.queryKey, results);
 
-  if (results.isPending) {
+  if (readFailed(results)) {
+    return (
+      <div data-testid="verification-error">
+        <SectionError message="Could not load the checks." reads={[read]} />
+      </div>
+    );
+  }
+  if (results.data === undefined) {
     return (
       <p className={textMutedOnCanvas} data-testid="verification-loading">
         Loading checks…
-      </p>
-    );
-  }
-  if (results.isError) {
-    return (
-      <p className={dangerText} data-testid="verification-error">
-        Could not load the checks.
       </p>
     );
   }

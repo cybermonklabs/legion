@@ -2,6 +2,7 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageField } from "../../theme/classes";
@@ -92,6 +93,7 @@ export function BlockedByControl({
       </div>
       {editing ? (
         <form
+          {...ARM_ON_PRESS}
           className="flex min-w-0 flex-wrap items-center gap-2"
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;

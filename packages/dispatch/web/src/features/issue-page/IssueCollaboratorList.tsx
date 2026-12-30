@@ -82,11 +82,12 @@ export function IssueCollaboratorList({
   const retry = useRetryHandOff(() => owner.current);
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
+      error={query.error}
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}
       {...retry}
-      retrying={query.isFetching}
+      retrying={query.fetchStatus !== "idle"}
     />
   ) : null;
   if (query.data === undefined) {

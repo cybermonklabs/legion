@@ -14,7 +14,16 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { heldLanding } from "../inbox/held-landing-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { issue, specArtifact } from "../margin/margin-fixture";
+import {
+  errorControlOf,
+  focusAt,
+  openWholePage,
+  pressFromKeys,
+  projectDocument,
+} from "../margin/whole-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -71,6 +80,7 @@ function namingHeader() {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={false}
           isClosed={state.isClosed}
@@ -166,6 +176,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
       </nav>
       {artifact === undefined ? null : (
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={false}
           isClosed={isClosed}
@@ -500,6 +511,7 @@ test("Remove hands the focus on once its write lands", async () => {
     const artifact = issue.data?.artifacts?.[0];
     return artifact === undefined ? null : (
       <ArtifactHeader
+        read={["artifact", artifact.id]}
         artifact={artifact}
         highlight={false}
         showVersionPicker={false}
@@ -1120,3 +1132,70 @@ test("the issue's spec offers no correction and an ordinary document does", asyn
     listDocument.mockRestore();
   }
 });
+
+const notes: Artifact = {
+  ...specArtifact,
+  id: "artifact-2",
+  name: "Lauch notes",
+  primary: false,
+  ref_key: "CORE-1/lauch-notes",
+  slug: "lauch-notes",
+};
+
+const DOCUMENT_PRESSES = {
+  "Correct title's Save": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "Correct title" }));
+    await user.type(screen.getByRole("textbox", { name: "Title" }), " again");
+    await pressFromKeys(user, screen.getByRole("button", { name: "Save" }));
+  },
+  "Correct title, sent from its box": async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "Correct title" }));
+    await user.type(screen.getByRole("textbox", { name: "Title" }), " again{Enter}");
+  },
+  Delete: async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete Lauch notes?" });
+    await pressFromKeys(user, within(dialog).getByRole("button", { name: "Delete" }));
+  },
+} satisfies Record<string, (user: UserEvent) => Promise<void>>;
+
+test.each([
+  ["Correct title's Save", "the old issue page", 404],
+  ["Correct title's Save", "a project document", 403],
+  ["Correct title's Save", "a project document", 404],
+  ["Correct title, sent from its box", "the old issue page", 404],
+  ["Correct title, sent from its box", "a project document", 403],
+  ["Correct title, sent from its box", "a project document", 404],
+  ["Delete", "the old issue page", 404],
+] as const)(
+  "%s on %s hands the focus to the error's control when Dispatch answers the page's read after it with %i",
+  async (control, page, status) => {
+    const user = userEvent.setup();
+    const whole = openWholePage(page, {
+      ...(page === "the old issue page" ? { address: documentPath } : {}),
+      document: { ...projectDocument, name: "Lauch notes" },
+      of: { ...issue, artifacts: [specArtifact, notes] },
+    });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const writes = [
+      spyOn(api, "renameArtifact").mockImplementation((_id, { name }) =>
+        landing.answer({ ...notes, name })
+      ),
+      spyOn(api, "deleteArtifact").mockImplementation(() => landing.answer(undefined)),
+    ];
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await whole.syncDocuments();
+      await DOCUMENT_PRESSES[control](user);
+      await landing.land();
+      await whole.refuseRereads(status);
+      const error = await errorControlOf(page, "page", status);
+      await afterFrameAndTasks();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      for (const write of writes) write.mockRestore();
+    }
+  }
+);

@@ -18,7 +18,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
+import { readFailed } from "../../api/page-error";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
@@ -372,11 +372,11 @@ function useSearchNarrowing({
             emptyMessage={
               projects.isPending
                 ? "Loading projects…"
-                : projects.isError || projectList.length > 0
+                : readFailed(projects) || projectList.length > 0
                   ? "No project matches that."
                   : "No projects yet"
             }
-            error={projects.isError ? "Could not load projects." : null}
+            error={readFailed(projects) ? "Could not load projects." : null}
             label="Project"
             mode="single"
             onPick={(project) => set({ project })}
@@ -892,16 +892,16 @@ function PaletteDialog({
               Search with a short phrase: {searchText.length} characters is over the{" "}
               {SEARCH_QUERY_MAX}-character limit
             </p>
-          ) : waitingForQuery || search.isPending ? (
+          ) : waitingForQuery || (search.isPending && !readFailed(search)) ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-          ) : search.isError && search.data === undefined ? (
+          ) : readFailed(search) && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
                 message="Search failed."
                 onRetry={() => {
                   void search.refetch();
                 }}
-                retrying={search.isFetching}
+                reads={[search]}
               />
             </div>
           ) : results.length === 0 ? (
@@ -914,14 +914,14 @@ function PaletteDialog({
               Showing the best {results.length} of {search.data.total}
               {search.data.total_capped === true ? "+" : ""} matches
             </p>
-          ) : projects.isError && needle !== "" ? (
+          ) : readFailed(projects) && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
                 message="Could not load projects."
                 onRetry={() => {
                   void projects.refetch();
                 }}
-                retrying={projects.isFetching}
+                reads={[projects]}
               />
             </div>
           ) : null}

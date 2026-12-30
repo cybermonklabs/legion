@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -112,6 +113,7 @@ function EditorForm({
 }): ReactNode {
   return (
     <form
+      {...ARM_ON_PRESS}
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;

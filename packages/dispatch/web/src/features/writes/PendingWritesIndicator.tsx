@@ -10,7 +10,13 @@ import {
 } from "react";
 
 import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  causedByReader,
+  focusOwnStop,
+  inSightNow,
+  outOfSight,
+} from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
@@ -190,7 +196,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const back = from.current;
     forget();
     if (!focusOnDocument()) return;
-    if (!causedByReader(left) || outOfSight(left)) return;
+    if (!causedByReader(left)) return;
+    if (outOfSight(left)) {
+      const target = box ?? document.getElementById("main-content");
+      if (target !== null) focusOwnStop(target);
+      return;
+    }
     const clips = new Map<Element, boolean>();
     const controls = [
       ...(row?.querySelectorAll<HTMLElement>("button") ?? []),
@@ -281,11 +292,19 @@ export function PendingWritesIndicator(): ReactNode {
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
                       {conflict === undefined && !notHeld ? (
-                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
+                        <Button
+                          data-acts-at-once=""
+                          onClick={() => writes.retry(row.id)}
+                          variant="secondary-compact"
+                        >
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>
                       ) : null}
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
+                      <Button
+                        data-acts-at-once=""
+                        onClick={() => discardWrite(writes, row)}
+                        variant="secondary-compact"
+                      >
                         {DISCARD_LABEL}
                       </Button>
                     </>
@@ -306,6 +325,7 @@ export function PendingWritesIndicator(): ReactNode {
                       </span>
                       {waitingToSend(row) ? (
                         <Button
+                          data-acts-at-once=""
                           onClick={() => discardWrite(writes, row)}
                           variant="secondary-compact"
                         >
@@ -318,7 +338,11 @@ export function PendingWritesIndicator(): ReactNode {
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                         {row.label} — Waiting to send
                       </span>
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
+                      <Button
+                        data-acts-at-once=""
+                        onClick={() => discardWrite(writes, row)}
+                        variant="secondary-compact"
+                      >
                         {DISCARD_LABEL}
                       </Button>
                     </>

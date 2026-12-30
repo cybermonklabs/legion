@@ -10,6 +10,7 @@ export function KeptWriteNotice({
   message,
   onDiscard,
   onRetry,
+  refusal,
   retrying = false,
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
@@ -17,6 +18,7 @@ export function KeptWriteNotice({
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
+  readonly refusal?: string | null;
   readonly retrying?: boolean;
 }): ReactNode {
   return (
@@ -24,7 +26,13 @@ export function KeptWriteNotice({
       className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
       {...line}
     >
-      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
+      <QueryError
+        alert={alert}
+        message={message}
+        onRetry={onRetry}
+        refusal={refusal}
+        retrying={retrying}
+      />
       <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
         {DISCARD_LABEL}
       </RefusableButton>

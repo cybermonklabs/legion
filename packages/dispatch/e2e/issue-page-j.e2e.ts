@@ -1771,7 +1771,7 @@ test("a failed read's Retry says it is unavailable while its read is out, keeps 
     const line = issuePage(page)
       .locator("[data-failed-read]")
       .filter({ hasText: STATE_LINES.statements_unreadable });
-    const retry = line.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    const retry = line.getByRole("button", { name: /^Retry(ing…)?$/u });
     await expect(retry, "the refused read draws no Retry, or it is still out").toBeEnabled();
     await expect(retry).not.toHaveAttribute("aria-busy");
 
@@ -1790,6 +1790,7 @@ test("a failed read's Retry says it is unavailable while its read is out, keeps 
       "aria-busy",
       "true"
     );
+    await expect(retry).toHaveText("Retrying…");
     await expect(retry, "a Retry whose read is out does not say it is unavailable").toBeDisabled();
     await expect(retry, "a Retry whose read is out lost the focus").toBeFocused();
     await page.keyboard.press("Enter");

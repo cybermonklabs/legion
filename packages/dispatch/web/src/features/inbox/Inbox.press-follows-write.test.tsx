@@ -4,15 +4,18 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
   answerAskSnoozes,
+  answerAskUnsnoozes,
   answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
@@ -22,19 +25,23 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { replyRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
+import { heldLanding, SAVED_BEFORE } from "./held-landing-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   address,
   inboxIssue,
   mockIssueReads,
+  movableReadingPaneWidth,
   narrowIssueOf,
   openSelectionActions,
   PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  selectionActions,
   setInboxViewport,
   shortRow,
   soon,
@@ -53,6 +60,20 @@ function focusedTarget(): string | null {
   const row = focused.getAttribute("data-inbox-row");
   if (row !== null) return `${row} row`;
   return focused.getAttribute("data-testid") ?? focused.tagName;
+}
+
+function landed(): string {
+  const { activeElement } = document;
+  return activeElement === null || activeElement === document.body
+    ? "the page body"
+    : "a control of the page";
+}
+
+async function priorityOfTheOpenItem(user: UserEvent): Promise<HTMLElement> {
+  await screen.findByTestId("inbox-pane");
+  const more = screen.queryByRole("button", { name: "More" });
+  if (more !== null) await user.click(more);
+  return await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
 }
 
 async function stopped(attempt: {
@@ -419,7 +440,8 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
 
 async function mayHaveBeenMade(
   take: MayTake,
-  check: (pressed: Element | null) => void
+  check: (pressed: Element | null) => void,
+  beforeLanding?: (pressed: Element) => Promise<void>
 ): Promise<void> {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -440,6 +462,8 @@ async function mayHaveBeenMade(
     expect(rowIds()).toContain("ask-a");
     const pressed = document.activeElement;
     expect(pressed).not.toBe(document.body);
+    if (pressed === null) throw new Error("the pressed control has no focus");
+    await beforeLanding?.(pressed);
 
     served = take.after();
     await act(async () => {
@@ -459,15 +483,50 @@ async function mayHaveBeenMade(
   }
 }
 
-test.each(Object.keys(MAY_TAKES) as MayTakeKind[])(
-  "the reader's own %s from the reading column that may have been made hands the focus on when a later read takes its row",
-  async (kind) => {
-    await mayHaveBeenMade(MAY_TAKES[kind](), () => {
-      expect({
-        focused: focusedTarget(),
-        selected: selectedIds(),
-      }).toEqual({ focused: "inbox-pane-scroller", selected: ["ask-b"] });
-    });
+test.each([
+  ...(Object.keys(MAY_TAKES) as MayTakeKind[]).map((kind) => [kind, false] as const),
+  ["decline", true] as const,
+])(
+  "the reader's own %s from the reading column that may have been made hands the focus to the next pane without scrolling when a later read takes its row (scrolled away: %j)",
+  async (kind, scrolledAway) => {
+    const scrolls: unknown[] = [];
+    let stopWatching = () => {};
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let restorePressedBox = () => {};
+    try {
+      await mayHaveBeenMade(
+        MAY_TAKES[kind](),
+        () => {
+          expect({
+            focused: focusedTarget(),
+            selected: selectedIds(),
+          }).toEqual({ focused: "inbox-pane-scroller", selected: ["ask-b"] });
+          expect(scrolls).toEqual([]);
+        },
+        async (pressed) => {
+          if (scrolledAway) {
+            const pressedBox = spyOn(pressed, "getBoundingClientRect").mockReturnValue(
+              new DOMRect(0, -900, 100, 40)
+            );
+            restorePressedBox = () => pressedBox.mockRestore();
+            Object.defineProperty(window, "scrollY", {
+              configurable: true,
+              value: 900,
+              writable: true,
+            });
+            act(() => void document.dispatchEvent(new Event("scroll")));
+            await afterFrameAndTasks();
+            expect(pressed).toHaveFocus();
+          }
+          stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+        }
+      );
+    } finally {
+      stopWatching();
+      restorePressedBox();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+    }
   }
 );
 
@@ -535,6 +594,521 @@ test("a Priority pick that may have been made takes its row, so the last row a l
   }
 });
 
+test("a Priority pick keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
+  const getAsk = mockAskReads([x]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockResolvedValue({
+    ...narrowIssueOf(x, "alice"),
+    priority: 2,
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    act(() => priority.focus());
+    getInbox.mockRejectedValue(noAnswer());
+    await user.keyboard("{Enter}");
+    await user.keyboard("P2");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not refresh your inbox. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("your inbox", priority, "Priority");
+  } finally {
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+for (const [width, widen] of [
+  ["the phone layout", () => setInboxViewport({ width: PHONE_LAYOUT_WIDTH })],
+  ["the page with its reading pane", widenToReadingPane],
+] as const) {
+  test.each([
+    ["the next read answers", false, "a control of the Inbox"],
+    ["another person then takes the open question away", true, "a control of the Inbox"],
+  ])(
+    `on ${width}, the Inbox's error gives the focus back when %s`,
+    async (_how, removed, expected) => {
+      const user = userEvent.setup();
+      const narrow = widen();
+      const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+      const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+      const getAsk = mockAskReads([x, y]);
+      const getIssue = mockIssueReads();
+      const patch = answerIssuePatches().mockResolvedValue({
+        ...narrowIssueOf(x, "alice"),
+        priority: 2,
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=ask-a", { client, main: true });
+      try {
+        const priority = await priorityOfTheOpenItem(user);
+        act(() => priority.focus());
+        getInbox.mockRejectedValue(refusal());
+        await user.keyboard("{Enter}");
+        await user.keyboard("P2");
+        await user.keyboard("{Enter}");
+        await screen.findByText("Could not load your inbox.");
+        await afterFrameAndTasks();
+        expectReplaced("Could not load your inbox.");
+
+        getInbox.mockResolvedValue(removed ? [y] : [x, y]);
+        await act(async () => client.refetchQueries({ queryKey: inboxQuery().queryKey }));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        expect(screen.queryByText("Could not load your inbox.")).toBeNull();
+        const inbox = screen.getByRole("region", { name: "Inbox" });
+        expect(inbox.contains(document.activeElement) ? "a control of the Inbox" : landed()).toBe(
+          expected
+        );
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        narrow();
+        patch.mockRestore();
+        getIssue.mockRestore();
+        getAsk.mockRestore();
+        getInbox.mockRestore();
+      }
+    }
+  );
+
+  test.each([
+    ["the next read answers", false, "a control of the page"],
+    ["another person takes the thread away with it", true, "the page body"],
+  ])(
+    `on ${width}, an open thread's own error leaves the focus on the right place when %s`,
+    async (_how, removed, expected) => {
+      const user = userEvent.setup();
+      const narrow = widen();
+      const rows = [
+        replyRow("c1"),
+        replyRow("c5", { subject: "Middle" }),
+        replyRow("c9", { subject: "Last" }),
+      ];
+      let served = rows;
+      let refused = false;
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+      const getReplies = spyOn(api, "listMyReplies").mockImplementation(async () => ({
+        as_of: "2026-10-12T02:00:00Z",
+        limit: 200,
+        offset: 0,
+        rows: served,
+        total: served.length,
+      }));
+      const getIssue = mockIssueReads();
+      const getComment = spyOn(api, "getComment").mockImplementation(async (id) => {
+        if (refused && id === "c1") throw refusal();
+        return { comment: { ...postedComment("CORE-1", "", `Words of ${id}`), id }, replies: [] };
+      });
+      const sent = answerIssueComments().mockImplementation(async () => {
+        refused = true;
+        return postedComment("CORE-1", "", "On it.");
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=reply:c1", { client, main: true });
+      const reread = (part: string) =>
+        act(async () => {
+          await client.refetchQueries({
+            predicate: ({ queryKey }) => JSON.stringify(queryKey).includes(part),
+          });
+          for (const _ of [0, 1, 2]) await frameAndTasks();
+        });
+      try {
+        await screen.findByText("Words of c1");
+        const box = screen.getByRole("textbox", { name: /repl/i });
+        act(() => box.focus());
+        await user.keyboard("On it.");
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+        await reread("c1");
+        await screen.findByText("Could not load this thread.");
+        expectReplaced("Could not load this thread.");
+
+        if (removed) {
+          served = rows.slice(1);
+          await reread("repl");
+        } else {
+          refused = false;
+          await reread("c1");
+        }
+        expect(screen.queryByText("Could not load this thread.")).toBeNull();
+        expect(landed()).toBe(expected);
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        narrow();
+        for (const mock of [sent, getReplies, getComment, getIssue, getInbox]) mock.mockRestore();
+      }
+    }
+  );
+}
+
+for (const [turn, from, to] of [
+  ["narrows to the phone layout", 1440, PHONE_LAYOUT_WIDTH],
+  ["widens to the columns", PHONE_LAYOUT_WIDTH, 1440],
+] as const) {
+  for (const moment of ["before the refusal", "while Retry reads"] as const) {
+    test(`a window that ${turn} ${moment} leaves a pick's focus on the Inbox error's Retry, and then on the page`, async () => {
+      const user = userEvent.setup();
+      const width = movableReadingPaneWidth(from);
+      const turnAt = async (now: typeof moment) => {
+        if (now !== moment) return;
+        act(() => width.setWidth(to));
+        await afterFrameAndTasks();
+      };
+      const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
+      const getAsk = mockAskReads([x]);
+      const getIssue = mockIssueReads();
+      const patch = answerIssuePatches().mockResolvedValue({
+        ...narrowIssueOf(x, "alice"),
+        priority: 2,
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=ask-a", { client, main: true });
+      try {
+        const priority = await priorityOfTheOpenItem(user);
+        act(() => priority.focus());
+        const read = Promise.withResolvers<InboxRow[]>();
+        getInbox.mockReturnValue(read.promise);
+        await user.keyboard("{Enter}");
+        await user.keyboard("P2");
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+        await turnAt("before the refusal");
+        await act(async () => read.reject(refusal()));
+        await screen.findByText("Could not load your inbox.");
+        await afterFrameAndTasks();
+        expectReplaced("Could not load your inbox.");
+
+        const again = Promise.withResolvers<InboxRow[]>();
+        getInbox.mockReturnValue(again.promise);
+        await user.keyboard("{Enter}");
+        await screen.findByRole("button", { name: "Retrying…" });
+        await turnAt("while Retry reads");
+        expect(document.activeElement?.textContent).toBe("Retrying…");
+        await act(async () => again.resolve([x]));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        expect(screen.queryByText("Could not load your inbox.")).toBeNull();
+        expect(landed()).toBe("a control of the page");
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        width.restore();
+        for (const mock of [patch, getIssue, getAsk, getInbox]) mock.mockRestore();
+      }
+    });
+  }
+}
+
+test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
+  const getAsk = mockAskReads([x]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockResolvedValue({
+    ...narrowIssueOf(x, "alice"),
+    priority: 2,
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInbox("/", {
+    client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    main: true,
+  });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    act(() => priority.focus());
+    getInbox.mockRejectedValue(refusal());
+    await user.keyboard("{Enter}");
+    await user.keyboard("P2");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not load your inbox.");
+    await afterFrameAndTasks();
+    expectReplaced("Could not load your inbox.");
+  } finally {
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+type Landed = <T>(answer: T) => Promise<T>;
+
+interface RereadWrite {
+  readonly inMore?: boolean;
+  readonly stored?: Partial<InboxRow>;
+  readonly press: (user: UserEvent, host: HTMLElement) => Promise<void>;
+  readonly write: (landed: Landed, ask: InboxRow) => { readonly mockRestore: () => void };
+}
+
+const SHIP_OR_HOLD = { options: [{ label: "Ship" }, { label: "Hold" }] };
+
+async function pressFromKeys(user: UserEvent, control: HTMLElement): Promise<void> {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+}
+
+const answers = (landed: Landed, ask: InboxRow) =>
+  answerAskAnswers().mockImplementation(() =>
+    landed({
+      ...ask,
+      answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: null, user: "alice" },
+      state: "answered",
+    })
+  );
+
+const questionsBack = (landed: Landed, ask: InboxRow) =>
+  answerIssueComments().mockImplementation((key, { body }) =>
+    landed(postedComment(key, ask.id, body ?? ""))
+  );
+
+const snoozes = (landed: Landed) =>
+  answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => landed({ snoozed_until }));
+
+const REREAD_WRITES = {
+  Answer: {
+    press: async (user, host) => {
+      await user.click(await within(host).findByRole("radio", { name: /^Ship/ }));
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Answer" }));
+    },
+    stored: SHIP_OR_HOLD,
+    write: answers,
+  },
+  "Answer, sent from its box": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByRole("radio", { name: /^Ship/ }));
+      await writeAnswer(user, host, "After the freeze.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    stored: SHIP_OR_HOLD,
+    write: answers,
+  },
+  "Ask back": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByLabelText("Ask a question back"));
+      await user.paste("Which freeze?");
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Ask back" }));
+    },
+    stored: SHIP_OR_HOLD,
+    write: questionsBack,
+  },
+  "Ask back, sent from its box": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByLabelText("Ask a question back"));
+      await user.paste("Which freeze?");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    stored: SHIP_OR_HOLD,
+    write: questionsBack,
+  },
+  "Ask back instead": {
+    press: async (user, host) => {
+      await writeAnswer(user, host, "Ship what, exactly?");
+      await user.click(within(host).getByRole("button", { name: "Answer" }));
+      await pressFromKeys(
+        user,
+        await within(host).findByRole("button", { name: "Ask back instead" })
+      );
+    },
+    write: questionsBack,
+  },
+  Snooze: {
+    inMore: true,
+    press: async (user, host) => {
+      await pressFromKeys(user, within(host).getByLabelText("Snooze CORE-1: Which approach?"));
+      await user.keyboard("tom{Enter}");
+    },
+    write: snoozes,
+  },
+  "Save answer": {
+    press: async (user, host) => {
+      await pressFromKeys(user, await within(host).findByRole("button", { name: "Change answer" }));
+      await user.click(await within(host).findByLabelText("Your answer"));
+      await user.keyboard("{End} Hold the rest.");
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Save answer" }));
+    },
+    stored: {
+      answer: { at: "2026-09-11T02:00:00Z", selected: [], text: "Ship it.", user: "alice" },
+      state: "answered",
+    },
+    write: answers,
+  },
+  "Un-snooze": {
+    inMore: true,
+    press: (user, host) =>
+      pressFromKeys(
+        user,
+        within(host).getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+      ),
+    stored: { snoozed_until: soon() },
+    write: (landed) => answerAskUnsnoozes().mockImplementation(() => landed(undefined)),
+  },
+  "the bar's Snooze": {
+    press: async (user) => {
+      act(() => shortRow("ask-a").focus());
+      await user.keyboard("x");
+      await screen.findByText("1 selected");
+      const bar = await selectionActions(user, "Snooze selected asks");
+      await pressFromKeys(user, bar.getByLabelText("Snooze selected asks"));
+      await user.keyboard("tom{Enter}");
+    },
+    write: snoozes,
+  },
+  Decline: {
+    press: async (user, host) => {
+      await menuItemFromKeys(user, host, "Decline to answer");
+      const dialog = await screen.findByRole("dialog", { name: "Decline to answer" });
+      await pressFromKeys(user, within(dialog).getByRole("button", { name: "Decline to answer" }));
+    },
+    write: (landed, ask) =>
+      answerAskDeclines().mockImplementation(() => landed({ ...ask, state: "resolved" })),
+  },
+  "Hand this question to": {
+    press: async (user, host) => {
+      await menuItemFromKeys(user, host, "Hand this question to…");
+      const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+      await pressFromKeys(user, await within(picker).findByRole("option", { name: /^bob\b/ }));
+    },
+    write: (landed, ask) =>
+      answerAskHandOns().mockImplementation((_id, { asked_of }) => landed({ ...ask, asked_of })),
+  },
+  "Assign to me": {
+    inMore: true,
+    press: (user, host) =>
+      pressFromKeys(user, within(host).getByRole("button", { name: "Assign CORE-1 to me" })),
+    stored: { issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } },
+    write: (landed, ask) =>
+      answerIssuePatches().mockImplementation(() => landed(narrowIssueOf(ask, "alice"))),
+  },
+} satisfies Record<string, RereadWrite>;
+
+const INBOX_LAYOUTS = {
+  "a card of the drawer's list": 1024,
+  "the reading column": 1440,
+  "the reading view": PHONE_LAYOUT_WIDTH,
+} as const;
+
+test.each([
+  ["Answer", "the reading column", "answered"],
+  ["Answer", "the reading column", "saved before"],
+  ["Answer", "the reading view", "answered"],
+  ["Answer", "a card of the drawer's list", "answered"],
+  ["Answer, sent from its box", "the reading column", "answered"],
+  ["Answer, sent from its box", "the reading view", "answered"],
+  ["Answer, sent from its box", "a card of the drawer's list", "answered"],
+  ["Ask back", "the reading column", "answered"],
+  ["Ask back", "the reading column", "saved before"],
+  ["Ask back", "the reading view", "answered"],
+  ["Ask back", "a card of the drawer's list", "answered"],
+  ["Ask back, sent from its box", "the reading column", "answered"],
+  ["Ask back, sent from its box", "the reading view", "answered"],
+  ["Ask back, sent from its box", "a card of the drawer's list", "answered"],
+  ["Ask back instead", "the reading column", "answered"],
+  ["Ask back instead", "the reading view", "answered"],
+  ["Ask back instead", "a card of the drawer's list", "answered"],
+  ["Snooze", "the reading column", "answered"],
+  ["Snooze", "the reading column", "saved before"],
+  ["Snooze", "the reading view", "answered"],
+  ["Snooze", "a card of the drawer's list", "answered"],
+  ["Un-snooze", "the reading column", "answered"],
+  ["Un-snooze", "the reading view", "answered"],
+  ["Save answer", "the reading column", "answered"],
+  ["Save answer", "the reading view", "answered"],
+  ["the bar's Snooze", "the reading column", "answered"],
+  ["the bar's Snooze", "the reading view", "answered"],
+  ["the bar's Snooze", "a card of the drawer's list", "answered"],
+  ["Decline", "the reading column", "answered"],
+  ["Decline", "the reading view", "answered"],
+  ["Hand this question to", "the reading column", "answered"],
+  ["Hand this question to", "the reading view", "answered"],
+  ["Assign to me", "the reading column", "answered"],
+  ["Assign to me", "the reading view", "answered"],
+] as const)(
+  "%s in %s, %s, hands the focus to the Inbox error's Retry when Dispatch refuses the read after it",
+  async (control, layout, end) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: INBOX_LAYOUTS[layout] });
+    const { inMore, press, stored, write }: RereadWrite = REREAD_WRITES[control];
+    const x = issueAsk(stored, null);
+    const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+    const getAsk = mockAskReads([x, y]);
+    const getIssue = mockIssueReads();
+    const people = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const landing = heldLanding(
+      () => getInbox.mockReturnValue(reread.promise),
+      end === "saved before" ? SAVED_BEFORE : undefined
+    );
+    const sent = write(landing.answer, x);
+    const stopFixup = emulateChromiumFocusFixup();
+    const drawer = layout === "a card of the drawer's list";
+    const { unmount } = renderInbox(drawer ? "/" : "/?item=ask-a&assignee=everyone", {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      main: true,
+      pane: !drawer,
+    });
+    try {
+      const host = drawer
+        ? (await screen.findByTestId("ask-ask-a")).closest<HTMLElement>("[data-inbox-row]")
+        : await screen.findByTestId(
+            layout === "the reading view" ? "inbox-reading-view" : "inbox-pane"
+          );
+      if (host === null) throw new Error("ask-a stands in no row");
+      if (inMore && layout === "the reading view") {
+        await user.click(within(host).getByRole("button", { name: "More" }));
+      }
+      await press(user, host);
+      await landing.land();
+      await act(async () => {
+        reread.reject(refusal());
+        await reread.promise.catch(() => undefined);
+      });
+      await screen.findByText("Could not load your inbox.");
+      await afterFrameAndTasks();
+      expectReplaced("Could not load your inbox.");
+    } finally {
+      unmount();
+      stopFixup();
+      restoreWidth();
+      sent.mockRestore();
+      people.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("a question back that lands keeps its press through the read it starts, so that read's removal of its row hands the focus on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -584,6 +1158,81 @@ test("a question back that lands keeps its press through the read it starts, so 
     createComment.mockRestore();
   }
 });
+
+const ASKS_BACK: Record<string, (user: UserEvent, pane: HTMLElement) => Promise<void>> = {
+  "Ask back instead": async (user, pane) => {
+    await user.click(within(pane).getByRole("button", { name: "Answer" }));
+    const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
+    act(() => askBack.focus());
+    await user.keyboard("{Enter}");
+  },
+  "`b` on Ask back instead": async (user, pane) => {
+    await user.click(within(pane).getByRole("button", { name: "Answer" }));
+    const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
+    act(() => askBack.focus());
+    await user.keyboard("b");
+  },
+  "`b` in More actions": async (user, pane) => {
+    const more = within(pane).getByRole("button", { name: "More actions" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitem", { name: /^Ask back/ });
+    await user.keyboard("b");
+  },
+};
+
+test.each([
+  ["Ask back instead", 1024],
+  ["Ask back instead", 1440],
+  ["`b` on Ask back instead", 1024],
+  ["`b` on Ask back instead", 1440],
+  ["`b` in More actions", 1024],
+  ["`b` in More actions", 1440],
+])(
+  "%s at %i px hands the focus to the next question once the read after it takes the question away",
+  async (way, width) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width });
+    const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
+    const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments().mockReturnValue(sent.promise);
+    const getAsk = mockAskReads([x, y]);
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+    const getIssue = mockIssueReads();
+    const stopFixup = emulateChromiumFocusFixup();
+    const { unmount } = renderInbox("/?item=ask-a", { main: true });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await writeAnswer(user, pane, "Ship what, exactly?");
+      await ASKS_BACK[way]?.(user, pane);
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      getInbox.mockReturnValue(reread.promise);
+      await act(async () => {
+        sent.resolve(postedComment("CORE-1", "ask-a", "Ship what, exactly?"));
+        await sent.promise;
+      });
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+
+      await act(async () => reread.resolve([y]));
+      await waitFor(() => expect(address()).toBe("/?item=ask-b"));
+      await afterFrameAndTasks();
+      expect(focusedTarget()).toBe("inbox-pane-scroller");
+    } finally {
+      await act(async () => reread.resolve([y]));
+      unmount();
+      stopFixup();
+      restoreWidth();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
 
 test("a question back hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
   const user = userEvent.setup();

@@ -311,6 +311,41 @@ function draftsKept(): string[] {
     });
 }
 
+test("another person's sign-in leaves the words in an open composer with their owner, who gets them back", async () => {
+  const user = userEvent.setup();
+  const restoreReads = answerIssueReads();
+  let login = "alice";
+  const app = renderApp({
+    at: buildIssuePath({ key: issue.key, kind: "conversation" }),
+    whoAmI: async () => named(login),
+  });
+  const typed = "Alice's comment, typed before bob signed in";
+  const composerOf = async (reader: string) => {
+    await screen.findByText(wholeText(`Signed in as ${reader}`));
+    const composer = await screen.findByRole("form", { name: "Comment composer" });
+    return within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  };
+  try {
+    await user.click(await composerOf("alice"));
+    await user.paste(typed);
+
+    login = "bob";
+    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    expect((await composerOf("bob")).value).toBe("");
+    const kept = draftsKept();
+    expect(kept.filter((entry) => entry.endsWith("(alice)"))).toEqual(kept);
+    expect(kept).not.toEqual([]);
+
+    login = "alice";
+    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    expect((await composerOf("alice")).value).toBe(typed);
+    expect(app.reload).toHaveBeenCalledTimes(2);
+  } finally {
+    app.teardown();
+    restoreReads();
+  }
+});
+
 type SignedOutIn = "this tab" | "another tab";
 
 async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown>> {

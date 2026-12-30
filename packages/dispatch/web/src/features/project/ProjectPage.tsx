@@ -1,16 +1,18 @@
-import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
-
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { usePageRead } from "../../api/page-error";
 
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
@@ -21,7 +23,6 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -92,11 +93,11 @@ export function ProjectPage(): ReactNode {
     enabled: human && projectKey !== undefined,
   }).data;
   const projects = useQuery(projectsQuery());
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
-  const sources = useQuery({
-    ...projectArchitectureSourcesQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined,
-  });
+  const sourcesQuery = projectArchitectureSourcesQuery(projectKey ?? "");
+  const sources = useQuery({ ...sourcesQuery, enabled: projectKey !== undefined });
+  const sourcesRead = usePageRead(sourcesQuery.queryKey, sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
   const params = useAddressParams();
   const view = params.get("view");
@@ -117,13 +118,24 @@ export function ProjectPage(): ReactNode {
       when: () => route?.kind === "issues",
     },
   ]);
-  const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
+  const standaloneAccess =
+    route?.kind === "access" && project === undefined && projectsRead.kind !== "loading";
   useDocumentTitle(
-    project === undefined || route === undefined
+    route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`,
+      : projects.data === undefined || projectsRead.replaced
+        ? "Dispatch"
+        : project === undefined
+          ? "Not found · Dispatch"
+          : `${route.project} · ${project.name} · Dispatch`,
     !standaloneAccess
   );
+  const navigation = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(navigation, () => {
+    const selected =
+      route === undefined ? null : document.getElementById(tabButtonId("project", route.kind));
+    return selected !== null && focusNoScroll(selected);
+  });
   const retiredTab = retiredProjectTabRedirect(address.pathname);
   if (retiredTab !== undefined) {
     return <AddressRedirect to={retiredTab} />;
@@ -132,30 +144,29 @@ export function ProjectPage(): ReactNode {
     return <NotFoundPage />;
   }
   const sourceError = (
-    <QueryError
+    <PageError
       message="Could not load this project's architecture sources."
-      onRetry={() => void sources.refetch()}
-      retrying={sources.isFetching}
+      reads={[sourcesRead]}
     />
   );
   if (standaloneAccess) {
     return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
   }
-  if (projects.isPending) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+  if (projectsRead.replaced) {
+    return <PageError message="Could not load this project." reads={[projectsRead]} />;
   }
-  if (projects.isError) {
-    return <p className={dangerText}>Could not load this project.</p>;
+  if (projects.data === undefined) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (project === undefined) {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sources.isPending) {
-      return null;
-    }
-    if (sources.isError) {
+    if (sourcesRead.replaced) {
       return sourceError;
+    }
+    if (sources.data === undefined) {
+      return null;
     }
     if (hasSource) {
       return (
@@ -170,11 +181,11 @@ export function ProjectPage(): ReactNode {
     );
   }
   if (route.kind === "architecture") {
-    if (sources.isPending) {
-      return null;
-    }
-    if (sources.isError) {
+    if (sourcesRead.replaced) {
       return sourceError;
+    }
+    if (sources.data === undefined) {
+      return null;
     }
     if (!hasSource) {
       return <NotFoundPage />;
@@ -188,6 +199,7 @@ export function ProjectPage(): ReactNode {
 
   return (
     <section>
+      <RefreshFailed className="mb-3" reads={[projectsRead, sourcesRead]} what="this project" />
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
@@ -206,7 +218,7 @@ export function ProjectPage(): ReactNode {
         {}
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
-        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1" ref={navigation}>
           <Tabs
             activeTab={activeTab}
             ariaLabel="Project"
@@ -215,21 +227,17 @@ export function ProjectPage(): ReactNode {
             onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
-          {}
-          {sources.isPending ? (
+          {sourcesRead.kind === "loading" ? (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
             </span>
-          ) : sources.isError && sources.data === undefined ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              <Button onClick={() => void sources.refetch()} variant="link">
-                Retry
-              </Button>
-            </span>
+          ) : sources.data === undefined ? (
+            <QueryError
+              error={sourcesRead.error}
+              message="Could not check for an architecture."
+              onRetry={() => void sourcesRead.refetch()}
+              reads={[sourcesRead]}
+            />
           ) : null}
         </div>
         {activeTab === "issues" ? (

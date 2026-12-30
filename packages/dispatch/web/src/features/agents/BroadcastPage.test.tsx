@@ -8,6 +8,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -483,6 +484,71 @@ test("the broadcast's body and a recipient's answer render as Markdown blocks, l
     );
     expect(row.querySelector("ul > li > em")?.textContent).toBe("green");
     expect(row.textContent).not.toContain("- stopped");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test.each([
+  ["its own read", 1],
+  ["a later read", 2],
+] as const)(
+  "Retry of a delivery hands the focus to the broadcast's error when Dispatch refuses %s after it",
+  async (_which, refused) => {
+    const user = userEvent.setup();
+    const first = attempt({ error: "no live session", state: "failed" });
+    const page = renderBroadcast(
+      broadcast([first]),
+      undefined,
+      {},
+      agents,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      if (refused === 1) page.getBroadcast.mockRejectedValue(refusal());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.getBroadcast).toHaveBeenCalledTimes(2));
+      if (refused === 2) {
+        await afterFrameAndTasks();
+        page.getBroadcast.mockRejectedValue(refusal());
+        await act(() => page.queryClient.invalidateQueries({ queryKey: ["broadcast"] }));
+      }
+      const error = await screen.findByRole("alert");
+      expect(error).toHaveTextContent("Could not load this broadcast");
+      await waitFor(() =>
+        expect(within(error).getByRole("button", { name: "Retry" })).toHaveFocus()
+      );
+    } finally {
+      stopFixup();
+      page.view.unmount();
+      page.restore();
+    }
+  }
+);
+
+test("Retry of a broadcast that never loaded stays, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const page = renderBroadcast(
+    broadcast([attempt({ state: "sent" })]),
+    undefined,
+    {},
+    agents,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    page.getBroadcast.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.resetQueries({ queryKey: ["broadcast"] }));
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    page.getBroadcast.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
   } finally {
     page.view.unmount();
     page.restore();

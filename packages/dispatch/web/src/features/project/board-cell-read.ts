@@ -3,50 +3,53 @@ import { type RefObject, useEffect } from "react";
 
 import { type BoardCellAddress, type BoardFilters, boardPageQuery } from "../../api/board-reads";
 import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { type ButtonRead, readOut } from "../../components/read-button";
 export function useBoardCellRead(
   end: RefObject<HTMLElement | null>,
   project: string,
   filters: BoardFilters,
   cell: BoardCellAddress
 ) {
-  const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = useInfiniteQuery(
+  const { error, fetchNextPage, fetchStatus, hasNextPage, isFetchingNextPage } = useInfiniteQuery(
     boardPageQuery(project, filters, cell)
   );
+  const read: ButtonRead = { error, fetchStatus };
+  const out = readOut(read);
 
   useEffect(() => {
     const node = end.current;
-    if (node === null || !hasNextPage || isFetching || typeof IntersectionObserver === "undefined")
-      return;
+    if (node === null || !hasNextPage || out || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry?.isIntersecting === true) void fetchNextPage({ cancelRefetch: false });
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [end, fetchNextPage, hasNextPage, isFetching]);
+  }, [end, fetchNextPage, hasNextPage, out]);
 
   useEffect(() => {
     const node = end.current;
     if (node === null || !isFetchingNextPage) return;
-    let readOut: (() => void) | null = null;
+    let answered: (() => void) | null = null;
     const arm = () => {
       armHeldControl(node);
-      readOut ??= pressWriteOut(pressOfWrite());
+      answered ??= pressWriteOut(pressOfWrite());
     };
     if (document.activeElement === node) arm();
     node.addEventListener("focus", arm);
     return () => {
       node.removeEventListener("focus", arm);
-      readOut?.();
+      answered?.();
     };
   }, [end, isFetchingNextPage]);
 
   const reading: "next-page" | "refresh" | undefined = isFetchingNextPage
     ? "next-page"
-    : isFetching
+    : out
       ? "refresh"
       : undefined;
   return {
     hasMore: hasNextPage,
+    read,
     reading,
     loadMore: fetchNextPage,
   };

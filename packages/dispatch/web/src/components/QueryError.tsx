@@ -1,17 +1,22 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
+import { useLastError } from "../api/page-error";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
-import { pressOfWrite, pressWriteOut, type WritePress } from "./focus-place";
-import { heldPress } from "./held-press";
+import { errorGoes } from "./focus-place";
+import { useRefusal } from "./RefusableButton";
+import { attach, type ButtonRead, ownRead, useReadButton } from "./read-button";
 
 export interface QueryErrorProps {
   alert?: boolean;
   error?: unknown;
   message: string;
   onRetry?: () => void;
+  reads?: readonly ButtonRead[];
   retryLabel?: string;
   retrying?: boolean;
+  refusal?: string | null;
+  retryRef?: Ref<HTMLButtonElement>;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -22,17 +27,35 @@ export function AgentListRefilling({ className }: { className?: string }): React
   );
 }
 
+export const RETRYING = "Retrying…";
+
 export function QueryError({
   alert = true,
   error,
   message,
   onRetry,
+  reads,
+  refusal = null,
   retryLabel = "Retry",
+  retryRef,
   retrying = false,
 }: QueryErrorProps): ReactNode {
-  const refilling = isAgentListRefilling(error);
-  const retryPress = useRef<WritePress>(null);
-  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
+  const refilling = isAgentListRefilling(useLastError(error));
+  const { props: reason, words } = useRefusal(refusal);
+  const retry = useReadButton({
+    held: refusal !== null,
+    reads: reads ?? [ownRead(retrying)],
+    ref: (control) => {
+      if (control === null) return undefined;
+      const detach = attach(retryRef, control);
+      return () => {
+        if (reads !== undefined) errorGoes(control);
+        detach();
+      };
+    },
+    start: () => onRetry?.(),
+    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+  });
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
@@ -41,16 +64,19 @@ export function QueryError({
       {}
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, () => {
-            retryPress.current = pressOfWrite();
-            onRetry();
-          })}
-          type="button"
-        >
-          {retryLabel}
-        </button>
+        <>
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button
+            className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+            {...retry.props}
+            {...reason}
+            data-acts-at-once={reads === undefined ? "" : undefined}
+            type="button"
+          >
+            {retry.label}
+          </button>
+          {words}
+        </>
       )}
     </div>
   );

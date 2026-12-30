@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -51,15 +51,15 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
+import { focusAnswerField } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { ASK_OPTION_KEYS, OptionDigitsContext } from "../inbox/option-digits";
 import { RewriteBadge } from "../inbox/RewriteBadge";
-import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
+import { handOffFrom, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
@@ -189,6 +189,7 @@ export function AskBody({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal,
     inInbox,
@@ -268,6 +269,14 @@ export function AskBody({
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
+  const choiceLeft = useRef<{ byReader: boolean; button: HTMLButtonElement } | null>(null);
+  useLayoutEffect(() => {
+    const left = choiceLeft.current;
+    choiceLeft.current = null;
+    if (left !== null && formRef.current !== null && focusLost()) {
+      handOffFrom(formRef.current, left.button, left.byReader);
+    }
+  });
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
@@ -276,13 +285,12 @@ export function AskBody({
         button.focus();
       }
       return () => {
-        const form = formRef.current;
-        if (form !== null && document.activeElement === button) {
-          handOffFocus(form, askedBack.current);
+        if (document.activeElement === button) {
+          choiceLeft.current = { button, byReader: askedBack.current };
         }
       };
     },
-    [askedBack, formRef, takeChoiceFocus]
+    [askedBack, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   const drawsUrgencyWord =
@@ -498,7 +506,9 @@ export function AskBody({
                     askBack: clarificationRefusal,
                   }
           }
-          shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
+          shownAtOnce={
+            (reasonRequired || documentRefusal !== null) && !menu.asksBack ? ["answer"] : []
+          }
           upload={upload}
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
@@ -605,62 +615,63 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  const options = (displayedAsk.options ?? []).length === 0 ? null : (
-    <fieldset
-      aria-disabled={refusing || undefined}
-      className="min-w-0 space-y-2"
-      ref={optionsRef}
-      {...(inInbox ? ARM_ON_PRESS : undefined)}
-      {...marks?.authorText}
-    >
-      <legend className="sr-only" {...marks?.pageChrome}>
-        {ASK_FORM_WORDS.options}
-      </legend>
-      {(displayedAsk.options ?? []).map((option, index) => (
-        <AskChoiceRow
-          checked={selected.includes(option.label)}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[index]}
-          key={option.label}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusReasonOnShow.current = requiresReason(option.label);
-            selectRealOption(option.label);
-          }}
-          option={original === undefined ? option : originalOption(option, original)}
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      ))}
-      {isApproval ? null : (
-        <AskChoiceRow
-          checked={otherSelected}
-          form={formId}
-          held={refusing}
-          hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
-          multiple={displayedAsk.multiple}
-          name={`ask-${displayedAsk.id}`}
-          onChange={() => {
-            focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
-            toggleOther();
-          }}
-          onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
-          option={{ label: ASK_FORM_WORDS.other }}
-          other
-          palette={palette}
-          renderText={renderText}
-          showHotkey={showOptionDigits}
-          showHotkeyOnFocus={optionDigits?.kind === "row"}
-          source={source}
-        />
-      )}
-    </fieldset>
-  );
+  const options =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset
+        aria-disabled={refusing || undefined}
+        className="min-w-0 space-y-2"
+        ref={optionsRef}
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
+        {...marks?.authorText}
+      >
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option, index) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[index]}
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={original === undefined ? option : originalOption(option, original)}
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            form={formId}
+            held={refusing}
+            hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              focusOtherOnPick.current = !displayedAsk.multiple || !otherSelected;
+              toggleOther();
+            }}
+            onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
+            option={{ label: ASK_FORM_WORDS.other }}
+            other
+            palette={palette}
+            renderText={renderText}
+            showHotkey={showOptionDigits}
+            showHotkeyOnFocus={optionDigits?.kind === "row"}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -706,6 +717,7 @@ export function AskBody({
         <QueryError
           message={answerFailure.message}
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          refusal={documentRefusal}
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -721,6 +733,7 @@ export function AskBody({
             retriedNote.current = keptAnswer;
             keptAnswer.retry();
           }}
+          refusal={documentRefusal}
           retrying={mutation.kept === undefined}
         />
       )}
@@ -820,7 +833,11 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {options === null ? null : <div className="mt-3" ref={optionsBox}>{options}</div>}
+      {options === null ? null : (
+        <div className="mt-3" ref={optionsBox}>
+          {options}
+        </div>
+      )}
       {}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine

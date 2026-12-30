@@ -337,6 +337,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           Copy my edit
         </Button>
         <Button
+          data-acts-at-once=""
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
@@ -706,7 +707,14 @@ export function ThreadCard({
             {isClosed ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <Button onClick={() => onAction(root.id, "reopen")} variant="link">
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "reopen");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
+                  >
                     Reopen
                   </Button>
                 ) : !thread.resolved ? (

@@ -37,10 +37,12 @@ import {
   pressOnRowMark,
   registerBarSelection,
   repeatTookFocusFrom,
+  returnFromPlaceOf,
   scrollToNearest,
   visibleMarkPoint,
   type WritePress,
   yieldMarkPressTo,
+  yieldPressTo,
 } from "./focus-place";
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
@@ -327,18 +329,22 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       landNow(live, place.kind === "place" ? place.last : null, to);
     });
   }, [landNow, settle]);
+  const parkedLandingOwed = useCallback(
+    () => (owed.current !== null || pending.current !== null) && !focusedOutOfSight(),
+    []
+  );
   const parkOrLand = useCallback(
     (live: MarkedList, last: string | null, to?: LandingTarget) => {
       if (anyLeaving(live)) {
         if (focusOnDocument()) {
-          park(live, last, to);
+          park(live, last, parkedLandingOwed, to);
           owedFocus.current = document.activeElement;
         }
         return;
       }
       landAfterFootPass();
     },
-    [landAfterFootPass]
+    [landAfterFootPass, parkedLandingOwed]
   );
   const landingOwed = useCallback(() => {
     if (owed.current !== null) return true;
@@ -559,7 +565,12 @@ function afterAnswer(
   return () => end(false);
 }
 
-function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
+function park(
+  list: MarkedList,
+  last: string | null,
+  landingOwed: () => boolean,
+  to?: LandingTarget
+): void {
   const mark = last === null || (to !== undefined && to() === null) ? null : list.control(last);
   const bar = list.bar();
   const foot = barAtFoot(bar);
@@ -568,6 +579,7 @@ function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
     focusListStop(list.list());
     return;
   }
+  yieldPressTo(landingOwed);
   focusNoScroll(mark);
 }
 
@@ -674,17 +686,22 @@ function markShown(
 
 export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactNode {
   const wentHolding = useRef<Element | null>(null);
+  const returnToPart = useRef<(() => void) | null>(null);
   useEffect(() => {
     const held = wentHolding.current;
     if (held === null) return;
     wentHolding.current = null;
-    if (focusOnDocument() && !outOfSight(held) && (causedByReader(held) || pressOnRowMark())) {
+    if (focusOnDocument() && (causedByReader(held) || pressOnRowMark())) {
+      if (outOfSight(held)) {
+        returnToPart.current?.();
+        return;
+      }
       const named = returnFocus?.() ?? null;
       if (named !== null) landNearest(named);
     }
   });
   if (bar.count === 0 && bar.state === undefined) return null;
-  return <DrawnBar {...bar} wentHolding={wentHolding} />;
+  return <DrawnBar {...bar} returnToPart={returnToPart} wentHolding={wentHolding} />;
 }
 
 const BAR_LINE: Record<ControlSize, string> = {
@@ -727,9 +744,11 @@ function DrawnBar({
   rows,
   size = "comfortable",
   state,
+  returnToPart,
   wentHolding,
 }: Omit<SelectionBarProps, "returnFocus"> & {
   readonly wentHolding: RefObject<Element | null>;
+  readonly returnToPart: RefObject<(() => void) | null>;
 }): ReactNode {
   const ownRef = useRef<HTMLElement>(null);
   const ref = barRef ?? ownRef;
@@ -826,6 +845,9 @@ function DrawnBar({
       onKeyDownCapture={(event) => armOnBarKey(event, rows)}
       onFocus={(event) => {
         focused.current = event.target;
+        if (event.target instanceof HTMLElement) {
+          returnToPart.current = returnFromPlaceOf(event.target, { partOnly: true });
+        }
       }}
       ref={ref as Ref<HTMLDivElement>}
       role="toolbar"

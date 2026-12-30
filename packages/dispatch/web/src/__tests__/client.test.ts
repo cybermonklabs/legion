@@ -29,6 +29,7 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
+import { readsInFlight } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
@@ -1049,6 +1050,15 @@ test("a version download carries no deadline, and a file saved as JSON stays its
   const empty = await texts.getArtifactVersion("artifact-1", 2);
   expect(isText(empty)).toBe(true);
   expect(empty).toMatchObject({ markdown: "", number: 2 });
+});
+
+test("a version answered with a page that is neither its text nor a stored file is a failed read", async () => {
+  const page = () =>
+    new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+  const api = createApiClient(stubFetch(page).fetch);
+  const before = readsInFlight();
+  await expect(api.getArtifactVersion("artifact-1", 1)).rejects.toThrow(TypeError);
+  expect(readsInFlight(), "the refused answer is still being read").toBe(before);
 });
 
 test("API client does not invoke its default fetch as a client method", async () => {

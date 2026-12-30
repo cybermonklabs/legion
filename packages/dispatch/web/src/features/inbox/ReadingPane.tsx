@@ -11,34 +11,37 @@ import {
   useRef,
   useState,
 } from "react";
-import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { useVersionText } from "../../api/artifact-version";
+import { usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { ApprovalChip, DOCUMENT_UNREADABLE } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { VersionView } from "../doc/VersionView";
+import { type VersionTextState, VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { useThreadOrder } from "../threads/thread-order";
 import {
+  APPROVAL_REQUEST_WORDS,
   RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardProps } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
@@ -84,10 +87,15 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function QuestionCard({
+  ask,
+  documentRefusal,
+  onAnswered,
+}: Pick<PaneFlowProps, "ask" | "onAnswered"> & Pick<AskCardProps, "documentRefusal">): ReactNode {
   return (
     <AskCard
       ask={ask}
+      documentRefusal={documentRefusal}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -235,43 +243,30 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
-  const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
-      if (approvedVersion === undefined) {
-        throw new Error("A baseline read needs the approved version.");
-      }
-      return api.getArtifactVersion(artifactId, approvedVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
-  });
+  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const baselineRead = useVersionText(artifactId, approvedVersion, { enabled: settled });
 
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
-  const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
+  const refused = documents.filter(({ read }) => read.kind === "refused");
+  const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
   const changeBaseline =
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
-  const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
-      if (latestVersion === undefined) {
-        throw new Error("A version read needs the latest version.");
-      }
-      return api.getArtifactVersion(artifactId, latestVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
-  });
+  const failed = artifactRead.replaced || (artifact !== undefined && latestVersion === undefined);
+  const versionRead = useVersionText(artifactId, latestVersion, { enabled: settled });
+  const [noted, setNoted] = useState<{ state: VersionTextState; version: number } | undefined>();
+  const noteText = useCallback(
+    (version: number, state: VersionTextState) => setNoted({ state, version }),
+    []
+  );
+  const text = noted !== undefined && noted.version === latestVersion ? noted.state : "loading";
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
-    settled &&
-    artifact !== undefined &&
-    isText(versionQuery.data) &&
-    versionQuery.data.markdown.includes(":ask{");
+    settled && artifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;
   const asksQuery = useQuery({
     ...ownerAsksQueryOptions(artifactId, issueKey),
     enabled: readsAsks,
@@ -279,7 +274,7 @@ function ApprovalBody({
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
-  const opened = isText(versionQuery.data) ? ask.id : undefined;
+  const opened = versionRead.data === undefined ? undefined : ask.id;
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -325,7 +320,15 @@ function ApprovalBody({
 
   const body = (): ReactNode => {
     if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
+      return (
+        <QuestionCard
+          ask={ask}
+          documentRefusal={
+            refused.length > 0 ? DOCUMENT_UNREADABLE : APPROVAL_REQUEST_WORDS.text_failed
+          }
+          onAnswered={onAnswered}
+        />
+      );
     }
     const question = (
       <div
@@ -348,10 +351,11 @@ function ApprovalBody({
       artifact === undefined ||
       user === undefined ||
       latestVersion === undefined ||
-      (approvedVersion !== undefined && baselineQuery.isPending);
+      (approvedVersion !== undefined && baselineRead.kind === "loading");
     return (
       <>
         {question}
+        <RefreshFailed className="mb-3" reads={[artifactRead, versionRead]} what="this document" />
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (
@@ -379,6 +383,7 @@ function ApprovalBody({
                 highlight={undefined}
                 issueKey={artifact.issue_key}
                 keyScope="inbox"
+                onText={noteText}
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }
@@ -406,11 +411,24 @@ function ApprovalBody({
           onNextChange={marked ? nextChange : undefined}
           onSkipToAnswer={undefined}
           sectionBlockId={undefined}
+          text={text}
           viewer={viewer}
         />
       }
       scroller={scroller}
     >
+      {refused.length > 0 ? (
+        <div className="mb-3">
+          <PageError
+            message={`Could not load ${refused.map(({ document }) => document.name).join(" and ")}.`}
+            reads={refused.map(({ read }) => read)}
+          />
+        </div>
+      ) : artifactRead.replaced ? (
+        <div className="mb-3">
+          <PageError message={`Could not load ${approval.name}.`} reads={[artifactRead]} />
+        </div>
+      ) : null}
       {body()}
     </PaneFrame>
   );

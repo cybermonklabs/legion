@@ -29,6 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
@@ -163,7 +164,9 @@ export function SplitButton({
           }
           if (actionHeld) {
             event.preventDefault();
+            return;
           }
+          armHeldClick(event);
         }}
         title={tooltips ? (actionRefusal ?? undefined) : undefined}
         type="submit"
@@ -233,7 +236,9 @@ export function SplitButton({
               if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 event.preventDefault();
                 event.stopPropagation();
-                run(item);
+                const pressed = list.find((one) => one.dataset.askMenuItem === item.id);
+                pressed?.focus();
+                pressed?.click();
               }
             }}
           >

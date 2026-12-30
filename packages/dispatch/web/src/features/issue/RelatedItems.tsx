@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
+import { readFailed } from "../../api/page-error";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
@@ -37,7 +38,7 @@ function useRelatedItems(project: string, title: string) {
 
 export function RelatedItems({ project, title }: { project: string; title: string }): ReactNode {
   const { query, shown, trimmed, waiting } = useRelatedItems(project, title);
-  const failed = shown && !waiting && query.isError;
+  const failed = shown && !waiting && readFailed(query);
   const answer = failed || waiting ? undefined : query.data;
   const checking = shown && !failed && answer === undefined;
   let body: ReactNode;
@@ -48,7 +49,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
       <QueryError
         message="Could not check for related items."
         onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        reads={[query]}
       />
     );
   } else if (answer === undefined) {

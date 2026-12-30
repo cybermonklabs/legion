@@ -11,7 +11,8 @@ import {
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { userStateQuery } from "../../api/queries";
+import { readFailed, usePageRead } from "../../api/page-error";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import type {
@@ -22,7 +23,12 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armAcceptedPress,
+  focusOnMount,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -30,6 +36,7 @@ import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -136,8 +143,9 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const subscribersRead = usePageRead(["subscribers", issue.key], subscribers);
+  const subscriberList = readFailed(subscribers) ? [] : (subscribers.data ?? []);
+  const subscribersCounted = !readFailed(subscribers) && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
@@ -523,6 +531,7 @@ export function IssueHeader({
                   }
                   if (event.key === "Enter") {
                     event.preventDefault();
+                    armAcceptedPress(event.currentTarget);
                     returningTitleFocus.current = true;
                     saveTitle();
                   }
@@ -616,12 +625,17 @@ export function IssueHeader({
               <ApprovalChip
                 artifact={documentArtifact}
                 layout="contents"
+                read={issueQuery(issue.key).queryKey}
                 showActions={showApprovalActions}
                 variant="header"
               />
             )}
             {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              <ApprovalSteps
+                entries={entries}
+                primaryArtifactId={issue.primary_artifact_id}
+                read={issueQuery(issue.key).queryKey}
+              />
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}
@@ -749,12 +763,11 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {subscribers.isError ? (
-        <QueryError
+      {readFailed(subscribers) ? (
+        <SectionError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          reads={[subscribersRead]}
         />
       ) : null}
       {updateState.isError ? (

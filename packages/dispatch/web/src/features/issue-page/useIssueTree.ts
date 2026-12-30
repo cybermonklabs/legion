@@ -13,6 +13,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
+import { errorOf } from "../../components/read-button";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
@@ -55,6 +56,7 @@ export interface IssueTreeView {
 }
 
 export interface NamesFailure {
+  readonly error?: unknown;
   readonly failure: number;
   readonly retry: () => void;
   readonly retrying: boolean;
@@ -270,13 +272,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
     ],
   ]);
-  const retrying = (!targetsAnswered && targets.isFetching) || (!moreAnswered && more.isFetching);
+  const retrying =
+    (!targetsAnswered && targets.fetchStatus !== "idle") ||
+    (!moreAnswered && more.fetchStatus !== "idle");
+  const error = errorOf([...(targetsAnswered ? [] : [targets]), ...(moreAnswered ? [] : [more])]);
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
     (): NamesFailure | undefined =>
       stands
         ? {
+            error,
             failure,
             retry: () => {
               if (!targetsAnswered) void refetchTargets();
@@ -286,7 +292,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
             speaks,
           }
         : undefined,
-    [failure, moreAnswered, refetchMore, refetchTargets, retrying, speaks, stands, targetsAnswered]
+    [
+      error,
+      failure,
+      moreAnswered,
+      refetchMore,
+      refetchTargets,
+      retrying,
+      speaks,
+      stands,
+      targetsAnswered,
+    ]
   );
   const naming = useMemo(
     () =>

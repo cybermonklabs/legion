@@ -16,6 +16,7 @@ import { Link } from "react-router-dom";
 
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
+import { useReadState } from "../../api/page-error";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { HolderName } from "../../components/list/holder";
 import { PriorityWord } from "../../components/list/priority";
@@ -441,7 +442,9 @@ function MapRegion({ children }: { children: ReactNode }): ReactNode {
 }
 
 export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
-  const map = useQuery(issueMapQuery(issueKey));
+  const mapQuery = issueMapQuery(issueKey);
+  const map = useQuery(mapQuery);
+  const error = useReadState(mapQuery.queryKey).error ?? null;
   const wide = useMediaQuery(ARROWS_QUERY);
   const [hovered, setHovered] = useState<string | undefined>(undefined);
   const [focused, setFocused] = useState<string | undefined>(undefined);
@@ -470,14 +473,14 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     [marked, words]
   );
 
-  const refusal = map.data !== undefined && "refusal" in map.data ? map.data.refusal : map.error;
+  const refusal = map.data !== undefined && "refusal" in map.data ? map.data.refusal : error;
   const refreshFailure =
-    map.error === null || map.data === undefined ? null : (
+    error === null || map.data === undefined ? null : (
       <QueryError
-        error={map.error}
+        error={error}
         message="Could not refresh the map. Showing the last loaded map."
         onRetry={() => void map.refetch()}
-        retrying={map.isFetching}
+        reads={[map]}
       />
     );
   if (isMapTooLarge(refusal) && refusal.limit !== undefined) {
@@ -495,7 +498,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
           error={refusal}
           message="Could not load the map."
           onRetry={() => void map.refetch()}
-          retrying={map.isFetching}
+          reads={[map]}
         />
       </MapRegion>
     );

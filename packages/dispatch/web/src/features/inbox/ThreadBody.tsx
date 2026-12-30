@@ -4,7 +4,8 @@ import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { type PageRead, usePageRead } from "../../api/page-error";
+import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -19,6 +20,8 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -404,59 +407,63 @@ function CommentThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getComment(thread.thread_id, press, signal)),
   });
+  const shown = usePageRead(commentsKey, comments);
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   const replies = useMemo(
     () => (comments.data?.replies ?? []).map(commentTurn),
     [comments.data?.replies]
   );
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (comments.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (comments.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   const root = comments.data.comment;
   return (
-    <QuotableReplyThread
-      composer={
-        postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="comment"
-          />
-        ) : (
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            kind="comment"
-            key={`composer:${thread.thread_id}`}
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "comment",
-              questionDocument: root.question_document,
-            }}
-            standing
-          />
-        )
-      }
-      turnActions={turnActions}
-      {...issueThreadTurns(
-        thread,
-        commentTurn(root),
-        replies,
-        markNewest,
-        openAtFirstUnread,
-        sending
-      )}
-    />
+    <>
+      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
+      <QuotableReplyThread
+        composer={
+          postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              mutationKey={threadSendKey(thread.thread_id)}
+              parentKind="comment"
+            />
+          ) : (
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
+              kind="comment"
+              key={`composer:${thread.thread_id}`}
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={owner}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "comment",
+                questionDocument: root.question_document,
+              }}
+              standing
+            />
+          )
+        }
+        turnActions={turnActions}
+        {...issueThreadTurns(
+          thread,
+          commentTurn(root),
+          replies,
+          markNewest,
+          openAtFirstUnread,
+          sending
+        )}
+      />
+    </>
   );
 }
 
@@ -530,11 +537,12 @@ function MessageThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getMessage(issueKey, thread.thread_id, press, signal)),
   });
+  const shown = usePageRead(messageKey, messages);
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (messages.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (messages.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   const read = messages.data;
   const root = read.message;
   const rootTurn = messageTurn(root);
@@ -542,45 +550,48 @@ function MessageThreadBody({
   const last = newestAttempt([read.message, ...(read.replies ?? [])]);
   const target = root.target;
   return (
-    <QuotableReplyThread
-      composer={
-        postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="message"
-          />
-        ) : (
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            key={`composer:${thread.thread_id}`}
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={{ issueKey, kind: "issue" }}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "message",
-              questionDocument: root.question_document,
-              ...(target === null
-                ? {}
-                : {
-                    thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
-                  }),
-            }}
-            standing
-          />
-        )
-      }
-      turnActions={turnActions}
-      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
-    />
+    <>
+      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
+      <QuotableReplyThread
+        composer={
+          postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              mutationKey={threadSendKey(thread.thread_id)}
+              parentKind="message"
+            />
+          ) : (
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
+              key={`composer:${thread.thread_id}`}
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={{ issueKey, kind: "issue" }}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "message",
+                questionDocument: root.question_document,
+                ...(target === null
+                  ? {}
+                  : {
+                      thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
+                    }),
+              }}
+              standing
+            />
+          )
+        }
+        turnActions={turnActions}
+        {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
+      />
+    </>
   );
 }
 
@@ -601,17 +612,19 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const shown = usePageRead(askThreadQuery(thread.thread_id).queryKey, read);
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (read.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (read.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
+      <RefreshFailed reads={[shown]} what="this thread" />
       {}
       <AskCard
         ask={read.data.ask}
@@ -623,6 +636,20 @@ function AskThreadBody({
         unread={unreadWrites(thread, read.data.replies ?? [])}
         variant="full"
       />
+    </div>
+  );
+}
+
+function ThreadLoadError({
+  read,
+  what,
+}: {
+  readonly read: PageRead;
+  readonly what: string;
+}): ReactNode {
+  return (
+    <div className="mt-2">
+      <PageError message={`Could not load this ${what}.`} reads={[read]} />
     </div>
   );
 }
@@ -669,6 +696,7 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
+  const shown = usePageRead(options.queryKey, messages);
   const live = useAgentStates({ sessions: [sessionId] });
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -682,10 +710,10 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="conversation" />;
   }
+  if (messages.data === undefined) return <LoadingSkeleton label="Opening the conversation" />;
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
@@ -701,6 +729,7 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
+      <RefreshFailed className="mt-2" reads={[shown]} what="this conversation" />
       <QuotableText
         onQuote={
           agent === undefined ||

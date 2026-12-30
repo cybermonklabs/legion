@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
@@ -81,6 +82,7 @@ function StepState({
   actionsTogether,
   entry,
   primaryArtifactId,
+  read,
   size,
   versions,
 }: {
@@ -89,6 +91,7 @@ function StepState({
   actionsTogether: boolean;
   entry: StepEntry;
   primaryArtifactId: string;
+  read: QueryKey;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
@@ -116,6 +119,7 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        read={read}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -195,6 +199,7 @@ export function ApprovalSteps({
   entries,
   layout = "block",
   primaryArtifactId,
+  read,
   reasons = true,
   size = "default",
   testId = "issue-approval-steps",
@@ -205,6 +210,7 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
+  read: QueryKey;
   reasons?: boolean;
   size?: "compact" | "default";
   testId?: string;
@@ -242,6 +248,7 @@ export function ApprovalSteps({
               actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
+              read={read}
               size={size}
               versions={versions}
             />

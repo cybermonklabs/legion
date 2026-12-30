@@ -5,8 +5,9 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { RETRYING } from "../../components/QueryError";
+import { useReadButton } from "../../components/read-button";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -399,6 +400,12 @@ export function ReferencedBy({
     });
   };
   const failed = standsFailed(query) || (retried === undefined && query.isError);
+  const again = useReadButton({
+    reads: [query],
+    ref: retryRef,
+    start: retry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -413,14 +420,9 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {}
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
-            ref={retryRef}
-            type="button"
-          >
-            {query.isFetching ? "Retrying…" : "Retry"}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button className={`font-medium underline ${tokens.link}`} {...again.props} type="button">
+            {again.label}
           </button>
         </p>
       ) : null}

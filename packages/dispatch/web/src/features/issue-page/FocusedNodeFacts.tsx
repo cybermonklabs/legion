@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
+import { useStateNow } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
@@ -198,6 +199,7 @@ function AskThreadFacts({
   });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
+  const ownNow = useStateNow(askThreadQuery(askId).queryKey);
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;
   const retry = useRetryHandOff(firstControl);
@@ -211,7 +213,8 @@ function AskThreadFacts({
             message={ANSWER_LINES.ask_thread_unreadable}
             onRetry={retryRead(own)}
             {...retry}
-            retrying={own.isFetching}
+            retrying={own.fetchStatus !== "idle"}
+            stateNow={ownNow}
           />
         </div>
       ) : null}
@@ -401,6 +404,7 @@ function ItemControls({
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
         <PageButton
+          data-acts-at-once=""
           aria-pressed={pinned}
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
@@ -497,7 +501,7 @@ function ItemControls({
                   <PageButton
                     onClick={(event) => {
                       armHeldClick(event);
-                      retry.mutate(delivery);
+                      if (!retry.isPending) retry.mutate(delivery);
                     }}
                     pending={retry.isPending}
                   >

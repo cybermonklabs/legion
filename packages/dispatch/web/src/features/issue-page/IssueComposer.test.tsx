@@ -7,10 +7,12 @@ import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
+import { answerAskAnswers, answerAskHandOns } from "../../__tests__/send-answers";
 import { shownText } from "../../__tests__/shown-text";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -28,11 +30,15 @@ import type {
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import "../dashboard/DashboardTab";
+import { heldLanding } from "../inbox/held-landing-fixture";
+import { focusAt, openWholePage, pressFromKeys } from "../margin/whole-page-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import {
   ALICE,
   answerBoxReads,
@@ -2180,3 +2186,82 @@ function plannerThread(): MessageRead {
 }
 
 const JUST_NOW = "just now";
+
+const wholePageAsk = askRecord("ask-1", { waiting_on: "human", waiting_on_person: "alice" });
+
+const questionRow = () => waitFor(() => rowOf("ask-1"));
+
+const PAGE_REREADS = {
+  "a hand-on in Details": async (user) => {
+    const row = await questionRow();
+    act(() => row.focus());
+    const picker = await screen.findByRole("button", { name: /^Hand this question to/ });
+    await pressFromKeys(user, picker);
+    await user.keyboard("bob{Enter}");
+  },
+  "the dashboard's Answer": async (user) => {
+    const card = within(await screen.findByTestId("dashboard-item-question-ask-1"));
+    await user.click(await card.findByRole("radio", { name: /Yes/ }));
+    await pressFromKeys(user, card.getByRole("button", { name: "Answer" }));
+  },
+  "a question row's reply": async (user) => {
+    const row = await questionRow();
+    act(() => row.focus());
+    await user.keyboard("r");
+    await user.type(writeField(), "Because.");
+    const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
+    await pressFromKeys(user, send);
+  },
+  "the box's Send": async (user) => {
+    await questionRow();
+    await user.type(writeField(), "Because.");
+    const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
+    await pressFromKeys(user, send);
+  },
+  "the box, sent from its field": async (user) => {
+    await questionRow();
+    await user.type(writeField(), "Because.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+} satisfies Record<string, (user: UserEvent) => Promise<void>>;
+
+test.each(Object.keys(PAGE_REREADS) as (keyof typeof PAGE_REREADS)[])(
+  "%s hands the focus to the error's Back to inbox when Dispatch refuses the issue's read after it",
+  async (control) => {
+    const user = userEvent.setup();
+    const whole = openWholePage("the new issue page", {
+      address: presetPath(
+        "CORE-1",
+        control === "the dashboard's Answer" ? "dashboard" : "conversation"
+      ),
+      asks: [wholePageAsk],
+      of: { ...issueDetails(), artifacts: [] },
+    });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const writes = [
+      spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]),
+      spyOn(api, "createComment").mockImplementation(() =>
+        landing.answer(commentRecord("comment-3", ALICE, "Because."))
+      ),
+      answerAskAnswers().mockImplementation(() =>
+        landing.answer({ ...wholePageAsk, state: "answered" })
+      ),
+      answerAskHandOns().mockImplementation((_id, { asked_of }) =>
+        landing.answer({ ...wholePageAsk, asked_of })
+      ),
+    ];
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await PAGE_REREADS[control](user);
+      await landing.land();
+      await whole.refuseRereads(404);
+      const error = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusAt(error, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      for (const write of writes) write.mockRestore();
+    }
+  }
+);

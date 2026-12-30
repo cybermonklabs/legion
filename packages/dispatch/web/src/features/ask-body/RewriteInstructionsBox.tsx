@@ -125,7 +125,7 @@ export function RewriteInstructionsBox({
       <div className="flex flex-wrap items-center gap-2">
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
-            hooks={{ "data-rewrite-instructions-choice": choice.id }}
+            hooks={{ "data-rewrite-instructions-choice": choice.id, "data-acts-at-once": "" }}
             key={choice.id}
             onClick={() => send(choice.instructions)}
             size="compact"

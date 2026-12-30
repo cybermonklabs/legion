@@ -1,11 +1,13 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import { type PageRead, usePageReads } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { readOut } from "../../components/read-button";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -14,6 +16,7 @@ import {
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   approvalDocuments,
   approvalRefusalRead,
@@ -27,6 +30,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import type { VersionTextState } from "../doc/VersionView";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -38,7 +42,7 @@ import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
-const APPROVAL_REQUEST_WORDS = Object.freeze({
+export const APPROVAL_REQUEST_WORDS = Object.freeze({
   approve: "Approve",
   approved: "Approved",
   approving: "Approving…",
@@ -51,11 +55,23 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   failed: "Could not send your approval.",
   late: stillSendingText("approval", "recorded"),
   made: "recorded",
+  newer:
+    "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
+  newer_loading:
+    "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
+  text_failed:
+    "The text of this request could not be loaded. You can approve it once it is shown here.",
+  text_loading:
+    "The text of this request is still loading. You can approve it once it is shown here.",
+  unreadable: "This document can no longer be read. You can approve it once it can be read again.",
+  unreadable_other:
+    "A document of this request can no longer be read. You can approve the request once it can be read again.",
   what: "your approval",
 } as const);
 
 interface RequestDocument {
   readonly document: AskApprovalDocument;
+  readonly read: PageRead;
   readonly state: "pending" | "failed" | "approved" | "awaiting";
 }
 
@@ -64,25 +80,81 @@ export function useRequestDocuments(
   enabled: boolean
 ): readonly RequestDocument[] {
   const documents = approvalDocuments(approval);
-  const reads = useQueries({
-    queries: documents.map((document) => ({
-      ...artifactQueryOptions(document.artifact_id),
-      enabled,
-    })),
-  });
+  const queries = documents.map((document) => ({
+    ...artifactQueryOptions(document.artifact_id),
+    enabled,
+  }));
+  const results = useQueries({ queries });
+  const reads = usePageReads(
+    queries.map(({ queryKey }) => queryKey),
+    results
+  );
   return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
+    const read = reads[index] as PageRead;
+    const result = results[index];
+    if (result?.isError) return { document, read, state: "failed" };
+    if (result?.data === undefined) return { document, read, state: "pending" };
+    const approval = result.data.approval;
     return {
       document,
+      read,
       state:
         approval?.state === "approved" && approval.version === document.version
           ? "approved"
           : "awaiting",
     };
   });
+}
+
+function leadOf(
+  artifact: Artifact,
+  documents: readonly RequestDocument[]
+): RequestDocument | undefined {
+  return documents.find(({ document }) => document.artifact_id === artifact.id);
+}
+
+export function asksNewer(artifact: Artifact, documents: readonly RequestDocument[]): boolean {
+  const lead = leadOf(artifact, documents);
+  const drawn = versionsNewestFirst(artifact.versions)[0]?.number;
+  return lead !== undefined && drawn !== undefined && lead.document.version > drawn;
+}
+
+function useReadOfNewer(newer: boolean, lead: RequestDocument | undefined): void {
+  const queryClient = useQueryClient();
+  const asked = useRef("");
+  const missing =
+    newer && lead !== undefined && lead.read.kind === "current" && !readOut(lead.read)
+      ? `${lead.document.artifact_id} ${lead.document.version}`
+      : undefined;
+  const artifactId = lead?.document.artifact_id ?? "";
+  useEffect(() => {
+    if (missing === undefined || missing === asked.current) return;
+    asked.current = missing;
+    void queryClient.refetchQueries({ exact: true, ...artifactQueryOptions(artifactId) });
+  }, [artifactId, missing, queryClient]);
+}
+
+type HeldApproval =
+  | "newer"
+  | "newer_loading"
+  | "text_failed"
+  | "text_loading"
+  | "unreadable"
+  | "unreadable_other";
+
+const PANE_SAYS: ReadonlySet<HeldApproval> = new Set(["text_failed", "text_loading"]);
+
+function heldBecause(
+  documents: readonly RequestDocument[],
+  lead: RequestDocument | undefined,
+  text: VersionTextState,
+  newer: boolean
+): HeldApproval | null {
+  if (lead?.read.kind === "refused") return "unreadable";
+  if (documents.some(({ read }) => read.kind === "refused")) return "unreadable_other";
+  if (text !== "drawn") return text === "failed" ? "text_failed" : "text_loading";
+  if (!newer) return null;
+  return lead?.read.kind === "old" ? "newer" : "newer_loading";
 }
 
 function awaitsReview(documents: readonly RequestDocument[]): boolean {
@@ -171,11 +243,13 @@ export function ApprovalRequestReview({
   ask,
   documents,
   onAnswered,
+  text,
 }: {
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   onAnswered: (askId: string) => void;
+  text: VersionTextState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -250,6 +324,12 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
+  const lead = leadOf(artifact, documents);
+  const newer = asksNewer(artifact, documents);
+  useReadOfNewer(newer, lead);
+  const held = heldBecause(documents, lead, text, newer);
+  const readRefusal = held === null ? null : APPROVAL_REQUEST_WORDS[held];
+  const refusalId = useId();
   return (
     <>
       <ul
@@ -273,7 +353,8 @@ export function ApprovalRequestReview({
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
-          {...heldPress(pending, () =>
+          aria-describedby={readRefusal === null ? undefined : refusalId}
+          {...heldPress(pending || readRefusal !== null, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -290,6 +371,18 @@ export function ApprovalRequestReview({
           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
+      {readRefusal !== null && awaitsReview(documents) ? (
+        <p
+          className={
+            held !== null && PANE_SAYS.has(held)
+              ? "sr-only"
+              : `basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`
+          }
+          id={refusalId}
+        >
+          {readRefusal}
+        </p>
+      ) : null}
       {approve.late === undefined ? null : (
         <LateStatus
           className="basis-full"
@@ -305,6 +398,7 @@ export function ApprovalRequestReview({
           <QueryError
             message={ownStop}
             onRetry={() => submitGuard.retryLast(approve)}
+            refusal={readRefusal}
             retrying={pending}
           />
         </div>
@@ -331,6 +425,7 @@ export function ApprovalRequestReview({
             );
             kept.retry();
           }}
+          refusal={readRefusal}
           ref={keptNotice}
         />
       )}

@@ -1,6 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
+import { issueQuery } from "../../api/queries";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { pageHairBorder } from "../../theme/classes";
 import {
@@ -88,10 +89,13 @@ function AskItem({
 function StaleItem({
   document,
   issue,
+  page,
 }: {
   document: Extract<WaitingItem, { kind: "stale" }>["document"];
   issue: IssueDetails;
+  page: DashboardPage;
 }): ReactNode {
+  const { queryKey } = issueQuery(issue.key, page === "new");
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
@@ -99,7 +103,7 @@ function StaleItem({
       </span>
       {}
       <div className="contents" {...authorText}>
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip artifact={document} read={queryKey} variant="header" />
       </div>
     </div>
   );
@@ -204,7 +208,7 @@ function ItemBody({
     case "approval":
       return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
     case "stale":
-      return <StaleItem document={item.document} issue={issue} />;
+      return <StaleItem document={item.document} issue={issue} page={page} />;
     case "decision":
       return (
         <DecisionItem

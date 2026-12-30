@@ -20,6 +20,7 @@ import {
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree, ReferenceTarget } from "../../api/types";
+import { armAcceptedPress } from "../../components/focus-place";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
@@ -258,10 +259,13 @@ export function PriorityDescription({
       const current = held.current;
       if (current === undefined) return;
       stop(current);
-      current.timer = window.setTimeout(
-        () => rest(current, latest.current, setFailure),
-        SAVE_AFTER_MS
-      );
+      current.timer = window.setTimeout(() => {
+        const box = current.handle.view.dom;
+        if (box === document.activeElement && heldText(current) !== current.base) {
+          armAcceptedPress(box);
+        }
+        rest(current, latest.current, setFailure);
+      }, SAVE_AFTER_MS);
     };
     const mount = async () => {
       const doc = await createDoc();

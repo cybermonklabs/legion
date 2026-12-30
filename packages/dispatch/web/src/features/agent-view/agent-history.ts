@@ -706,6 +706,13 @@ export function historyTopControl(history: AgentHistory, hasTurns = false): Hist
   return hasTurns ? { disabled: true, kind: "waiting" } : undefined;
 }
 
+export function historyReadOut(
+  { loadingGap, top }: AgentHistory,
+  { cursor, kind }: HistoryPageRead
+): boolean {
+  return kind === "top" ? top.kind === "loading" : loadingGap?.before === cursor.before;
+}
+
 export function dueTopRead(history: AgentHistory): HistoryPageRead | undefined {
   const { run } = history;
   if (run?.top !== true || run.next === undefined) return undefined;

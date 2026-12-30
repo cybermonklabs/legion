@@ -1,11 +1,16 @@
+import { Button } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
+import { armAcceptedPress } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
-import { StepButton } from "../../components/StepButton";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 import {
   TableBody,
   TableCell,
@@ -21,9 +26,38 @@ import { settingsMonoInput } from "./classes";
 
 const pageSize = 100;
 
+function MembersStep({
+  busy,
+  children,
+  onPress,
+  read,
+  refused,
+}: {
+  readonly busy: boolean;
+  readonly children: string;
+  readonly onPress: () => void;
+  readonly read: PageRead | undefined;
+  readonly refused: string | undefined;
+}): ReactNode {
+  const button = useReadButton({
+    held: busy || refused !== undefined,
+    reads: read === undefined ? [] : [read],
+    start: onPress,
+    words: { busy: "Loading members…", idle: children },
+  });
+  return (
+    <Button {...button.props} pending={busy || button.out} refused={refused}>
+      {button.label}
+    </Button>
+  );
+}
+
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
-  const [offset, setOffset] = useState(0);
+  const [{ offset, step }, setPage] = useState<{
+    readonly offset: number;
+    readonly step?: "next" | "previous";
+  }>({ offset: 0 });
   const me = useQuery(meQuery());
   const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
@@ -55,26 +89,28 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
-  const page = members.data;
+  const read = usePageRead(query.queryKey, {
+    data: members.isPlaceholderData ? undefined : members.data,
+    error: members.error,
+    fetchStatus: members.fetchStatus,
+    refetch: members.refetch,
+  });
+  const notOffered = isNotOfferedYet(read.error);
+  const page = read.replaced && !notOffered ? undefined : members.data;
+  if (!canManageMembers) return null;
+  if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
+  const stepRead: PageRead = members.isPlaceholderData ? read : { ...read, fetchStatus: "idle" };
   const busy = save.isPending || members.isPlaceholderData;
-  const unread = members.isError
-    ? apiErrorMessage(members.error, "Could not load members.")
-    : undefined;
-  const held = busy || members.isError;
+  const unread = read.replaced ? apiErrorMessage(read.error, "Could not load members.") : undefined;
+  const held = busy || read.replaced;
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {unread === undefined ? null : (
-        <QueryError
-          message={unread}
-          onRetry={() => void members.refetch()}
-          retrying={members.isFetching}
-        />
-      )}
+      {unread === undefined ? null : <PageError message={unread} reads={[read]} />}
+      <RefreshFailed reads={[read]} what="the members" />
       {page === undefined ? null : (
         <>
           <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
@@ -99,7 +135,9 @@ export function MembersSection(): ReactNode {
                       onChange={(event) => {
                         if (held) return;
                         const kind = event.target.value === "restricted" ? "restricted" : "full";
-                        if (kind !== member.member_kind) save.mutate({ email: member.email, kind });
+                        if (kind === member.member_kind) return;
+                        armAcceptedPress(event.currentTarget);
+                        save.mutate({ email: member.email, kind });
                       }}
                       value={member.member_kind}
                     >
@@ -115,24 +153,26 @@ export function MembersSection(): ReactNode {
             <div
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
-              <StepButton
-                onClick={() => setOffset(offset - pageSize)}
-                pending={busy}
+              <MembersStep
+                busy={busy}
+                onPress={() => setPage({ offset: offset - pageSize, step: "previous" })}
+                read={step === "previous" ? stepRead : undefined}
                 refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
               >
                 Previous members
-              </StepButton>
+              </MembersStep>
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
-              <StepButton
-                onClick={() => setOffset(offset + pageSize)}
-                pending={busy}
+              <MembersStep
+                busy={busy}
+                onPress={() => setPage({ offset: offset + pageSize, step: "next" })}
+                read={step === "next" ? stepRead : undefined}
                 refused={
                   unread ??
                   (offset + page.limit >= page.total ? "This is the last page." : undefined)
                 }
               >
                 Next members
-              </StepButton>
+              </MembersStep>
             </div>
           ) : null}
         </>

@@ -1,12 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
@@ -15,6 +16,7 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
+import { savePriority } from "../../__tests__/save-priority";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -26,12 +28,24 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { heldLanding } from "../inbox/held-landing-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { issue, specArtifact } from "../margin/margin-fixture";
+import {
+  errorControlOf,
+  focusAt,
+  openWholePage,
+  pressFromKeys,
+  projectDocument,
+} from "../margin/whole-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -84,7 +98,9 @@ function renderChip(
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
+  const look =
+    variant === "header" ? { read: ["artifact", target.id], variant } : ({ variant } as const);
+  const chip = <ApprovalChip artifact={target} {...look} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
       {page ? <NoTooltips>{chip}</NoTooltips> : chip}
@@ -263,7 +279,9 @@ test("Approve hands the focus on once its write lands", async () => {
       queryFn: () => api.getArtifact(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
-    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+    return data === undefined ? null : (
+      <ApprovalChip read={["artifact", data.id]} artifact={data} variant="header" />
+    );
   }
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(
@@ -349,6 +367,7 @@ test("approving again after a stopped approval and a change request goes under i
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         variant="header"
       />
@@ -419,6 +438,7 @@ test("a change request the reader stopped says it may have been made, not that i
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         variant="header"
       />
@@ -492,6 +512,7 @@ test("Request changes returns focus to its opener after a backdrop click in main
     <QueryClientProvider client={queryClient}>
       <main tabIndex={-1}>
         <ApprovalChip
+          read={["artifact", "artifact-1"]}
           artifact={artifact({ latest_version: 3, state: "awaiting" })}
           variant="header"
         />
@@ -585,7 +606,12 @@ test("Request changes hands the focus on once its write lands", async () => {
       <main>
         <button type="button">Back to documents</button>
         {!reviewed && (
-          <ApprovalChip artifact={before} onReviewed={() => setReviewed(true)} variant="header" />
+          <ApprovalChip
+            read={["artifact", before.id]}
+            artifact={before}
+            onReviewed={() => setReviewed(true)}
+            variant="header"
+          />
         )}
       </main>
     );
@@ -732,6 +758,114 @@ test("outside NoTooltips, closing the dialog in the same moment as Request chang
   }
 });
 
+const UNREAD_DOCUMENTS = [
+  [
+    "may be old",
+    noAnswer,
+    "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
+  ],
+  [
+    "can no longer be read",
+    refusal,
+    "This document can no longer be read. You can review it once it can be read again.",
+  ],
+] as const;
+
+const REVIEW_PAGES = [
+  ["a page with tooltips", false],
+  ["the new issue page", true],
+] as const;
+
+test.each(
+  UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
+    REVIEW_PAGES.map(([where, page]) => [state, where, page, error, why] as const)
+  )
+)(
+  "while the document %s, Approve and Request changes on %s send nothing by pointer or key, and say why in sight",
+  async (_state, _where, page, error, why) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 1, state: "awaiting" });
+    const queryKey = ["artifact", target.id];
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKey, target);
+    const review = answerArtifactReviews();
+    const chip = <ApprovalChip artifact={target} read={queryKey} variant="header" />;
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        {page ? <NoTooltips>{chip}</NoTooltips> : chip}
+      </QueryClientProvider>
+    );
+    const read = (queryFn: () => Promise<Artifact>) =>
+      act(() => queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined));
+    try {
+      await read(() => Promise.reject(error()));
+      expect(screen.getByText(why).closest(".sr-only")).toBeNull();
+      for (const name of ["Approve", "Request changes"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(button).toHaveFocus();
+      }
+      expect(review).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await read(async () => target);
+      expect(screen.queryByText(why)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      expect(review).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      review.mockRestore();
+    }
+  }
+);
+
+test.each(UNREAD_DOCUMENTS)(
+  "while the document %s, the Retry beside a refused Approve and the open Request changes dialog send nothing, and say why",
+  async (_state, error, why) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const queryKey = ["artifact", target.id];
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKey, target);
+    const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ApprovalChip artifact={target} read={queryKey} variant="header" />
+      </QueryClientProvider>
+    );
+    const read = (queryFn: () => Promise<Artifact>) =>
+      act(() => queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined));
+    try {
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await read(() => Promise.reject(error()));
+      expect(retry).toHaveAccessibleDescription(why);
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(review).toHaveBeenCalledTimes(1);
+
+      await read(async () => target);
+      await user.click(screen.getByRole("button", { name: "Request changes" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+      await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+      await read(() => Promise.reject(error()));
+      const send = dialog.getByRole("button", { name: "Request changes" });
+      expect(send).toHaveAccessibleDescription(why);
+      await user.click(send);
+      expect(review).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      review.mockRestore();
+    }
+  }
+);
+
 test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockResolvedValue({
@@ -801,6 +935,7 @@ test("a change request made with its answer lost closes the dialog, refuses noth
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         variant="header"
       />
@@ -874,6 +1009,7 @@ test("a form refusal of Approve survives a redraw of the header, for the version
   const header = (drawing: number, latest: number) => (
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: latest, state: "awaiting" })}
         key={drawing}
         variant="header"
@@ -915,6 +1051,7 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
   const header = (drawing: number) => (
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 12, state: "awaiting" })}
         key={drawing}
         variant="header"
@@ -946,6 +1083,7 @@ test("a form refusal that comes after a live update took away the control the re
   const page = (elsewhere: boolean) => (
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 12, state: "awaiting" })}
         variant="header"
       />
@@ -980,7 +1118,11 @@ test("inside NoTooltips an approval that lands after a live update took away the
   const page = (approval: UncarriedApproval, elsewhere: boolean) => (
     <QueryClientProvider client={queryClient}>
       <NoTooltips>
-        <ApprovalChip artifact={artifact(approval)} variant="header" />
+        <ApprovalChip
+          read={["artifact", "artifact-1"]}
+          artifact={artifact(approval)}
+          variant="header"
+        />
         {elsewhere ? <button type="button">Elsewhere</button> : null}
       </NoTooltips>
     </QueryClientProvider>
@@ -1038,7 +1180,11 @@ test("inside NoTooltips an approval that lands after the reader pressed the page
   const page = (approval: UncarriedApproval) => (
     <QueryClientProvider client={queryClient}>
       <NoTooltips>
-        <ApprovalChip artifact={artifact(approval)} variant="header" />
+        <ApprovalChip
+          read={["artifact", "artifact-1"]}
+          artifact={artifact(approval)}
+          variant="header"
+        />
       </NoTooltips>
     </QueryClientProvider>
   );
@@ -1090,9 +1236,10 @@ function onNewPage(target: Artifact, host: (typeof NEW_PAGE_APPROVES)[number]): 
       <NoTooltips>
         <main>
           {host === "the header's chip" ? (
-            <ApprovalChip artifact={target} variant="header" />
+            <ApprovalChip read={["artifact", target.id]} artifact={target} variant="header" />
           ) : (
             <ApprovalSteps
+              read={["artifact", target.id]}
               actions
               entries={[{ document: target, label: "Spec", step: "spec" }]}
               primaryArtifactId={target.id}
@@ -1209,6 +1356,7 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
         <button type="button">Back to documents</button>
         {data === undefined || reviewed ? null : (
           <ApprovalChip
+            read={["artifact", data.id]}
             artifact={data}
             onReviewed={action === "Request changes" ? () => setReviewed(true) : undefined}
             variant="header"
@@ -1268,11 +1416,14 @@ test("a late read after Approve leaves the Request changes that the reader has o
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const key = ["artifact", awaiting.id];
   client.setQueryData(key, awaiting);
-  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const first = Promise.withResolvers<Artifact>();
+  const read = spyOn(api, "getArtifact").mockReturnValue(first.promise);
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   function HeaderChip(): ReactNode {
     const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
-    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+    return data === undefined ? null : (
+      <ApprovalChip read={["artifact", data.id]} artifact={data} variant="header" />
+    );
   }
   const user = userOnFakeClock();
   const view = render(
@@ -1286,13 +1437,18 @@ test("a late read after Approve leaves the Request changes that the reader has o
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await tick(1_000, 100);
     expect(review).toHaveBeenCalledTimes(1);
+    await act(async () => first.reject(new ApiError(503, { error: "down" })));
+    const readAgain = async () => {
+      await act(() => client.invalidateQueries({ queryKey: key }));
+      await tick(1_000, 100);
+    };
+    read.mockResolvedValue(awaiting);
+    await readAgain();
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const words = within(screen.getByRole("dialog")).getByRole("textbox");
     await user.type(words, "One more point");
 
-    read.mockResolvedValue(awaiting);
-    await act(() => client.invalidateQueries({ queryKey: key }));
-    await tick(1_000, 100);
+    await readAgain();
     expect(words).toBeInTheDocument();
     expect(words).toHaveValue("One more point");
   } finally {
@@ -1322,7 +1478,9 @@ test.each([
   const key = ["artifact", awaiting.id];
   function HeaderChip(): ReactNode {
     const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
-    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+    return data === undefined ? null : (
+      <ApprovalChip read={["artifact", data.id]} artifact={data} variant="header" />
+    );
   }
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(
@@ -1351,7 +1509,8 @@ test.each([
     await afterFrameAndTasks();
     expect(button).toHaveFocus();
 
-    expect(button).not.toHaveAttribute("aria-disabled");
+    if (paused) expect(button).not.toHaveAttribute("aria-disabled");
+    else expect(button).toHaveAttribute("aria-disabled", "true");
 
     if (paused) resumeReads();
     else {
@@ -1477,7 +1636,7 @@ function renderChipInShell(target: Artifact) {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} variant="header" />
+      <ApprovalChip read={["artifact", target.id]} artifact={target} variant="header" />
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
@@ -1615,6 +1774,7 @@ function HeaderOfRoute({ documents }: { readonly documents: readonly Artifact[] 
     route?.kind === "artifact" ? documents.find(({ slug }) => slug === route.slug) : undefined;
   return shown === undefined ? null : (
     <ArtifactHeader
+      read={["artifact", shown.id]}
       artifact={shown}
       highlight={false}
       showVersionPicker={false}
@@ -1738,6 +1898,7 @@ test("unknown outcome: past SEND_DEADLINE_MS the review chip shows Still sending
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         onReviewed={() => {
           reviewed += 1;
@@ -1787,6 +1948,7 @@ test("unknown outcome: Request changes dialog shows Still sending with Stop tryi
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         variant="header"
       />
@@ -1835,6 +1997,7 @@ test("unknown outcome: after Stop trying on Approve the chip shows S3 and Retry 
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         onReviewed={() => {
           reviewed += 1;
@@ -1892,6 +2055,7 @@ test("unknown outcome: Request changes pressed after an Approve stopped goes out
   const view = render(
     <QueryClientProvider client={queryClient}>
       <ApprovalChip
+        read={["artifact", "artifact-1"]}
         artifact={artifact({ latest_version: 3, state: "awaiting" })}
         variant="header"
       />
@@ -1957,7 +2121,7 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
-      <ApprovalChip artifact={doc} variant="header" />
+      <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
     </QueryClientProvider>
   );
   let originalKey = "";
@@ -1984,6 +2148,7 @@ test("unknown outcome: after a reload interrupted a sent review, the chip shows 
       <PendingWritesIndicator />
       {showChip ? (
         <ApprovalChip
+          read={["artifact", doc.id]}
           artifact={doc}
           onReviewed={() => {
             reviewed += 1;
@@ -2050,7 +2215,7 @@ test("nothing went out: a kept review interrupted before any request went out sa
   beforeWrites.holdFor("alice");
   const before = render(
     <QueryClientProvider client={beforeClient}>
-      <ApprovalChip artifact={doc} variant="header" />
+      <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
     </QueryClientProvider>
   );
   let originalKey = "";
@@ -2075,6 +2240,7 @@ test("nothing went out: a kept review interrupted before any request went out sa
   const after = render(
     <QueryClientProvider client={afterClient}>
       <ApprovalChip
+        read={["artifact", doc.id]}
         artifact={doc}
         onReviewed={() => {
           reviewed += 1;
@@ -2123,7 +2289,7 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
       <PendingWritesIndicator />
       {showChip ? (
         <div data-testid="chip">
-          <ApprovalChip artifact={doc} variant="header" />
+          <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
         </div>
       ) : null}
     </QueryClientProvider>
@@ -2204,7 +2370,7 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
-      <ApprovalChip artifact={doc} variant="header" />
+      <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
     </QueryClientProvider>
   );
   let originalKey = "";
@@ -2223,7 +2389,7 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
   const page = render(
     <QueryClientProvider client={afterClient}>
       <PendingWritesIndicator />
-      <ApprovalChip artifact={doc} variant="header" />
+      <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
     </QueryClientProvider>
   );
   try {
@@ -2267,7 +2433,7 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
-      <ApprovalChip artifact={doc} variant="header" />
+      <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
     </QueryClientProvider>
   );
   let originalKey = "";
@@ -2287,7 +2453,7 @@ test("a kept Approve's refused own Retry is the chip's one alert, in Dispatch's 
     <QueryClientProvider client={afterClient}>
       <PendingWritesIndicator />
       <div data-testid="chip">
-        <ApprovalChip artifact={doc} variant="header" />
+        <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
       </div>
     </QueryClientProvider>
   );
@@ -2332,6 +2498,7 @@ test("unknown outcome: a remounted chip holds Approve busy while Pending changes
       {showChip ? (
         <div data-testid="chip">
           <ApprovalChip
+            read={["artifact", doc.id]}
             artifact={doc}
             onReviewed={() => {
               reviewed += 1;
@@ -2407,7 +2574,7 @@ for (const moved of [false, true]) {
     const { client, writes } = reloadWith(key, kept);
     const draw = (elsewhere: boolean) => (
       <QueryClientProvider client={client}>
-        <ApprovalChip artifact={doc} variant="header" />
+        <ApprovalChip read={["artifact", doc.id]} artifact={doc} variant="header" />
         {elsewhere ? <button type="button">Elsewhere</button> : null}
       </QueryClientProvider>
     );
@@ -2493,3 +2660,224 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
     }
   });
 }
+
+async function approveOnIssuePage(user: ReturnType<typeof userEvent.setup>) {
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  const issueRead = Promise.withResolvers<string>();
+  const readIssue = jest.fn(() => issueRead.promise).mockResolvedValueOnce("CORE-1");
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const issueKey = ["issue", "CORE-1"];
+  function IssuePage(): ReactNode {
+    const issue = usePageRead(issueKey, useQuery({ queryFn: readIssue, queryKey: issueKey }));
+    const document = useQuery({
+      queryFn: () => api.getArtifact(awaiting.id),
+      queryKey: ["artifact", awaiting.id],
+    });
+    if (issue.replaced) return <PageError message="Could not load this issue." reads={[issue]} />;
+    if (document.data === undefined) return null;
+    return (
+      <>
+        <RefreshFailed reads={[issue]} what="this issue" />
+        <ApprovalChip artifact={document.data} read={["artifact", awaiting.id]} variant="header" />
+      </>
+    );
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main>
+          <NoTooltips>
+            <IssuePage />
+          </NoTooltips>
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const restore = () => {
+    view.unmount();
+    client.clear();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
+  };
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  act(() => approve.focus());
+  read.mockResolvedValue(approved);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(approve).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(readIssue).toHaveBeenCalledTimes(2);
+  return { issueRead, restore };
+}
+
+test("Approve gives the focus to the approval while the issue's own read is out, and to the error's Retry when Dispatch refuses it", async () => {
+  const { issueRead, restore } = await approveOnIssuePage(userEvent.setup());
+  try {
+    expect(screen.getByRole("button", { name: "Approved v3" })).toHaveFocus();
+    await act(async () => issueRead.reject(refusal()));
+    await afterFrameAndTasks();
+    expectReplaced("Could not load this issue.");
+  } finally {
+    restore();
+  }
+});
+
+test("Approve keeps the focus on the approval, and the page, when the issue's own read gets no answer", async () => {
+  const { issueRead, restore } = await approveOnIssuePage(userEvent.setup());
+  try {
+    await act(async () => issueRead.reject(noAnswer()));
+    await afterFrameAndTasks();
+    expectKept("this issue", screen.getByRole("button", { name: "Approved v3" }), "Approved v3");
+  } finally {
+    restore();
+  }
+});
+
+test("a reader who tabs on from the approval while the issue's own read is out stays where they went", async () => {
+  const user = userEvent.setup();
+  const { issueRead, restore } = await approveOnIssuePage(user);
+  try {
+    await user.tab();
+    const next = screen.getByRole("button", { name: "Request changes" });
+    expect(next).toHaveFocus();
+    await act(async () => issueRead.resolve("CORE-1"));
+    await afterFrameAndTasks();
+    expect(next).toHaveFocus();
+  } finally {
+    restore();
+  }
+});
+
+const AWAITING: ArtifactApproval = {
+  ask_id: "ask-1",
+  carries_version: null,
+  latest_version: 3,
+  state: "awaiting",
+};
+
+const REVIEW_PRESSES = {
+  Approve: async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: /^Approve\b/ }));
+  },
+  "Request changes": async (user) => {
+    const dialog = await openChangeRequest(user);
+    await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+    await pressFromKeys(user, dialog.getByRole("button", { name: "Request changes" }));
+  },
+  "Request changes, sent from its box": async (user) => {
+    const dialog = await openChangeRequest(user);
+    await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+} satisfies Record<string, (user: UserEvent) => Promise<void>>;
+
+async function openChangeRequest(user: UserEvent) {
+  await pressFromKeys(user, await screen.findByRole("button", { name: /^Request changes\b/ }));
+  return within(await screen.findByRole("dialog", { name: "Request changes" }));
+}
+
+test.each(
+  (Object.keys(REVIEW_PRESSES) as (keyof typeof REVIEW_PRESSES)[]).flatMap((control) =>
+    (
+      [
+        ["the old issue page", 404],
+        ["the new issue page", 404],
+        ["a project document", 403],
+        ["a project document", 404],
+      ] as const
+    ).map(([page, status]) => [control, page, status] as const)
+  )
+)(
+  "%s on %s hands the focus to the error's control when Dispatch answers the page's read after it with %i",
+  async (control, page, status) => {
+    const user = userEvent.setup();
+    const reviewed = { ...specArtifact, approval: AWAITING };
+    const whole = openWholePage(page, {
+      document: { ...projectDocument, approval: AWAITING },
+      of: { ...issue, artifacts: [reviewed] },
+    });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const review = answerArtifactReviews().mockImplementation(() =>
+      landing.answer({} as ArtifactReview)
+    );
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await REVIEW_PRESSES[control](user);
+      await landing.land();
+      await whole.refuseRereads(status);
+      const error = await errorControlOf(page, "page", status);
+      await afterFrameAndTasks();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      review.mockRestore();
+    }
+  }
+);
+
+test("the Reviews dialog hands the focus of a link in it to its error's Retry when Dispatch refuses the reviews after a save", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockResolvedValue([
+    { ...approvedReview, reason: "See [the example](https://example.com/a)." },
+  ]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    const link = await within(dialog).findByRole("link", { name: "the example" });
+    act(() => link.focus());
+    await savePriority(client);
+    reviews.mockRejectedValue(refusal());
+    await act(() => client.invalidateQueries({ queryKey: ["artifact-reviews"] }));
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    view.unmount();
+    client.clear();
+    stopFixup();
+    reviews.mockRestore();
+  }
+});
+
+test("Retry of reviews that never loaded stays in the Reviews dialog, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockRejectedValue(noAnswer());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    reviews.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
+  }
+});

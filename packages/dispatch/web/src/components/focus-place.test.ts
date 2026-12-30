@@ -2,6 +2,7 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: an armed press is live only until a frame and a task after it, and user-event waits a task after every press it makes, so the click the armed cases make and the commit after it must come in the same task, which user-event has no form for; nor has it one for a key marked as an input method's, at keyCode 229.
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Component, createElement, Fragment, type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -20,24 +21,33 @@ import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
 import {
+  ACTION_BOUND_MS,
   ARM_ON_PRESS,
   actionWriteBegins,
   armHandOff,
   armHeldControl,
   armOnPress,
   causedByReader,
+  endSavesOfPage,
+  FOCUS_ENDS_WITH_PRESS,
+  focusGoesWithPlace,
   focusOnHeldControlLanding,
   holdHandOff,
+  keepFocusThroughRedraw,
   landNearest,
   pressArmed,
   pressLive,
   pressOfWrite,
+  pressSaveOut,
   pressWriteOut,
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
+  stopFollowing,
+  takeFocusOfReplaced,
   useFocusLossOwner,
   useFocusPlace,
+  type WritePress,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
 
@@ -526,42 +536,59 @@ test("held-loss arbitration cannot reclaim focus after the reader leaves the wat
   });
 });
 
-test("held-loss arbitration consumes a pending owner's loss once without claiming a landing", async () => {
-  let reads = 0;
-  function Owner() {
-    const root = useRef<HTMLElement>(null);
-    useFocusLossOwner(root, () => {
-      reads += 1;
-      return true;
-    });
-    return createElement(
-      "main",
-      { ref: root },
-      createElement("button", { type: "button" }, "Walk landing"),
-      createElement("button", { type: "button" }, "Owned answer")
-    );
-  }
-  const page = render(createElement(Owner));
-  try {
-    const answer = page.getByRole("button", { name: "Owned answer" });
-    answer.focus();
-    armHeldControl(answer);
-    const release = holdHandOff();
-    try {
-      answer.remove();
-      expect(resolveHeldControlLoss(answer)).toBe("pending");
-      await frameAndTasks();
-      expect(resolveHeldControlLoss(answer)).toBe("pending");
-      expect(document.activeElement).toBe(document.body);
-      expect(reads).toBe(1);
-    } finally {
-      release();
+test.each([false, true])(
+  "held-loss arbitration consumes a pending owner's loss once without claiming a landing (scrolled away: %j)",
+  async (scrolledAway) => {
+    let reads = 0;
+    function Owner() {
+      const root = useRef<HTMLElement>(null);
+      useFocusLossOwner(root, () => {
+        reads += 1;
+        return true;
+      });
+      return createElement(
+        "main",
+        { ref: root },
+        createElement("button", { type: "button" }, "Walk landing"),
+        createElement("button", { type: "button" }, "Owned answer")
+      );
     }
-  } finally {
-    disarm();
-    page.unmount();
+    const page = render(createElement(Owner));
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    try {
+      const answer = page.getByRole("button", { name: "Owned answer" });
+      placeAt(answer, 100);
+      answer.focus();
+      armHeldControl(answer);
+      const release = holdHandOff();
+      try {
+        if (scrolledAway) {
+          Object.defineProperty(window, "scrollY", {
+            configurable: true,
+            value: 900,
+            writable: true,
+          });
+          placeAt(answer, -800);
+          await frameAndTasks();
+          expect(answer).toHaveFocus();
+        }
+        answer.remove();
+        expect(resolveHeldControlLoss(answer)).toBe("pending");
+        await frameAndTasks();
+        expect(resolveHeldControlLoss(answer)).toBe("pending");
+        expect(document.activeElement).toBe(document.body);
+        expect(reads).toBe(1);
+      } finally {
+        release();
+      }
+    } finally {
+      disarm();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      page.unmount();
+    }
   }
-});
+);
 
 test("a component's hand-off lands on a control partly in sight and scrolls it to its nearest edge", () => {
   const moved: Record<string, Move[]> = {};
@@ -1012,6 +1039,239 @@ test("an armed press whose landing's redraw has settled leaves the focus on the 
     }
   });
   expect(landed).toEqual({ after: "the page", handedTo: "Three" });
+});
+
+const tabTo = async (control: HTMLElement) => {
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  control.focus();
+  fireEvent.keyUp(control, { key: "Tab" });
+  for (const _ of [0, 1, 2]) await frameAndTasks();
+};
+
+type Refocus = (edit: HTMLElement, share: HTMLElement) => Promise<HTMLElement> | HTMLElement;
+
+test.each<[string, string, Refocus]>([
+  [
+    "the app puts there",
+    "Retry",
+    (edit) => {
+      edit.focus();
+      return edit;
+    },
+  ],
+  [
+    "the reader takes there with Tab",
+    "the page",
+    async (edit) => {
+      await tabTo(edit);
+      return edit;
+    },
+  ],
+  [
+    "the reader's click on a held control puts there",
+    "the page",
+    (edit) => {
+      edit.setAttribute("aria-disabled", "true");
+      fireEvent.pointerDown(edit);
+      clickPress(edit);
+      return edit;
+    },
+  ],
+  [
+    "the app moves on once the control that the reader reached with Tab is gone",
+    "the page",
+    async (edit, share) => {
+      await tabTo(edit);
+      lose(edit, () => edit.remove());
+      share.focus();
+      return share;
+    },
+  ],
+])(
+  "after the pressed control is gone, focus that %s is on %s once an error replaces that place",
+  async (_how, expected, refocus) => {
+    const landed = await inMain(["Save", "Edit", "Share"], async (main) => {
+      const [save, edit, share] = main.querySelectorAll("button");
+      if (save === undefined || edit === undefined || share === undefined) {
+        throw new Error("the page draws three buttons");
+      }
+      save.focus();
+      armHandOff(save, main);
+      const answered = pressWriteOut(pressOfWrite());
+      lose(save, () => save.remove());
+      expect(landing()).toBe("the page");
+      const focused = await refocus(edit, share);
+      for (const _ of [0, 1, 2]) await frameAndTasks();
+      const goes = focusGoesWithPlace();
+      lose(focused, () => focused.remove());
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
+      answered();
+      return landing();
+    });
+    expect(landed).toBe(expected);
+  }
+);
+
+function saveMade(press: WritePress): void {
+  pressSaveOut(press)(true);
+}
+
+const ACTS_AFTER_A_SAVE: Record<string, readonly [string, (main: HTMLElement) => void]> = {
+  "does nothing": ["Retry", () => undefined],
+  "moves the focus and comes back": [
+    "Retry",
+    (main) => {
+      const [edit, share] = main.querySelectorAll("button");
+      share?.focus();
+      edit?.focus();
+    },
+  ],
+  "presses beside every control": [
+    "the page",
+    (main) => {
+      fireEvent.pointerDown(main);
+      main.querySelector("button")?.blur();
+    },
+  ],
+  "looks at another window and comes back": [
+    "Retry",
+    (main) => {
+      window.dispatchEvent(new Event("blur"));
+      const [edit] = main.querySelectorAll("button");
+      edit?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    },
+  ],
+  "waits longer than a press can last": [
+    "the page",
+    () => jest.advanceTimersByTime(ACTION_BOUND_MS),
+  ],
+  "goes to another page": ["the page", endSavesOfPage],
+};
+
+test.each(Object.keys(ACTS_AFTER_A_SAVE))(
+  "once a press has ended with its write, a reader who %s and whose page an error then replaces",
+  async (act) => {
+    jest.useFakeTimers();
+    const address = window.location.href;
+    const [expected, does] = ACTS_AFTER_A_SAVE[act] ?? [];
+    try {
+      const landed = await inMain(["Edit", "Share"], async (main) => {
+        const [edit] = main.querySelectorAll("button");
+        if (edit === undefined) throw new Error("the page draws a button");
+        edit.focus();
+        armHandOff(edit);
+        saveMade(pressOfWrite());
+        await tick(1_000);
+        expect(pressArmed()).toBe(false);
+        does?.(main);
+        const goes = focusGoesWithPlace();
+        lose(edit, () => edit.remove());
+        takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
+        return landing();
+      });
+      expect(landed).toBe(expected as string);
+    } finally {
+      window.history.replaceState(null, "", address);
+      realClock();
+    }
+  }
+);
+
+test("once a press has ended with its write, a control that somebody else takes away leaves the focus on the page, also when an error replaces the page later", async () => {
+  jest.useFakeTimers();
+  try {
+    const landed = await inMain(["Edit", "Share"], async (main) => {
+      const [edit] = main.querySelectorAll("button");
+      if (edit === undefined) throw new Error("the page draws a button");
+      edit.focus();
+      armHandOff(edit);
+      saveMade(pressOfWrite());
+      await tick(1_000);
+      lose(edit, () => edit.remove());
+      await tick(1_000);
+      const taken = landing();
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes: focusGoesWithPlace() });
+      return { replaced: landing(), taken };
+    });
+    expect(landed).toEqual({ replaced: "the page", taken: "the page" });
+  } finally {
+    realClock();
+  }
+});
+
+test("where a site keeps the focus to its own press, an error after the press leaves the focus on the page", async () => {
+  jest.useFakeTimers();
+  try {
+    const landed = await inMain(["Edit"], async (main) => {
+      const [edit] = main.querySelectorAll("button");
+      if (edit === undefined) throw new Error("the page draws a button");
+      const inbox = document.createElement("section");
+      for (const [name, value] of Object.entries(FOCUS_ENDS_WITH_PRESS)) {
+        inbox.setAttribute(name, value);
+      }
+      edit.replaceWith(inbox);
+      inbox.append(edit);
+      edit.focus();
+      armHandOff(edit);
+      saveMade(pressOfWrite());
+      await tick(1_000);
+      const goes = focusGoesWithPlace();
+      lose(edit, () => edit.remove());
+      takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
+      return landing();
+    });
+    expect(landed).toBe("the page");
+  } finally {
+    realClock();
+  }
+});
+
+test.each([
+  ["no write", () => undefined],
+  ["a write that Dispatch refused", () => pressSaveOut(pressOfWrite())(false)],
+])(
+  "a press that ends with %s leaves nothing for an error that replaces its page",
+  async (_how, write) => {
+    jest.useFakeTimers();
+    try {
+      const landed = await inMain(["Edit"], async (main) => {
+        const [edit] = main.querySelectorAll("button");
+        if (edit === undefined) throw new Error("the page draws a button");
+        edit.focus();
+        armHandOff(edit);
+        write();
+        await tick(1_000);
+        expect(pressArmed()).toBe(false);
+        const goes = focusGoesWithPlace();
+        lose(edit, () => edit.remove());
+        takeFocusOfReplaced(buttonIn(main, "Retry"), { goes });
+        return landing();
+      });
+      expect(landed).toBe("the page");
+    } finally {
+      realClock();
+    }
+  }
+);
+
+test("a landing whose site says that somebody else took it away leaves the focus on the page, also when an error is drawn next while the press lasts", async () => {
+  const landed = await inMain(["Dismiss", "Next"], async (main) => {
+    const [dismiss, next] = main.querySelectorAll("button");
+    if (dismiss === undefined || next === undefined) throw new Error("the page draws two buttons");
+    dismiss.focus();
+    armHandOff(dismiss);
+    const press = pressOfWrite();
+    const answered = pressWriteOut(press);
+    lose(dismiss, () => dismiss.remove());
+    next.focus();
+    keepFocusThroughRedraw(press, next);
+    lose(next, () => next.remove());
+    stopFollowing(press);
+    takeFocusOfReplaced(buttonIn(main, "Retry"), { goes: focusGoesWithPlace() });
+    answered();
+    return landing();
+  });
+  expect(landed).toBe("the page");
 });
 
 const HELD_READ = ["issues"] as const;
@@ -1831,6 +2091,7 @@ function takenAwayAfterMove(
   move: "the page's own draw" | "a scroll of the window" | "the page's own scroll of the window"
 ): Promise<string | null> {
   return inMain([], async (main) => {
+    main.setAttribute("aria-label", "Main content");
     const line = armedLineIn(main, { labels: LINE });
     window.scrollTo(0, 900);
     try {
@@ -1847,9 +2108,30 @@ function takenAwayAfterMove(
       }
       placeAt(line.button("Two"), 1_000);
       await frameAndTasks();
-      line.redraw({ labels: ["One", "Three"] });
-      answered();
-      return landing();
+      const recorded = recordMoves();
+      let landed: string | null;
+      try {
+        line.redraw({ labels: ["One", "Three"] });
+        answered();
+        landed = landing();
+        if (move === "a scroll of the window") {
+          expect(main).toHaveFocus();
+          expect(recorded.moves).toEqual([
+            { move: "focus", of: "Main content", options: { preventScroll: true } },
+          ]);
+          const activated: string[] = [];
+          main.addEventListener("click", () => activated.push("clicked"));
+          const user = userEvent.setup();
+          await user.keyboard("{Enter} ");
+          expect(activated).toEqual([]);
+          expect(main).toHaveFocus();
+          await user.tab();
+          expect(line.button("One")).toHaveFocus();
+        }
+      } finally {
+        recorded.restore();
+      }
+      return landed;
     } finally {
       window.scrollTo(0, 0);
       line.remove();
@@ -1861,8 +2143,8 @@ test("a control the page's own draw moved out of sight with no scroll is handed 
   expect(await takenAwayAfterMove("the page's own draw")).toBe("Three");
 });
 
-test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
-  expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
+test("a control a scroll of the window moved out of sight hands the focus to its named region without scrolling or activating controls, and Tab continues there", async () => {
+  expect(await takenAwayAfterMove("a scroll of the window")).toBe("Main content");
 });
 
 test("a control the page's own scroll of the window moved out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
@@ -1876,6 +2158,7 @@ function takenAwayAfterBoxTurns(
   { before, removeBeforeFrame = false }: { before?: BoxTurn; removeBeforeFrame?: boolean } = {}
 ): Promise<string | null> {
   return inMain([], async (main) => {
+    main.setAttribute("aria-label", "Main content");
     const box = document.createElement("div");
     box.style.overflowX = "auto";
     box.style.overflowY = "auto";
@@ -1914,14 +2197,18 @@ function takenAwayAfterBoxTurns(
   });
 }
 
+function drawDownTheBox(box: HTMLElement, control: HTMLElement, down: number): void {
+  control.getBoundingClientRect = () => new DOMRect(0, down - box.scrollTop, 200, 40);
+}
+
 const keeperScrollsTwoAway: BoxTurn = (box, two) => {
+  drawDownTheBox(box, two, 1_900);
   moveTheBox(box, 900);
-  placeAt(two, 1_000);
 };
 
 const readerScrollsTwoAway: BoxTurn = (box, two) => {
+  drawDownTheBox(box, two, 100);
   box.scrollTop = 900;
-  placeAt(two, 1_000);
 };
 
 function twoOffTheLeftEdge(two: HTMLElement): void {
@@ -1932,16 +2219,31 @@ test("a control the page's own place-keeping scrolled out of sight in its box is
   expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway])).toBe("Three");
 });
 
-test("a control the reader scrolled out of sight in its box hands the focus to nothing as its press's commit takes it away", async () => {
-  expect(await takenAwayAfterBoxTurns([readerScrollsTwoAway])).toBe("the page");
+test("a control the reader scrolled out of sight in its box hands the focus to its named region as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterBoxTurns([readerScrollsTwoAway])).toBe("Main content");
 });
 
-test("a control the reader scrolled back out of sight after the page's own place-keeping scrolled its box hands the focus to nothing as its press's commit takes it away", async () => {
+test("a control that leaves its box's sight as a draw makes what is above it longer, and the browser moves the scroll the way a reader would, is handed on", async () => {
+  const drawnLonger: BoxTurn = (box, two) => {
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 4_000 });
+    drawDownTheBox(box, two, 1_800);
+    box.scrollTop = 844;
+  };
+  const before: BoxTurn = (box, two) => {
+    box.scrollTop = 900;
+    drawDownTheBox(box, two, 1_000);
+  };
+  expect(await takenAwayAfterBoxTurns([drawnLonger], { before })).toBe("Three");
+});
+
+test("a control the reader scrolled back out of sight after the page's own place-keeping scrolled its box hands the focus to its named region as its press's commit takes it away", async () => {
   const readerScrollsBack: BoxTurn = (box, two) => {
     box.scrollTop = 0;
     placeAt(two, 1_900);
   };
-  expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway, readerScrollsBack])).toBe("the page");
+  expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway, readerScrollsBack])).toBe(
+    "Main content"
+  );
 });
 
 test("a control the reader scrolled out of sight stays theirs when the page's own place-keeping then scrolls its box", async () => {
@@ -1950,16 +2252,16 @@ test("a control the reader scrolled out of sight stays theirs when the page's ow
   };
   expect(
     await takenAwayAfterBoxTurns([readerScrollsTwoAway, keeperCorrects, () => undefined])
-  ).toBe("the page");
+  ).toBe("Main content");
 });
 
-test("a control the reader scrolls out of sight before a keeper corrects its box in the same frame hands the focus to nothing", async () => {
+test("a control the reader scrolls out of sight before a keeper corrects its box in the same frame hands the focus to its named region", async () => {
   const readerThenKeeper: BoxTurn = (box, two) => {
     readerScrollsTwoAway(box, two);
     moveTheBox(box, 300);
     placeAt(two, 700);
   };
-  expect(await takenAwayAfterBoxTurns([readerThenKeeper])).toBe("the page");
+  expect(await takenAwayAfterBoxTurns([readerThenKeeper])).toBe("Main content");
 });
 
 test("successive page corrections in one frame keep the hand-off for a control only the page moved out of sight", async () => {
@@ -1971,7 +2273,7 @@ test("successive page corrections in one frame keep the hand-off for a control o
   expect(await takenAwayAfterBoxTurns([twoCorrections])).toBe("Three");
 });
 
-test("a reader scroll between two page corrections in one frame prevents hand-off of the control they scrolled out of sight", async () => {
+test("a reader scroll between two page corrections in one frame hands the focus to the named region instead of another control", async () => {
   const readerBetweenCorrections: BoxTurn = (box, two) => {
     keeperScrollsTwoAway(box, two);
     box.scrollTop = 1_200;
@@ -1979,7 +2281,7 @@ test("a reader scroll between two page corrections in one frame prevents hand-of
     moveTheBox(box, 300);
     placeAt(two, 700);
   };
-  expect(await takenAwayAfterBoxTurns([readerBetweenCorrections])).toBe("the page");
+  expect(await takenAwayAfterBoxTurns([readerBetweenCorrections])).toBe("Main content");
 });
 
 test("a page correction that returns the control to sight permits its immediate removal hand-off before another frame", async () => {
@@ -2029,7 +2331,7 @@ test("an editor range clamp before a nested window correction preserves page-onl
   }
 });
 
-test("a control the reader scrolled to where the page's own place-keeping left its box before they scrolled back hands the focus to nothing as its press's commit takes it away", async () => {
+test("a control the reader scrolled to where the page's own place-keeping left its box before they scrolled back hands the focus to its named region as its press's commit takes it away", async () => {
   const keeperCorrects: BoxTurn = (box, two) => {
     moveTheBox(box, 300);
     placeAt(two, 700);
@@ -2049,16 +2351,16 @@ test("a control the reader scrolled to where the page's own place-keeping left i
       readerBackToTheSave,
       readerToTheKeepersPlace,
     ])
-  ).toBe("the page");
+  ).toBe("Main content");
 });
 
-test("a control the reader scrolled across out of sight after a keeper's correction down its box in the same frame hands the focus to nothing as its press's commit takes it away", async () => {
+test("a control the reader scrolled across out of sight after a keeper's correction down its box in the same frame hands the focus to its named region as its press's commit takes it away", async () => {
   const keeperDownReaderAcross: BoxTurn = (box, two) => {
     moveTheBox(box, 900);
     box.scrollLeft = 300;
     twoOffTheLeftEdge(two);
   };
-  expect(await takenAwayAfterBoxTurns([keeperDownReaderAcross])).toBe("the page");
+  expect(await takenAwayAfterBoxTurns([keeperDownReaderAcross])).toBe("Main content");
 });
 
 test("a control the page's own scroll across its box took out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
@@ -2069,7 +2371,7 @@ test("a control the page's own scroll across its box took out of sight is handed
   expect(await takenAwayAfterBoxTurns([keeperAcross])).toBe("Three");
 });
 
-test("a control the reader scrolled out of sight back to where the page once left its box hands the focus to nothing as its press's commit takes it away", async () => {
+test("a control the reader scrolled out of sight back to where the page once left its box hands the focus to its named region as its press's commit takes it away", async () => {
   const pageThenReader: BoxTurn = (box, two) => {
     box.scrollTop = 300;
     moveTheBox(box, -300);
@@ -2081,7 +2383,7 @@ test("a control the reader scrolled out of sight back to where the page once lef
     placeAt(two, 650);
   };
   expect(await takenAwayAfterBoxTurns([readerBackToTheStart], { before: pageThenReader })).toBe(
-    "the page"
+    "Main content"
   );
 });
 

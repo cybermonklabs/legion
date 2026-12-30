@@ -1,13 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";
@@ -280,6 +283,129 @@ for (const whole of [true, false]) {
     }
   });
 }
+
+test("the page stays, under its line, when a later read gets no answer, and goes when Dispatch refuses it", async () => {
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
+    limit: 50,
+    offset: 0,
+    person: "alice",
+    rows: [{ ...node, title: "Ask first." }],
+    total: 1,
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <ReferenceNamesProvider>
+          <Routes>
+            <Route element={<PersonPage />} path="/people/:login" />
+          </Routes>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const readAgain = () => act(() => client.refetchQueries({ queryKey: ["people", "alice"] }));
+  try {
+    await view.findByRole("list", { name: "Person nodes" });
+
+    listPersonNodes.mockRejectedValue(noAnswer());
+    await readAgain();
+    await view.findByText("Could not refresh this page. Showing what was last loaded.");
+    const list = view.getByRole("list", { name: "Person nodes" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+
+    listPersonNodes.mockRejectedValue(refusal());
+    await readAgain();
+    await view.findByText(/^Could not load this page:/);
+    expect(view.queryByRole("list", { name: "Person nodes" })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
+
+test("Show more that Dispatch refuses hands the focus to the Retry of the error in the page's place", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const more = Promise.withResolvers<never>();
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation((_login, page) =>
+    (page?.offset ?? 0) === 0
+      ? Promise.resolve({
+          limit: 1,
+          offset: 0,
+          person: "alice",
+          rows: [{ ...node, title: "Ask first." }],
+          total: 2,
+        })
+      : more.promise
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <main tabIndex={-1}>
+          <Routes>
+            <Route element={<PersonPage />} path={PERSON_PATH} />
+          </Routes>
+        </main>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pressed = await view.findByRole("button", { name: "Show more" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await act(async () => more.reject(refusal()));
+    await view.findByText(/^Could not load this page:/);
+    await waitFor(() => expect(view.getByRole("button", { name: "Retry" })).toHaveFocus());
+  } finally {
+    stopFocusFixup();
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
+
+test("Retry after a failed Show more reads the page that failed, and a page that never loaded says why", async () => {
+  const asked: number[] = [];
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(async (_login, page) => {
+    const offset = page?.offset ?? 0;
+    asked.push(offset);
+    if (asked.length === 1) throw new TypeError("Failed to fetch");
+    if (asked.length === 3) throw noAnswer();
+    const row = {
+      ...node,
+      href: `/issues/CORE-1/comments/c${offset}`,
+      id: `c${offset}`,
+      title: "Ask.",
+    };
+    return { limit: 1, offset, person: "alice", rows: [row], total: 2 };
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <Routes>
+          <Route element={<PersonPage />} path={PERSON_PATH} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const user = userEvent.setup();
+  try {
+    await view.findByText("Could not load this page: network error");
+    await act(() => client.refetchQueries({ queryKey: ["people", "alice"] }));
+    await user.click(await view.findByRole("button", { name: "Show more" }));
+    await user.click(await view.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(view.getAllByRole("listitem")).toHaveLength(2));
+    expect(asked).toEqual([0, 0, 1, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
 
 test("Show more is busy and takes no second press while the next page is out, and leaves its focus on the page once the last one is in", async () => {
   const user = userEvent.setup();

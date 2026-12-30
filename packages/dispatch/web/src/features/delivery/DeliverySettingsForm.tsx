@@ -4,10 +4,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { armHeldClick, heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -134,20 +136,18 @@ const PIPELINE_JOB_FIELDS = [
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
 export function DeliverySettingsForm(): ReactNode {
-  const settings = useQuery(deliverySettingsQuery());
-  if (settings.isPending) {
-    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
-  }
-  if (settings.isError) {
+  const settingsQuery = deliverySettingsQuery();
+  const settings = useQuery(settingsQuery);
+  const read = usePageRead(settingsQuery.queryKey, settings);
+  if (readFailed(settings)) {
     return (
       <div className="mt-6">
-        <QueryError
-          message={DELIVERY_SETTINGS_NOT_LOADED}
-          onRetry={() => void settings.refetch()}
-          retrying={settings.isFetching}
-        />
+        <SectionError message={DELIVERY_SETTINGS_NOT_LOADED} reads={[read]} />
       </div>
     );
+  }
+  if (settings.data === undefined) {
+    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
   }
   return <DeliverySettingsFields record={settings.data} />;
 }
@@ -196,23 +196,18 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
-    onError: () => submitGuard.release(),
+    onSettled: () => submitGuard.release(),
     onSuccess: (saved, input) => {
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)
         );
         setChanges((current) => retired(current, input));
-      } else {
-        setChanges((current) =>
-          current.sent?.save === input ? { ...current, sent: null } : current
-        );
       }
-      submitGuard.release();
-      return queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
     },
   });
-  const held = save.isPending && sent !== null;
+  const held = save.isPending;
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

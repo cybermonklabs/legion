@@ -3,6 +3,7 @@ import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
+import { useStateNow } from "../../../api/page-error";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
@@ -80,6 +81,7 @@ export function NodeReferences({
   const open = addressed !== undefined && openedOn === node.id;
   const reading = open && (drawer === undefined || drawer.open);
   const query = useQuery({ ...referencesQuery(addressed), enabled: reading });
+  const stateNow = useStateNow(referencesQuery(addressed).queryKey);
   const here = addressed === undefined ? undefined : parseNodeReference(addressed);
   const issueKey = here !== undefined && "key" in here ? here.key : undefined;
   const itemWords = useIssueItemWords(issueKey, open);
@@ -136,7 +138,8 @@ export function NodeReferences({
                 message={ANSWER_LINES.references_unreadable}
                 onRetry={retryRead(query)}
                 {...retry}
-                retrying={query.isFetching}
+                retrying={query.fetchStatus !== "idle"}
+                stateNow={stateNow}
               />
             </div>
           ) : null}

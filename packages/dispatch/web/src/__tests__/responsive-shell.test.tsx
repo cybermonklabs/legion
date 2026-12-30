@@ -11,6 +11,7 @@ import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
+import { documentPage } from "./document-page";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { statesOf } from "./registry-states";
@@ -94,22 +95,33 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getAsksWaitingCount: api.getAsksWaitingCount,
+  getCredentialCapabilities: api.getCredentialCapabilities,
   getCredentialPending: api.getCredentialPending,
+  getDeliverySettings: api.getDeliverySettings,
+  getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
+  getLegionDaemon: api.getLegionDaemon,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
+  getProjectAccess: api.getProjectAccess,
+  getPushPublicKey: api.getPushPublicKey,
+  getSignIns: api.getSignIns,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
+  listAgentTokens: api.listAgentTokens,
   listAgents: api.listAgents,
+  listArchitectureSources: api.listArchitectureSources,
   listArtifacts: api.listArtifacts,
-  listComments: api.listComments,
   listCommentThreads: api.listCommentThreads,
+  listComments: api.listComments,
   listIssueAsks: api.listIssueAsks,
   listIssues: api.listIssues,
   listMyReplies: api.listMyReplies,
   listProjectArchitectureSources: api.listProjectArchitectureSources,
+  listProjectArtifacts: api.listProjectArtifacts,
+  listProjectDefaultAssignees: api.listProjectDefaultAssignees,
   listProjects: api.listProjects,
   whoAmI: api.whoAmI,
 };
@@ -685,7 +697,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   }
 });
 
-function answerInboxAndSettings(): void {
+function answerGoToPages(): void {
   api.getInbox = async () => [];
   api.getCredentialCapabilities = async () => ({
     dispatch_sign_in: false,
@@ -693,10 +705,12 @@ function answerInboxAndSettings(): void {
   });
   api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
+  api.getProjectAccess = () => new Promise<never>(() => {});
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => ({ signins: [] });
   api.listAgentTokens = async () => [];
   api.listArchitectureSources = async () => [];
+  api.listProjectArtifacts = async () => documentPage([]);
   api.listProjectDefaultAssignees = async () => [];
 }
 
@@ -704,12 +718,15 @@ const GO_TO = [
   { at: "/", keys: "gi", page: "Inbox", stays: true },
   { at: "/settings", keys: "gs", page: "Settings", stays: true },
   { at: "/", keys: "gs", page: "Inbox", stays: false },
+  { at: "/", keys: "ga", page: "Inbox", stays: false },
+  { at: "/projects/CORE/documents", keys: "gd", page: "Core", stays: true },
+  { at: "/projects/CORE/access", keys: "gd", page: "Core", stays: false },
 ] as const;
 
 for (const { at, keys, page, stays } of GO_TO) {
-  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press"}`, async () => {
     const user = userEvent.setup();
-    answerInboxAndSettings();
+    answerGoToPages();
     const client = renderShellAt(1440, 0, 0, [], at);
     try {
       await screen.findByRole("heading", { level: 1, name: page });

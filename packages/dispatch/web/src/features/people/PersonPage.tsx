@@ -1,18 +1,21 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api } from "../../api/client";
+import { api, apiErrorMessage } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { LabelPill } from "../../components/Pill";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { nextPageRead, retryPages } from "../../components/read-button";
 import { ShowMore } from "../../components/ShowMore";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  dangerText,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
@@ -42,14 +45,26 @@ export function PersonPage(): ReactNode {
     queryKey: ["people", login, "nodes"],
   });
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
-  if (nodes.isError) {
-    return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+  const read = usePageRead(["people", login, "nodes"], {
+    data: nodes.data,
+    error: nodes.error,
+    fetchStatus: nodes.fetchStatus,
+    refetch: retryPages(nodes),
+  });
+  if (read.replaced) {
+    return (
+      <PageError
+        message={`Could not load this page: ${apiErrorMessage(read.error, "network error")}`}
+        reads={[read]}
+      />
+    );
   }
+  if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;
   const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
 
   return (
     <section aria-label="Person">
+      <RefreshFailed reads={[read]} what="this page" />
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
           ← Inbox
@@ -114,9 +129,9 @@ export function PersonPage(): ReactNode {
         </ul>
       )}
       <ShowMore
-        fetching={nodes.isFetchingNextPage}
         hasMore={nodes.hasNextPage}
         onFetch={() => void nodes.fetchNextPage()}
+        read={nextPageRead(nodes)}
       />
     </section>
   );

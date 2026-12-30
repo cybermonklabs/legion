@@ -7,8 +7,10 @@ import type { AgentStreamSubagent } from "@legion/contracts";
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
 import { Button, TextButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useMemo } from "react";
-
+import { causedByReader } from "../../components/focus-place";
+import { ownRead, useReadButton } from "../../components/read-button";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
@@ -27,6 +29,8 @@ const READ_WORDS: Readonly<Record<Exclude<SubagentRead, "read">, string>> = {
   loading: "Reading this subagent's transcript…",
   "no-answer": "The session did not send this subagent's transcript.",
 };
+
+const READ_FAILED = new Error(READ_WORDS.failed);
 
 function emptyWords(read: SubagentRead, ended: boolean): string {
   if (read !== "read") return READ_WORDS[read];
@@ -100,6 +104,13 @@ export function SubagentTranscript({
   const contentIds = useMemo(() => messages.map(messageKey), [messages]);
   const { historyMessages } = transcript.conversation;
   const failed = transcript.read === "failed" || transcript.read === "no-answer";
+  const againLeft = useFocusHandOff((left) => (causedByReader(left) ? viewRef.current : null));
+  const retry = useReadButton({
+    reads: [ownRead(transcript.retrying, failed ? READ_FAILED : undefined)],
+    ref: againLeft,
+    start: transcript.retry,
+    words: { busy: "Trying again…", idle: "Try again" },
+  });
   return (
     <section
       aria-label={`Transcript of ${title}`}
@@ -180,9 +191,9 @@ export function SubagentTranscript({
             <kbd className="font-sans">Esc</kbd> goes back
           </span>
         )}
-        {failed ? (
-          <Button onClick={transcript.retry} variant="link">
-            Try again
+        {failed || transcript.retrying ? (
+          <Button {...retry.props} pending={retry.out} variant="link">
+            {retry.label}
           </Button>
         ) : null}
       </div>

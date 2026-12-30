@@ -1,7 +1,9 @@
+import type { FetchStatus } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { readOut } from "../../../components/read-button";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -87,7 +89,7 @@ export function BodySlot({
     },
     [retried]
   );
-  const retrying = fallback?.kind === "landing" && fallback.retrying;
+  const retrying = fallback?.kind === "landing" && fallback.fetchStatus !== "idle";
   useEffect(() => {
     if (!retrying) retried.take();
   }, [retried, retrying]);
@@ -164,7 +166,7 @@ function ItemFallback({
   retry: (again: () => void) => void;
   takesFocus: TakesFocus;
 }): ReactNode {
-  const { failure, landing, retrying, route } = fallback;
+  const { failure, fetchStatus, landing, route } = fallback;
   if (landing.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landingPath(landing.to)} />;
   }
@@ -181,9 +183,10 @@ function ItemFallback({
   return (
     <ItemReadFailed
       {...words.unreadable}
+      error={landing.read.error}
       failure={failure}
-      onRetry={() => retry(landing.retry)}
-      retrying={retrying}
+      fetchStatus={fetchStatus}
+      onRetry={() => retry(() => void landing.read.refetch())}
       takesFocus={takesFocus}
     />
   );
@@ -246,18 +249,20 @@ function NotFoundLine({
 }
 
 function ItemReadFailed({
+  error,
   failure,
+  fetchStatus,
   heading,
   message,
   onRetry,
-  retrying,
   takesFocus,
 }: {
+  error: unknown;
   failure: number;
+  fetchStatus: FetchStatus;
   heading: string;
   message: string;
   onRetry: () => void;
-  retrying: boolean;
   takesFocus: TakesFocus;
 }): ReactNode {
   const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
@@ -267,7 +272,13 @@ function ItemReadFailed({
         {heading}
       </h2>
       <div className="mt-2">
-        <FailedReadLine failure={failure} message={message} onRetry={onRetry} retrying={retrying} />
+        <FailedReadLine
+          error={error}
+          failure={failure}
+          message={message}
+          onRetry={onRetry}
+          retrying={readOut({ fetchStatus })}
+        />
       </div>
     </section>
   );

@@ -50,7 +50,7 @@ export function HistoryTasks({
           message={ANSWER_LINES.steps_unreadable}
           onRetry={retryRead(runs)}
           {...runsRetry}
-          retrying={runs.isFetching}
+          retrying={runs.fetchStatus !== "idle"}
         />
       ) : null}
       {standsFailed(handoffs) ? (
@@ -60,7 +60,7 @@ export function HistoryTasks({
           message={ANSWER_LINES.handoffs_unreadable}
           onRetry={retryRead(handoffs)}
           {...handoffsRetry}
-          retrying={handoffs.isFetching}
+          retrying={handoffs.fetchStatus !== "idle"}
         />
       ) : null}
       {handoffMissing ? (

@@ -1,11 +1,12 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { replaceEqualDeep, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { issueCommentsKey, userStateQuery } from "../../api/queries";
+import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
+import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Anchor,
@@ -24,7 +25,7 @@ import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { useProjectArtifact } from "../document/useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "../document/useProjectArtifact";
 import { useAsksTakenOut } from "../inbox/outstanding-answers";
 import { isDecisionEntry } from "../issue/decision-entries";
 import {
@@ -81,6 +82,17 @@ export function useMarginOwner(): MarginOwner | undefined {
     return undefined;
   }, [artifactId, issueKey, project, slug]);
 }
+
+function useOwnerRefused(owner: MarginOwner | undefined, newPage: boolean): boolean {
+  const { kind } = useReadState(
+    owner?.kind === "document"
+      ? projectArtifactQuery({ kind: "document", project: owner.project, slug: owner.slug })
+          .queryKey
+      : issueQuery(owner?.key, newPage).queryKey
+  );
+  return kind === "refused";
+}
+
 export type MarginItemAction = CommentAction;
 export interface DecisionMarginItem {
   readonly blockId: string;
@@ -339,8 +351,6 @@ async function readIssueMarginComments(
     }
     before = page.before;
   } while (before !== null);
-  // A reply can move its thread to a different activity page. Preserve the
-  // flat read's order when two anchors have the same placement.
   return comments.sort(
     (left, right) =>
       compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
@@ -348,7 +358,7 @@ async function readIssueMarginComments(
 }
 
 export function useMarginItems(
-  owner: MarginOwner | undefined,
+  shownOwner: MarginOwner | undefined,
   tab: MarginTab,
   visibleArtifact: Artifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
@@ -374,6 +384,8 @@ export function useMarginItems(
   } = {}
 ) {
   const queryClient = useQueryClient();
+  const ownerRefused = useOwnerRefused(shownOwner, newPage);
+  const owner = ownerRefused ? undefined : shownOwner;
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
   const readsOutlineComments = newPage && issueKey !== undefined;
@@ -403,13 +415,16 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  const commentsRead = usePageRead(commentsQueryKey, comments);
+  const commentRows = commentsRead.replaced ? undefined : comments.data;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
+  const pinnedKey = ["events", issueKey, "margin-pinned", pinnedIds];
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
-    queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
+    queryKey: pinnedKey,
     queryFn: () => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin events require an issue owner.");
@@ -417,6 +432,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
+  const pinnedEventsRead = usePageRead(pinnedKey, pinned);
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
@@ -430,9 +446,10 @@ export function useMarginItems(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
   );
+  const pinnedMessagesKey = ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds];
   const pinnedMessages = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
+    queryKey: pinnedMessagesKey,
     queryFn: () => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin messages require an issue owner.");
@@ -440,28 +457,40 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
+  const pinnedMessagesRead = usePageRead(pinnedMessagesKey, pinnedMessages);
+  const pinnedMessageRows = pinnedMessagesRead.replaced ? undefined : pinnedMessages.data;
   const scopedComments = useMemo(
-    () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
-    [comments.data]
+    () => new Map((commentRows ?? []).map((comment) => [comment.id, comment])),
+    [commentRows]
   );
-  const pinnedCommentReads = useQueries({
-    queries:
-      issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
-        ? pinnedMarkers
-            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
-            .map(({ id }) => commentQuery(id))
-        : [],
-    combine: (reads) => reads.map(({ data }) => data?.comment),
-  });
+  const pinnedCommentQueries =
+    issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
+      ? pinnedMarkers
+          .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
+          .map(({ id }) => commentQuery(id))
+      : [];
+  const pinnedCommentResults = useQueries({ queries: pinnedCommentQueries });
+  const pinnedCommentReads = usePageReads(
+    pinnedCommentQueries.map(({ queryKey }) => queryKey),
+    pinnedCommentResults
+  );
+  const lastPinnedComments = useRef<readonly (CommentWithTrees | undefined)[]>([]);
+  const pinnedCommentRows = replaceEqualDeep(
+    lastPinnedComments.current,
+    pinnedCommentResults.map(({ data }, at) =>
+      pinnedCommentReads[at]?.replaced === true ? undefined : data?.comment
+    )
+  );
+  lastPinnedComments.current = pinnedCommentRows;
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
     const pinnedComments = new Map<string, CommentWithTrees>();
-    for (const comment of pinnedCommentReads) {
+    for (const comment of pinnedCommentRows) {
       if (comment !== undefined && comment.issue_key === issueKey) {
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
+    const messages = new Map((pinnedMessageRows ?? []).map((read) => [read.message.id, read]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
       const record =
         kind === "ask"
@@ -493,14 +522,14 @@ export function useMarginItems(
   }, [
     answeredAsks.all,
     issueKey,
-    pinnedCommentReads,
+    pinnedCommentRows,
     pinnedMarkers,
-    pinnedMessages.data,
+    pinnedMessageRows,
     scopedComments,
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
-  const askComments = owner?.kind === "document" ? comments.data : undefined;
+  const askComments = owner?.kind === "document" ? commentRows : undefined;
   const [drawnAsks, setDrawnAsks] = useState<{
     pathname: string;
     artifactId: string | undefined;
@@ -555,12 +584,12 @@ export function useMarginItems(
   const allThreads = useMemo(() => {
     const visibleComments =
       ownerKind === "document"
-        ? (comments.data ?? [])
-        : anchoredThreadComments(comments.data ?? [], visibleArtifact?.id);
+        ? (commentRows ?? [])
+        : anchoredThreadComments(commentRows ?? [], visibleArtifact?.id);
     return commentThreads(withoutAskThreadReplies(visibleComments)).filter((thread) =>
       isInBlock(thread.anchor, blockFilterId)
     );
-  }, [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]);
+  }, [blockFilterId, commentRows, ownerKind, visibleArtifact?.id]);
   const compareThreads = useCallback(
     (left: Thread, right: Thread) =>
       byPlacementThenNewest(
@@ -597,14 +626,14 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  const decisionsView = useQuery({
-    ...issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks"),
-    ...freshness,
-  });
+  const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
+  const decisionsView = useQuery({ ...decisionsRead, ...freshness });
+  const decisionsState = usePageRead(decisionsRead.queryKey, decisionsView);
+  const decisionEntries = decisionsState.replaced ? undefined : decisionsView.data?.entries;
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
+    const decisionItems = (decisionEntries ?? []).flatMap((decision) => {
       if (decision.replaced || !isDecisionEntry(decision)) return [];
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {
@@ -634,7 +663,7 @@ export function useMarginItems(
   }, [
     blockFilterId,
     blockPlacements,
-    decisionsView.data,
+    decisionEntries,
     issue,
     markPlacements,
     showsDecisions,
@@ -719,18 +748,22 @@ export function useMarginItems(
     comments.data?.find((one) => one.id === failedAction?.id)
   );
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+  const pins = (kind: ConversationPinKind) => pinnedMarkers.some((marker) => marker.kind === kind);
 
   return {
     actionFailure,
-    answeredAsksPending: answeredAsks.pending,
-    commentsError: comments.isError,
-    commentsFetching: comments.isFetching,
+    answeredAsksReads: answeredAsks.reads,
+    answeredAsksPending:
+      answeredAsks.pending ||
+      answeredAsks.reads.some(
+        ({ error, fetchStatus }) => error !== undefined && fetchStatus !== "idle"
+      ),
+    commentsFailure: commentsRead.error === undefined ? undefined : commentsRead,
     commentsPending: readsComments && comments.isPending,
-    commentRecords: comments.data ?? [],
+    commentRecords: commentRows ?? [],
     decisions,
+    decisionsFailure:
+      showsDecisions && decisionsState.kind === "refused" ? decisionsState : undefined,
     editComment: (async (id, save) => {
       const saved = await save();
       void readAfterOwnEdit(queryClient, commentsQueryKey, id);
@@ -741,14 +774,20 @@ export function useMarginItems(
     needsYou,
     mutateItem,
     openAskCount,
+    ownerRefused,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
+    pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
+    pinnedReads: [
+      pinnedEventsRead,
+      pinnedMessagesRead,
+      ...pinnedCommentReads,
+      ...(pins("ask") ? answeredAsks.reads : []),
+      ...(pins("comment") && commentsRead.kind !== "failed" ? [commentsRead] : []),
+    ],
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
     retryItem,
     threads,
   };

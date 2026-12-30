@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -194,6 +195,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
+  const subscribersRead = usePageRead(["subscribers", subscription?.id], subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
@@ -204,7 +206,8 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted =
+    !readsSubscribers || (!subscribersQuery.isPending && !readFailed(subscribersQuery));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
@@ -240,7 +243,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError &&
+    !readFailed(subscribersQuery) &&
     ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {
     return null;
@@ -397,13 +400,13 @@ export function AskRecipients({
           ) : null}
         </>
       )}
-      {subscribersQuery.isError ? (
+      {readFailed(subscribersQuery) ? (
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
             message="Subscribers unavailable — Envoy listener unreachable."
             onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            reads={[subscribersRead]}
           />
         </div>
       ) : null}

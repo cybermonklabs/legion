@@ -2,6 +2,7 @@ import { IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { armAcceptedPress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -79,6 +80,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
         <button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
+          data-acts-at-once=""
           draggable
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
@@ -89,6 +91,7 @@ function OrderCell({ item }: { item: PriorityItem }) {
           onKeyDown={(event) => {
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();
+            armAcceptedPress(event.currentTarget);
             actions.onMove(item, event.key === "ArrowUp" ? -1 : 1);
           }}
           type="button"

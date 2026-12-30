@@ -163,6 +163,14 @@ export function usePaneSelection({
   const leaving = useRef<string | undefined>(undefined);
   const listAnswered = useRef(false);
 
+  const onPage = useRef(true);
+  useLayoutEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
   const select = (id: string | undefined, mode: SelectMode = "replace"): void => {
     revealNext.current = true;
     setSelectedId(id);
@@ -175,6 +183,7 @@ export function usePaneSelection({
     setPicked({ entry: historyEntry.key, id });
   };
   const writeAddress = (id: string | undefined, mode: SelectMode = "replace") => {
+    if (!onPage.current) return;
     shownItem.current = id;
     const written: InboxEntryState =
       mode === "push"
@@ -206,6 +215,7 @@ export function usePaneSelection({
   };
 
   const leaveView = (): void => {
+    if (!onPage.current) return;
     if (entry.inboxOverList !== true) {
       select(undefined);
       return;

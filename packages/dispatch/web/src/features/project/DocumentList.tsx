@@ -3,17 +3,20 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { usePageRead } from "../../api/page-error";
 import { projectDocumentsQuery } from "../../api/queries";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  dangerText,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -93,17 +96,20 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
 
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documents = useQuery(projectDocumentsQuery(project));
+  const options = projectDocumentsQuery(project);
+  const documents = useQuery(options);
+  const read = usePageRead(options.queryKey, documents);
 
-  if (documents.isPending) {
-    return <LoadingSkeleton label="Loading project documents" />;
+  if (read.replaced) {
+    return <PageError message="Could not load documents." reads={[read]} />;
   }
-  if (documents.isError) {
-    return <p className={dangerText}>Could not load documents.</p>;
+  if (documents.data === undefined) {
+    return <LoadingSkeleton label="Loading project documents" />;
   }
 
   return (
     <section aria-label="Project documents" className="space-y-4">
+      <RefreshFailed reads={[read]} what="the documents" />
       <CreateDocument documents={documents.data ?? []} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
@@ -115,7 +121,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         <ArtifactDropZone upload={upload}>
           <button
             className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={upload.openPicker}
+            {...heldPress(false, upload.openPicker)}
             type="button"
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>

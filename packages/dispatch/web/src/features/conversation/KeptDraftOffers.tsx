@@ -84,6 +84,7 @@ export function DraftOffer({
           </button>
         )}
         <button
+          data-acts-at-once=""
           className={`text-sm font-medium underline ${dangerText}`}
           onClick={drop.press}
           type="button"

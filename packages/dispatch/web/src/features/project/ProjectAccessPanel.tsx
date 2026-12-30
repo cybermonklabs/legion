@@ -8,14 +8,21 @@ import {
   projectAccessRequest,
   type WriteRequest,
 } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
-import { focusNoScroll } from "../../components/focus-place";
+import {
+  armAcceptedPress,
+  focusLost,
+  focusNoScroll,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { PageError } from "../../components/PageError";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -165,47 +172,49 @@ export function ProjectAccessPanel({
   const writes = useWrites();
   const query = projectAccessQuery(project);
   const access = useQuery(query);
-  useDocumentTitle(`${project} access · Dispatch`, standalone && access.isSuccess);
-  const me = useQuery({ ...meQuery(), enabled: access.isSuccess });
-  const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
-  const owner = full && access.isSuccess && me.data.person === access.data.owner;
-  const canEdit = owner || (full && me.data.admin === true);
+  const read = usePageRead(query.queryKey, access);
+  const drawn = !read.replaced && access.data !== undefined;
+  useDocumentTitle(`${project} access · Dispatch`, standalone && drawn);
+  const me = useQuery({ ...meQuery(), enabled: drawn });
+  const rights = usePageRead(meQuery().queryKey, me);
+  const caller = rights.replaced ? undefined : me.data;
+  const full = caller?.kind === "user" && caller.member_kind === "full";
+  const owner = full && drawn && caller.person === access.data.owner;
+  const canEdit = owner || (full && caller.admin === true);
   const accessHeading = useRef<HTMLHeadingElement>(null);
-  const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const landing = useRef<HTMLElement | null>(null);
+  useFocusLossOwner(panel, () => {
+    const heading = landing.current;
+    landing.current = null;
+    return heading !== null && focusLost() && focusNoScroll(heading);
+  });
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
   const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
-  const drawn = useRef(false);
+  const mounted = useRef(false);
   useLayoutEffect(() => {
-    drawn.current = true;
+    mounted.current = true;
     return () => {
-      drawn.current = false;
+      mounted.current = false;
     };
   }, []);
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
-    inline: () => drawn.current,
+    inline: () => mounted.current,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => setRefused((current) => [...current, { error, input }]),
     onSuccess: (record, input) => {
-      if (
-        input.kind === "remove-person" &&
-        document.activeElement === removing.current &&
-        peopleHeading.current !== null
-      ) {
-        focusNoScroll(peopleHeading.current);
-      }
-      if (
-        input.kind === "transfer" &&
-        transferSection.current?.contains(document.activeElement) &&
-        accessHeading.current !== null
-      ) {
-        focusNoScroll(accessHeading.current);
-      }
+      landing.current =
+        input.kind === "remove-person" && document.activeElement === removing.current
+          ? peopleHeading.current
+          : input.kind === "transfer"
+            ? accessHeading.current
+            : null;
       storeAccess(queryClient, project, record, input);
     },
     request: (input) => accessRequest(project, input),
@@ -226,23 +235,23 @@ export function ProjectAccessPanel({
   );
   const busy = useAnyPendingMutation({ exact: true, mutationKey: writeKey });
   const submit = (input: AccessChange) => {
+    if (!canEdit) return;
     if (!busy) setRefused([]);
     change.mutate(input);
   };
 
-  if (access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND") {
+  if (read.error instanceof ApiError && read.error.code === "PROJECT_NOT_FOUND") {
     return <NotFoundPage />;
   }
-  if (access.isError) {
+  if (read.replaced) {
     return (
-      <QueryError
-        message={apiErrorMessage(access.error, "Could not load project access.")}
-        onRetry={() => void access.refetch()}
-        retrying={access.isFetching}
+      <PageError
+        message={apiErrorMessage(read.error, "Could not load project access.")}
+        reads={[read]}
       />
     );
   }
-  if (!access.isSuccess) {
+  if (access.data === undefined) {
     return <p role="status">Loading project access…</p>;
   }
   const record = access.data;
@@ -254,22 +263,24 @@ export function ProjectAccessPanel({
         (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
       )
   );
-  const restricted = me.data?.member_kind === "restricted";
-  const person = me.data?.person;
+  const restricted = caller?.member_kind === "restricted";
+  const person = caller?.person;
   const listedPeople = record.people ?? [];
   const listedOwner = restricted ? record.owner.trim().toLowerCase() : record.owner;
-  const people = !me.isSuccess
-    ? []
-    : restricted
-      ? listedPeople.filter((email) => email === person || email === listedOwner)
-      : listedPeople;
+  const people =
+    caller === undefined
+      ? []
+      : restricted
+        ? listedPeople.filter((email) => email === person || email === listedOwner)
+        : listedPeople;
   const ticked = waiting.reduce(peopleAfter, listedPeople);
   const pickable = new Set([...ticked, ...pickedHere]);
-  const showFullList = me.isSuccess && !restricted;
+  const showFullList = caller !== undefined && !restricted;
   const groups = record.groups ?? [];
   const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="max-w-2xl space-y-6" ref={panel}>
+      <RefreshFailed reads={[read, rights]} what="the project access" />
       <section aria-labelledby="project-access-heading" className="space-y-2">
         {standalone ? (
           <h1
@@ -321,12 +332,8 @@ export function ProjectAccessPanel({
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
-      {me.isError ? (
-        <QueryError
-          message="Could not check project access permissions."
-          onRetry={() => void me.refetch()}
-          retrying={me.isFetching}
-        />
+      {rights.replaced ? (
+        <PageError message="Could not check project access permissions." reads={[rights]} />
       ) : null}
       {refusals.size === 0 ? null : (
         <div className={`${wrap} space-y-1 text-sm ${dangerText}`} role="alert">
@@ -362,6 +369,7 @@ export function ProjectAccessPanel({
                     aria-label={`Remove ${email}`}
                     onClick={(event) => {
                       removing.current = event.currentTarget;
+                      armAcceptedPress(event.currentTarget);
                       submit({ kind: "remove-person", email });
                     }}
                     pending={busy}
@@ -417,11 +425,7 @@ export function ProjectAccessPanel({
         </section>
       ) : null}
       {canEdit ? (
-        <section
-          aria-labelledby="project-access-transfer"
-          className="space-y-2"
-          ref={transferSection}
-        >
+        <section aria-labelledby="project-access-transfer" className="space-y-2">
           <h2 className={headingClass} id="project-access-transfer">
             Transfer ownership
           </h2>

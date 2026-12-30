@@ -4,8 +4,10 @@ import {
 } from "@legion/contracts/github-repository-names";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
+import { readFailed } from "../../api/page-error";
 import { projectsQuery } from "../../api/queries";
+import { armAcceptedPress } from "../../components/focus-place";
+import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -62,8 +64,6 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
     place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
-  /* Chromium keeps the datalist indicator's width in the room an input gives its text even where
-     the indicator is not drawn. */
   "page-details": {
     box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
@@ -177,7 +177,7 @@ function RepositoryList({
   const defaultRepo = projects.data;
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState(false);
-  const failure = projects.isError ? "Could not load projects." : null;
+  const failure = readFailed(projects) ? "Could not load projects." : null;
   const options = [
     ...(defaultRepo === undefined ? [] : [defaultRepo]),
     ...(repo === null || repo === defaultRepo ? [] : [repo]),
@@ -245,11 +245,7 @@ function RepositoryList({
         </span>
       </span>
       {failure === null ? null : (
-        <QueryError
-          message={failure}
-          onRetry={() => void projects.refetch()}
-          retrying={projects.isFetching}
-        />
+        <QueryError message={failure} onRetry={() => void projects.refetch()} reads={[projects]} />
       )}
       {write.failed ? (
         <QueryError
@@ -470,9 +466,11 @@ function RepositoryBox({
                 ref={box}
                 spellCheck={false}
                 value={draft ?? repo ?? ""}
+                {...heldField(false)}
               />
               {repo === null ? null : (
                 <button
+                  data-acts-at-once=""
                   aria-describedby={page === null ? undefined : clearDescriptionId}
                   aria-label={`Clear the repository of ${issueKey}`}
                   className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
@@ -490,8 +488,9 @@ function RepositoryBox({
                           }
                         }
                   }
-                  onClick={() => {
+                  onClick={(event) => {
                     box.current?.focus();
+                    armAcceptedPress(box.current ?? event.currentTarget);
                     restore();
                     write.submit(null);
                     setOpened(false);

@@ -2,7 +2,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, type WriteMethod } from "../../api/client";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfSave, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -15,7 +15,6 @@ import {
   issueFieldWrite,
   newerWriteOf,
   pickLabel,
-  pickPresses,
   pickRequest,
   sameField,
   waitingMoveOf,
@@ -63,7 +62,7 @@ export function pickPressesOf(
   writes: Writes,
   of: Pick<IssueFieldPick, "field" | "issueKey">
 ): WritePress[] {
-  return picksOf(writes, of).map((pick) => pickPresses.get(pick.detail) ?? null);
+  return picksOf(writes, of).map((pick) => writes.pressOf(pick.id));
 }
 
 function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): string {
@@ -112,7 +111,12 @@ export function useIssueFieldWrite<F extends IssueField>(
       if (previous !== undefined) writes.unclaim(previous.write.id);
     };
   }, [field, issueKey, writes]);
-  const join = (pick: IssueFieldPick, key: string, hold: Held<Value>): void => {
+  const join = (
+    pick: IssueFieldPick,
+    key: string,
+    hold: Held<Value>,
+    madeUnder: WritePress
+  ): void => {
     const release = () => setHeld((current) => (current === hold ? undefined : current));
     const request = pickRequest(pick);
     const press = writes.run({
@@ -125,6 +129,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       kind: issueFieldWrite,
       label: pickLabel(pick),
       presentation: "indicator",
+      press: madeUnder,
       request,
       target: `issue:${pick.issueKey}`,
     });
@@ -160,7 +165,7 @@ export function useIssueFieldWrite<F extends IssueField>(
     );
   };
   const make = (pick: IssueFieldPick, value: Value): void => {
-    pickPresses.set(pick, pressOfWrite());
+    const madeUnder = pressOfSave();
     const again = reported.current;
     const key =
       again !== undefined &&
@@ -173,7 +178,7 @@ export function useIssueFieldWrite<F extends IssueField>(
     setHeld(waitingMoveOf(client, pick) ? undefined : hold);
     report(undefined);
     setOut((count) => count + 1);
-    queueMicrotask(() => join(pick, key, hold));
+    queueMicrotask(() => join(pick, key, hold, madeUnder));
   };
   const submit = (value: Value): void => {
     make({ field, issueKey, value } as IssueFieldPick, value);

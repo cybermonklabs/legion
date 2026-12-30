@@ -310,6 +310,10 @@ a {
     border-color 150ms ease;
 }
 
+[data-focus-stop] {
+  outline: none;
+}
+
 [data-issue-row]:is(:focus-visible, :has(:focus-visible)) > td:first-child {
   background-image: linear-gradient(var(--color-focus), var(--color-focus));
   background-size: 3px 100%;

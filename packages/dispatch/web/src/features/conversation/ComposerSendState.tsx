@@ -77,6 +77,7 @@ function ComposerRefusalRow({
       {sendRefusal}
       {discardLabel === undefined ? null : (
         <button
+          data-acts-at-once=""
           className={`text-sm font-medium underline ${
             outline === undefined ? dangerText : `${pageFailedText} ${pageComposerControl}`
           }`}

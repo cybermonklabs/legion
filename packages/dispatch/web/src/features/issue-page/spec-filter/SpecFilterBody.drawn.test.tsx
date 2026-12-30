@@ -2494,7 +2494,8 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
     read.decisions.mockReturnValue(answer.promise);
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     expect(alertSaying(view, STATE_LINES.issue_decisions_unreadable)).toBe(line);
-    expect(within(line).getByRole("button", { name: "Retry" }).getAttribute("aria-busy")).toBe(
+    expect(within(line).getByRole("button", { name: "Retrying…" })).toHaveAttribute(
+      "aria-disabled",
       "true"
     );
     await act(async () => answer.resolve(decisionsRead(made)));
@@ -2670,7 +2671,7 @@ test("a line that stands again where the issue names again a spec whose refused 
     expect(view.queryByRole("alert"), "a line standing again quietly spoke").toBeNull();
     const line = words.closest<HTMLElement>("[data-failed-read]");
     if (line === null) throw new Error("the line's words stand outside a failed-read line");
-    expect(within(line).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(line).getByRole("button", { name: "Retrying…" })).toBeInTheDocument();
   } finally {
     view.unmount();
     read.mockRestore();

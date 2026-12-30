@@ -6,7 +6,7 @@ import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
-import { api } from "../../api/client";
+import { api, notOfferedYetError } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
@@ -176,7 +176,8 @@ test("the Members pager keeps focus while loading an unread page", async () => {
     await user.click(next);
     expect(next).toHaveFocus();
     expect(next).toHaveAttribute("aria-disabled", "true");
-    expect(next).toHaveAttribute("aria-busy", "true");
+    for (const step of [next, previous]) expect(step).toHaveAttribute("aria-busy", "true");
+    expect(previous).toHaveAttribute("aria-disabled", "true");
     nextPage.resolve();
     await screen.findByText("last@example.com");
     expect(next).toHaveFocus();
@@ -191,7 +192,7 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   }
 });
 
-test("a Members pager whose page could not be read again says so on both its steps until Retry reads it", async () => {
+test("Members that Dispatch refuses to read again give way, pager and all, to its words, until Retry reads them", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -211,25 +212,121 @@ test("a Members pager whose page could not be read again says so on both its ste
   );
   try {
     renderPage();
-    const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
+    const name = `Member kind for ${member.email}`;
+    const kind = await screen.findByRole("combobox", { name });
     await user.selectOptions(kind, "restricted");
-    const words = "the members are out of reach";
-    expect(await screen.findByRole("alert")).toHaveTextContent(words);
-    const steps = ["Previous members", "Next members"].map((name) =>
-      screen.getByRole("button", { name })
-    );
-    for (const step of steps) {
-      expect(step).toHaveAttribute("aria-disabled", "true");
-      expect(step.getAttribute("aria-busy")).toBeNull();
-      expect(step).toHaveAccessibleDescription(words);
+    expect(await screen.findByRole("alert")).toHaveTextContent("the members are out of reach");
+    expect(kind).not.toBeInTheDocument();
+    for (const step of ["Previous members", "Next members"]) {
+      expect(screen.queryByRole("button", { name: step })).not.toBeInTheDocument();
     }
 
     broken = false;
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    expect(steps[0]).toHaveAccessibleDescription("This is the first page.");
-    expect(steps[1]).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("combobox", { name })).toHaveValue("restricted");
+    const previous = screen.getByRole("button", { name: "Previous members" });
+    const next = screen.getByRole("button", { name: "Next members" });
+    expect(previous).toHaveAttribute("aria-disabled", "true");
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(next).not.toHaveAttribute("aria-disabled");
+    expect(next).not.toHaveAccessibleDescription();
+    for (const step of [previous, next]) expect(step).not.toHaveAttribute("aria-busy");
   } finally {
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test("a Members pager kept while the server does not offer members yet says so on both its steps until Retry reads it", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const items = [{ email: "first@example.com", member_kind: "full" as const }];
+  const listMembers = spyOn(api, "listMembers").mockResolvedValue({
+    items,
+    limit: 100,
+    offset: 0,
+    total: 101,
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+  });
+  try {
+    renderPage(queryClient);
+    const next = await screen.findByRole("button", { name: "Next members" });
+    const previous = screen.getByRole("button", { name: "Previous members" });
+    const notOffered = notOfferedYetError();
+    listMembers.mockRejectedValue(notOffered);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["members"] }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(notOffered.message);
+    for (const step of [previous, next]) {
+      expect(step).toHaveAttribute("aria-disabled", "true");
+      expect(step).not.toHaveAttribute("aria-busy");
+      expect(step).toHaveAccessibleDescription(notOffered.message);
+    }
+
+    listMembers.mockResolvedValue({ items, limit: 100, offset: 0, total: 101 });
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(next).not.toHaveAttribute("aria-disabled");
+  } finally {
+    cleanup();
+    listMembers.mockRestore();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test("a Members pager is busy while a member's kind is saved, then keeps each step's own state when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const saved = Promise.withResolvers<void>();
+  let starting = false;
+  answerRequests(
+    http.get("/api/v2/members", ({ request }) => {
+      if (starting) return Response.json({ error: "Dispatch is starting" }, { status: 503 });
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      const email = offset === 0 ? "first@example.com" : "last@example.com";
+      return Response.json({
+        items: [{ email, member_kind: "full" }],
+        total: 101,
+        offset,
+        limit: 100,
+      });
+    }),
+    http.put("/api/v2/members/:email", async () => {
+      await saved.promise;
+      starting = true;
+      return Response.json({ email: "first@example.com", member_kind: "restricted" });
+    })
+  );
+  try {
+    renderPage(new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } }));
+    const kind = await screen.findByRole("combobox", { name: "Member kind for first@example.com" });
+    const previous = screen.getByRole("button", { name: "Previous members" });
+    const next = screen.getByRole("button", { name: "Next members" });
+    await user.selectOptions(kind, "restricted");
+    for (const step of [previous, next]) {
+      await waitFor(() => expect(step).toHaveAttribute("aria-busy", "true"));
+      expect(step).toHaveAttribute("aria-disabled", "true");
+    }
+    saved.resolve();
+    await screen.findByText("Could not refresh the members. Showing what was last loaded.");
+    expect(kind).toHaveValue("restricted");
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(next).not.toHaveAttribute("aria-disabled");
+    expect(next).not.toHaveAccessibleDescription();
+    for (const step of [previous, next]) expect(step).not.toHaveAttribute("aria-busy");
+
+    starting = false;
+    await user.click(next);
+    await screen.findByText("last@example.com");
+  } finally {
+    saved.resolve();
     cleanup();
     credentials.mockRestore();
     for (const spy of Object.values(unrelated)) spy.mockRestore();

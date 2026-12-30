@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
@@ -284,7 +285,9 @@ const record = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`) ?? undefined;
 const choice = (name: string) => screen.getByRole("button", { name });
 const showNext = () =>
-  screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) });
+  screen.getByRole("button", {
+    name: new RegExp(`^(${DASHBOARD_WORDS.next_twenty}|${DASHBOARD_WORDS.next_twenty_busy})`),
+  });
 const left = () => Number(/· (\d+) /.exec(showNext().textContent ?? "")?.[1]);
 const foot = () => document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body;
 
@@ -507,6 +510,117 @@ describe("live updates (R14)", () => {
     }
   });
 
+  const NO_RETRIES = {
+    defaultOptions: {
+      queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+    },
+  };
+
+  test.each([
+    ["the thread", "the thread's first control"],
+    ["the thread, after its first route said that it holds none", "the thread's first control"],
+    ["that no thread has the id", "the line that says so"],
+  ] as const)(
+    "Retry of a thread that could not be read is held while it reads, and hands the focus on once the answer is %s",
+    async (answer, landing) => {
+      const answered = Promise.withResolvers<void>();
+      let down = true;
+      let reads = 0;
+      answerRequests(
+        http.get("/api/v1/asks/:id", () =>
+          Response.json(ask404Body, {
+            status: down && answer.includes("first route") ? 503 : 404,
+          })
+        ),
+        http.get("/api/v1/messages/:id", () => Response.json(message404Body, { status: 404 })),
+        http.get("/api/v1/comments/:id", async () => {
+          reads += 1;
+          if (down) return Response.json(comment404Body, { status: 503 });
+          await answered.promise;
+          return answer.startsWith("the thread")
+            ? Response.json(commentReplyToBody)
+            : Response.json(comment404Body, { status: 404 });
+        })
+      );
+      const drawn = drawAt(
+        threadsAt(POST.comment.id),
+        signedInAsReader(new QueryClient(NO_RETRIES)),
+        {
+          comments: { ...COMMENTS, threads: [] },
+          commentsNext: { ...COMMENTS_NEXT, threads: [] },
+          threads: new Map(),
+        }
+      );
+      const user = userEvent.setup();
+      try {
+        await screen.findByText(ANSWER_LINES.threads_unreadable);
+        const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+        act(() => retry.focus());
+        down = false;
+        reads = 0;
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(retry).toHaveAccessibleName("Retrying…"));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        await user.keyboard("{Enter}");
+        expect(reads).toBe(1);
+        expect(document.activeElement).toBe(retry);
+
+        await act(async () => answered.resolve());
+        await waitFor(() => expect(retry.isConnected).toBe(false));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        const places = {
+          "the line that says so": screen.queryByText(ANSWER_LINES.threads_not_found),
+          "the thread's first control": record()?.querySelector("a[href], button") ?? null,
+        };
+        expect(places[landing]).not.toBeNull();
+        expect(document.activeElement).toBe(places[landing]);
+      } finally {
+        answered.resolve();
+        drawn.done();
+      }
+    }
+  );
+
+  test("Retry of a list whose first read failed stays, held, until the list is in, and hands the focus on", async () => {
+    const answered = Promise.withResolvers<void>();
+    let down = true;
+    let reads = 0;
+    const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
+    answerRequests(
+      http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+        if (new URL(request.url).searchParams.has("before")) return undefined;
+        reads += 1;
+        if (down) return Response.json({ code: "UNAVAILABLE", error: "busy" }, { status: 503 });
+        await answered.promise;
+        return Response.json(COMMENTS);
+      })
+    );
+    const user = userEvent.setup();
+    try {
+      await act(async () => void drawn.client.resetQueries());
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      down = false;
+      reads = 0;
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAccessibleName("Retrying…"));
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(document.activeElement).toBe(retry);
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(1);
+
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull());
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      const list = document.querySelector("[data-thread-list]");
+      expect(list?.contains(document.activeElement)).toBe(true);
+    } finally {
+      answered.resolve();
+      drawn.done();
+    }
+  });
+
   test("a thread between agents whose message lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
     const client = signedInAsReader(
       new QueryClient({
@@ -690,6 +804,44 @@ describe("live updates (R14)", () => {
       watch?.stop();
       threadRead.resolve();
       commentsRead.resolve();
+      drawn.done();
+    }
+  });
+
+  test("Show the next 20 works again once the read that it waited for has failed, and says when it reads", async () => {
+    const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      drawn.server.commentsNext = null;
+      let next = showNext();
+      while (screen.queryByText(ANSWER_LINES.threads_unreadable) === null) {
+        await user.click(next);
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        next = showNext();
+      }
+      const before = rows().length;
+      expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty} ·`));
+      expect(next).not.toHaveAttribute("aria-disabled");
+
+      const answered = Promise.withResolvers<void>();
+      answerRequests(
+        http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+          if (!new URL(request.url).searchParams.has("before")) return undefined;
+          await answered.promise;
+          return Response.json(COMMENTS_NEXT);
+        })
+      );
+      act(() => next.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty_busy} ·`))
+      );
+      expect(next).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(rows().length).toBeGreaterThan(before));
+      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
+    } finally {
       drawn.done();
     }
   });

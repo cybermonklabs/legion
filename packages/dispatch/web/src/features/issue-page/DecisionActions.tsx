@@ -291,6 +291,7 @@ function DecisionControls({
             </button>
           )}
           <button
+            data-acts-at-once=""
             className={lineButton}
             disabled={pending}
             onClick={(event) => {

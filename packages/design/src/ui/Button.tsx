@@ -50,7 +50,7 @@ export type PressProps = Omit<
 export function PressButton({
   variant = "secondary",
   refused,
-  pending = false,
+  pending,
   square,
   type = "button",
   onClick,
@@ -67,12 +67,13 @@ export function PressButton({
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
-  const held = pending || reason !== undefined;
+  const held = pending === true || reason !== undefined;
   const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
+        data-acts-at-once={pending === undefined ? undefined : ""}
         {...props}
         {...usePaletteMark()}
         aria-busy={pending || undefined}

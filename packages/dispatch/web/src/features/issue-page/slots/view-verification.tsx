@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type FetchStatus, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -104,13 +104,15 @@ export function useVerificationReads(issueKey: string): {
 }
 
 function failedRead(read: {
+  readonly error: unknown;
   readonly errorUpdateCount: number;
-  readonly isFetching: boolean;
+  readonly fetchStatus: FetchStatus;
   readonly refetch: () => Promise<unknown>;
 }): FailedRead {
   return {
+    error: read.error,
     failure: read.errorUpdateCount,
     retry: () => void read.refetch(),
-    retrying: read.isFetching,
+    retrying: read.fetchStatus !== "idle",
   };
 }

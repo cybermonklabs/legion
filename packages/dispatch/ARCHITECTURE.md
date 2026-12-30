@@ -11,7 +11,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
-- API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+- API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
@@ -40,6 +40,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  A document version's validated text and a stored file's bytes have separate cache entries under the same artifact/version prefix, because a file can become a document while its earlier bytes are still cached.
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
@@ -58,16 +59,87 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
+  `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
+  A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
+  Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
+  It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
+  With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
+  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
+  A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
+  The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal.
+  `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
+  Outside the rule are the places that give way to their error at any failed read:
+  the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
+  So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
+
+- Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
+  An answer that holds no text, such as a proxy's page, JSON that is no version or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
+  Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
+  The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
+  Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
+  Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
+  Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
+  An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends, and so does Retry in the corner notice of a kept answer; Dispatch refuses a reader who lost access.
+
+- The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`; Collaborators, the tasks of the Plan, the checks of the Verification, the delivery settings, the lists of the margin, an agent's exchanges, a broadcast, the reviews of a document, a deleted document and the lists of subscribed agents draw `components/SectionError.tsx`, with every read that the part is drawn from.
+  Its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).
+  Beyond the press, such an error takes the focus after a save of the reader's own, also one that armed no press: a menu's, a number key's, or one of a box that saves as the reader leaves it (`pressOfSave`).
+  The page does not keep which control a save was made from, only its saves: how many are out, and when the reads of the last one that was or may have been made had their answer (`pressSaveOut`); a quiet write and one that the page makes (`writtenByThePage`) are none.
+  The shell ends them as the reader goes to another page (`endSavesOfPage` in `app.tsx`): an issue with its tabs, threads and documents is one page, a project with its tabs is one, and each document of a project is one of its own.
+  While one is out, and for `ACTION_BOUND_MS` after its reads, the error's button takes the focus if the control that has it goes with the place, also where the reader has gone on to another control since, or went while the save was out.
+  A reader who is in a text box and has typed there since their last save is not moved, since the next Enter would press that button (`typedSinceSave`); a typed key counts too, since a date box reports nothing before its date is whole.
+  Where the control that goes had been scrolled out of sight, the button takes the focus without a scroll, so what the reader reads stays in place.
+  Enter in the box ends that at the next save, and so does a save in the task in which the reader presses a key, clicks or leaves the box, or one that the box makes by itself after a pause; a save that had waited and starts while they type does not.
+  The error asks that as it renders, while the old page still stands (`useFocusOfReplaced`), or from the control that had the focus last, where that went while the save was out; a reader who took it off every control is not moved, and an error in the Inbox takes none after the press (`FOCUS_ENDS_WITH_PRESS`), since another person's act there leaves the focus on the page.
+  It asks as it is first drawn, and again each time one more of its reads takes its content away (`useErrorControl`), since a list drawn from several reads can lose its last card at the second refusal; at no other draw, so a card that another person takes away beside a standing error moves nobody.
+  A way back that is drawn only once a later read answers, as "View artifacts" after the list of deleted documents, takes the focus then, unless the reader has pressed or typed since (`oweFocusOfReplaced`).
+  A dialog that closes hands its press to the control that gets the focus back, with what `Keepers` holds: the writes and the reads that are out.
+  An error that took the focus goes again when a later read answers, and its control then gives the focus within that same time (`giveFocusBack`), in the Inbox too, to a control in sight at which no key acts at once: first of the part that the error stood for (`partOf`), then of the region, else to that part itself, since the reader's next key would press whatever button got it; a control that sends, or throws away what the reader typed, says so with `data-acts-at-once`, which the held parts and the shared Button with `pending` set supply by default, while `useReadButton` clears it for read-only actions; a submit button, a select, a switch, a checkbox and a radio button count as acting at once by themselves; where the reader had scrolled the error's control out of sight, the part takes the focus at once (`Sight` tells the reader's scroll from the page's own move); the Retry of a read's error that the reader pressed follows the same rule (`errorGoes`); where a read of the error has not answered, something else took the error away, and the focus stays on the page.
+
+- When another person signs in on a page, the page loads again (`AuthGate` in `app.tsx`), or the rule above for a failed read would keep the first person's pages drawn through an outage: emptying the cache is not enough, since a stopped write of the first person puts its old data back and a late read can still store its answer.
+  Another person is anyone but the first one signed in on that page (`takenOver` in `features/writes/write-store.ts`), also after a session that ended in between; the same person who signs in again keeps the page and the unsent words.
+  The sign-in check can name the other person before the write store hears of it, and still names the first one while nobody is signed in, so each of the two is compared with the first person and not with the other.
+  A session that ended stays ended through a sign-in check that gets no answer, until a check names a person.
+  Once another tab, or an answer of Dispatch, tells that somebody signed in or out (`askAfterSignInNews` in `api/query-client.ts`), a page that shows a person asks again until a check is answered, and in no other outage, since the Inbox's Retry and its number read the same check.
+  The shell leaves the screen first, so that its composers keep their words for their owner; then the first person's writes stop and the draft stores change hands, so that no leave prompt asks the second person about them; then the page reloads, once, and shows a Reload button where it is still there after `SAVE_BOUND_MS`.
+  From the moment a check names another person, the write store starts and keeps no write: a box that saves as it closes, or an upload that still reads what it replaces, would send the first person's words as the second person.
+  Nor does it once that person has signed out, since the write would name nobody and go out as whoever holds the cookie; after a session that ended by itself the check still names them, and the write waits for them.
+
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
-  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, and an answer to one of those reads that comes later starts that bound again, so a removal in that time hands the focus on whoever made it, since the page cannot tell; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
-  A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
+  A write that does not go through `useKeyedWrite` keeps its press the same way through `pressThroughReads` (`api/read-bound.ts`): the write store runs each kind's `landed` and the read that a write names (`rereads`) through it, and its `undone` where the write may have been made, and the composer's send, the selection bar's Snooze and the kept edits call it themselves; a `useReadBound` hold and a press on a list of agents (`useListedWrite`) keep their press until the query has an answer.
   A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
+
+- A browser scrolls by itself where a draw makes the page longer or shorter, to keep its place in it; only a scroll that moves the control the other way on the screen, with the page as long as before, is the reader's (`carriedByScroll`).
+  A reader's scroll does not end a live press: when its own landing removes the control out of sight, the site's own hand-off places the focus, and where there is none, the surviving part or region takes it without a scroll.
+  Site-owned hand-offs still decide whether the loss belongs to that press, so another writer's removal or a deliberate departure grants no fallback.
+
+- A box or a form that sends its text on Enter arms a press too (`heldField`, `ARM_ON_PRESS` or `armAcceptedPress`); the browser then clicks the form's submit button itself, and that click is no press of the button, since the reader's focus is in the box.
+  So does a write that no press starts by itself, as it begins: a box that saves once typing rests, a list that saves as it closes, and a file that arrives after the reader chose it.
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
+  A Priority pick on a Board with lanes, from its write on, or a move on the Board follows its card until each drawn column that the card can leave or join has answered a read begun after the write ended; a pick then also follows it through the pages that the lane reads by itself (`features/project/board-answers.ts`).
+  Escape out of the card, or a press or a focus outside it, ends both; a focus on any control of the card does not.
+  From the draw of the move on, the same control has the focus when the card is drawn again; while the check before a move is out, the card itself gets it.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
+
+- A button that starts a read is `useReadButton` (`components/read-button.ts`), directly or through `QueryError`, `DetailsErrorLine` or `FailedReadLine`: it is held, with its busy words, while one of its reads is out, also while a read waits for the network, when `isFetching` is false.
+  Its press has no limit of time while a read is out, since a landing that comes after `SEND_DEADLINE_MS` still takes the button away; where its own read got no answer, the press lasts `ACTION_BOUND_MS` more, once, for the read that the page starts by itself.
+  The button hears of its read only after the click, so the press waits `FRAME_WAIT_MS` for the read to begin.
+  It ends when the button's place goes, so that another person's removal later is not taken for the reader's.
+  A landing after a press, after a save, on the control of the error that took a page's place, or handed on from a landing before it is on record (`focusGiven` in `components/focus-place.ts`) until the reader moves the focus or leaves the page: a read button, or an error's control, that has the focus so hands it on in turn as it goes, once its own reads have answered, with one limit of time from the first landing on (`giveFocusBack`).
+  A switch to another window is no move of the focus and leaves the record.
+  Whether they have answered is asked at that moment (`stateNow`), since React takes the button away without drawing it again; a read that carries only a flag counts as answered where it was out until then, so an error of an item that another person can remove, such as a card or a comment, needs the read's own state.
+  React lets go of a button before it runs the layout effects of the draw that leaves it out, so the button keeps the reads that it was last drawn with in such an effect, and is asked about those.
+  The place that draws the button stays drawn while the read is out, so an error is drawn from `usePageRead`, `readFailed` or `standsFailed`: `isError` is false as soon as a first read is asked again.
+
+- Where the focus goes once a press's control has left the page: the press goes on at the control that the app then gives the focus, however the app gives it (`armPress` in `components/focus-place.ts`), since every act of the reader ends the press or is a Tab, and a control that the reader reaches with Tab is theirs.
+  A hand-off that a control's ref cleanup finds belongs in a layout effect of the same commit (`hooks/useFocusHandOff.ts`): React reports no focus event while it removes nodes, so a place that keeps note of the focus misses a move made there.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
+  When a selection bar parks the focus on a leaving row's checkbox, the press keeps that ownership for a refused read but yields to the bar's owed landing while the checkbox remains in sight; a reader who scrolls it away keeps the surviving-part hand-off.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
 
@@ -107,14 +179,27 @@ Each concern goes through one module (paths under `web/src/`):
 
 ## What not to do
 
+- Do not write Markdown into a `window.confirm` question: the browser draws it as plain text, so a command in it stands in quotes.
+
+- Do not hide a datalist's arrow without giving it a width of zero (`features/issue/RepoControl.tsx`): Chromium keeps the arrow's room in the box even where it draws none.
+
+- Do not draw the margin's comments in the order of their pages (`features/margin/useMarginItems.ts`): a reply moves its thread to another page, so the margin sorts what it reads by time.
+
 - Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
   It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
 
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
 
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
+
 ## Build and deploy
 
 `bun run build:web` writes `web/dist`.
+Tailwind reads every web source for its classes, also one that no JavaScript import reaches, so the Bazel build declares them all.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.

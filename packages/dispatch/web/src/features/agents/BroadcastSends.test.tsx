@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import * as focusPlace from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import { BroadcastSends } from "./BroadcastSends";
 import type { BroadcastSendRow } from "./broadcast-queue";
@@ -139,6 +140,46 @@ test("Enter held on Discard discards one of two broadcasts that wait", async () 
     await afterFrameAndTasks();
     expect(discarded.mock.calls).toEqual([[2]]);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Discard" }));
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+test("recovering from an error beside a failed broadcast skips Retry and the other actions that send at once", async () => {
+  const retry = mock((_row: BroadcastSendRow) => {});
+  const discard = mock((_row: BroadcastSendRow) => {});
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <main>
+        <button type="button">Back</button>
+        <BroadcastSends
+          onDiscard={discard}
+          onRestore={() => {}}
+          onRetry={retry}
+          onStop={() => {}}
+          restoreRefusal={null}
+          rows={[STOPPED]}
+        />
+      </main>
+    </MemoryRouter>
+  );
+  try {
+    const again = screen.getByRole("button", { name: "Retry" });
+    const notice = document.createElement("button");
+    notice.textContent = "Retry read";
+    again.closest("li")?.append(notice);
+    focusPlace.errorGoes(notice);
+    const recover = focusPlace.returnFromPlaceOf(notice);
+    act(() => {
+      notice.focus();
+      notice.remove();
+      recover();
+    });
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    expect(retry).not.toHaveBeenCalled();
+    expect(discard).not.toHaveBeenCalled();
   } finally {
     disarm();
     view.unmount();

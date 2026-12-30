@@ -449,7 +449,9 @@ test("a message event's refresh reads a failed message lookup no more, and its l
   expect(reads.asked.message).toEqual([ASK_ID, ASK_ID, ASK_ID]);
 });
 
-test("Retry while a page that may hold the id is out reads the failed route again: reading while it is out, failed again if it fails, and the record once it answers", async () => {
+const RETRYING = { kind: "failed", retrying: true };
+
+test("Retry while a page that may hold the id is out reads the failed route again: its failure stays, retrying, while it is out, then failed again if it fails, and the record once it answers", async () => {
   jest.useFakeTimers();
   reads = routes();
   view = lookUp(KEY, ASK_ID);
@@ -464,21 +466,21 @@ test("Retry while a page that may hold the id is out reads the failed route agai
     if (failed.kind === "failed") failed.retry();
   });
   await jump(0);
-  expect(view.result.current.kind, "the failed read stayed while Retry read the route").toBe(
-    "reading"
+  expect(view.result.current, "the failed read went while Retry read the route").toMatchObject(
+    RETRYING
   );
   await reads.answer("ask", { error: new ApiError(503, ask404Body) });
-  expect(view.result.current.kind, "the failed read came back before its retries").toBe("reading");
+  expect(view.result.current, "Retry was over before the read's retries").toMatchObject(RETRYING);
   await tick(2_000);
   const again = view.result.current;
-  expect(again.kind).toBe("failed");
+  expect(again).toMatchObject({ kind: "failed", retrying: false });
   expect(reads.asked.ask).toEqual(Array(6).fill(ASK_ID));
   reads.again("ask");
   await act(async () => {
     if (again.kind === "failed") again.retry();
   });
   await jump(0);
-  expect(view.result.current.kind).toBe("reading");
+  expect(view.result.current).toMatchObject(RETRYING);
   await reads.answer("ask", { body: ASK });
   expect(recordOf(view.result.current)).toBe(ASK_ID);
   expect(reads.asked.comment).toEqual([ASK_ID]);

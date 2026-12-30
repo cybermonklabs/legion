@@ -13,10 +13,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
@@ -25,6 +24,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -1571,6 +1571,77 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     acceptComment.mockRestore();
   }
 });
+
+test.each([CONTROL_LABELS.resolve, CONTROL_LABELS.accept, CONTROL_LABELS.pin])(
+  "%s on a comment's facts hands the focus to an error that takes the page's place after it",
+  async (name) => {
+    const suggested = bobsComment("comment-3", {
+      anchor: HELD_ANCHOR,
+      suggestion: { accepted: null, replace_with: "the drafts store" },
+    });
+    let comments = [suggested];
+    const answer = async (change: Partial<Comment>) => {
+      const changed = { ...suggested, ...change };
+      comments = [changed];
+      return { ...changed, lost: false };
+    };
+    const sent = [
+      spyOn(api, "resolveComment").mockImplementation(() => answer({ resolved: true })),
+      spyOn(api, "acceptComment").mockImplementation(() =>
+        answer({
+          resolved: true,
+          suggestion: { accepted: true, replace_with: "the drafts store" },
+        })
+      ),
+      spyOn(api, "putIssueState").mockImplementation(async (_key, input) => ({
+        dismissed: input.dismissed ?? [],
+        last_read_seq: 0,
+        pinned: false,
+        seq: input.seq ?? 0,
+      })),
+    ];
+    const reads = [
+      spyOn(api, "listComments").mockImplementation(async () => comments),
+      spyOn(api, "getMyState").mockResolvedValue(readTo(0)),
+    ];
+    const client = readsHeld();
+    client.setQueryData(["comments", KEY], comments);
+    client.setQueryData(["user-state"], readTo(0));
+    const node = commentNode(suggested);
+    const page = (failed: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {failed ? (
+            <ReplacingError label="Back to inbox" />
+          ) : (
+            <FocusedNodeProvider>
+              <Focus node={node} />
+              <FactsOverState />
+            </FocusedNodeProvider>
+          )}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(page(false));
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const pressed = await screen.findByRole("button", { name });
+      act(() => pressed.focus());
+      await userEvent.setup().keyboard("{Enter}");
+      await waitFor(() =>
+        expect(sent.reduce((calls, { mock }) => calls + mock.calls.length, 0)).toBe(1)
+      );
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      view.rerender(page(true));
+      expect(screen.getByRole("button", { name: "Back to inbox" })).toHaveFocus();
+    } finally {
+      stopFocusFixup();
+      view.unmount();
+      for (const each of [...sent, ...reads]) each.mockRestore();
+    }
+  }
+);
 
 test("a keyboard Resolve keeps the focus on its control while its write is out and once it reads Reopen", async () => {
   const open = bobsComment("comment-5");

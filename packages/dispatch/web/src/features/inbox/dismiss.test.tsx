@@ -413,9 +413,9 @@ test("below the split width a dismiss refused from the reading view's head is sa
   const view = await screen.findByTestId("inbox-reading-view");
   await user.click(view.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
 
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe("Could not dismiss 1 thread: not found.");
-  expect(alert.closest("[hidden]")).toBeNull();
+  const refusal = await screen.findByText("Could not dismiss 1 thread: not found.");
+  expect(refusal.closest('[role="alert"]')).not.toBeNull();
+  expect(refusal.closest("[hidden]")).toBeNull();
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 

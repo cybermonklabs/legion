@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { type ComparedRead, comparedTexts } from "./artifact-version";
+import { comparedTexts } from "./artifact-version";
 
-const pending: ComparedRead = { data: undefined, isError: false, isSuccess: false };
+type Side = Parameters<typeof comparedTexts>[0];
 
-const failed: ComparedRead = { data: undefined, isError: true, isSuccess: false };
+const pending: Side = { data: undefined, replaced: false };
 
-function text(markdown: string): ComparedRead {
+const failed: Side = { data: undefined, replaced: true };
+
+function text(markdown: string, replaced = false): Side {
   return {
     data: {
       authors: [],
@@ -16,42 +18,23 @@ function text(markdown: string): ComparedRead {
       number: 1,
       summary: null,
     },
-    isError: false,
-    isSuccess: true,
+    replaced,
   };
 }
 
-const storedFile: ComparedRead = {
-  data: {
-    blob: new Blob(['{"markdown":"","number":1}'], { type: "application/json" }),
-    mime: "application/json",
-    version: 1,
-  },
-  isError: false,
-  isSuccess: true,
-};
-
-test("a side that answered a stored file's bytes fails the compare, on either side", () => {
-  expect(comparedTexts(storedFile, text("After\n"))).toBe("failed");
-  expect(comparedTexts(text("Before\n"), storedFile)).toBe("failed");
-});
-
-test("a side whose read failed fails the compare, on either side", () => {
-  expect(comparedTexts(failed, text("After\n"))).toBe("failed");
-  expect(comparedTexts(text("Before\n"), failed)).toBe("failed");
+test("a side whose error takes its place fails the compare, on either side", () => {
+  for (const gone of [failed, text("Before\n", true)]) {
+    expect(comparedTexts(gone, text("After\n"))).toBe("failed");
+    expect(comparedTexts(text("Before\n"), gone)).toBe("failed");
+    expect(comparedTexts(gone, pending)).toBe("failed");
+    expect(comparedTexts(pending, gone)).toBe("failed");
+  }
 });
 
 test("the compare is loading while a read is out and neither side has failed", () => {
   expect(comparedTexts(pending, pending)).toBe("loading");
   expect(comparedTexts(pending, text("After\n"))).toBe("loading");
   expect(comparedTexts(text("Before\n"), pending)).toBe("loading");
-});
-
-test("a failed read or a stored file's bytes fails the compare beside a read still out", () => {
-  expect(comparedTexts(failed, pending)).toBe("failed");
-  expect(comparedTexts(pending, failed)).toBe("failed");
-  expect(comparedTexts(storedFile, pending)).toBe("failed");
-  expect(comparedTexts(pending, storedFile)).toBe("failed");
 });
 
 test("two texts are the compare's, an empty text included", () => {

@@ -59,7 +59,7 @@ import {
  *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
-export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
+export type PlanFailedRead = Pick<FailedRead, "error" | "failure" | "retry" | "retrying"> & {
   readonly read: PlanRead;
 };
 
@@ -210,7 +210,8 @@ export function PlanFilterBody({
   );
   const unreadable = reads.state === "failed" ? reads.failed : [];
   const failedLines = [
-    ...unreadable.map(({ failure, read, retry, retrying }) => ({
+    ...unreadable.map(({ error, failure, read, retry, retrying }) => ({
+      error,
       failure,
       key: read,
       message: UNREADABLE_LINES[read],
@@ -276,6 +277,7 @@ export function PlanFilterBody({
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
+            error={line.error}
             failure={line.failure}
             message={line.message}
             onRetry={line.retry}

@@ -138,6 +138,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
+        data-acts-at-once={press["data-acts-at-once"]}
         data-done-agree={answer.event_id}
         onClick={press.onClick}
         type="button"
