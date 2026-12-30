@@ -170,11 +170,11 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	}, key
 }
 
-func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
+func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, sequence uint64, item contracts.Envelope, refusal error) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 	defer cancel()
-	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, subject: origin, item: item, refusal: refusal}
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, subject: origin, sequence: sequence, item: item, refusal: refusal}
 	if err := ended.end(ctx, cfg); err != nil {
-		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
+		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, sequence, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }
