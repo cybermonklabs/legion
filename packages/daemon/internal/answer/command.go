@@ -238,6 +238,7 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]byte, error) {
 	str := func(value string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value} }
 	var document settingsDocument
+	document.Context.ApplyToolChangesImmediately = true
 	roles := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.roles)+1))}
 	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
 	for _, role := range chains.roles {
@@ -279,6 +280,9 @@ type settingsDocument struct {
 	ContextPromotion struct {
 		Enabled bool `yaml:"enabled"`
 	} `yaml:"contextPromotion"`
+	Context struct {
+		ApplyToolChangesImmediately bool `yaml:"applyToolChangesImmediately"`
+	} `yaml:"context"`
 }
 
 func judgeModels(prices map[string]config.AnswerPrice) []string {
