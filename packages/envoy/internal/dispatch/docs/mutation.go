@@ -1382,7 +1382,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if s.srv.GetDoc(artifactID) == nil {
 		return nil, nil, false, nil
 	}
-	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
+	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -1390,12 +1390,8 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if live == nil {
 		return nil, nil, false, nil
 	}
-	if !s.roomHoldsHead(live, head) {
-		unstored, err := s.unstoredShare(artifactID, live)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		tree, err := s.storedWithUpdates(ctx, artifactID, unstored)
+	if !s.roomHoldsHead(live, stored) {
+		tree, err := s.treeBehindHead(ctx, artifactID, live)
 		return nil, tree, true, err
 	}
 	if mode != readTreeOnly {
