@@ -197,14 +197,19 @@ export function VersionView({
   usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) {
-    return <p>Loading version…</p>;
+    return <p aria-busy="true">Loading version…</p>;
   }
   if (markdown === undefined) {
     return <p>Could not load this document version.</p>;
   }
+  const drawing = editorHandle === undefined && renderError === undefined;
 
   return (
-    <section aria-label={`Document version ${version}`} className="space-y-3">
+    <section
+      aria-busy={drawing || undefined}
+      aria-label={`Document version ${version}`}
+      className="space-y-3"
+    >
       {heading ? (
         <h2>
           Version {version}

@@ -169,6 +169,29 @@ test("VersionView builds its editor when the signed-in person arrives after the 
   }
 });
 
+test("VersionView says it is busy until its editor has drawn the version", async () => {
+  const { editors, setWhoAmI, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the current specification",
+    whoAmI: null,
+  });
+
+  try {
+    const region = await waitFor(() =>
+      within(view.container).getByRole("region", { name: "Document version 1" })
+    );
+    expect(editors).toHaveLength(0);
+    expect(region.getAttribute("aria-busy")).toBe("true");
+
+    setWhoAmI(signedIn);
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await waitFor(() => expect(region.hasAttribute("aria-busy")).toBe(false));
+    expect(editors[0]?.root.textContent).toBe("Read the current specification");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("VersionView renders the version read-only with the highlighted quote focused", async () => {
   const { editors, view } = renderVersionView({
     highlight: { by: "user:alice", id: "comment-1", quote: "current" },
