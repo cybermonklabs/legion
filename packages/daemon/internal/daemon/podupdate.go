@@ -1154,6 +1154,13 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 		return false, fmt.Errorf("launch into the pod of round %s: %w", round, runtime.ErrProjectReleased)
 	}
 	s.replacedAtLaunch(issue, round, replacedLaunch{ended: readRoundEnd(group, round, clock), replace: replace, record: recorded})
+	if controllerAskedRound(reasons) { // PLANTED FAULT (control only): the launch empties the controller round's reasons
+		for _, c := range group {
+			if memberOf(c, round) {
+				s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Restate: true})
+			}
+		}
+	}
 	s.log.Info("supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod",
 		"issue", issue, "round", round, "pod", podUID, "claim", token)
 	return true, nil

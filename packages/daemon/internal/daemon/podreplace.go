@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -147,6 +148,11 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
 		return nil, err
+	}
+	for _, c := range claims { // PLANTED FAULT (control only): the boot's walk queues a notice about each claimed issue
+		if _, err := s.plan.enqueue(ctx, c.Issue, record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: c.Role, Reason: "planted"}); err != nil {
+			return nil, err
+		}
 	}
 	held := map[string]bool{}
 	decided := map[actKey]targetDecided{}
