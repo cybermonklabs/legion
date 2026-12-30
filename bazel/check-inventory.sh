@@ -13,6 +13,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
 base=$(git rev-parse --verify "${LEGION_BASE_SHA:?Missing CI comparison base}^{commit}")
 head=$(git rev-parse --verify 'HEAD^{commit}')
+inventory_start=2121ea9672b281b644972373e0ce0eab79e9347c
+inventory_checked=d421c85aaeabe0c07d3c52abf135f598853f5961
+compatible_reader=
+if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
+      ${LEGION_BASE_KIND:-} == merged-range && $base == "$inventory_start" && $head != "$inventory_checked" ]] &&
+  git rev-list --first-parent --parents "$base..$head" |
+    awk -v start="$base" -v checked="$inventory_checked" '$1 == checked { seen = 1 } END { exit !(seen && $2 == start) }'; then
+  printf 'Main job 163043663584 checked inventory from %s to %s. Check from there; test selection still starts at %s.\n' \
+    "$base" "$inventory_checked" "$base"
+  compatible_reader=$(git rev-parse --verify "$base:bazel/bazel_patterns.py")
+  base=$inventory_checked
+  base_rules=
+fi
 export LEGION_BASE_SHA=$base
 bazel=${BAZEL:-bazel}
 if [[ $bazel == */* && $bazel != /* ]]; then
@@ -112,7 +125,7 @@ run_inventory() {
   local -a timeout_flags=(--kill-after=10s)
   # The warm workflow owns this process group and reaps it on cancellation or failure.
   if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
-  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
+  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
     timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
@@ -204,7 +217,8 @@ SH
   fi
   printf 'test inventory: captured both rule graphs in %s s\n' "$((SECONDS - graph_started))"
   graph_compatible=false
-  if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
+  if [[ -f bazel/bazel_patterns.py ]] && { cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py" ||
+    [[ -n $compatible_reader && $(git hash-object --no-filters bazel/bazel_patterns.py) == "$compatible_reader" ]]; }; then
     graph_compatible=true
   fi
   { git ls-tree -rz --name-only "$base" -- bazel/ &&

@@ -45,14 +45,16 @@ const expiryPositionReadsAtOnce = 4
 func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	var answered []seqRanges
+	var answered, withheld []seqRanges
 	for record := range m.records {
 		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
-			answered = append(answered, slices.Clone(*done))
+			answered, withheld = append(answered, slices.Clone(done.answered)), append(withheld, slices.Clone(done.withheld))
 		}
 	}
 	return func(sequence uint64) bool {
-		return slices.ContainsFunc(answered, func(done seqRanges) bool { return done.contains(sequence) })
+		holds := func(done seqRanges) bool { return done.contains(sequence) }
+		return slices.ContainsFunc(answered, holds) ||
+			slices.ContainsFunc(withheld, holds) && !m.expiryWaits(sessionID, session.ExpiryKey{StreamID: streamID, Sequence: sequence})
 	}
 }
 
