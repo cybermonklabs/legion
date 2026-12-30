@@ -109,7 +109,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "delegation-policy-population"
-	rig.Broker.SaysRaw(token, delegationWireAnswer(t, caller.Jkt, "s1"))
+	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))
 	project := testserver.SeedProject(t, rig, "ACME", "Delegated answer inventory")
 	api := &testserver.DelegationAPIRig{BrokerTokenRig: rig, Caller: caller, Token: token, Subject: "s1", Person: "alice", Sends: sends}
 	scene := api.Scene(t, project)

@@ -14,31 +14,43 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
-	var parties core.CommentParties
-	_, unroutable := core.ReadBodyParties(&parties, map[string]struct{}{}, body)
+	var parties threads.Parties
+	_, unroutable := threads.ReadParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.Targets) > 0
 }
 
 func (s *server) delegatedWriteRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, delivery *delegatedDelivery, decodeErr, refusal error) {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		if err := delegationBodyRefusal(*route, members, data); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	if decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data); decodeErr != nil {
-		return nil, nil, decodeErr, nil
+	if decoded, decodeErr, refusal = decodeDelegatedBody(route, path, data); decodeErr != nil || refusal != nil {
+		return nil, nil, decodeErr, refusal
 	}
 	delivery, refusal = s.delegatedTargetRefusal(ctx, q, covers, subject, route, path, decoded.Body)
 	return decoded, delivery, nil, refusal
+}
+
+func decodeDelegatedBody(route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, decodeErr, refusal error) {
+	judged := data
+	if route.Body.Optional && len(data) == 0 {
+		judged = []byte("{}")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(judged, &members); err != nil {
+		return nil, core.InvalidJSONBody(err), nil
+	}
+	if err := delegationBodyRefusal(*route, members, judged); err != nil {
+		return nil, nil, err
+	}
+	decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data)
+	return decoded, decodeErr, nil
 }
 
 func delegationBodyRefusal(route core.ApiRoute, members map[string]json.RawMessage, data []byte) error {
@@ -263,7 +275,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	if core.Unaddressed(err) {
 		return outside
 	}
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) && refusal.Code == apicode.InvalidAnchor {
 		return outside
 	}
@@ -288,7 +300,7 @@ func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(con
 }
 
 func (s *server) delegatedReplyRefusal(ctx context.Context, q core.Queryer, covers, subject, messageID string, attempt int) (*delegatedDelivery, error) {
-	id, ok := core.PostgresUUID(messageID)
+	id, ok := access.CanonicalID(messageID)
 	if !ok {
 		return nil, core.DelegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
 	}

@@ -210,6 +210,40 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 	})
 }
 
+// A Not judged title names the pull request whose hold its fact decides where a judgement recorded
+// one (PullRequestVerdict.Asked), after "waits for ": "it" where the titled pull request's own
+// judgement recorded it, and the pull request whose judgement did where another pull request at
+// the head brought the fact. A path keeps its quotes after those words, and a fact no judgement
+// recorded names no holder.
+func TestATitleNamesThePullRequestWhoseHoldItsFactDecides(t *testing.T) {
+	t.Parallel()
+	const checks = "the checks of #1 at abcdef0"
+	for _, row := range []struct {
+		name     string
+		verdicts []PullRequestVerdict
+		want     string
+	}{
+		{"its own judgement recorded the fact", []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 1}}},
+			"#3 waits for whether #1 holds it; the checks of #1 at abcdef0"},
+		{"another pull request at the head recorded the fact", []PullRequestVerdict{
+			{Number: 3, Kind: NotJudged, Unread: []string{checks}},
+			{Number: 4, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 1}},
+		}, "#3 waits for whether #1 holds #4; the checks of #1 at abcdef0"},
+		{"its own record before another's", []PullRequestVerdict{
+			{Number: 3, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 2}},
+			{Number: 4, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 1}},
+		}, "#3 waits for whether #2 holds it; the checks of #1 at abcdef0"},
+		{"a path", []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{"the owners of src/#9.txt in #2"}, Asked: map[string]int{"the owners of src/#9.txt in #2": 2}}},
+			`#3 waits for whether #2 holds it; the owners of "src/#9.txt" in #2`},
+		{"a fact no judgement recorded", []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{"the reviews of #1": 1}}},
+			"#3 waits for the checks of #1 at abcdef0"},
+	} {
+		if got, want := headTitle(row.verdicts, "main", nil), notJudgedPrefix+row.want; got != want {
+			t.Errorf("%s: the title = %q, want %q", row.name, got, want)
+		}
+	}
+}
+
 // A confirmed run posted with another title and the same conclusion is patched to the new title,
 // not created again: the conclusion stands, and only a new run's CI settlement wakes a merger.
 func TestTheNewWordsOfANotJudgedTitlePatchThePostedRun(t *testing.T) {

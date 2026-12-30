@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -345,8 +346,8 @@ func expectedProjectionCatalogue(t *testing.T, database *store.Store) projection
 		version int
 		digest  string
 	}{
-		{20261123174710, "14942c7694e550ce66b95e935b4ce5c05a58a0ebaf0c9c58931960182e28005f"},
-		{20261123174720, "f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c"},
+		{20261123174710, "fb7f2f8fd7493c1422ff9d51b61f605490ca4edbe484dc34b99f21aeb39a9a0c"},
+		{20261123174720, "45721beed5d24fa63143fb8ff772b2907755a586766d138371da5b0b3fb6697c"},
 	} {
 		text, err := store.MigrationText(seed.version)
 		if err != nil {
@@ -757,7 +758,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		table: "document_blocks",
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
-			blocks := []model.ArtifactBlock{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
+			blocks := []pmdoc.BlockOffset{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
 			_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err

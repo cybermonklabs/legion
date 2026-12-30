@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -46,7 +46,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 	}
 	const kept = "A paragraph the next version keeps."
 	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, rig.OtherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
-		[]model.ArtifactBlock{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
+		[]pmdoc.BlockOffset{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version 2 of the check's document: %v", err)
 	}

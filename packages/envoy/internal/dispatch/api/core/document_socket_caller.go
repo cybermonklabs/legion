@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
-// a document holds it to the projects that credential reads (withinSeenDocument).
 type PageCaller struct {
 	Caller model.Actor `json:"-" dispatch:"private"`
 	Human  bool        `json:"-" dispatch:"private"`

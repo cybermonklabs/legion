@@ -139,6 +139,7 @@ export function natsBrokerStandIns(prefix: string) {
       seconds: lifeSeconds,
       badProofs: 0,
       pathProblem: "",
+      listDiffers: "",
     };
     const server = Bun.serve({
       port: 0,
@@ -186,11 +187,10 @@ export function natsBrokerStandIns(prefix: string) {
           jkt: await thumbprintOf(header.jwk),
           expiresAt: Date.now() + state.seconds * 1000,
         });
-        return cipherTokenResponse(
-          value,
-          state.seconds,
-          state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }
-        );
+        return cipherTokenResponse(value, state.seconds, {
+          ...(state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }),
+          ...(state.listDiffers === "" ? {} : { envoy_list_differs: state.listDiffers }),
+        });
       },
     });
     servers.push(server);

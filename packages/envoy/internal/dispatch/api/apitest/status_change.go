@@ -48,3 +48,12 @@ func IssueEventCount(t *testing.T, database *store.Store, issue, kind string) in
 	}
 	return count
 }
+
+func RequireEachClosedOnce(t *testing.T, database *store.Store, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if closed := IssueEventCount(t, database, key, "issue.closed"); closed != 1 {
+			t.Errorf("%s holds %d issue.closed events, want one", key, closed)
+		}
+	}
+}

@@ -98,7 +98,7 @@ export const issueFieldWrites = ({
           .describe(
             `Initial spec in Markdown. ${SPEC_WRITING_POINTER} ` +
               "Use a fresh read-only reader when the spec is large or you cannot check a change alone. Legion architects use the readers their role names. " +
-              "On INVALID_ASK_BLOCK, give one or more question paragraphs followed by at most one bulleted list of options. " +
+              "On INVALID_ASK_BLOCK, follow the message: an ask block holds one or more question paragraphs, then at most one bulleted list of options. " +
               CHECK_WRITE_RULES +
               PLAN_TASK_WRITE_RULES
           )

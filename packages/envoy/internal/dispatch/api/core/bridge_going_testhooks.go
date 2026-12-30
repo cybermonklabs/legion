@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -15,6 +17,8 @@ var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
 type DeciderFieldsForTest struct {
@@ -23,6 +27,17 @@ type DeciderFieldsForTest struct {
 }
 
 var GoingCLIOnlyForTest = GoingCLIOnly
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
 
 const GoingCallTimeForTest = GoingCallTime
 
@@ -34,8 +49,6 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingReplyFrameForTest = goingReplyFrame
@@ -44,8 +57,12 @@ var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
-var GoingVisibilityActorForTest = goingVisibilityActor
-
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask

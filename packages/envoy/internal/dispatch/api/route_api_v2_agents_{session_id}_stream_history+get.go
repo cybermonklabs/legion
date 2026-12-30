@@ -15,6 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
+			"A cursor that the session gave for a picture is answered with one piece of the picture's bytes in image, " +
+			"the cursor of its next piece, and an empty frames array. " +
 			"A successful probe returns an empty frames array. A valid reply is relayed unchanged, with the optional " +
 			"supported field absent unless the session supplied it. A probe that sends the request header " +
 			contracts.DispatchAgentHistoryProbeHeader + ": true is answered 200 with an empty frames array and supported:false " +

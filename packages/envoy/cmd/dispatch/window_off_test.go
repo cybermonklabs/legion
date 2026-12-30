@@ -318,7 +318,6 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = writeFile(t, "projected-window-token", podToken)
 		env["DISPATCH_GITHUB_READ_BROKER_PROFILE"] = comparisonTestProfile
 		env["DISPATCH_GITHUB_READ_REPOSITORY"] = windowOffRepo
-		env["DISPATCH_TEST_HOOKS"] = "1"
 		env["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
 		env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 		env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"] = windowOffContentsProfile

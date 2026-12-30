@@ -656,7 +656,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		}
 		s := checkMode(window(pull(1, issueAt("ACME", 30), checked), pull(2, issueAt("ACME", 20), unread)))
 		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
-		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: #1 waits for the approval check of #2 at h2")
+		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: #1 waits for whether #2 holds it; the approval check of #2 at h2")
 		requireKind(t, verdicts, 2, mergewindow.NotJudged, "Not judged: #2 waits for its approval check at h2")
 	})
 }
@@ -881,10 +881,10 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		}{
 			{"the upper layer not ready", lower(low), upper(high, changesRequested), mergewindow.Free, freeTitle(3), nil},
 			{"the upper layer no longer on it", lower(low), pull(2, high), mergewindow.Held, "Held by #2", []int{2}},
-			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2", nil},
-			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2", nil},
+			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds it; the stack of #2", nil},
+			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds it; the stack of #2", nil},
 			{"the upper layer's chain broken", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.BaseRef = "gone" }), mergewindow.Held, "Held by #2", []int{2}},
-			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2", nil},
+			{"the lower layer read now in another stack", lower(low, layerOf(8, "main")), upper(high), mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds it; the stack of #2", nil},
 			// LoadWindowSnapshot keeps no HeadRef for a fork's pull request (windowPullRequest).
 			{"a fork's branch of the lower layer's name", pull(1, low, func(p *mergewindow.PullRequest) { p.HeadRef = "" }), upper(high), mergewindow.Held, "Held by #2", []int{2}},
 		} {
@@ -967,16 +967,16 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		t.Run("the upper layer's stack not read", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.StackKnown = false }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
 		})
 		// A failed read leaves #2's older stack in place, but it is not evidence
 		// that #2 is a current holder or that it belongs to #3's stack.
 		t.Run("the upper layer's stack read failed", func(t *testing.T) {
 			s := window(upper(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), layer, alias)
 			v := mergewindow.Evaluate(s, answer(s, toUpper)).Heads
-			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
-			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for the stack of #2")
+			requireKind(t, v, 3, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
+			requireKind(t, v, 4, mergewindow.NotJudged, "Not judged: #3 waits for whether #2 holds #4; the stack of #2")
 		})
 	})
 	t.Run("a chain that reaches no open pull request is broken", func(t *testing.T) {
@@ -1721,17 +1721,17 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		{"its issue unread", fresh, linked(1, "", nil), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue"},
 		{"its issue read as none", fresh, linked(1, "", &read), linked(2, "ACME-3", &read), conflicting, mergewindow.Held, "Held by #2"},
 		{"its issue unread and nothing it conflicts with", fresh, linked(1, "", nil), linked(2, "ACME-1", &read), nil, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue"},
-		{"the holder's issue unread", fresh, linked(1, "ACME-2", &read), linked(2, "", nil), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for the Dispatch issue of #2"},
+		{"the holder's issue unread", fresh, linked(1, "ACME-2", &read), linked(2, "", nil), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for whether #2 holds it; the Dispatch issue of #2"},
 		{"an issue Dispatch does not hold", fresh, linked(1, "ACME-404", &read), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue"},
 		// The loader could not read ACME-9's rank: the ready #2 may rank above #1, so #1 gets no
 		// new success, and its title names the rank and why it was not read.
 		{"the holder's rank past its closure's bound", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), conflicting, mergewindow.NotJudged,
-			"Not judged: #1 waits for the delivery rank of the Dispatch issue of #2 (" + boundReason + ")"},
+			"Not judged: #1 waits for whether #2 holds it; the delivery rank of the Dispatch issue of #2 (" + boundReason + ")"},
 		{"the holder's rank past its closure's bound and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), nil, mergewindow.Free, freeTitle(1)},
 		{"its own rank past its closure's bound", fresh, linked(1, "ACME-9", &read), linked(2, "ACME-3", &read), nil, mergewindow.NotJudged,
 			"Not judged: #1 waits for the delivery rank of its Dispatch issue (" + boundReason + ")"},
 		{"GitHub not read for 16 minutes, so the window gives way", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.GivesWay, gaveWayPrefix + "GitHub not read since 2026-11-29T11:44:00Z"},
-		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for the checks of #2 at h2"},
+		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for whether #2 holds it; the checks of #2 at h2"},
 		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, freeTitle(1)},
 		{"its stack unread", fresh, linked(1, "ACME-2", &read, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.NotJudged, "Not judged: #1 waits for its stack"},
 		{"its stack unread and queued", fresh, linked(1, "ACME-2", &read, queued, func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }), linked(2, "ACME-1", &read), conflicting, mergewindow.Queued, queuedTitle(1)},
@@ -1807,7 +1807,9 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: x.q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "bob", Commit: x.q, WriteAccess: true}}})
 			return x
 		}
-		pWaits := func(head string) string { return "Not judged: #1 waits for the checks of #2 at " + head[:7] }
+		pWaits := func(head string) string {
+			return "Not judged: #1 waits for whether #2 holds it; the checks of #2 at " + head[:7]
+		}
 		qWaits := func(head string) string { return "Not judged: #2 waits for its checks at " + head[:7] }
 		t.Run("a record that cannot be read, then one, then one gone, then a settlement", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
@@ -1860,7 +1862,8 @@ const gaveWayPrefix = "Could not judge, holds nothing: "
 // The window gives way when the last completed repository read's start time is over 15 minutes
 // old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
 // set by the first evaluator pass (pre-existing rows use the migration's time).
-// Partial reads do not renew the time. Each head it would hold gets a success whose title and
+// A repair pass's partial read renews the time only as GitHubReadBound says.
+// Each head it would hold gets a success whose title and
 // line say it could not judge and why. No hold applies meanwhile, a queued pull request's included,
 // nor the hold of a conflicting merge-queue entry of lower rank, which holds by its queue place
 // alone. A queued pull request stays queued and a merge group lands. After a fresh complete read,
@@ -2243,8 +2246,9 @@ func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
 // #1's verdict waits on #2's. Each row leaves facts of #2 unread with their answers: the lines of
 // #1 and, where #2 is a subject of the window, of #2 name the fact that decides #2's readiness and
 // that fact's answer alone, cut at 200 characters, and each title names its pull request and that
-// fact alone, #2 saying "its" of its own. Negative control: a judge that names "the state of #2",
-// or shows the answer of one fact of #2 beside another, fails its row.
+// fact alone, #2 saying "its" of its own, and #1's naming #2 as the pull request that may hold it
+// unless #2's trunk is read and is not the default branch. Negative control: a judge that names
+// "the state of #2", or shows the answer of one fact of #2 beside another, fails its row.
 func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2265,30 +2269,31 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		shown  string // the answer both lines show after it, "" for none
 		hidden string // text of an answer no line shows
 		judged []int  // the pull requests with a verdict
+		bare   bool   // #1's title names no possible holder: #2's trunk is read, and is not the default branch
 	}{
 		{"its reviews", []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: reviews}, nil,
-			"the reviews of #2", reviews, "", []int{1, 2}},
+			"the reviews of #2", reviews, "", []int{1, 2}, false},
 		{"its checks", []string{mergewindow.UnreadChecks}, map[string]string{mergewindow.UnreadChecks: checks}, nil,
-			"the checks of #2 at h2", checks, "", []int{1, 2}},
+			"the checks of #2 at h2", checks, "", []int{1, 2}, false},
 		{"its reviews and its checks, for two answers", []string{mergewindow.UnreadChecks, mergewindow.UnreadReviews},
 			map[string]string{mergewindow.UnreadReviews: reviews, mergewindow.UnreadChecks: checks}, nil,
-			"the reviews of #2", reviews, checks, []int{1, 2}},
+			"the reviews of #2", reviews, checks, []int{1, 2}, false},
 		{"its checks, beside an answer of its reviews alone", []string{mergewindow.UnreadChecks},
 			map[string]string{mergewindow.UnreadReviews: reviews}, nil,
-			"the checks of #2 at h2", "", reviews, []int{1, 2}},
+			"the checks of #2 at h2", "", reviews, []int{1, 2}, false},
 		{"its stack, off the default branch", []string{mergewindow.UnreadStack}, map[string]string{mergewindow.UnreadStack: stack},
-			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the stack of #2", stack, "", []int{1, 2}},
+			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the stack of #2", stack, "", []int{1, 2}, false},
 		// With no approval #2 is no subject of the window, and holds #1 by its queue place alone.
 		{"its queue place", []string{mergewindow.UnreadQueue}, map[string]string{mergewindow.UnreadQueue: queue},
-			func(p *mergewindow.PullRequest) { p.Approvals = nil }, "the queue of #2", queue, "", []int{1}},
+			func(p *mergewindow.PullRequest) { p.Approvals = nil }, "the queue of #2", queue, "", []int{1}, false},
 		// On a read trunk other than the default branch #2 holds #1 only because its queue place
 		// was not read, whatever else of it was not read.
 		{"its queue place, off the default branch", []string{mergewindow.UnreadQueue, mergewindow.UnreadReviews},
 			map[string]string{mergewindow.UnreadQueue: queue, mergewindow.UnreadReviews: reviews},
-			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the queue of #2", queue, reviews, []int{1}},
+			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the queue of #2", queue, reviews, []int{1}, true},
 		{"an answer past 200 characters", []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: long}, nil,
-			"the reviews of #2", strings.Repeat("a", 199) + "b…", "bc", []int{1, 2}},
-		{"no answer recorded", []string{mergewindow.UnreadReviews}, nil, nil, "the reviews of #2", "", "(", []int{1, 2}},
+			"the reviews of #2", strings.Repeat("a", 199) + "b…", "bc", []int{1, 2}, false},
+		{"no answer recorded", []string{mergewindow.UnreadReviews}, nil, nil, "the reviews of #2", "", "(", []int{1, 2}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2304,7 +2309,10 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				named = row.fact + " (" + row.shown + ")."
 			}
 			for _, n := range row.judged {
-				title := "Not judged: #1 waits for " + row.fact
+				title := "Not judged: #1 waits for whether #2 holds it; " + row.fact
+				if row.bare {
+					title = "Not judged: #1 waits for " + row.fact
+				}
 				if n == 2 {
 					title = "Not judged: #2 waits for " + own[row.fact]
 				}
@@ -2417,23 +2425,24 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews)},
 			own:    "Not judged: #2 waits for its reviews", free: true},
 		{name: "control: its reviews unread, ci-ok passed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews)},
-			own: "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for the reviews of #2"},
+			own: "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for whether #2 holds it; the reviews of #2"},
 		{name: "control: with strict head checks, its reviews unread, ci-ok successful at its head", snapshot: strict,
 			lower:  []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
-			own:    "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for the reviews of #2"},
+			own:    "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for whether #2 holds it; the reviews of #2"},
 		{name: "control: its reviews unread, ci-ok failed at an older head only", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), failed, func(p *mergewindow.PullRequest) { p.ChecksHead = "h0" }},
-			own: "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for the reviews of #2"},
+			own: "Not judged: #2 waits for its reviews", first: "Not judged: #1 waits for whether #2 holds it; the reviews of #2"},
 		{name: "control: its reviews and its queue place unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews, mergewindow.UnreadQueue), failed},
 			own: "Not judged: #2 waits for its reviews", other: "Not judged: #1 waits for the queue of #2"},
 		{name: "control: its checks unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadChecks), failed},
-			own: "Not judged: #2 waits for its checks at h2", first: "Not judged: #1 waits for the checks of #2 at h2"},
+			own: "Not judged: #2 waits for its checks at h2", first: "Not judged: #1 waits for whether #2 holds it; the checks of #2 at h2"},
 		{name: "its base turns on require_last_push_approval, ci-ok failed at its head",
 			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }, failed},
 			own:    "Not judged: #2 waits for the rule require_last_push_approval of its base", free: true},
 		{name: "control: its base turns on require_last_push_approval, ci-ok passed at its head",
 			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }},
-			own:    "Not judged: #2 waits for the rule require_last_push_approval of its base", first: "Not judged: #1 waits for the rule require_last_push_approval of #2's base"},
+			// No read makes #2 a holder, so #1's title names #2's fact and no possible holder.
+			own: "Not judged: #2 waits for the rule require_last_push_approval of its base", first: "Not judged: #1 waits for the rule require_last_push_approval of #2's base"},
 		{name: "with strict head checks, its code owners unread, ci-ok passed but not successful at its head", snapshot: strict,
 			lower:  []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadCodeOwners)},
@@ -2465,13 +2474,13 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadApprovalCheck), func(p *mergewindow.PullRequest) {
 				p.Approvals, p.SuccessfulChecks = nil, []string{"ci-ok", "dispatch-approval"}
 			}},
-			own: "Not judged: #2 waits for its approval check at h2", first: "Not judged: #1 waits for the approval check of #2 at h2"},
+			own: "Not judged: #2 waits for its approval check at h2", first: "Not judged: #1 waits for whether #2 holds it; the approval check of #2 at h2"},
 		{name: "with strict head checks, its review rules unread, ci-ok passed but not successful at its head", snapshot: strict,
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviewRules)},
 			own:    "Not judged: #2 waits for the review rules of its base", free: true},
 		{name: "control: its review rules unread, ci-ok passed at its head",
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviewRules)},
-			own:    "Not judged: #2 waits for the review rules of its base", first: "Not judged: #1 waits for the review rules of #2's base"},
+			own:    "Not judged: #2 waits for the review rules of its base", first: "Not judged: #1 waits for whether #2 holds it; the review rules of #2's base"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

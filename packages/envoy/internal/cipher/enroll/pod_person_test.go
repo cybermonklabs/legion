@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -301,6 +302,45 @@ func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	}
 	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
 		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+}
+
+// The broker sends a request's receipt to the session its enrollment records, through Envoy's
+// listener, and that listener's send route refuses, as the target of a message that is not an
+// agent's, a name holding a '.', the takeover copies' name and a task subagent address
+// (contracts.ServiceSendTarget). An enrolment stating such a name would record a session that
+// gets no receipt, so it is refused, and the refusal says why; a name the listener sends to, a
+// Legion daemon's included, still enrolls.
+func TestAnEnrolmentStatingASessionNameNoReceiptReachesIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	for _, name := range []string{"a.b", "ada.devbox", "ada-devbox.", "takeover", "subagent~YQ~worker"} {
+		enr, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)})
+		if !errors.Is(err, ErrSessionInvalid) || !strings.Contains(err.Error(), "is not takeover") {
+			t.Errorf("Create(ada's box, stating %q) = enrollment %s, %v; want ErrSessionInvalid stating the listener's rule", name, enr.ID, err)
+		}
+	}
+	for i, name := range []string{"ada-devbox", "legion-daemon:ada"} {
+		runtime := fmt.Sprintf("box-%d", i+1)
+		enr, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: str(name)})
+		if err != nil {
+			t.Fatalf("Create(ada's box, stating %s) = %v, want it enrolled", name, err)
+		}
+		if got := r.sessionOf(t, enr.ID); got != name {
+			t.Fatalf("ada's box enrolled under session %q, want %s", got, name)
+		}
+	}
+}
+
+// The broker names a person's pod's session for its UID, and holds that name to the listener's
+// rule as it holds a stated one: a UID that makes a name the listener refuses enrolls nothing.
+func TestAPersonsPodWhoseUIDMakesANameNoReceiptReachesIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	token := r.pod(t, "agent-0", "pod.uid-one", "ada")
+	cred := r.login(t, adaPerson, "agent-0", "pod.uid-one")
+	if enr, err := r.enroll(cred, token, "pod.uid-one", nil); !errors.Is(err, ErrPodIdentity) || enr.ID != uuid.Nil {
+		t.Fatalf("Create(ada's pod of UID pod.uid-one) = %+v, %v; want ErrPodIdentity and nothing enrolled", enr, err)
 	}
 }
 

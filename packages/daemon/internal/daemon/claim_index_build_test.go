@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -36,9 +35,10 @@ const claimBuildOwn = 250_000
 
 var claimBuildMeasured sync.Mutex
 
-const claimBuildBaseStepAgents = `select token from claims where issue = $1 and not over
-	union
-	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and not over
+const claimBuildArchitects = `select token from claims where tree = (select tree from issues where key = $1) and role = 'architect' and not over
+	order by token`
+
+const claimBuildArchitectsWithoutTheIndex = `select token from claims where tree = (select tree from issues where key = $1) and role || '' = 'architect' and not over
 	order by token`
 
 const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
@@ -233,51 +233,40 @@ func (r *claimBuildRig) writes(row int, builder int32) bool {
 	return true
 }
 
-func (r *claimBuildRig) agents(valid bool) {
+func (r *claimBuildRig) architects(valid bool) {
 	r.t.Helper()
-	trace := &claimsTrace{}
-	config := r.observer.Config().Copy()
-	config.Tracer = trace
-	conn, err := pgx.ConnectConfig(r.ctx, config)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer conn.Close(r.ctx)
-	tx, err := conn.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := r.observer.BeginTx(r.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	defer tx.Rollback(r.ctx)
-	mark := trace.mark()
-	got, err := record.NewStore().StepAgentClaims(r.ctx, tx, "INFRA-7")
-	if err != nil {
-		r.t.Fatal(err)
+	read := func(statement string) (tokens []string, uses bool, raw []byte) {
+		r.t.Helper()
+		rows, err := tx.Query(r.ctx, statement, "INFRA-7")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if tokens, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := tx.QueryRow(r.ctx, "explain (format json) "+statement, "INFRA-7").Scan(&raw); err != nil {
+			r.t.Fatal(err)
+		}
+		for _, node := range pgplan.IndexScans(r.t, pgplan.OnePlan(r.t, raw), "claims") {
+			uses = uses || node.Index == "claims_architect"
+		}
+		return tokens, uses, raw
 	}
-	sent := trace.since(mark)
-	if len(sent) != 1 {
-		r.t.Fatalf("StepAgentClaims sent %d statements, want its one read", len(sent))
+	got, uses, raw := read(claimBuildArchitects)
+	want, control, controlRaw := read(claimBuildArchitectsWithoutTheIndex)
+	if control {
+		r.t.Fatalf("the control read of INFRA-7's architects uses claims_architect, so it proves nothing of the index; plan: %s", controlRaw)
 	}
-	rows, err := tx.Query(r.ctx, claimBuildBaseStepAgents, "INFRA-7")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if !slices.EqualFunc(got, want, func(a claim.Token, b string) bool { return string(a) == b }) || len(want) == 0 {
-		r.t.Fatalf("StepAgentClaims = %v, want 0aa49c56's tokens on the same rows: %v", got, want)
-	}
-	var raw []byte
-	if err := tx.QueryRow(r.ctx, "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&raw); err != nil {
-		r.t.Fatal(err)
-	}
-	uses := false
-	for _, node := range pgplan.IndexScans(r.t, pgplan.OnePlan(r.t, raw), "claims") {
-		uses = uses || node.Index == "claims_architect"
+	if !slices.Equal(got, want) || len(want) == 0 {
+		r.t.Fatalf("the live architects of INFRA-7's tree = %v, want the tokens a read without claims_architect gives: %v", got, want)
 	}
 	if uses != valid {
-		r.t.Fatalf("StepAgentClaims plan uses claims_architect = %v, want %v while valid = %v; plan: %s", uses, valid, valid, raw)
+		r.t.Fatalf("the plan of a tree's live architects uses claims_architect = %v, want %v while valid = %v; plan: %s", uses, valid, valid, raw)
 	}
 }
 
@@ -314,9 +303,9 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	if row != 1 && !r.writes(row, builder) {
 		r.t.FailNow()
 	}
-	r.agents(valid)
+	r.architects(valid)
 	r.requireIndex(valid)
-	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
+	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; the tree's live architects match a read without the index; claims_architect valid=%v", row, valid)
 }
 
 func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
@@ -552,7 +541,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			if rebuilt := r.requireIndex(true); rebuilt == leftover {
 				t.Fatalf("the next boot kept the INVALID index's oid %d, want it dropped and built again", leftover)
 			}
-			r.agents(true)
+			r.architects(true)
 			d.stop()
 		})
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -19,7 +20,7 @@ type AdmittedIssueClose struct {
 
 func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {
 	ctx := r.Context()
-	if HidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return nil
 	}

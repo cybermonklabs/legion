@@ -36,7 +36,10 @@ const maxCauseRunes = 200
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder, also
 // where the pull request may have more of them (PullRequestVerdict.confirmed);
-// else the first unread fact or give-way names its reason; else the first pull request that waits
+// else the first pull request Not judged with an unread fact names itself and then one fact it
+// waits for, a fact of its own before a fact of another pull request (waitFact), and the pull
+// request whose hold that fact decides where a judgement recorded one (holderWords); else a
+// give-way names its first unread fact; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top
 // one. No wait's title names anything that moves as the queue does, so while a head's conclusion
@@ -63,7 +66,9 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		}
 		switch v.Kind {
 		case NotJudged:
-			return fitTitle(fmt.Sprintf("%s#%d waits for ", notJudgedPrefix, v.Number), waitFact(v))
+			fact := waitFact(v)
+			lead := fmt.Sprintf("%s#%d waits for %s", notJudgedPrefix, v.Number, holderWords(verdicts, v, fact))
+			return fitTitle(lead, factAbout(fact, v.Number))
 		case GivesWay:
 			return fitTitle(gaveWayPrefix, v.Unread[0])
 		}
@@ -96,6 +101,8 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	return ""
 }
 
+// waitFact is the unread fact of v that its title names: its first fact of its own, else its first
+// fact.
 func waitFact(v PullRequestVerdict) string {
 	k := slices.IndexFunc(v.Unread, func(f string) bool { return pullAt(f, v.Number) >= 0 })
 	if k < 0 {
@@ -104,7 +111,23 @@ func waitFact(v PullRequestVerdict) string {
 	if k < 0 {
 		return "an unread fact"
 	}
-	return factAbout(v.Unread[k], v.Number)
+	return v.Unread[k]
+}
+
+// holderWords names the pull request whose hold fact decides, where a judgement recorded one
+// (PullRequestVerdict.Asked): "whether #N holds it; " where v's own judgement did, and "whether #N
+// holds #K; " where the judgement of #K, another pull request at the head, did, since the fact came
+// to v from #K's run. It is "" where no judgement recorded one.
+func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact string) string {
+	if n, asked := v.Asked[fact]; asked {
+		return fmt.Sprintf("whether #%d holds it; ", n)
+	}
+	for _, other := range verdicts {
+		if n, asked := other.Asked[fact]; asked {
+			return fmt.Sprintf("whether #%d holds #%d; ", n, other.Number)
+		}
+	}
+	return ""
 }
 
 func pullAt(fact string, n int) int {
@@ -470,9 +493,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
 		}
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
 	case GivesWay:
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
@@ -481,6 +504,35 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
+}
+
+func askedNumbers(v PullRequestVerdict) []int {
+	var numbers []int
+	for _, fact := range v.Unread {
+		if n, asked := v.Asked[fact]; asked && !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
+		}
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
+func askedText(v PullRequestVerdict) string {
+	numbers := askedNumbers(v)
+	if len(numbers) == 0 {
+		return ""
+	}
+	return ": the window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it"
+}
+
+func alsoAskedText(v PullRequestVerdict) string {
+	numbers := slices.DeleteFunc(askedNumbers(v), func(n int) bool {
+		return slices.ContainsFunc(v.confirmed, func(h Holder) bool { return h.Number == n })
+	})
+	if len(numbers) == 0 {
+		return ""
+	}
+	return " The window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it too."
 }
 
 func (w *window) heldSentences(p PullRequest, holders []Holder) string {

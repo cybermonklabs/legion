@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-
 	"slices"
 	"strings"
 )
@@ -103,9 +102,4 @@ func (d *V2Request) StateOutside(allowed []string) (string, bool) {
 		}
 	}
 	return "", !found
-}
-
-func PersonPodDecisionRefusal(why string) string {
-	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
-		why + ": nothing was recorded"
 }

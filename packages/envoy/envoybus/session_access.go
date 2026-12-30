@@ -1,0 +1,54 @@
+package envoybus
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type SessionAccess struct {
+	client *bus.Client
+}
+
+// SessionAccessRequest reports a credential use when Item is nil, and otherwise authorizes an item
+// without recording a use. AtEdge is true where an edge listener asks: the subject of its request
+// says so, and its body cannot.
+type SessionAccessRequest struct {
+	Session    string
+	Credential *listenerwire.SessionCredential
+	Item       *listenerwire.Envelope
+	AtEdge     bool
+}
+
+// SessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use can still
+// place the session. Payload and PayloadSummary replace those of an allowed item for its receiver,
+// and each is empty where the item keeps its own. OmitInReplyTo is true where the item's InReplyTo
+// names what its receiver may not read.
+type SessionAccessAnswer struct {
+	Allowed, Settled        bool
+	Payload, PayloadSummary string
+	OmitInReplyTo           bool
+}
+
+func ConnectSessionAccess(name string, urls []string, environment func(string) (string, bool)) (*SessionAccess, error) {
+	client, err := connectInBackground(name, urls, environment)
+	if err != nil {
+		return nil, err
+	}
+	return &SessionAccess{client: client}, nil
+}
+
+// Serve answers requests with handle until ctx ends or the returned stop is called. A listener
+// learns that handle failed, and not its error.
+func (s *SessionAccess) Serve(ctx context.Context, handle func(context.Context, SessionAccessRequest) (SessionAccessAnswer, error)) (func(), error) {
+	return bus.ServeDispatchSessionAccess(ctx, s.client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		answer, err := handle(ctx, SessionAccessRequest(request))
+		return bus.DispatchSessionAccessAnswer{
+			Allowed: answer.Allowed, Settled: answer.Settled,
+			Payload: answer.Payload, PayloadSummary: answer.PayloadSummary, OmitInReplyTo: answer.OmitInReplyTo,
+		}, err
+	})
+}
+
+func (s *SessionAccess) Close() { s.client.Close() }
