@@ -6,7 +6,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { issueCommentsKey, userStateQuery } from "../../api/queries";
-import { readFailed } from "../../api/query-client";
+import { failedRead } from "../../api/query-client";
 import type {
   Actor,
   Anchor,
@@ -713,7 +713,7 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(queryClient, commentsQueryKey),
+    commentsError: failedRead(queryClient, commentsQueryKey) !== undefined,
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
     commentRecords: comments.data ?? [],
