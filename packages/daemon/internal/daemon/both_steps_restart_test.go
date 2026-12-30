@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -35,17 +36,16 @@ func newOwingStart(t *testing.T) *owingStart {
 	r.runner.engine, r.runner.gatedSteps = r.engine, config.DesignGateRootIssues.Steps()
 	r.sup.deps.Store = owingWhatATaskLeaves(keptClaimStore{Store: r.trees}, r.trees, r.engine)
 	r.put(r.waitingRoot())
-	r.write("register both gates and keep both approvals", func(ctx context.Context, tx pgx.Tx) error {
+	root := r.issue()
+	r.write("register both gates and admit the root", func(ctx context.Context, tx pgx.Tx) error {
 		for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {
 			if err := r.records.PutGate(ctx, tx, approvedOlder(r.key, owed)); err != nil {
 				return err
 			}
-			if err := r.records.KeepReadmittedApproval(ctx, tx, r.key, owed); err != nil {
-				return err
-			}
 		}
-		return nil
+		return admit.KeepStaleApproval(ctx, tx, r.records, config.DesignGateRootIssues.Steps(), root)
 	})
+	r.wantOwed("once the root was admitted", "criteria 7/8", "spec 7/8")
 	return r
 }
 

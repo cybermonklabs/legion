@@ -72,8 +72,30 @@ func told(t *testing.T, pool *pgxpool.Pool, owed []owedApproval) {
 	}
 }
 
+func aReadmittedOrphanRecordsWhatItIsOwed(t *testing.T) {
+	pool := migratedPool(t)
+	handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+	inTx(t, pool, func(tx pgx.Tx) {
+		for _, step := range []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec} {
+			if err := record.NewStore().KeepReadmittedApproval(context.Background(), tx, pathsChild,
+				record.KeptApproval{Step: step, Artifact: "artifact-" + string(step), Approved: 2, Latest: 3}); err != nil {
+				t.Fatalf("keep the approval of the %s: %v", step, err)
+			}
+		}
+	})
+	admission := quiet(t, 1)
+	apply(t, pool, admission, "handover", handover, admission.engine)
+	if got := issue(t, pool, pathsChild); got.Tree != pathsChild || got.Generation != 2 {
+		t.Fatalf("%s = %#v, want it re-admitted as a tree of its own at generation 2", pathsChild, got)
+	}
+	if got, want := owedByRuns(t, pool), []string{pathsChild + " criteria 2", pathsChild + " spec 2"}; !slices.Equal(got, want) {
+		t.Fatalf("approvals recorded as owed by a run once the orphan was re-admitted = %q, want its new run's: %q", got, want)
+	}
+}
+
 func TestAReadmissionKeepsBothStepsApprovals(t *testing.T) {
 	t.Parallel()
+	t.Run("a re-admitted orphan records what it is owed", aReadmittedOrphanRecordsWhatItIsOwed)
 	criteria := owedApproval{Step: "criteria", Artifact: "artifact-criteria", Approved: 2, Latest: 3}
 	spec := owedApproval{Step: "spec", Artifact: "artifact-spec", Approved: 2, Latest: 3}
 	otherCriteria := owedApproval{Step: "criteria", Artifact: "artifact-criteria-2", Approved: 2, Latest: 3}

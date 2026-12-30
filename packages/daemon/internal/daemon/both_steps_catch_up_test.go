@@ -33,11 +33,16 @@ func approvedOlder(root string, owed record.KeptApproval) record.DesignGate {
 }
 
 func unclassifiedGate(root string, owed record.KeptApproval) record.DesignGate {
+	gate := openedByADigest(root, owed)
+	gate.LatestVersion++
+	gate.ToldOpen = record.ToldOpenAfter(record.ToldStanding(gate), gate)
+	return gate
+}
+
+func openedByADigest(root string, owed record.KeptApproval) record.DesignGate {
 	gate := approvedOlder(root, owed)
 	gate.Verdict = &record.GateVerdict{Version: owed.Latest, Current: true}
 	gate.ToldOpen = record.ToldOpenAfter(false, gate)
-	gate.LatestVersion++
-	gate.ToldOpen = record.ToldOpenAfter(record.ToldStanding(gate), gate)
 	return gate
 }
 
@@ -185,6 +190,20 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 			c.owesSteps(record.DesignStepCriteria, record.DesignStepSpec)
 			c.readsTheSpecBeforeTheWithheldCriteria()
 		}},
+		{"both gates open before an approval is told", func(t *testing.T) {
+			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+			c.names(criteriaApproval)
+			c.dropsTheQueued(c.row.ID)
+			c.write("open both gates and queue what is owed", func(ctx context.Context, tx pgx.Tx) error {
+				for _, owed := range []record.KeptApproval{criteriaApproval, specApproval} {
+					if err := c.runner.records.PutGate(ctx, tx, openedByADigest("INFRA-12", owed)); err != nil {
+						return err
+					}
+				}
+				return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+			})
+			c.drained()
+		}},
 		{"the first catch-up expires unread once the second is queued", func(t *testing.T) {
 			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
 			c.run(c.connect(), c.handler())
@@ -247,7 +266,7 @@ func (c *bothApprovals) owedByTheRun() []string {
 
 func (c *bothApprovals) dropsTheQueued(id int64) {
 	c.t.Helper()
-	c.write("take the queued catch-up of the spec away", func(ctx context.Context, tx pgx.Tx) error {
+	c.write("take the queued catch-up away", func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := c.runner.records.ReleaseKeptClaims(ctx, tx, id); err != nil {
 			return err
 		}

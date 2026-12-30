@@ -147,6 +147,9 @@ func aTaskLeavesTheApprovalOfADocumentItDoesNotName(t *testing.T) {
 func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 	t.Parallel()
 	criteria := record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 2, Latest: 3}
+	replaced, newer := criteria, criteria
+	replaced.Artifact = "artifact-replaced"
+	newer.Approved, newer.Latest = 3, 4
 	const token, delivery = "legion-legion-legion-340-architect", "outbox:1"
 	for _, tc := range []struct {
 		name   string
@@ -168,6 +171,23 @@ func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 			return err
 		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) },
 			func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
+		{"a told message of another document of the step leaves it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: replaced}, row)
+			return err
+		}, func(*keptRig, int64) {}, func(int64) []approvalCustody { return []approvalCustody{{Step: "criteria"}, {Step: "spec"}} }},
+		{"a told message of an earlier run and of another document of the step leaves it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
+			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, replaced, row)
+			return err
+		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) }, func(row int64) []approvalCustody {
+			return []approvalCustody{{Step: "criteria", ClaimedBy: row}, {Step: "spec", ClaimedBy: row}}
+		}},
+		{"a newer approval of the step is in no message", func(r *keptRig, tx pgx.Tx, records record.Store, _ int64) error {
+			return records.KeepReadmittedApproval(r.ctx, tx, bothStepsTree, newer)
+		}, func(r *keptRig, row int64) {
+			r.exec(`update readmitted_approvals set claimed_by = $1, held_by_claim = $2, held_by_delivery = $3`, row, token, delivery)
+		}, func(row int64) []approvalCustody {
+			return []approvalCustody{{Step: "criteria"}, {Step: "spec", ClaimedBy: row, HeldBy: token, HeldDelivery: delivery}}
+		}},
 		{"a task releases it", func(r *keptRig, tx pgx.Tx, records record.Store, _ int64) error {
 			return records.ReleaseHeldApproval(r.ctx, tx, token, delivery, bothStepsTree, criteria)
 		}, func(r *keptRig, _ int64) {

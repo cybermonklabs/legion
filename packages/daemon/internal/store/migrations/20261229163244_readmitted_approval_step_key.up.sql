@@ -44,8 +44,7 @@
 --       gone.part[1] as message
 --     from (select string_to_array(event_id, ' ') as part from processed_events where source = 'kept-forgotten') gone
 --     join issues root on root.key = gone.part[2]
---     cross join lateral (select case when root.tree_generation > 0 then root.tree_generation else root.generation end as present,
---       case when gone.part[7] ~ '^[0-9]+$' then gone.part[7]::numeric end as told) run
+--     cross join lateral (select case when gone.part[7] ~ '^[0-9]+$' then gone.part[7]::numeric end as told) run
 --     where gone.part[3] = 'approval' and gone.part[6] = 'run'
 --       and not exists (select from processed_events unread where unread.source = 'kept-unread' and unread.event_id = gone.part[1])
 --       and (exists (select from outbox queued where queued.kind = 'notice'
@@ -56,8 +55,7 @@
 --       and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events
 --           where source = 'kept-approval-decided') decided
 --         where decided.part[1] = root.key and decided.part[2] = gone.part[4]
---           and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > run.told
---             and decided.part[3]::numeric <= run.present end)),
+--           and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > run.told end)),
 --   owed as (
 --     select issue as root, step, artifact, format('%s/%s', approved_version, latest_version) as versions,
 --       format('the approval of %s', step) as what from readmitted_approvals

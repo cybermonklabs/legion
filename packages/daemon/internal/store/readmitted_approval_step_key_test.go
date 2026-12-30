@@ -250,6 +250,8 @@ func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 			`update readmitted_approvals set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'outbox:3' where step = 'spec'`),
 			refused: []string{"LEGION-1", "criteria", "spec"}},
 		{name: "a row and a told approval", seed: together(spec, toldCriteria, timed(1, "6 days 23 hours")), refused: []string{"LEGION-1", "criteria", "legion-outbox:1"}},
+		{name: "a row and a told approval of a root that is done", seed: together(spec, toldCriteria, timed(1, "1 hour"),
+			`update issues set status = 'done', phase = 'done' where key = 'LEGION-1'`), refused: []string{"LEGION-1", "criteria", "legion-outbox:1"}},
 		{name: "two told approvals and no row", seed: together(toldCriteria, toldSpec, timed(1, "1 hour"), timed(12, "1 hour")),
 			refused: []string{"LEGION-1", "legion-outbox:1", "legion-outbox:12"}},
 		{name: "a row and a told approval of the same step", seed: together(spec, forgottenApprovalOf(1, "LEGION-1", "spec", 5), timed(1, "1 hour"))},
