@@ -934,7 +934,10 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	for attempt := 1; attempt <= bootRaces; attempt++ {
 		t.Run(fmt.Sprintf("boot-race-%d", attempt), func(t *testing.T) {
 			ctx := context.Background()
+			templateStarted := time.Now()
 			first := openMigratedTestStore(t, 20261102233625)
+			templateElapsed := time.Since(templateStarted)
+			setupStarted := time.Now()
 			leftover := leaveInvalidWindowOwner(t, first)
 			opened, err := Open(ctx, first.Pool.Config().ConnString())
 			if err != nil {
@@ -983,6 +986,8 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					}
 				}()
 			}
+			bootStarted := time.Now()
+			setupElapsed := bootStarted.Sub(setupStarted)
 			close(release)
 			if gate != nil {
 				testwait.Until(t, "both boots to poll for the migration key while the test holds it", func() (int, bool) {
@@ -1008,6 +1013,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				}
 			}
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
+			bootElapsed := time.Since(bootStarted)
+			if attempt == 1 {
+				t.Logf("first boot race timing: historical template and clone=%s; invalid index and boot setup=%s; both full migrations=%s",
+					templateElapsed, setupElapsed, bootElapsed)
+			}
 			checkRebuiltWindowOwner(t, first, leftover)
 			var records int
 			if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = $1", ownerMigration).Scan(&records); err != nil {
