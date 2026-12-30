@@ -2004,7 +2004,10 @@ func closeHeldLandingRig(storedPasses bool) func(t *testing.T, path closePath) c
 		var armed atomic.Bool
 		rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true},
 			closeBehind([2]string{newHead, side}, [2]string{landingHead, side}, [2]string{"main", newMerge}, [2]string{"main", passed}),
-			closeRouteAnswer(&armed, closeOlder, func() string { return answer }), closeCommitList)
+			closeRouteAnswer(&armed, closeOlder, func() string { return answer }),
+			apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":"An integration landing"}}]`, newHead)
+			}})
 		rig.open(t, "A held answer seeds a newer landing", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
 		apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 70, side, rig.issue, integration, side)
 		apitest.WriteKnownBranchLanding(t, rig.database, 5, integration, "main", landingHead, passed)
