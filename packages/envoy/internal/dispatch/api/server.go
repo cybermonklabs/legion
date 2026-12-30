@@ -1183,6 +1183,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	s.referenceReads = referenceReadsMux(s, routes)
 	agentReads := registerGoingAgentReads(s)
 	goingWrites := registerGoingWrites(s)
+	s.autoReviewRoutes = autoReviewRoutes(routes)
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)

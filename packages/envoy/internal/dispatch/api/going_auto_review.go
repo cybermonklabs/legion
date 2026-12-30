@@ -48,34 +48,61 @@ func reviewWaits(reason string) goingplan.RowReview {
 	return goingplan.RowReview{Outcome: goingplan.ReviewWaits, Reason: reason}
 }
 
-var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
-	goingtools.Field: true, goingtools.Link: true, goingtools.Claim: true, goingtools.CreatePlain: true,
-}
-
 // autoReviewOptIn is the one place the gate learns whether a row's write may run in Auto-review:
-// "" when it may go on to the judgment, else the reason it waits for the person. Today it reads the
-// row's operation binding: an operation the registry does not hold, one marked AlwaysAsks, a write
-// that carries text and a write class outside field, link, claim and plain create wait, so a row of
-// any other class, such as a route call, waits. A route's own declaration of whether it may run in
-// Auto-review replaces this method's body; nothing else in the gate reads the bindings.
+// "" when it may go on to the judgment, else the reason it waits for the person. Only the route the
+// row calls can let it on: the row goes to the judgment only where that route's own declaration
+// (routeRow.AutoReview) says Auto-review may run it, and a route that says nothing waits, whatever
+// the row's class; an operation the registry does not hold calls no route, so it waits too. An
+// operation marked AlwaysAsks and a create that writes text wait before any route is read.
 func (s *server) autoReviewOptIn(row goingplan.Row) string {
-	tool, found := goingtools.Lookup(row.Tool)
-	if !found {
-		return reviewAlwaysWaits
+	tool, _ := goingtools.Lookup(row.Tool)
+	if reason := autoReviewOperationWaits(tool, row); reason != "" {
+		return reason
 	}
-	return autoReviewBindingOptIn(tool, row)
-}
-
-func autoReviewBindingOptIn(tool goingtools.Tool, row goingplan.Row) string {
-	switch {
-	case tool.AlwaysAsks:
-		return reviewAlwaysWaits
-	case row.Class == "text" || row.Class == goingtools.CreatePlain && goingCreateHasText(row.Arguments):
-		return reviewText
-	case !goingAutoReviewClasses[row.Class]:
+	route, picked := goingRowRoute(tool, row.Arguments)
+	if !picked || !s.autoReviewRoutes[route.Method+" "+route.Pattern] {
 		return reviewAlwaysWaits
 	}
 	return ""
+}
+
+// autoReviewOperationWaits is why a row of tool waits before its route is read, or "": the
+// operation always asks, or the row creates an issue with text.
+func autoReviewOperationWaits(tool goingtools.Tool, row goingplan.Row) string {
+	switch {
+	case tool.AlwaysAsks:
+		return reviewAlwaysWaits
+	case row.Class == goingtools.CreatePlain && goingCreateHasText(row.Arguments):
+		return reviewText
+	}
+	return ""
+}
+
+// goingRowRoute is the route a row of tool with arguments calls: the first whose WhenArgument the
+// arguments match, as the plan's translation picks it.
+func goingRowRoute(tool goingtools.Tool, arguments json.RawMessage) (goingtools.Route, bool) {
+	var args map[string]any
+	if len(arguments) > 0 && json.Unmarshal(arguments, &args) != nil {
+		return goingtools.Route{}, false
+	}
+	for _, route := range tool.Routes {
+		if route.WhenArgument == "" || args[route.WhenArgument] == route.WhenValue {
+			return route, true
+		}
+	}
+	return goingtools.Route{}, false
+}
+
+// autoReviewRoutes is the "<method> <pattern>" of each mounted route whose own declaration says
+// Auto-review may run it.
+func autoReviewRoutes(routes []apiRoute) map[string]bool {
+	declared := make(map[string]bool)
+	for _, route := range routes {
+		if route.AutoReview {
+			declared[route.Method+" "+route.Pattern] = true
+		}
+	}
+	return declared
 }
 
 func goingCreateHasText(arguments json.RawMessage) bool {

@@ -581,11 +581,10 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 	w.requireRowsDone(t, w.reaches(t, path, "done"), 2)
 }
 
-// TestAutoReviewWaitsForEveryOperationThatAlwaysAsks: an operation marked AlwaysAsks, a document
-// edit, a class that writes text, a create with text and a class no rule names always wait; a
-// field change and a plain create go on to the judgment. autoReviewOptIn, the one method the gate
-// reads, gives a row the answer of its operation's binding; a row of a class no binding has, such
-// as a route call, and a row of an operation the registry does not hold wait.
+// TestAutoReviewWaitsForEveryOperationThatAlwaysAsks: an operation marked AlwaysAsks and a create
+// with text wait before any route is read. Through autoReviewOptIn, the one method the gate reads,
+// a field change and a plain create go on to the judgment, while a suggestion, a document edit, a
+// route call and an operation the registry does not hold wait.
 func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 	t.Parallel()
 	field := goingplan.Row{Class: goingtools.Field, Arguments: json.RawMessage(`{"issue":"FERRY-1","title":"x"}`)}
@@ -597,24 +596,30 @@ func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 	}{
 		{"a field change", goingtools.Tool{}, field, ""},
 		{"an operation that always asks", goingtools.Tool{AlwaysAsks: true}, field, reviewAlwaysWaits},
-		{"a document edit", goingtools.Tool{}, goingplan.Row{Class: goingtools.DocumentEdit}, reviewAlwaysWaits},
-		{"a class that writes text", goingtools.Tool{}, goingplan.Row{Class: "text"}, reviewText},
 		{"a create with text", goingtools.Tool{}, goingplan.Row{Class: goingtools.CreatePlain, Arguments: json.RawMessage(`{"title":"t","spec":"words"}`)}, reviewText},
 		{"a plain create", goingtools.Tool{}, goingplan.Row{Class: goingtools.CreatePlain, Arguments: json.RawMessage(`{"title":"t"}`)}, ""},
-		{"a class no rule names", goingtools.Tool{}, goingplan.Row{Class: "send"}, reviewAlwaysWaits},
 	} {
-		if got := autoReviewBindingOptIn(tc.tool, tc.row); got != tc.want {
+		if got := autoReviewOperationWaits(tc.tool, tc.row); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 	s := &server{}
-	for name, want := range map[string]string{"dispatch_issue_update": "", "dispatch_suggest": reviewAlwaysWaits, "dispatch_doc_edit": reviewAlwaysWaits} {
+	s.autoReviewRoutes = autoReviewRoutes(s.routes())
+	for name, tc := range map[string]struct {
+		arguments string
+		want      string
+	}{
+		"dispatch_issue_update": {`{"issue":"FERRY-1","title":"x"}`, ""},
+		"dispatch_issue":        {`{"project":"FERRY","title":"t"}`, ""},
+		"dispatch_suggest":      {`{"issue":"FERRY-1","body":"x"}`, reviewAlwaysWaits},
+		"dispatch_doc_edit":     {`{"artifact":"spec","body":"x"}`, reviewAlwaysWaits},
+	} {
 		tool, found := goingtools.Lookup(name)
 		if !found {
 			t.Fatalf("no operation %s", name)
 		}
-		if got := s.autoReviewOptIn(goingplan.Row{Tool: name, Class: tool.Class, Arguments: field.Arguments}); got != want {
-			t.Errorf("%s: %q, want %q", name, got, want)
+		if got := s.autoReviewOptIn(goingplan.Row{Tool: name, Class: tool.Class, Arguments: json.RawMessage(tc.arguments)}); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 	if got := s.autoReviewOptIn(goingplan.Row{Tool: "dispatch", Class: "call", Arguments: json.RawMessage(`{"method":"PATCH","path":"/api/v2/issues/FERRY-1"}`)}); got != reviewAlwaysWaits {
@@ -622,6 +627,65 @@ func TestAutoReviewWaitsForEveryOperationThatAlwaysAsks(t *testing.T) {
 	}
 	if got := s.autoReviewOptIn(goingplan.Row{Tool: "a-new-unknown-operation", Class: goingtools.Field, Arguments: field.Arguments}); got != reviewAlwaysWaits {
 		t.Errorf("an operation the registry does not hold, of a field change's class: %q, want %q", got, reviewAlwaysWaits)
+	}
+}
+
+// TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay: a row goes on to the judgment only where the
+// route it calls says that Auto-review may run it (routeRow.AutoReview), whatever the row's class.
+// The same field change waits once its route says nothing, and on a server that mounted no routes;
+// a claim and its release call two routes and are each held to their own. The routes that say so
+// are those of a field change, a follow, a claim and a plain create, and no other.
+func TestAutoReviewRunsOnlyAChangeWhoseRouteSaysItMay(t *testing.T) {
+	t.Parallel()
+	routes := (&server{}).routes()
+	var declared []string
+	for _, route := range routes {
+		if route.AutoReview {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	if want := []string{
+		"DELETE /api/v2/asks/{id}/followers/{session_id}", "DELETE /api/v2/issues/{key}/claim", "PATCH /api/v2/issues/{key}",
+		"POST /api/v2/issues", "PUT /api/v2/asks/{id}/followers/{session_id}", "PUT /api/v2/issues/{key}/claim",
+	}; !slices.Equal(declared, want) {
+		t.Fatalf("the routes that say Auto-review may run them are %v, want %v", declared, want)
+	}
+	saying := func(silent string) *server {
+		table := slices.Clone(routes)
+		for index, route := range table {
+			if route.Method+" "+route.Pattern == silent {
+				table[index].AutoReview = false
+			}
+		}
+		s := &server{}
+		s.autoReviewRoutes = autoReviewRoutes(table)
+		return s
+	}
+	field := goingplan.Row{Tool: "dispatch_issue_update", Class: goingtools.Field, Arguments: json.RawMessage(`{"issue":"FERRY-1","title":"x"}`)}
+	claim := goingplan.Row{Tool: "dispatch_claim", Class: goingtools.Claim, Arguments: json.RawMessage(`{"issue":"FERRY-1"}`)}
+	release := goingplan.Row{Tool: "dispatch_claim", Class: goingtools.Claim, Arguments: json.RawMessage(`{"issue":"FERRY-1","release":true}`)}
+	follow := goingplan.Row{Tool: "dispatch_follow", Class: goingtools.Link, Arguments: json.RawMessage(`{"ask":"a1"}`)}
+	for _, tc := range []struct {
+		name   string
+		silent string
+		row    goingplan.Row
+		want   string
+	}{
+		{"a field change on a route that says so", "", field, ""},
+		{"a field change on a route that says nothing", "PATCH /api/v2/issues/{key}", field, reviewAlwaysWaits},
+		{"a follow on a route that says so", "", follow, ""},
+		{"a follow on a route that says nothing", "PUT /api/v2/asks/{id}/followers/{session_id}", follow, reviewAlwaysWaits},
+		{"a release on a route that says so", "", release, ""},
+		{"a release on a route that says nothing", "DELETE /api/v2/issues/{key}/claim", release, reviewAlwaysWaits},
+		{"a claim beside a release route that says nothing", "DELETE /api/v2/issues/{key}/claim", claim, ""},
+	} {
+		if got := saying(tc.silent).autoReviewOptIn(tc.row); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := (&server{}).autoReviewOptIn(field); got != reviewAlwaysWaits {
+		t.Errorf("a field change on a server that mounted no routes: %q, want %q", got, reviewAlwaysWaits)
 	}
 }
 

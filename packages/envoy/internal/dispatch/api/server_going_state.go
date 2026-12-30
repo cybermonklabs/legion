@@ -16,6 +16,9 @@ type serverGoingState struct {
 	shortCardSlotsOnce sync.Once
 	shortCardSlots     chan struct{}
 	agentSockets       atomic.Int64
+	// autoReviewRoutes holds each mounted route whose own declaration says Auto-review may run it
+	// (autoReviewRoutes); a server that mounts no route table holds none, so every row waits.
+	autoReviewRoutes map[string]bool
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {

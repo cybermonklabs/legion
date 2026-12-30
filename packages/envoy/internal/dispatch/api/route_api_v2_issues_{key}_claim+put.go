@@ -25,5 +25,6 @@ var _ = declareRow(func(s *server) routeRow {
 			issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 		),
+		AutoReview: true,
 	}
 })

@@ -19,5 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: claimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: claimCycleRefusals(),
+
+		AutoReview: true,
 	}
 })

@@ -275,6 +275,10 @@ type routeRow struct {
 	Deadline               Deadline
 	DecisionBlockExempt    string
 	GoingExempt            string
+	// AutoReview is the route's own word that Auto-review may run a change it makes: a command-bar
+	// row that calls it goes on to the typed judgment in a run in Auto-review. A route that does not
+	// say so never runs in Auto-review, and its rows wait for the person.
+	AutoReview bool
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
