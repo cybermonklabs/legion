@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -50,7 +51,7 @@ import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
-import { authorText, pageChrome } from "../page-structure";
+import { authorText, pageChrome, pressLine } from "../page-structure";
 import {
   authorKind,
   type CheckState,
@@ -940,20 +941,23 @@ function Check({
           />
         )}
         {check.earlier.length === 0 ? null : (
-          <button
-            aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
-            data-verification-earlier=""
-            onClick={() => setEarlierShown(!earlierShown)}
-            onMouseDown={(event) => event.preventDefault()}
-            type="button"
-            {...pageChrome}
-          >
-            <span {...authorText}>{check.earlier.length.toLocaleString()}</span>{" "}
-            {check.earlier.length === 1
-              ? VERIFICATION_WORDS.earlier_one
-              : VERIFICATION_WORDS.earlier_many}
-          </button>
+          <div className={`mt-1 ${pressLine}`}>
+            <PaletteScope name="page">
+              <Button
+                aria-expanded={earlierShown}
+                count={{ marks: authorText, place: "before", value: check.earlier.length }}
+                data-verification-earlier=""
+                onClick={() => setEarlierShown(!earlierShown)}
+                onMouseDown={(event) => event.preventDefault()}
+                variant="link"
+                {...pageChrome}
+              >
+                {check.earlier.length === 1
+                  ? VERIFICATION_WORDS.earlier_one
+                  : VERIFICATION_WORDS.earlier_many}
+              </Button>
+            </PaletteScope>
+          </div>
         )}
         {earlierDrawn?.map((result) => (
           <LatestResult
