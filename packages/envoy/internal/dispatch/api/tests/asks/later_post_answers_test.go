@@ -32,7 +32,7 @@ import (
 // once some project is private, so each row runs before a project is private and after. From then on
 // no message is in the shared token's sight, so a session that it names is answered as for no row.
 // Another person's personal token that names the session is refused the session, which the
-// session's broker token proved for its own person (RefuseSessionOfAnotherPerson): it gets what an
+// session's broker token proved for its own person (refuseSessionOfAnotherPerson): it gets what an
 // id no row has gets, is never sent on, and is answered 403 ACTOR_SESSION_MISMATCH on a message
 // this build holds.
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {

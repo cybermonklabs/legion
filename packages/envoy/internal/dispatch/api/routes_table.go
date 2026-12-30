@@ -163,7 +163,9 @@ func referenceBlockIndexOwedDescription() string {
 }
 
 func (s *server) routes() []core.ApiRoute {
-	declared := s.Registries().SortedDeclarations()
+	declared := slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
+		return declaration.Decl.TestHook && !s.Deps.TestHooksEnabled
+	})
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {

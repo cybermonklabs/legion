@@ -78,6 +78,6 @@ func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *a
 		return
 	}
 	core.WriteError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
-		return core.ViewerReads(viewer, project)
+		return viewer.Reads(project)
 	}))
 }

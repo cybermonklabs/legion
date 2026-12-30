@@ -39,7 +39,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 			}
 		}()
 		api.ServeAtCutForTest(response, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
-			core.LeaveOutForTest(r.Context(), "/route_status", "/title")
+			asof.LeaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
 			w.WriteHeader(http.StatusOK)
@@ -89,7 +89,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a member the route's list does not hold",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				core.LeaveOutForTest(r.Context(), "/route_status", "/title")
+				asof.LeaveOut(r.Context(), "/route_status", "/title")
 				writeHeaders(w)
 				_, _ = w.Write([]byte(presentBody))
 			},
@@ -98,7 +98,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a body the members cannot be taken out of",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				core.LeaveOutForTest(r.Context(), "/route_status")
+				asof.LeaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
 				_, _ = w.Write([]byte(strings.TrimSuffix(presentBody, "}")))
 			},
@@ -107,9 +107,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		{
 			name: "a member named after the status was decided, with the status held",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				core.LeaveOutForTest(r.Context(), "/route_status")
+				asof.LeaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
-				core.LeaveOutForTest(r.Context(), "/design_gates")
+				asof.LeaveOut(r.Context(), "/design_gates")
 				_, _ = w.Write([]byte(presentBody))
 			},
 			problem: "/design_gates",
@@ -137,7 +137,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Run("a member named after the status went out", func(t *testing.T) {
 		response, problems, aborted := serve(func(w http.ResponseWriter, r *http.Request) {
 			writeHeaders(w)
-			core.LeaveOutForTest(r.Context(), "/route_status")
+			asof.LeaveOut(r.Context(), "/route_status")
 			_, _ = w.Write([]byte(presentBody))
 		})
 		if aborted != http.ErrAbortHandler {

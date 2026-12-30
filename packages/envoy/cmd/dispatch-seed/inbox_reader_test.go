@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -105,7 +105,7 @@ func unlistedReaderAsks(t *testing.T, database *store.Store, listed []inbox.AskR
 	}
 	rows, err := database.Pool.Query(t.Context(), `
 		select planned.id::text || ' ' || coalesce(a.kind || ' ' || a.state, '<missing>') ||
-		       ' node=' || coalesce(`+asks.NodeStateOf("a")+`, '-') ||
+		       ' node=' || coalesce(`+askrows.NodeStateOf("a")+`, '-') ||
 		       ' asked_of=' || coalesce(a.asked_of, '-') || ' issue ' ||
 		       coalesce(i.key || ' ' || i.status || ' closed_at=' || coalesce(i.closed_at::text, '-'), '-') ||
 		       ' project ' || coalesce(p.key || ' ' || p.visibility, '-')

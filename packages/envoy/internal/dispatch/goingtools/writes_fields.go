@@ -93,6 +93,11 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
+			Members: map[string]Member{
+				"before": {To: "rank.before"},
+				"after":  {To: "rank.after"},
+				"reason": {Unsent: "the route's body declares no reason"},
+			},
 		}},
 	},
 	"dispatch_issue_blocker_add": {
@@ -146,11 +151,13 @@ var fieldWrites = map[string]fieldWrite{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
 				Relations:  []string{"owned_by", "anchored_to", "mentions"},
+				Members:    suggestMembers,
 				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
 			},
 			{
 				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},
 				Relations: []string{"owned_by", "anchored_to", "mentions"},
+				Members:   suggestMembers,
 			},
 		},
 		extra: blockEditsFields("quote and replace_with", "the adjacent top-level blocks of the document that the suggestion changes"), optional: []string{"quote", "replace_with"},
@@ -161,6 +168,7 @@ var fieldWrites = map[string]fieldWrite{
 			{
 				Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
 				Relations: []string{"mentions", "needs", "serves"},
+				Members:   map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
 			},
 			{
 				Method: http.MethodPost, Pattern: Issue + "/artifacts", Path: map[string]string{"key": "issue"},

@@ -171,7 +171,7 @@ func TestCommandBarRefusesBlockEditsThatDoNotMatchTheDocument(t *testing.T) {
 			apitest.RequireCommandStatus(t, "start a run", created, http.StatusCreated)
 			client, request := testserver.E4Lease(t, f.Server, apitest.DecodeBody[struct{ ID string }](t, created).ID)
 			request.Proposal = &agentwire.PlanProposal{Summary: apitest.BlocksWords, Changes: []agentwire.PlanChange{{
-				Tool: apitest.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{"issue": f.Issue, "artifact": f.Artifact, "edits": test.edits}),
+				Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{"issue": f.Issue, "artifact": f.Artifact, "edits": test.edits}),
 			}}}
 			_, err := client.Call(t.Context(), request)
 			apitest.RequireAgentCode(t, err, agentwire.CodeCallRefused)
@@ -203,7 +203,7 @@ func TestCommandBarMakesEverySuggestionOfOnePlanOnOneDocument(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			f := seedBlocks(t)
-			second := agentwire.PlanChange{Tool: apitest.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
+			second := agentwire.PlanChange{Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
 				"issue": f.Issue, "artifact": f.Artifact, "body": "I suggest files of at most 5,000 rows.",
 				"edits": []map[string]string{{"block": f.Blocks[3], "before": limitBefore, "after": limitAfter}},
 			})}
@@ -304,7 +304,7 @@ func TestCommandBarGivesNoDocumentTextToAPersonWhoCannotSeeIt(t *testing.T) {
 		apitest.RequireCommandStatus(t, "start a run", created, http.StatusCreated)
 		client, request := testserver.E4Lease(t, w.Server, apitest.DecodeBody[struct{ ID string }](t, created).ID)
 		request.Proposal = &agentwire.PlanProposal{Summary: "Vault", Changes: []agentwire.PlanChange{{
-			Tool: apitest.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue.Key, "artifact": issue.PrimaryArtifactID,
+			Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue.Key, "artifact": issue.PrimaryArtifactID,
 				"edits": []map[string]string{{"block": block, "before": secret, "after": "Vault exports keep 30 days."}}}),
 		}}}
 		answer, err := client.Call(t.Context(), request)
@@ -358,7 +358,7 @@ func TestCommandBarTurnsAPersonsWordsIntoABlockSuggestion(t *testing.T) {
 		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""))
 		return run.Plan, run.State == "waiting" || run.State == "done" || run.State == "failed"
 	})
-	if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Tool != apitest.CommandSuggestTool || plan.Rows[0].Item != issue.PrimaryArtifactID {
+	if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Tool != testserver.CommandSuggestTool || plan.Rows[0].Item != issue.PrimaryArtifactID {
 		t.Fatalf("want one suggestion on the spec, got %+v; replies %q", plan, w.Replies(t, path))
 	}
 	requireBlocksAfter(t, plan.Rows[0], apitest.BlocksBefore)

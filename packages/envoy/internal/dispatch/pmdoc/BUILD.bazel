@@ -33,6 +33,7 @@ COUNTED = [
     "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
     "TestParseIsLinearInATableOfEscapedPipes",
     "TestParseIsLinearInFootnoteReferences",
+    "TestParseIsLinearInLinkTitlesAndFootnoteLabels",
     "TestParseRefusesAMebibyteOfQuotesInBoundedTime",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
@@ -670,7 +671,6 @@ filegroup(
         "testdata/task-form-near/**",
     ]) + [
         "schema/blocks.json",
-        "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.json",

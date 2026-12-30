@@ -3,10 +3,10 @@
 package core
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -43,8 +43,6 @@ const ChangeRefusedReplyForTest = changeRefusedReply
 
 var ChangeWorkReadForTest = (*changeWork).read
 
-var ChangeWorkReadForTest = (*changeWork).read
-
 var ChangeWorkReplyForTest = (*changeWork).reply
 
 var ChangeWorkRecordReadForTest = (*changeWork).recordRead
@@ -57,6 +55,19 @@ var CheckGoingArgumentsForTest = CheckGoingArguments
 
 var ErrGoingMutationForTest = ErrGoingMutation
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
@@ -67,7 +78,7 @@ const GoingDocumentGoneForTest = GoingDocumentGone
 
 const GoingDocumentRetiredForTest = GoingDocumentRetired
 
-var GoingEndReasonForTest = goingEndReason
+var GoingEndReasonForTest = GoingEndReason
 
 type GoingGrantEndedForTest = GoingGrantEnded
 
@@ -77,7 +88,7 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
+var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 var GoingMadeDocumentForTest = goingMadeDocument
 
@@ -95,13 +106,9 @@ var GoingReadSourcesForTest = goingReadSources
 
 const GoingReplyFrameForTest = GoingReplyFrame
 
-type GoingRosterForTest = goingRoster
+var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRouteMutationFieldsForTest struct {
-	Item         string
-	MadeDocument *goingplan.Effect
-	Post         string
-}
+type GoingRosterForTest = goingRoster
 
 var GoingRowCheckRefusalForTest = goingRowCheckRefusal
 
@@ -128,8 +135,6 @@ var GoingSourcesReadFromForTest = goingSources.readFrom
 
 var GoingValueForTest = GoingValue
 
-var GoingVisibilityActorForTest = goingVisibilityActor
-
 func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
 	return &changeWork{a: f.A, run: f.Run}
 }
@@ -143,10 +148,6 @@ var ServerChangePlannerForTest = (*Server).changePlanner
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
 const GoingWordsHiddenForTest = GoingWordsHidden
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{Item: f.Item, MadeDocument: f.MadeDocument, post: f.Post}
-}
 
 func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
@@ -165,3 +166,9 @@ func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run
 const SourceProjectForTest = sourceProject
 
 var WithoutWordsForTest = WithoutWords
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask

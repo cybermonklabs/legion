@@ -1811,8 +1811,8 @@ type sweptAsks struct {
 	swept map[string][][]string
 }
 
-func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]docs.BlockRef, error) {
-	if markUnindexed {
+func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+	if stripUnindexed {
 		ids := make([]string, 0, len(asks))
 		for _, ask := range asks {
 			ids = append(ids, ask.ID)
@@ -1821,7 +1821,7 @@ func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, as
 		s.swept[issueKey] = append(s.swept[issueKey], ids)
 		s.mu.Unlock()
 	}
-	return s.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
+	return s.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }
 
 func (rig repeatRig) sweptOf(issue string) [][]string {

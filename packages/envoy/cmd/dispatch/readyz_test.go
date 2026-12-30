@@ -69,7 +69,7 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	p.WaitForOutput(t, p.listeningLine())
+	p.awaitLoggedLine(t, p.listeningWant())
 	got := testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
 		select {
 		case <-p.Exited:
@@ -136,7 +136,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: open database; retrying"))
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)
@@ -356,7 +356,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 
 	blocked.Store(true)
 	link.cut()
-	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
 	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")

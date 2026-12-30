@@ -125,7 +125,10 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0">
+    <div
+      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
+      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0"
+    >
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${

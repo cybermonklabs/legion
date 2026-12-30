@@ -1301,7 +1301,11 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 		t.Helper()
 		commentID := comment.ID
 		found := text.Refs(refs.NewReader(ctx, tx, comment.Author, "comment", commentID, text.Origins{}).Mentions("Now see " + targetRef))
-		replacement, _, err := core.PlanFoundReferencesForTest(ctx, tx, "comment", commentID, found, nil)
+		held, err := refs.HeldTargets(ctx, tx, "comment", commentID)
+		if err != nil {
+			t.Fatalf("read the references that the comment holds: %v", err)
+		}
+		replacement, _, err := core.PlanHeldReferencesForTest(ctx, tx, held, "comment", commentID, found, nil)
 		if err != nil {
 			t.Fatalf("plan comment %s's references: %v", commentID, err)
 		}

@@ -262,12 +262,14 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 		return `{"access_token":"file-token","token_type":"DPoP","session":"session-one","expires_at":"` + expiry + `"` + extra + `}`
 	}
 	for _, row := range []struct {
-		name, extra, path, problem string
-		malformed                  bool
+		name, extra, path, problem, differs string
+		malformed                           bool
 	}{
 		{name: "an older file", extra: ``},
 		{name: "a path", extra: `,"envoy_path":"native"`, path: "native"},
 		{name: "a path and a problem", extra: `,"envoy_path":"native","envoy_path_problem":"program_too_old"`, path: "native", problem: "program_too_old"},
+		{name: "another list", extra: `,"envoy_path":"native","envoy_path_problem":"another_list","envoy_list_differs":"projects identity"`,
+			path: "native", problem: "another_list", differs: "projects identity"},
 		{name: "a problem alone", extra: `,"envoy_path_problem":"try_again"`, problem: "try_again"},
 		{name: "a path that is no text", extra: `,"envoy_path":1`, malformed: true},
 		{name: "a problem that is no text", extra: `,"envoy_path_problem":["try_again"]`, malformed: true},
@@ -282,14 +284,14 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, []string{"file-token", row.path, row.problem}, []string{token.AccessToken, token.Path, token.PathProblem})
+			require.Equal(t, []string{"file-token", row.path, row.problem, row.differs}, []string{token.AccessToken, token.Path, token.PathProblem, token.ListDiffers})
 		})
 	}
 }
 
 func TestAnAnswerWhosePathIsNoTextIsNoToken(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"envoy_path", "envoy_path_problem"} {
+	for _, name := range []string{"envoy_path", "envoy_path_problem", "envoy_list_differs"} {
 		broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 			return 200, pathAnswer(n, map[string]any{name: 7})
 		})
@@ -297,4 +299,22 @@ func TestAnAnswerWhosePathIsNoTextIsNoToken(t *testing.T) {
 		require.Error(t, err, name)
 		require.Nil(t, token, name)
 	}
+}
+
+func TestAnAnswerNamesWhatDiffersFromTheListThatTheSessionHolds(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		return 200, pathAnswer(n, map[string]any{"envoy_path": "native", "envoy_path_problem": "another_list", "envoy_list_differs": "projects access"})
+	})
+	now := outageStart
+	client := pathClient(t, broker, func(cfg *Config) {
+		cfg.Paths, cfg.Now = []string{"legacy", "native"}, func() time.Time { return now }
+	})
+	for range 2 {
+		token, err := client.Token(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"native", PathAnotherList, "projects access"}, []string{token.Path, token.PathProblem, token.ListDiffers})
+		now = now.Add(PathAskEvery + time.Second)
+	}
+	require.Len(t, broker.Requests(), 1, "the client asked for another token although the one it has is admitted once the list is free")
 }

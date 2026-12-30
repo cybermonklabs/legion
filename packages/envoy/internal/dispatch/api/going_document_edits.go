@@ -33,7 +33,7 @@ func (s *server) prepareGoingEditUndo(ctx context.Context, reader *core.PlanBack
 		return goingplan.Call{}, m, nil
 	}
 	artifact, err := core.LoadArtifactRowByID(ctx, reader.Q, effect.Artifact)
-	var missing *core.ApiError
+	var missing *apicode.Refused
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || errors.As(err, &missing) && missing.Code == apicode.ArtifactNotFound:
 		return kept(core.GoingDocumentGone)

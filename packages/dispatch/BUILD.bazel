@@ -192,6 +192,24 @@ bun_test(
 )
 
 bun_test(
+    name = "fake_github_pull_ids_test",
+    size = "small",
+    srcs = ["e2e/fake-github-pull-ids.test.ts"],
+    bun_args = [
+        "--timeout",
+        "30000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "e2e/fake-github-pull-ids.test.ts",
+    ],
+    data = [
+        ":verification_results_proof",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = None,
+)
+
+bun_test(
     name = "stub_recordings_test",
     size = "small",
     srcs = ["e2e/stub/recordings-contract.test.ts"],

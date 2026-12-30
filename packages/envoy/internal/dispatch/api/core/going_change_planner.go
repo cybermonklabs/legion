@@ -206,7 +206,7 @@ func (w *changeWork) readerLost(ctx context.Context) *agentwire.Error {
 	case refusal != nil:
 		return nil
 	}
-	hidden, err := w.a.S.HiddenSources(ctx, goingVisibilityActor(caller.Actor), w.sources.all())
+	hidden, err := w.a.S.HiddenSources(ctx, caller.Actor, w.sources.all())
 	if err != nil && ctx.Err() == nil {
 		w.a.S.Log().Warn("dispatch: read what the person of a command-bar run may see", "run", w.run.ID, "error", err)
 	}
@@ -322,7 +322,8 @@ func passingRefusal(refusal *agentwire.Error) bool {
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
-	page, err := goingrun.ReadContext(ctx, w.a.S.Deps.Store.Pool, w.run.ID, login)
+	pool := w.a.S.Deps.Store.Pool
+	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}
@@ -399,7 +400,7 @@ func changeEnding(err error) (state, reason string) {
 }
 
 func goingEndKnown(code string) bool {
-	_, known := goingEndReason(code)
+	_, known := GoingEndReason(code)
 	return known
 }
 

@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func replyBlockOf(read *core.ReplyBlockReadForTest) *model.ReplyBlock {
+func replyBlockOf(read *displaymodel.ReplyBlockRead) *model.ReplyBlock {
 	if read == nil {
 		return nil
 	}

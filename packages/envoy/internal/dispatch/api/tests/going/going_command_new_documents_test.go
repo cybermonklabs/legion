@@ -476,7 +476,7 @@ func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T
 	apitest.RequireCommandStatus(t, "Alice writes a project document", uploaded, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
 	f := testserver.BlocksFixture{CommandWitness: w, Artifact: id, Blocks: topLevelBlockIDs(t, w.Alice, id)}
-	path, client := f.Propose(t, apitest.BlocksWords, agentwire.PlanChange{Tool: apitest.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
+	path, client := f.Propose(t, apitest.BlocksWords, agentwire.PlanChange{Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
 		"artifact": id, "body": apitest.BlocksSummary,
 		"edits": []map[string]string{{"block": f.Blocks[1], "before": apitest.BlocksBefore, "after": apitest.BlocksAfter}},
 	})})

@@ -74,6 +74,7 @@ func mountRow(row core.RouteRow) []core.ApiRoute {
 
 func testHookRoutes(s *server, hook core.RouteDecl) []core.ApiRoute {
 	atV1 := v1Route(s, hook)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)
 	atV2.Version = core.ApiV2

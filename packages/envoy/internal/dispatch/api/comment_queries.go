@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"errors"
-	"fmt"
+
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +53,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{trees: core.WantsDisplayTrees(r)})
+	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{trees: texttrees.Wanted(r)})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -63,7 +66,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment core.ShapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -147,7 +150,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	queueCommentThreadReplies(&first, id, &comments)
 	var applySides func()
 	var applyCut func() map[string]bool
-	reply := core.ElementsOf("/replies")
+	reply := asof.ElementsOf("/replies")
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
@@ -186,16 +189,14 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	applySides()
 	undatedBlocks := applyCut()
 	root := &comments[0]
-	if !core.AnchorAtTheCut(ctx, root.Anchor, "/comment", undatedBlocks[root.ID]) {
-		root.AnchorPosition, err = s.AnchorBlock(ctx, root.Anchor)
-		if err != nil {
-			return core.CommentRead{}, nil, err
-		}
+	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
+	if err != nil {
+		return core.CommentRead{}, nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, opts.trees)
-	read := core.CommentRead{Replies: core.ShapedComments(comments[1:], reader)}
+	read := core.CommentRead{Replies: texttrees.ShapedComments(comments[1:], reader)}
 	read.Comment.Comment = *root
-	read.Comment.Shape(reader)
+	texttrees.ShapeComment(&read.Comment, reader)
 	if blocks != nil {
 		shapeItemBlocks(blocks, reader)
 	}
@@ -229,14 +230,6 @@ const commentThreadRepliesQuery = `
 
 func queueCommentThreadReplies(b *pgx.Batch, id string, replies *[]model.Comment) {
 	b.Queue(commentThreadRepliesQuery, id).Query(func(rows pgx.Rows) error {
-		var err error
-		*replies, err = core.ScanReplyChain(rows, *replies)
-		return err
-	})
-}
-
-func queueReplyChain(b *pgx.Batch, seedColumn, seedValue string, replies *[]model.Comment) {
-	b.Queue(fmt.Sprintf(core.ReplyChainQuery, seedColumn), seedValue).Query(func(rows pgx.Rows) error {
 		var err error
 		*replies, err = core.ScanReplyChain(rows, *replies)
 		return err
@@ -319,7 +312,7 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {

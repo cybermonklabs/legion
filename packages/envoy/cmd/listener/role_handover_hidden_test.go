@@ -369,7 +369,7 @@ func TestAHandoverRecordOrNoticeThatDoesNotStoreIsOneRefusal(t *testing.T) {
 	for _, id := range []string{unwritten, untold, hidden} {
 		claim := rig.postOn(t, rig.personToken(claimantOf(id), gatePerson), "/v1/roles/set",
 			fmt.Sprintf(`{"session_id":%q,"role":%q,"previous_session_id":%q}`, claimantOf(id), handedRole(id), id))
-		if body := claim.Body.String(); claim.Code != http.StatusServiceUnavailable || claim.Header().Get("Retry-After") != "1" || !strings.Contains(body, errHandoverUnrecorded.Error()+`"`) {
+		if body := claim.Body.String(); claim.Code != http.StatusServiceUnavailable || claim.Header().Get("Retry-After") != "1" || !strings.Contains(body, handoverRefusalText(errHandoverUnrecorded, handedRole(id))+`"`) {
 			t.Errorf("a claim that names %s answers %d (Retry-After %q) %s, want 503 with Retry-After: 1 and %q alone", id, claim.Code, claim.Header().Get("Retry-After"), body, errHandoverUnrecorded)
 		}
 		if !strings.Contains(rig.harness.logs.String(), id+" does not store") {

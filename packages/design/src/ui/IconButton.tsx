@@ -1,4 +1,4 @@
-import { PressButton, type PressProps } from "./Button";
+import { type IconButtonVariant, PressButton, type PressProps } from "./Button";
 import { CountMark } from "./Count";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -8,9 +8,10 @@ interface IconCount {
   readonly unit: string;
 }
 
-export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
+export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby" | "variant"> & {
   readonly label: string;
   readonly icon: IconName;
+  readonly variant?: IconButtonVariant;
 } & (
     | { readonly count: IconCount; readonly "aria-description"?: never }
     | { readonly count?: never }
@@ -25,6 +26,14 @@ export function IconButton({
   ...props
 }: IconButtonProps) {
   const shown = count !== undefined && count.value > 0 ? count : undefined;
+  const drawn =
+    variant === "secondary-small" ? (
+      <span className="*:inline-block *:size-[1em]">
+        <Icon name={icon} />
+      </span>
+    ) : (
+      <Icon name={icon} />
+    );
   return (
     <PressButton
       {...props}
@@ -34,12 +43,12 @@ export function IconButton({
       variant={variant}
     >
       {shown === undefined ? (
-        <Icon name={icon} />
+        drawn
       ) : (
         <>
           <span className="sr-only">{label}</span>
           <span className="relative inline-flex">
-            <Icon name={icon} />
+            {drawn}
             <CountMark value={shown.value} />
           </span>
         </>

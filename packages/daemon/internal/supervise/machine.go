@@ -2703,7 +2703,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
 		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	}
+	releaseStopped := m.claim.ProjectReleaseStopped
+	m.claim.ProjectReleaseStopped = false
 	if err = m.persist(starting); err != nil {
+		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
 	if m.launchWritten != nil {

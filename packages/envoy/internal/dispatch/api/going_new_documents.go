@@ -51,7 +51,7 @@ func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *core.Plan
 	}
 	m := &core.GoingRouteMutation{Item: effect.Item, Fields: effect.Fields, MadeDocument: effect}
 	artifact, err := core.LoadArtifactRowByID(ctx, reader.Q, effect.Artifact)
-	var missing *core.ApiError
+	var missing *apicode.Refused
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || errors.As(err, &missing) && missing.Code == apicode.ArtifactNotFound:
 		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: core.GoingDocumentGone})

@@ -4046,16 +4046,29 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
 	t.Parallel()
 	const past = 1 << 53
-	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992,"github_body":"x"}`)
-	var item contracts.Envelope
-	if err := decodeStoredEnvelope(body, &item); err != nil {
-		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
-	}
-	if item.ExpiresAt == nil || *item.ExpiresAt != past || item.GithubBody != "x" {
-		t.Fatalf("the stored message expires at %v with the body %q, want %d and x", item.ExpiresAt, item.GithubBody, past)
-	}
-	if err := item.ValidateSend(); err == nil {
-		t.Fatal("a send takes the message, so it is no message that a send refuses")
+	for _, row := range []struct {
+		name, members string
+		read          func(contracts.Envelope) bool
+	}{
+		{"a time past every whole double and a body of one character", `"expires_at":9007199254740992,"github_body":"x"`, func(item contracts.Envelope) bool {
+			return item.ExpiresAt != nil && *item.ExpiresAt == past && item.GithubBody == "x"
+		}},
+		{"a holder epoch below 1", `"holder_epoch":0`, func(item contracts.Envelope) bool {
+			return item.HolderEpoch != nil && *item.HolderEpoch == 0
+		}},
+	} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + row.members + `}`)
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope(body, &item); err != nil {
+			t.Errorf("%s: decodeStoredEnvelope = %v; want the stored message, since a refusal hands it to nobody", row.name, err)
+			continue
+		}
+		if !row.read(item) {
+			t.Errorf("%s: the stored message reads as %+v, want the values it holds", row.name, item)
+		}
+		if err := item.ValidateSend(); err == nil {
+			t.Errorf("%s: a send takes the message, so it is no message that a send refuses", row.name)
+		}
 	}
 }
 

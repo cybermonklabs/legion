@@ -1,6 +1,6 @@
 ---
 name: envoy
-description: Use when you send or reply to agent messages, look up a session ID or liveness, get a subagent's reply address, subscribe to a topic (such as pull request, CI, Dispatch or Slack), troubleshoot a silent subscription, publish to a role or team, or wait for CI or a merge.
+description: Use when you send or reply to agent messages, look up a session ID or liveness, get a subagent's reply address, subscribe to a topic (such as pull request, CI, Dispatch or Slack), troubleshoot a silent subscription, publish to a role or team, wait for CI or a merge, or read a file posted in a Slack thread.
 metadata:
   plugins: pi-envoy
 ---
@@ -50,6 +50,7 @@ The listener drops a role message whose source holds that role.
   For a Dispatch reply, run the rendered `command:` line with your text in place of `...`.
   Do not reply or acknowledge when `expects_reply` is `false`.
 - Read `skill://envoy/references/deliveries.md` if a field is unclear or a message did not reach the expected session.
+- Read `skill://envoy/references/sources.md` before you read a file that a person posted in a Slack thread: one that a delivery's `files` lists, or one posted earlier in the thread.
 
 ## Whether a session is live
 

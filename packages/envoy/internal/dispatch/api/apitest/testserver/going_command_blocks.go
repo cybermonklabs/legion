@@ -29,7 +29,7 @@ func (f BlocksFixture) Text(t *testing.T) string {
 
 func (f BlocksFixture) Suggest(t *testing.T, before string) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: apitest.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
+	return agentwire.PlanChange{Tool: CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]any{
 		"issue": f.Issue, "artifact": f.Artifact, "body": apitest.BlocksSummary,
 		"edits": []map[string]string{{"block": f.Blocks[1], "before": before, "after": apitest.BlocksAfter}},
 	})}

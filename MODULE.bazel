@@ -227,6 +227,7 @@ use_repo(
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
+    "com_github_google_go_containerregistry",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
     "com_github_google_uuid",
@@ -336,6 +337,12 @@ bun_install(
     bun = "@bun//:bun",
     export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
+    platform_binary = {
+        "biome": "node_modules/@biomejs/cli-linux-{arch}/biome",
+    },
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-{arch}/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(
@@ -561,14 +568,6 @@ change_base(
     name = "sleep_rule_base",
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
-
-testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
-
-testsleep_base(name = "testsleep_base")
-
-moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
-
-moves_since_base(name = "moves_since_base")
 
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 

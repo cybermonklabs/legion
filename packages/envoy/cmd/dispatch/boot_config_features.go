@@ -118,7 +118,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeWindowCIGateWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeBotBroker = mergeBotBroker(env, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
@@ -134,23 +134,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		} else {
 			boot.ClosePullRequests = true
 		}
-	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
-	} {
-		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
@@ -289,8 +272,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	if problems.stop() {
 		return boot
 	}
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
-	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
+	boot.Writing = resolveWritingSettings(env, problems)
+	signInHasNoReader(env, boot.Embedder.Place, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
@@ -369,19 +352,17 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
-	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
-	if readerErr != nil {
-		problems.file(readerErr)
-	}
 	if raw == "" {
 		if user != "" {
 			problems.invalid("DISPATCH_CLICKHOUSE_SCHEMA_USER", errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
 		}
-		if reader != "" {
+		if strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER_FILE")) != "" || strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_READ_USER")) != "" {
 			problems.invalid("DISPATCH_CLICKHOUSE_READ_USER", errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user"))
 		}
 		return telemetry.Config{}
 	}
+	reader, _, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
+	problems.file(readerErr)
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
 	var userErr error
@@ -389,16 +370,13 @@ func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *sett
 		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL when DISPATCH_ROLES includes worker: the event store's migrations run as that user")
 		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
-	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-	if passwordErr != nil {
-		problems.file(passwordErr)
-	}
+	password, _, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	problems.file(passwordErr)
 	var readPassword string
-	var readPasswordErr *settingFileError
+	var readPasswordErr error
 	if reader != "" {
-		if readPassword, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD"); readPasswordErr != nil {
-			problems.file(readPasswordErr)
-		}
+		readPassword, _, readPasswordErr = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+		problems.file(readPasswordErr)
 	}
 	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
 		return telemetry.Config{}
@@ -435,22 +413,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {

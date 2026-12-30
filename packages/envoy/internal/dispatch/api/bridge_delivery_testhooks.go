@@ -15,6 +15,8 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CapabilityCheckRequestForTest = capabilityCheckRequest
+
 type CoveredRepositoryForTest = coveredRepository
 
 func DecodeLiveResumeForTest[T any](raw json.RawMessage) (*T, error) { return decodeLiveResume[T](raw) }
@@ -143,6 +145,8 @@ var RoleOfAnotherProjectForTest = roleOfAnotherProject
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
+
+func ServerDeploysRefusalForTest(v *server) string { return v.DeploysRefusal }
 
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 

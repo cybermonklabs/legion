@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,6 +178,32 @@ func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest
 		}
 	}
 	return routes
+}
+
+func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
+	keys := []string{}
+	if !route.NoSession {
+		keys = append(keys, "session")
+	}
+	var collect func(typ reflect.Type)
+	collect = func(typ reflect.Type) {
+		for index := range typ.NumField() {
+			field := typ.Field(index)
+			tag, tagged := field.Tag.Lookup("query")
+			if field.Anonymous && !tagged && field.Type.Kind() == reflect.Struct {
+				collect(field.Type)
+				continue
+			}
+			if key, _, _ := strings.Cut(tag, ","); tagged {
+				keys = append(keys, key)
+			}
+		}
+	}
+	if route.Query != nil {
+		collect(reflect.TypeOf(route.Query))
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 type tourContract struct {

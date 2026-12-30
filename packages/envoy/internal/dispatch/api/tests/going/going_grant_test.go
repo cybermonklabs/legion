@@ -63,7 +63,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	}
 	broken, breakIt := context.WithCancel(ctx)
 	breakIt()
-	var refusal *core.ApiErrorForTest
+	var refusal *apicode.Refused
 	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, broken, pool, grant); err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a read that failed: %v, want the fault itself and not an ended sign-in", err)
 	}
@@ -73,12 +73,12 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
+	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
 	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
+		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
