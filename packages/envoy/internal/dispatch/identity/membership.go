@@ -64,8 +64,9 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	}
 	// A request that read no refresh token joins only a passkey recheck: a Google refresh of the same
 	// address read a token that a retirement may since have cleared, so its answer is not this one's.
+	passkey := membership.RefreshToken == ""
 	flight := email
-	if membership.RefreshToken == "" {
+	if passkey {
 		flight = email + "\x00passkey"
 	}
 	refresh := func() (any, error) {
@@ -75,7 +76,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		}
 		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
-		return m.refresh(refreshCtx, email)
+		return m.refresh(refreshCtx, email, passkey)
 	}
 	var stands any
 	if cancelWait {
@@ -109,7 +110,10 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 	}
 }
 
-func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
+// refresh confirms email's membership again. A refresh shared under the passkey key rechecks the
+// passkey alone, even where its own read finds a Google token that a sign-in restored after the
+// requests that share it read none: a Google answer is not theirs.
+func (m *Membership) refresh(ctx context.Context, email string, passkey bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return 0, err
@@ -117,17 +121,11 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if !found {
 		return 0, ErrNoIdentity
 	}
+	if passkey || membership.RefreshToken == "" {
+		return m.confirmPasskey(ctx, email, membership)
+	}
 	if left := m.timeLeft(membership); left > 0 {
 		return left, nil
-	}
-	if membership.RefreshToken == "" {
-		if !membership.PasskeyConfirmed || m.Passkeys == nil {
-			return 0, ErrNoIdentity
-		}
-		if err := m.Passkeys.Confirm(ctx, email); err != nil {
-			return 0, err
-		}
-		return MembershipMaxAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
 		return 0, m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
@@ -160,6 +158,21 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	if !confirmed {
 		m.Cache.ForgetLogin(email)
 		return m.replacement(ctx, email, membership)
+	}
+	return MembershipMaxAge, nil
+}
+
+// confirmPasskey answers from the passkey's own confirmation, and rechecks its invitation where that
+// confirmation is MembershipMaxAge old.
+func (m *Membership) confirmPasskey(ctx context.Context, email string, membership auth.PersonMembership) (time.Duration, error) {
+	if !membership.PasskeyConfirmed || m.Passkeys == nil {
+		return 0, ErrNoIdentity
+	}
+	if left := MembershipMaxAge - membership.PasskeyConfirmedAge; left > 0 {
+		return left, nil
+	}
+	if err := m.Passkeys.Confirm(ctx, email); err != nil {
+		return 0, err
 	}
 	return MembershipMaxAge, nil
 }
