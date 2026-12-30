@@ -2698,9 +2698,11 @@ def test_the_end_of_a_stage_is_after_its_own_change_and_before_the_names_are_com
 ) -> None:
     """Who changes the directory later is somebody else, and its time says so."""
     looks, sleep, names = list[int](), time.sleep, _stage._names
+    changed = list[int]()
 
     def sleeps(seconds: float) -> None:
         with _hooks.quiet():
+            changed.append(os.stat("data").st_ctime_ns)
             pathlib.Path("data/old").unlink(missing_ok=True)
         sleep(seconds)
 
@@ -2710,12 +2712,12 @@ def test_the_end_of_a_stage_is_after_its_own_change_and_before_the_names_are_com
 
     (root / "data").mkdir()
     (root / "data/old").touch()
-    sleep(0.05)
+    monkeypatch.setattr(_stage, "_TICK_NS", 200_000_000)
+    sleep(0.5)
     monkeypatch.setattr(time, "sleep", sleeps)
     monkeypatch.setattr(_stage, "_names", looks_at)
     record = stage(lambda: (os.listdir("data"), pathlib.Path("data/own").touch()), dirs=["data"])
-    changed = (root / "data").stat().st_ctime_ns
-    assert changed + 10_000_000 <= record["ended"] <= looks[-1]
+    assert changed[0] + 200_000_000 <= record["ended"] <= looks[-1]
     assert record["own_lists"] == ["data"], "another one took a name away before it was over"
 
 
