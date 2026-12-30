@@ -8,7 +8,7 @@ import (
 )
 
 // movedAlone are the cases whose Move drops the constraints and moves one row away from the rows that belong to it.
-var movedAlone = []string{"task-issue-rows", "inserted-task-issue-rows"}
+var movedAlone = []string{"task-issue-rows", "inserted-task-issue-rows", "report-acceptance-parent"}
 
 func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 	proven := map[string]bool{}
