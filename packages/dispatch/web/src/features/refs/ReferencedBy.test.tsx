@@ -10,6 +10,7 @@ import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/que
 import { ApiError, api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
 import type { ReferencedByPage } from "./referenced-by-pages";
@@ -67,10 +68,11 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     status: "in_progress",
     title: "Fix the thing",
   });
+  const List = read.node.kind === "issue" ? IssueReferencedBy : ReferencedBy;
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference={reference} />
+        <List reference={reference} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -106,7 +108,7 @@ test("Retry keeps the focus while the references are read again", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy reference="dispatch://CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -136,7 +138,7 @@ test("Retry says it is busy while the references are read again", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy reference="dispatch://CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );

@@ -56,7 +56,7 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
@@ -690,7 +690,7 @@ export function IssueHeader({
               />
             ) : null}
             {referencesOpen ? (
-              <ReferencedBy
+              <IssueReferencedBy
                 className="mt-3"
                 reference={issueReference}
                 toggle={{ id: referencesPanelId }}

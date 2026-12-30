@@ -1,14 +1,13 @@
 import { Button } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
-import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -28,7 +27,6 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
-import { referencedByDrawing } from "./referenced-by-drawing";
 import {
   blockItem,
   citesFromIssueConversation,
@@ -36,14 +34,7 @@ import {
   referencedByRowKey,
 } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
-import {
-  heldReferencedByRows,
-  heldReferencedBySources,
-  referencedByCountQuery,
-  referencedByPagesQuery,
-  type SourceSize,
-  useReferencedByList,
-} from "./referenced-by-pages";
+import type { SourceSize } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { EMPTY_CUT } from "./task-comments";
@@ -278,9 +269,9 @@ export function ReferencedByToggle({
   );
 }
 
-type RowAt = (index: number) => Element | null | undefined;
+export type RowAt = (index: number) => Element | null | undefined;
 
-interface ReferencedByProps {
+export interface ReferencedByProps {
   className?: string;
   page?: boolean;
   pages?: {
@@ -295,12 +286,12 @@ interface ReferencedByProps {
   toggle?: { id: string };
 }
 
-export function ReferencedBy(props: ReferencedByProps): ReactNode {
-  if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
-  return <PagedList {...props} />;
-}
-
-function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
+export function ReferencedBy({
+  page = false,
+  pages,
+  reference,
+  ...drawing
+}: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
@@ -321,69 +312,6 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
         more: paged?.more(rowCount, { entry: rowAt }) ?? null,
       })}
       unavailable={unavailable ? { retrying: query.isFetching } : undefined}
-    />
-  );
-}
-
-function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
-  const freshness = useNewIssuePageFreshness();
-  const surface = page ? "details" : "header";
-  const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
-  const edges = heldReferencedByRows(query.data);
-  const sources = heldReferencedBySources(query.data);
-  const paged = page ? pages : undefined;
-  const { list, state } = useReferencedByList(reference, surface, paged);
-  const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
-  const { press } = usePressAndFocus();
-  const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
-  const nextRetry = useRef<HTMLButtonElement>(null);
-
-  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
-    press({
-      focusTarget: (answer) => {
-        if (answer === false) return nextRetry.current;
-        return answer === true ? rowAt(drawn.rows) : undefined;
-      },
-      read,
-    });
-  return (
-    <ListDrawing
-      {...drawing}
-      drawn={drawn.rows}
-      edges={edges}
-      empty={drawn.empty}
-      loading={drawn.loading}
-      page={page}
-      retry={list.retry}
-      sizeOf={(key) => sources.get(key)}
-      under={(_rowCount, rowAt) => {
-        const footer = drawn.footer;
-        if (footer?.kind === "retry") {
-          return {
-            held: footer.busy,
-            kind: "retry",
-            onRetry: () => void pressNext(rowAt, list.retry),
-            retryRef: nextRetry,
-          };
-        }
-        const onMore = () => void pressNext(rowAt, list.press);
-        if (paged !== undefined) {
-          return {
-            kind: "details",
-            more:
-              footer === undefined
-                ? null
-                : { held: footer.disabled, left: footer.left, onMore, words: paged.words },
-          };
-        }
-        return {
-          fetching: footer?.disabled === true,
-          hasMore: footer !== undefined,
-          kind: "app",
-          onFetch: onMore,
-        };
-      }}
-      unavailable={drawn.unavailable}
     />
   );
 }
@@ -441,7 +369,7 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
   );
 }
 
-function ListDrawing({
+export function ListDrawing({
   className,
   drawn,
   edges,

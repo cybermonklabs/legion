@@ -11,7 +11,7 @@ import { trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent, GraphEdge } from "../../api/types";
 import { useListPages } from "../issue-page/details-leaves";
 import { SHOW_MORE } from "../issue-page/show-more-fixture";
-import { ReferencedBy } from "./ReferencedBy";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import {
   type ReferencedByCount as Count,
   type ReferencedByPage as Page,
@@ -241,7 +241,7 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   const pages = useListPages();
   const retried = useRef(false);
   const list = !open ? null : form.page ? (
-    <ReferencedBy
+    <IssueReferencedBy
       page
       pages={pages}
       reference={REFERENCE}
@@ -249,7 +249,7 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
       toggle={{ id: "referenced-by" }}
     />
   ) : (
-    <ReferencedBy reference={REFERENCE} toggle={{ id: "referenced-by" }} />
+    <IssueReferencedBy reference={REFERENCE} toggle={{ id: "referenced-by" }} />
   );
   return (
     <>

@@ -26,8 +26,8 @@ import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
@@ -665,7 +665,7 @@ export function IssueMarginPanel({
           </button>
           {}
           {referencesOpen && readingReferences ? (
-            <ReferencedBy
+            <IssueReferencedBy
               className="w-full"
               page
               pages={referencePages}
