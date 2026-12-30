@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -531,7 +532,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		return Decision{}, refused
 	}
 	if deps.EachMember {
-		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
+		read, cancel := projectaccess.ReadContext(ctx, memberLimit, pathLimit+listLimit)
 		right := sessionpath.RightOf(read, answer, deps.Member)
 		cancel()
 		if err := right.Known(); err != nil {

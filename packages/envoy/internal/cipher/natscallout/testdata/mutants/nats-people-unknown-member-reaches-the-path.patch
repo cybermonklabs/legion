@@ -3,8 +3,8 @@
 # must fail: TestAnUnknownPersonKindStoresNothing
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -534,9 +534,6 @@
- 		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
+@@ -535,9 +535,6 @@
+ 		read, cancel := projectaccess.ReadContext(ctx, memberLimit, pathLimit+listLimit)
  		right := sessionpath.RightOf(read, answer, deps.Member)
  		cancel()
 -		if err := right.Known(); err != nil {
