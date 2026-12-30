@@ -2513,7 +2513,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
       expect(
         await screen.findByText(
-          "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
+          "New asks and comments on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
         )
       ).toBeDefined();
       const routeInput = await screen.findByLabelText("Message route");

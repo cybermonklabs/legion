@@ -232,7 +232,7 @@ test("issue header copies its key and persists its title, status, and route", as
     await expect(
       details.getByTestId("issue-details-route").locator("#issue-route-hint")
     ).toHaveText(
-      "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
+      "New asks and comments on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
     );
     await expect(
       details.getByRole("button", { name: "Messages default to no route" })

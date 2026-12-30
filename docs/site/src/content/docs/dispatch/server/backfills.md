@@ -63,7 +63,7 @@ That tick runs in a process whose roles include `worker`, on the lease connectio
 Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
 A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
-It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
+It marks a group only while the search upkeep serves the embedding queue, no embedding waits there and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
 A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
 A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
 A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.

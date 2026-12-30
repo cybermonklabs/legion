@@ -67,6 +67,7 @@ A `/api/v2` `PUT` that would change nothing is still held to the scopes and auth
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 On a session's answer to a direct post (`POST /comments/{id}/direct-replies`) and its take of one (`PUT /comments/{id}/deliveries/{attempt}/state`), a key sent under a token that proves a session belongs to that session (`SessionOwnsKey`).
 Another session of the same person that sends the same key there is answered as for its own request, and never with the first session's answer.
+Inside one invocation (`Dispatch-Invocation-Id`) it is refused `422 KEY_REUSED`, since an invocation holds one step under each key.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.

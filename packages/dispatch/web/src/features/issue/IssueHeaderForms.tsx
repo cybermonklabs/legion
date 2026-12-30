@@ -22,7 +22,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import type { IssueDrafts } from "./useIssueDrafts";
 
 export const routeHint =
-  "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
+  "New asks and comments on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
 
 const ROUTE_RULE = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
