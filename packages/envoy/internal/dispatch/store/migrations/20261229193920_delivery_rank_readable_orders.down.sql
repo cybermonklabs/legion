@@ -5,7 +5,6 @@ begin
   perform delivery_rank_advance_project(new.key);
   return null;
 end $$;
-grant execute on function public.delivery_rank_visibility_revision() to public;
 create or replace trigger delivery_rank_visibility_revision after update of visibility on public.projects
   for each row when (old.visibility is distinct from new.visibility)
   execute function public.delivery_rank_visibility_revision();
@@ -27,7 +26,6 @@ begin
   end if;
   return null;
 end $$;
-grant execute on function public.delivery_rank_commit_inputs() to public;
 
 create or replace function public.delivery_rank_queue_inputs() returns trigger language plpgsql as $$
 declare
@@ -70,7 +68,6 @@ begin
   end if;
   return null;
 end $$;
-grant execute on function public.delivery_rank_queue_inputs() to public;
 
 create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text language sql stable as $$
   with recursive reached(key) as (
