@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "weeklyred_test",
+    size = "small",
     srcs = [
         "admission_test.go",
         "records_test.go",
