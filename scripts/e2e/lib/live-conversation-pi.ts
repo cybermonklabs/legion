@@ -32,7 +32,8 @@ type FixtureSession = NonNullable<AgentRef["session"]> & {
   ): Promise<unknown>;
   followUp(prompt: string, images: undefined, options: { synthetic: boolean }): Promise<void>;
   getEnabledToolNames(): string[];
-  getMountedXdevToolNames(): string[];
+  getMountedToolCommandNames?(): string[];
+  getMountedXdevToolNames?(): string[];
   setActiveToolPresentation(tools: string[], mounted: string[]): Promise<void>;
   setVibeModeState(state: { enabled: true } | undefined): void;
   subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
@@ -95,7 +96,7 @@ export default function liveConversation(pi: PiApi): void {
         const saved = {
           live,
           enabled: live.getEnabledToolNames(),
-          mounted: live.getMountedXdevToolNames(),
+          mounted: live.getMountedToolCommandNames?.() ?? live.getMountedXdevToolNames?.() ?? [],
         };
         await live.setActiveToolPresentation([], []);
         modeTools = saved;
