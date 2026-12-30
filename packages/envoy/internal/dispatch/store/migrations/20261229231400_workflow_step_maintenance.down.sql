@@ -43,6 +43,9 @@ end
 $$;
 grant execute on function public.workflow_sync_step(text) to public;
 
+grant insert, update, delete on public.workflow_step_order, public.workflow_step_groups, public.workflow_step_counts
+  to dispatch_app;
+
 alter function public.workflow_truncate_step_order() security invoker;
 grant execute on function public.workflow_truncate_step_order() to public;
 alter function public.workflow_sync_step_link() security invoker;

@@ -168,8 +168,9 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := []string{"landed_commits", "pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items", "question_document_removals", "session_history_complete", "session_tuple_marks"}
-	if !slices.Equal(without, closed) {
-		t.Fatalf("request role lacks a table or sequence privilege on %v, want %v, which only functions of the owner reach", without, closed)
+	readOnly := []string{"workflow_step_counts", "workflow_step_groups", "workflow_step_order"}
+	if want := slices.Concat(closed, readOnly); !slices.Equal(without, want) {
+		t.Fatalf("request role lacks a table or sequence privilege on %v, want %v, which only functions of the owner write", without, want)
 	}
 	var opened []string
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}') from unnest($2::text[]) name
@@ -178,6 +179,13 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	}
 	if len(opened) > 0 {
 		t.Fatalf("request role holds a privilege on %v, want none", opened)
+	}
+	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}') from unnest($2::text[]) name
+		where has_table_privilege($1, 'public.' || name, 'SELECT') and not has_table_privilege($1, 'public.' || name, 'INSERT, UPDATE, DELETE')`, RequestRole, readOnly).Scan(&opened); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(opened, readOnly) {
+		t.Fatalf("request role reads and does not write %v, want %v", opened, readOnly)
 	}
 	var creates bool
 	if err := system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'CREATE') or has_schema_privilege($2, 'public', 'CREATE')`, RequestRole, LimitedReaderRole).Scan(&creates); err != nil {

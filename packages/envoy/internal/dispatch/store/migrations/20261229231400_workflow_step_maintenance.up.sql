@@ -43,6 +43,10 @@ alter function public.workflow_sync_step_node() security definer;
 alter function public.workflow_sync_step_link() security definer;
 alter function public.workflow_truncate_step_order() security definer;
 
+-- Each new table gives dispatch_app these rights, and a policy admits a reader's write for an issue that they see.
+revoke insert, update, delete on public.workflow_step_order, public.workflow_step_groups, public.workflow_step_counts
+  from dispatch_app;
+
 create or replace function public.workflow_sync_step(p_id text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare

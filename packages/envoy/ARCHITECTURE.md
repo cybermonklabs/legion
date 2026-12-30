@@ -335,6 +335,7 @@ The three share one module, which pins their dependency versions, and one image;
   A row of `workflow_step_order`, `workflow_step_groups` and `workflow_step_counts` takes the project of the issue that it names, and `dispatch_app` reads it only for a reader who sees that project.
   `workflow_step_fill`, the cursor of the fill, belongs to the server, and `dispatch_app` reads no row of it.
   Each function that keeps them runs as its owner and grants no `EXECUTE` to `PUBLIC`, so a write counts every step of its issue, whatever the writer may read.
+  `dispatch_app` holds no right to write one of the first three, because a policy alone would admit a reader's own write for an issue that they see (`TestNoRequestWritesTheWorkflowStepProjections`).
   A trigger that a login bound to one of them earlier would keep its owner's rights, so the migration that turns them over refuses to run beside one (`TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt`).
   `workflow_sync_step` refuses a second asserted `part_of` placement of a step, and a step that is gone or whose visibility is not `project`, since the count of an issue would then hold a step that a reader of the issue may not see.
   The refusal undoes the write of the step or of its placement, so the three projections stay as they were.

@@ -205,6 +205,52 @@ func TestWorkflowStepProjectionCountsSourcesItsWriterCannotRead(t *testing.T) {
 	}
 }
 
+func TestNoRequestWritesTheWorkflowStepProjections(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedWorkflowStepRows(t, database)
+	contentExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PUB-2', 'PUB', 2, 'Visible without steps', '{"kind":"user","id":"alice"}', '00000003')`)
+	const rights = "insert, update, delete on workflow_step_order, workflow_step_groups, workflow_step_counts"
+	for _, granted := range []bool{false, true} {
+		tx := readerTx(t, database)
+		if granted {
+			ownerExec(t, tx, "grant "+rights+" to dispatch_app")
+		}
+		if err := SetViewer(t.Context(), tx, Viewer{Sees: []string{"PUB"}}); err != nil {
+			t.Fatal(err)
+		}
+		ownerExec(t, tx, "set local role dispatch_app")
+		for _, write := range []struct{ table, statement string }{
+			{"workflow_step_order", `insert into workflow_step_order (edge, id, issue, task, generation, started) values (-1, 'written-step', 'PUB-1', 'written', 1, '')`},
+			{"workflow_step_order", `update workflow_step_order set started = '2026' where issue = 'PUB-1'`},
+			{"workflow_step_order", `delete from workflow_step_order where issue = 'PUB-1'`},
+			{"workflow_step_groups", `insert into workflow_step_groups (issue, task, runs, generation, started, id) values ('PUB-1', 'written', 9, 1, '', 'written-step')`},
+			{"workflow_step_groups", `update workflow_step_groups set runs = 9 where issue = 'PUB-1'`},
+			{"workflow_step_groups", `delete from workflow_step_groups where issue = 'PUB-1'`},
+			{"workflow_step_counts", `delete from workflow_step_counts where issue = 'PUB-1'`},
+			{"workflow_step_counts", `insert into workflow_step_counts (issue, runs) values ('PUB-2', 9)`},
+			{"workflow_step_counts", `update workflow_step_counts set runs = 9 where issue = 'PUB-1'`},
+		} {
+			child, err := tx.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, err := child.Exec(t.Context(), write.statement)
+			_ = child.Rollback(t.Context())
+			if granted {
+				if err != nil || tag.RowsAffected() == 0 {
+					t.Errorf("control: with the rights given back, %s answers %v and %d rows, want it done", write.statement, err, tag.RowsAffected())
+				}
+				continue
+			}
+			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "permission denied for table "+write.table) {
+				t.Errorf("%s answers %v, want the right refused", write.statement, err)
+			}
+		}
+	}
+}
+
 func TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt(t *testing.T) {
 	t.Parallel()
 	const (
