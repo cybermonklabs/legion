@@ -883,7 +883,12 @@ test("the empty state keeps its dashed frame, message, and one working action", 
 const MARK = '[data-place="mark"] label';
 const PRIORITY = '[data-place="urgency"] [role="combobox"]';
 
-async function pressAreas(card: Locator, first: string, second: string, widen = false) {
+async function pressAreas(
+  card: Locator,
+  first: string,
+  second: string,
+  probe: "plain" | "widen" | "nudge" = "plain"
+) {
   return card.locator("[data-card-head-line]").evaluate(
     (line, probe) => {
       const a = line.querySelector<HTMLElement>(probe.first);
@@ -892,9 +897,10 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
         return { first: 0, second: 0, both: 0, depth: 0, where: "no parts" };
       const style = document.createElement("style");
       style.textContent =
-        "[data-card-head-line] [data-probe-wide][data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; }";
+        "[data-card-head-line] [data-probe-wide][data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -1px -1px !important; }";
       document.head.append(style);
-      if (probe.widen) a.setAttribute("data-probe-wide", "");
+      if (probe.probe === "widen") a.setAttribute("data-probe-wide", "");
+      if (probe.probe === "nudge") b.setAttribute("data-probe-nudge", "");
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
       const left = Math.floor(Math.min(ra.left, rb.left) - 70);
@@ -915,6 +921,7 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
       const ofFirst = cover(a, b);
       const ofSecond = cover(b, a);
       a.removeAttribute("data-probe-wide");
+      b.removeAttribute("data-probe-nudge");
       style.remove();
       let both = 0;
       const shared: number[][] = [];
@@ -934,7 +941,7 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
           : Math.min(Math.max(...xs) - Math.min(...xs) + 1, Math.max(...ys) - Math.min(...ys) + 1);
       return { first: ofFirst.size, second: ofSecond.size, both, depth, where };
     },
-    { first, second, widen }
+    { first, second, probe }
   );
 }
 
@@ -983,10 +990,15 @@ test.describe("the head's press areas with a finger", () => {
       const areas = await pressAreas(card, MARK, PRIORITY);
       expect(areas.first, "the probe saw the mark's press area").toBeGreaterThan(0);
       expect(areas.second, "the probe saw the priority's press area").toBeGreaterThan(0);
-      const widened = await pressAreas(card, MARK, PRIORITY, true);
+      const widened = await pressAreas(card, MARK, PRIORITY, "widen");
       expect(
         widened.depth,
         "the probe sees an overlap once the mark's area is widened"
+      ).toBeGreaterThan(1);
+      const nudged = await pressAreas(card, MARK, PRIORITY, "nudge");
+      expect(
+        nudged.depth,
+        `the probe sees a 1 px overlap once the priority moves 1 px toward the mark: ${nudged.where}`
       ).toBeGreaterThan(1);
       expect(
         areas.depth,
