@@ -102,6 +102,30 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
 }
 
+func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	project, people := architectWaits(t, tour)
+	ask := people.Open(t)
+	key := people.Issue.Key
+	body := map[string]any{
+		"import_id": uuid.NewString(), "plan": map[string]any{"issue": key}, "attempts": []any{},
+		"person_wait": map[string]any{
+			"id": uuid.NewString(), "ask_id": ask.ID,
+			"ask_revision": testserver.PeopleAskEvent(t, tour, key, ask.ID, "ask.opened").Seq,
+		},
+	}
+	row := issueKeyRow{
+		route: "PUT /api/v2/issues/{key}/workflow/import", field: "plan.issue",
+		status: http.StatusConflict, code: "RUN_REPORT_CONFLICT", valid: true,
+		base: func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+			return project, testserver.TourRequest{Path: map[string]string{"key": key}, Body: body, As: people.Daemon}
+		},
+		mutate: setting(map[string]any{"plan.issue": "$"}),
+	}
+	(&unbornIssues{tour: tour}).RunOnBase(t, row)
+}
+
 func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)

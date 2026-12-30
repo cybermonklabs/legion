@@ -110,7 +110,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, ErrTaskStale
 	case !errors.Is(err, pgx.ErrNoRows):
 		return answer, false, err
-	case w.Plan.TaskForm():
+	case w.Plan.TaskForm(), input.Plan.Issue != "" && input.Plan.Issue != w.Issue:
 		return answer, false, ErrTaskStale
 	}
 	if input.TeamRun != "" {
@@ -305,7 +305,7 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 }
 
 func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
-	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
+	if input.ID == "" || input.Generation < 1 || w.Plan != nil && input.Generation < w.Plan.Generation {
 		return Plan{}, ErrTaskStale
 	}
 	var document PlanDocument
