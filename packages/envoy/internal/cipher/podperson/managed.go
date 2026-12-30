@@ -272,7 +272,7 @@ func (s ManagedSettings) MissingVerificationSettings() []string {
 		{"owner_issuer", s.OwnerIssuer != ""},
 		{"launcher_annotation", s.LauncherAnnotation != ""},
 		{"session_label", s.SessionLabel != ""},
-		{"protection with three policy and binding pins", len(s.Protection) == 3},
+		{"protection with three policy and binding pins of distinct resource names, each with a uid and a generation of 1 or more", pinnedProtection(s.Protection)},
 	} {
 		if !field.set {
 			missing = append(missing, field.name)
@@ -480,9 +480,6 @@ type admissionObject struct {
 
 func (a *APIServer) admission(ctx context.Context, resource, kind string, pin ResourcePin) (admissionObject, error) {
 	var answer admissionObject
-	if !resourceName(pin.Name) || pin.UID == "" || pin.Generation < 1 {
-		return answer, ErrManagedPodUnverified
-	}
 	if err := a.call(ctx, http.MethodGet, "/apis/"+admissionAPI+"/"+resource+"/"+url.PathEscape(pin.Name), nil, "the managed worker admission configuration", &answer); err != nil {
 		return answer, managedReadError(err)
 	}
@@ -493,13 +490,30 @@ func (a *APIServer) admission(ctx context.Context, resource, kind string, pin Re
 	return answer, nil
 }
 
-func (a *APIServer) verifyProtection(ctx context.Context, pins []ProtectionPin) error {
+func pinnedProtection(pins []ProtectionPin) bool {
+	if len(pins) != 3 {
+		return false
+	}
 	policies, bindings := map[string]bool{}, map[string]bool{}
 	for _, pin := range pins {
 		if policies[pin.Policy.Name] || bindings[pin.Binding.Name] {
-			return ErrManagedPodUnverified
+			return false
 		}
 		policies[pin.Policy.Name], bindings[pin.Binding.Name] = true, true
+		for _, resource := range []ResourcePin{pin.Policy, pin.Binding} {
+			if !resourceName(resource.Name) || resource.UID == "" || resource.Generation < 1 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (a *APIServer) verifyProtection(ctx context.Context, pins []ProtectionPin) error {
+	if !pinnedProtection(pins) {
+		return ErrManagedPodUnverified
+	}
+	for _, pin := range pins {
 		policy, err := a.admission(ctx, "validatingadmissionpolicies", "ValidatingAdmissionPolicy", pin.Policy)
 		if err != nil {
 			return err
