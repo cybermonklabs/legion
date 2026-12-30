@@ -146,6 +146,7 @@ type sessionAnswer struct {
 }
 
 func (l *link) describe(ctx context.Context) sessionAnswer {
+	before := l.wants().Role
 	listed, unsure := l.listed(ctx)
 	trouble := l.fault()
 	if unsure != nil && trouble == "" {
@@ -159,7 +160,8 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 	}
 	own := l.asked.Role
 	switch given := l.asked.given(listed.Roles); {
-	case own != "" && (unsure != nil || slices.Contains(listed.Roles, own)):
+	// A role that came while the listener answered is newer than its list.
+	case own != "" && (unsure != nil || own != before || slices.Contains(listed.Roles, own)):
 		answer.Role = own
 	case len(given) > 0:
 		answer.Role = given[0]
@@ -197,6 +199,9 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	for _, topic := range topics {
 		if strings.HasPrefix(topic, contracts.RoleTopicPrefix) {
 			return nil, &fault{http.StatusBadRequest, "invalid", topic + " is a role's topic, and its mail goes to who has the role: take the role"}
+		}
+		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) && topic != contracts.AgentTopicPrefix+l.session {
+			return nil, &fault{http.StatusBadRequest, "invalid", topic + " is the inbox of another agent, and its mail goes to that agent only"}
 		}
 	}
 	l.changing.Lock()
