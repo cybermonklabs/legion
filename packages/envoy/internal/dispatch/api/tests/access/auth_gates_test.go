@@ -42,7 +42,7 @@ var whatIsNoGate = map[string][]string{
 		"refs.readLinkRows",
 	},
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport", "core.(*PlanBackend).visibleTitles"},
-	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).storeArtifact", "core.ReadNewComment"},
+	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).lockUploadDestination", "core.ReadNewComment"},
 	"it asks who may make one change to a record":                      {"core.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
 	"it reads the grant a run stored, not the request's credential":    {"core.(*Server).goingGrantCallerChecked"},
