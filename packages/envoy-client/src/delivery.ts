@@ -230,12 +230,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
