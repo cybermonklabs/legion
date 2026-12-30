@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	"net/http"
+	"slices"
 
 	"strconv"
 	"strings"
@@ -213,7 +214,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
-func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
+func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any, othersSessions ...string) (prefix, condition string, args []any, err error) {
 	args = arguments
 	if caller.Credential != nil || !core.ViewerFrom(ctx).All {
 		credential, err := access.CredentialArgument(caller)
@@ -223,7 +224,7 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		args = append(args, credential)
 		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
 	}
-	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
+	if person, judged := directConversationEventVisibleSQL(caller, &args, othersSessions...); judged {
 		condition += ` and ` + person
 	}
 	if marks, judged := ownAgentMarkVisibleSQL(core.ViewerFrom(ctx), caller, &args); judged {
@@ -267,7 +268,7 @@ func directConversationReader(caller model.Actor) (login, own string, judged boo
 	return login, own, true
 }
 
-func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
+func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any, othersSessions ...string) (string, bool) {
 	login, own, judged := directConversationReader(caller)
 	if !judged {
 		return "", false
@@ -277,6 +278,10 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 		return "$" + strconv.Itoa(len(*arguments)) + "::text"
 	}
 	kept := `not ` + access.SessionOfAnotherPersonSQL(directConversationSessionSQL, argument(login))
+	if len(othersSessions) > 0 {
+		*arguments = append(*arguments, othersSessions)
+		kept = `(` + kept + ` and (` + directConversationSessionSQL + ` <> all($` + strconv.Itoa(len(*arguments)) + `::text[])) is not false)`
+	}
 	if own != "" {
 		session := argument(own)
 		kept += ` or ` + directConversationSessionSQL + ` = ` + session +
@@ -289,11 +294,59 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+	return s.readEventLogPage(ctx, who, []any{after, through, limit}, func(prefix, visible string, arguments []any) (string, []any) {
+		return core.EventsAfterIDSQL(prefix, visible), arguments
+	})
+}
+
+func (s *server) readEventLogPage(ctx context.Context, caller model.Actor, arguments []any, page func(prefix, visible string, arguments []any) (string, []any)) ([]model.Event, error) {
+	var othersSessions []string
+	for {
+		prefix, visible, judged, err := eventLogRecordVisibility(ctx, caller, slices.Clone(arguments), othersSessions...)
+		if err != nil {
+			return nil, err
+		}
+		statement, bound := page(prefix, visible, judged)
+		events, err := s.ReadEventRows(ctx, caller, statement, bound...)
+		if err != nil {
+			return nil, err
+		}
+		found, err := s.othersConversationsIn(ctx, caller, events)
+		if err != nil {
+			return nil, err
+		}
+		found = slices.DeleteFunc(found, func(session string) bool { return slices.Contains(othersSessions, session) })
+		if len(found) == 0 {
+			return core.AnswerEvents(events, nil)
+		}
+		othersSessions = append(othersSessions, found...)
+	}
+}
+
+func (s *server) othersConversationsIn(ctx context.Context, caller model.Actor, events []model.Event) ([]string, error) {
+	login, _, judged := directConversationReader(caller)
+	if !judged || !core.ViewerHidesRows(ctx) {
+		return nil, nil
+	}
+	var ids []int64
+	for _, event := range events {
+		if event.IssueKey == nil && strings.HasPrefix(event.Type, "message.") {
+			ids = append(ids, event.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select distinct named.session from events e cross join lateral (select `+directConversationSessionSQL+` as session) named
+		where e.id = any($1::bigint[]) and named.session is not null`, ids)
 	if err != nil {
+		return nil, fmt.Errorf("read the sessions of the page's conversations: %w", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(sessions) == 0 {
 		return nil, err
 	}
-	return core.AnswerEvents(s.ReadEventRows(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	return access.SessionsOfAnotherPerson(asof.WithoutCut(ctx), s.Deps.Store.Pool, sessions, login)
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {

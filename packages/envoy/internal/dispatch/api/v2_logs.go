@@ -92,15 +92,11 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		statement += ` and e.id < $3`
 	}
 	caller := s.RequestReader(r)
-	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	statement += visible
-	arguments = append(arguments, query.Limit, query.Offset)
-	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := core.AnswerEvents(s.ReadEventRows(r.Context(), caller, prefix+statement, arguments...))
+	events, err := s.readEventLogPage(r.Context(), caller, arguments, func(prefix, visible string, arguments []any) (string, []any) {
+		arguments = append(arguments, query.Limit, query.Offset)
+		return prefix + statement + visible +
+			fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments)), arguments
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
