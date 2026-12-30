@@ -1,6 +1,13 @@
 package delivery
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+)
 
 func TestAReplayedWorkflowDeliveryReadsJobsWhenTheAttemptIsNewerOrUnproved(t *testing.T) {
 	t.Parallel()
@@ -46,9 +53,156 @@ func TestAReplayedWorkflowDeliveryReadsJobsWhenTheAttemptIsNewerOrUnproved(t *te
 				t.Fatalf("replay read the run %d times, listed jobs %d times and stored the production job [%s], want one read, one listing and the passing attempt-2 job [%s]",
 					read, listed, got, want)
 			}
-			if stored := rerunStored(t, ctx, pool, id); stored != "attempt 1, completed true, final jobs false" {
-				t.Errorf("the mismatched listing left %s, want the run's attempt 1 without a final proof from attempt 2", stored)
+			if stored := rerunStored(t, ctx, pool, id); stored != "attempt 1, completed true, final jobs true" {
+				t.Errorf("the mismatched listing left %s, want the final-listing stamp main writes", stored)
+			}
+			if proof, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || proof.attempt != 1 || proof.final {
+				t.Errorf("the mismatched listing left workflow proof %+v, %v, want attempt 1 without final proof from attempt 2", proof, err)
 			}
 		})
 	}
+}
+
+func TestChecksRepairStillSkipsItsMismatchedListingButWorkflowReplayReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const id, guid = 997, "checks-before-mismatched-repair"
+	failed, passed := rerunFailedProduction(), rerunPassedProduction()
+	failed["run_attempt"], passed["run_attempt"] = 1, 2
+	fake := newRerunRun(t, id, DeliveryRunKindPRChecks, passed)
+	var runListings atomic.Int32
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, _ *http.Request) {
+		runListings.Add(1)
+		mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []any{fake.answer()}})
+	})
+	deliver := func() {
+		t.Helper()
+		if err := fake.deliver(ctx, pool, settings, guid, "in_progress", 1); err != nil {
+			t.Fatalf("deliver attempt 1 of run %d: %v", id, err)
+		}
+	}
+	deliver()
+	if effects := appliedEffects(t, ctx, pool, guid); effects[effectRun]+effects["run pr_checks"] != 1 || fake.runReads.Load() != 1 || fake.listings.Load() != 0 {
+		t.Fatalf("control: unfinished delivery wrote receipts %v and made %d run reads and %d jobs listings, want its run receipt and one run read",
+			effects, fake.runReads.Load(), fake.listings.Load())
+	}
+
+	fake.ended.Store(true)
+	r := NewReconcile(pool, fake.client, events.NewBroker(), NewAttributor())
+	r.runOnce(ctx)
+	if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); fake.listings.Load() != 1 || got != describeRerunPassed() || !completedWithConclusion(t, ctx, pool, id) {
+		t.Fatalf("control: checks repair made %d jobs listings and stored job [%s], want completed run 1 and one listing storing the attempt-2 job [%s]",
+			fake.listings.Load(), got, describeRerunPassed())
+	}
+	beforeRuns := runListings.Load()
+	r.runOnce(ctx)
+	if runListings.Load() <= beforeRuns || fake.listings.Load() != 1 {
+		t.Fatalf("second checks repair made %d workflow listings and %d additional jobs listings, want to see the same run and skip its jobs as main does",
+			runListings.Load()-beforeRuns, fake.listings.Load()-1)
+	}
+	if proof, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || proof.attempt != 1 || proof.final {
+		t.Errorf("the mismatched repair left workflow proof %+v, %v, want attempt 1 without final proof from attempt 2", proof, err)
+	}
+
+	jobs, err := ListRunJobs(ctx, pool, deliveryRepo, id)
+	if err != nil {
+		t.Fatalf("list the jobs before the ordinary write: %v", err)
+	}
+	if err := UpsertRunJobs(ctx, pool, deliveryRepo, id, new(1), jobs, ListedWhileRunning()); err != nil {
+		t.Fatalf("rewrite the same jobs without terminal proof: %v", err)
+	}
+	fake.list(failed)
+	reads, listings := fake.runReads.Load(), fake.listings.Load()
+	deliver()
+	if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); fake.runReads.Load()-reads != 1 || fake.listings.Load()-listings != 1 || got != describeRerunFailed() {
+		t.Fatalf("workflow replay made %d run reads and %d listings and stored job [%s], want one of each and the failed attempt-1 job [%s]",
+			fake.runReads.Load()-reads, fake.listings.Load()-listings, got, describeRerunFailed())
+	}
+	reads, listings = fake.runReads.Load(), fake.listings.Load()
+	deliver()
+	if fake.runReads.Load() != reads || fake.listings.Load() != listings {
+		t.Fatalf("workflow replay with corrected terminal proof made %d run reads and %d listings, want none",
+			fake.runReads.Load()-reads, fake.listings.Load()-listings)
+	}
+}
+
+func TestAReplayedWorkflowDeliveryWithNoNamedAttemptReadsAsMain(t *testing.T) {
+	t.Parallel()
+	for _, attempt := range []string{"", "0"} {
+		t.Run(fmt.Sprintf("attempt %q", attempt), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			const id, guid = 998, "workflow-without-a-named-attempt"
+			fake := newRerunRun(t, id, DeliveryRunKindDeploy, rerunFailedProduction())
+			fake.attempt.Store(0)
+			fake.ended.Store(true)
+			payload := map[string]string{"kind": "workflow", "action": "in_progress", "run_id": fmt.Sprint(id)}
+			if attempt != "" {
+				payload["run_attempt"] = attempt
+			}
+			deliver := func() {
+				t.Helper()
+				if _, err := storeWorkflowDelivery(withDeliveryID(ctx, guid), fakeIntakeClock(), pool, fake.client, settings, DeliveryRunKindDeploy, payload); err != nil {
+					t.Fatalf("deliver run %d with attempt %q: %v", id, attempt, err)
+				}
+			}
+			deliver()
+			if effects := appliedEffects(t, ctx, pool, guid); effects["run deploy"] != 1 || effects["run_jobs deploy"] != 1 ||
+				fake.runReads.Load() != 1 || fake.listings.Load() != 1 {
+				t.Fatalf("control: first delivery wrote receipts %v and read the run %d times and its jobs %d times, want one receipt and one read of each",
+					effects, fake.runReads.Load(), fake.listings.Load())
+			}
+			if got := rerunStored(t, ctx, pool, id); got != "attempt 0, completed true, final jobs true" {
+				t.Fatalf("control: first delivery left %s, want the completed run with unnamed attempt and terminal jobs", got)
+			}
+			deliver()
+			if fake.runReads.Load() != 2 || fake.listings.Load() != 2 {
+				t.Fatalf("original and replay each should read the run and jobs once, got %d run reads and %d jobs listings", fake.runReads.Load(), fake.listings.Load())
+			}
+		})
+	}
+}
+
+func TestAWorkflowReplayReadsAfterAnOlderWriterWritesTheSameJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const id, guid = 999, "workflow-across-an-older-jobs-write"
+	fake := newRerunRun(t, id, DeliveryRunKindPRChecks, rerunFailedProduction())
+	fake.ended.Store(true)
+	deliver := func(want int32) {
+		t.Helper()
+		reads, listings := fake.runReads.Load(), fake.listings.Load()
+		if err := fake.deliver(ctx, pool, settings, guid, "completed", 1); err != nil {
+			t.Fatalf("deliver run %d: %v", id, err)
+		}
+		if fake.runReads.Load()-reads != want || fake.listings.Load()-listings != want {
+			t.Fatalf("delivery made %d run reads and %d jobs listings, want %d of each",
+				fake.runReads.Load()-reads, fake.listings.Load()-listings, want)
+		}
+	}
+	deliver(1)
+	deliver(0)
+
+	jobIntake := newJobIntake(tuningFor(t), nil, pool, nil, fake.client, fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
+	before := fake.listings.Load()
+	jobIntake.read(ctx, runKey{repo: deliveryRepo, runID: id}, settings.Production())
+	if fake.listings.Load()-before != 1 {
+		t.Fatalf("control: a new job event listed the jobs %d times, want once", fake.listings.Load()-before)
+	}
+	deliver(0)
+
+	if _, err := pool.Exec(ctx, `update delivery_runs
+		set jobs_unfetchable_at = null, jobs_unfetchable_reason = null,
+			jobs_complete = jobs_complete or true, jobs_complete_attempt = run_attempt
+		where repo = $1 and run_id = $2`, deliveryRepo, id); err != nil {
+		t.Fatalf("rewrite the listing bookkeeping as the older writer does: %v", err)
+	}
+	if got := rerunStored(t, ctx, pool, id); got != "attempt 1, completed true, final jobs true" {
+		t.Fatalf("control: the older write left %s, want main's unchanged final-listing stamp", got)
+	}
+	deliver(1)
+	deliver(0)
 }

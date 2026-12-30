@@ -211,8 +211,8 @@ func TestAHandledJobEventReadsItsJobAgainAfterTheProductionSettingsChanged(t *te
 // The row stays unfinished: the delivery holds its run receipt (effectRun), so UpsertRun writes
 // no row for it. The checks reconcile then stores the run completed with its conclusion, and
 // GitHub answers the run's jobs 404. MarkRunJobsUnfetchable writes no mark, as the run's jobs are
-// stored. At the end the store holds the run's jobs and no unfetchable mark, and a further repeat
-// of the delivery asks GitHub nothing.
+// stored. The next replay reads once after the endpoint recovers and proves the terminal jobs.
+// Only the replay after that proof asks GitHub nothing.
 //
 // A release that takes a checks delivery whose run's stored row is unfinished as handled fails
 // it: the repeat reads nothing, the reconcile marks the run's jobs unfetchable, and the store
@@ -259,7 +259,14 @@ func TestAChecksDeliveryRepeatedBeforeItsRowCompletedWritesTheJobsTheReconcileCo
 		t.Fatalf("after the reconcile, run %d holds the jobs [%s] and its jobs are marked unfetchable %t; want the jobs [%s] and no mark",
 			id, got, unfetchable, want)
 	}
+	fake.unlisted.Store(false)
+	if asked := fake.deliver(t, ctx, pool, settings, "checks-before-the-reconcile", "in_progress", 1); asked.run != 1 || asked.jobs != 1 {
+		t.Fatalf("a repeat after the jobs endpoint recovered made %v; want one run read and one listing to prove the terminal jobs", asked)
+	}
+	if stored, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || stored.attempt != 1 || !stored.final {
+		t.Fatalf("after the successful listing, run %d holds %+v, %v; want final jobs of attempt 1", id, stored, err)
+	}
 	if asked := fake.deliver(t, ctx, pool, settings, "checks-before-the-reconcile", "in_progress", 1); asked.all != 0 {
-		t.Fatalf("a further repeat, once the delivery wrote the run's jobs, made %v; want none", asked)
+		t.Fatalf("a repeat with terminal proof for attempt 1 made %v; want none", asked)
 	}
 }

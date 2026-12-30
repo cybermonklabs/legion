@@ -587,10 +587,23 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", int64(ids[lost])); err != nil || len(jobs) != 1 {
 		t.Fatalf("after the repeat, run %d holds jobs %+v, %v; want the one listed", ids[lost], jobs, err)
 	}
+	if completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the replay completed run %d despite its existing in-progress run receipt", ids[lost])
+	}
+	before = requests()
+	handle("lost-in-progress", lost, "in_progress")
+	if after := requests(); after[0]-before[0] != 1 || after[1]-before[1] != 1 {
+		t.Fatalf("the repeat with run %d still stored unfinished made requests %v after %v, want one more run read and one more jobs listing",
+			ids[lost], after, before)
+	}
+	handle("lost-completed", lost, "completed")
+	if !completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the late completion did not complete run %d", ids[lost])
+	}
 	before = requests()
 	handle("lost-in-progress", lost, "in_progress")
 	if after := requests(); after != before {
-		t.Fatalf("the repeat after run %d's jobs were written made requests: %v before, %v after; want none", ids[lost], before, after)
+		t.Fatalf("the repeat after completion of run %d made requests %v after %v, want no more reads", ids[lost], after, before)
 	}
 }
 
@@ -602,6 +615,8 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 		refuseJobs    bool
 		legacy        bool
 		restoreDeploy bool
+		otherProof    bool
+		otherChecks   bool
 	}{
 		{name: "redelivery first"},
 		{name: "repair first", repairFirst: true},
@@ -609,6 +624,8 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 		{name: "repair first after storing the deploy run", repairFirst: true, refuseJobs: true},
 		{name: "repair first after storing a legacy deploy receipt", repairFirst: true, refuseJobs: true, legacy: true},
 		{name: "redelivery after restoring the deploy route with a legacy receipt", repairFirst: true, refuseJobs: true, legacy: true, restoreDeploy: true},
+		{name: "restore deploy after another delivery proved terminal jobs", repairFirst: true, refuseJobs: true, restoreDeploy: true, otherProof: true},
+		{name: "legacy deploy receipt with another delivery's terminal checks jobs", repairFirst: true, refuseJobs: true, legacy: true, otherChecks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -647,12 +664,12 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 				"kind": "workflow", "repo": deliveryRepo, "path": settings.DeployWorkflowPath,
 				"action": "in_progress", "run_id": fmt.Sprint(id), "run_attempt": "1",
 			}
-			publish := func() {
+			publish := func(guid string) {
 				t.Helper()
 				publishDelivery(t, natsClient, topic, guid, payload)
 				awaitAcknowledged(t, natsClient)
 			}
-			publish()
+			publish(guid)
 			if reads, owed := runReads.Load(), owedCount(t, ctx, pool); reads != 1 || owed != 1 {
 				t.Fatalf("control: refused deploy read the run %d times and left %d owed rows, want one each", reads, owed)
 			}
@@ -670,7 +687,7 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 					t.Fatalf("store the deploy receipt in its old form: %v", err)
 				}
 			}
-			publish()
+			publish(guid)
 			if reads := runReads.Load(); reads != 1 {
 				t.Fatalf("control: replay on the parked route read the run %d times total, want only the original read", reads)
 			}
@@ -680,6 +697,20 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 				t.Fatalf("move the workflow from deploy to checks: %v", err)
 			}
 			restored.Store(true)
+			proveWithOtherDelivery := func(kind DeliveryRunKind) {
+				t.Helper()
+				other := testID(t)
+				publish(other)
+				stored, err := storedRunJobs(ctx, pool, deliveryRepo, id)
+				if effects := appliedEffects(t, ctx, pool, other); err != nil || stored.kind != kind ||
+					stored.attempt != 1 || !stored.final || effects["run_jobs "+string(kind)] != 1 {
+					t.Fatalf("control: the other delivery left run %+v, %v, and receipts %v, want final %s attempt 1 with its jobs receipt",
+						stored, err, effects, kind)
+				}
+			}
+			if tc.otherChecks {
+				proveWithOtherDelivery(DeliveryRunKindPRChecks)
+			}
 			assertStored := func(after, wantKind string) {
 				t.Helper()
 				var kind string
@@ -694,8 +725,12 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 				if wantKind == "deploy" && tc.legacy {
 					runs += effects[effectRun]
 				}
-				if runs != 1 || effects["run_jobs "+wantKind] != 1 {
-					t.Errorf("after %s, workflow receipts = %v, want a run and jobs receipt for %s", after, effects, wantKind)
+				wantJobs := 1
+				if tc.otherProof {
+					wantJobs = 0
+				}
+				if runs != 1 || effects["run_jobs "+wantKind] != wantJobs {
+					t.Errorf("after %s, workflow receipts = %v, want one run and %d jobs receipts for %s", after, effects, wantJobs, wantKind)
 				}
 			}
 			r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
@@ -709,16 +744,17 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 					t.Fatalf("repair the owed workflow: %v", err)
 				}
 			}
+			beforeRuns := runReads.Load()
 			beforeJobs := jobReads.Load()
 			if tc.repairFirst {
 				repair()
 				var due time.Time
 				err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&due)
-				if reads, jobs := runReads.Load(), jobReads.Load(); reads != 1 || jobs != beforeJobs || err != nil || !due.After(now) {
-					t.Errorf("repair before redelivery left %d run reads, %d jobs listings and debt due at %v (%v), want 1, %d, and retained debt deferred past this pass",
-						reads, jobs, due, err, beforeJobs)
+				if reads, jobs := runReads.Load(), jobReads.Load(); reads != beforeRuns || jobs != beforeJobs || err != nil || !due.After(now) {
+					t.Errorf("repair before redelivery left %d run reads, %d jobs listings and debt due at %v (%v), want %d, %d, and retained debt deferred past this pass",
+						reads, jobs, due, err, beforeRuns, beforeJobs)
 				}
-				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); got != "no row" {
+				if got := jobReplayRow(t, ctx, pool, id, jobReplayProduction); !tc.otherChecks && got != "no row" {
 					t.Errorf("repair before redelivery left the production job [%s], want no row", got)
 				}
 				if err := expireOwedDeliveries(ctx, pool, now, slog.New(slog.DiscardHandler)); err != nil {
@@ -734,17 +770,25 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 					pr_checks_workflow_path = $2 where singleton`, settings.DeployWorkflowPath, settings.PRChecksWorkflowPath); err != nil || !cache.reload(ctx) {
 					t.Fatalf("restore the deploy route: %v", err)
 				}
+				wantKind = "deploy"
+				wantRuns, wantJobs := beforeRuns, beforeJobs
+				if tc.otherProof {
+					proveWithOtherDelivery(DeliveryRunKindDeploy)
+					wantRuns, wantJobs = beforeRuns+1, beforeJobs+1
+					if effects := appliedEffects(t, ctx, pool, guid); effects["run deploy"] != 1 || effects["run_jobs deploy"] != 0 {
+						t.Fatalf("control: the parked delivery has receipts %v, want its original run receipt only", effects)
+					}
+				}
 				if err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&now); err != nil {
 					t.Fatalf("read the deferred workflow's repair time: %v", err)
 				}
 				repair()
-				if reads, jobs, owed := runReads.Load(), jobReads.Load(), owedCount(t, ctx, pool); reads != 1 || jobs != beforeJobs || owed != 1 {
-					t.Errorf("repair with deploy restored left %d run reads, %d job listings and %d debts, want 1, %d and 1",
-						reads, jobs, owed, beforeJobs)
+				if reads, jobs, owed := runReads.Load(), jobReads.Load(), owedCount(t, ctx, pool); reads != wantRuns || jobs != wantJobs || owed != 1 {
+					t.Errorf("repair with deploy restored left %d run reads, %d job listings and %d debts, want %d, %d and 1",
+						reads, jobs, owed, wantRuns, wantJobs)
 				}
-				wantKind = "deploy"
 			}
-			publish()
+			publish(guid)
 			assertStored("redelivery", wantKind)
 			if owed := owedCount(t, ctx, pool); owed != 0 {
 				t.Errorf("after redelivery, %d owed rows remain, want none", owed)
@@ -759,13 +803,17 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 					t.Errorf("repair with durable checks proof left %d owed rows, want none", owed)
 				}
 			}
-			wantJobReads := int32(1)
+			wantRunReads, wantJobReads := int32(2), int32(1)
+			if tc.otherChecks {
+				wantRunReads++
+				wantJobReads++
+			}
 			if tc.refuseJobs {
 				wantJobReads++
 			}
-			if runs, jobs := runReads.Load(), jobReads.Load(); runs != 2 || jobs != wantJobReads {
-				t.Errorf("initial delivery, redelivery and repair read the run %d times and listed jobs %d times, want 2 and %d",
-					runs, jobs, wantJobReads)
+			if runs, jobs := runReads.Load(), jobReads.Load(); runs != wantRunReads || jobs != wantJobReads {
+				t.Errorf("initial delivery, redelivery and repair read the run %d times and listed jobs %d times, want %d and %d",
+					runs, jobs, wantRunReads, wantJobReads)
 			}
 		})
 	}
