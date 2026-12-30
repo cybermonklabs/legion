@@ -553,7 +553,8 @@ export function writeSurfaces(
     }
   }
   // A surface that needs no replica holds no pending store source, and its stored read, kept or
-  // not, is verified; this also clears what an earlier writer or migration saved for it.
+  // not, is verified when it has one and no unverified history; this also clears what an earlier
+  // writer or migration saved for it.
   if (unavailable !== null)
     for (const item of ordered)
       if (needsNoReplica(item.steps)) {
