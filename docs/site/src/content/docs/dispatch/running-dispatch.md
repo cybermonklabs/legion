@@ -822,6 +822,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
+No deployment configuration in this repository scrapes it.
 [Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
@@ -888,12 +889,37 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures, the dashboard's own uploads included.
+`envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
 file, not the caller: match the upload's path and the line's time with the access
 log, which names the caller.
+
+`dispatch_delivery_envelopes_parked_total` counts new `delivery_owed_envelopes` rows for GitHub
+authority events by `kind`. An event becomes eligible to park 35 minutes after the stream stored
+it. The intake parks it on the first failed delivery at or past that age whose park write commits.
+The handler can start later if it waits behind other handlers for the same key. A lost
+acknowledgement can delay redelivery until the consumer's `AckWait`. If PostgreSQL refuses the
+park, the intake hands the envelope back. A successful park logs `dispatch delivery: a GitHub
+authority delivery was parked past the cap` at ERROR. A redelivery that finds the same row
+acknowledges it without incrementing the counter again.
+
+`dispatch_delivery_start_past_end_total` counts successful creations of a delivery durable that a
+takeover moved to the stream's first retained message. The labels are the durable's `name` and
+`moved_to="first"`. The takeover reads the stream's bounds once and rewinds when the planned start
+exceeds the reported end. The start can come from the saved start of a missing durable or from an
+existing durable's acknowledgement floor. The ERROR log gives the original start in `start_seq`
+and the new start in `created_at`.
+
+`dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
+after the held durable's acknowledgement floor under its filters. The process measures the age
+from the stream's stored time at each hold check. The gauge reports zero if no message waits and
+resets to zero when the process releases the hold. A check that cannot read the durable or the
+message, or finds it delivering to another subscription, drops the series until a check succeeds.
+The durable and the message are read separately, so an acknowledgement or purge between the two
+reads can move the sample to a later message.
 
 Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
@@ -917,7 +943,7 @@ No label holds a repository, a path or a token.
 
 The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
 
-- A `window_slot` is local to its process, so never join two processes by a slot.
+- A `window_slot` is local to its process and is used again for a later reset, so read it together with `github_api_rate_limit_reset_timestamp_seconds` and the scrape target.
 
 - An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
@@ -1005,8 +1031,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `results` (results reads, including check-run listings only in legacy serving),
-  `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
-  itself) and `other` (a call no part of Dispatch names, which none makes).
+  `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
+  A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
@@ -1016,8 +1042,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
-  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
-  warning with the request's method, path, installation and caller stack.
+  The counter logs `github_call_untagged` warnings for up to 64 call paths without an explicit caller.
+  Each warning names the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
