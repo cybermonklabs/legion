@@ -1258,6 +1258,7 @@ The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over
 Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
 The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
 A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
+A call through the airlock's proxy that needs that signature is answered `503 GRANT_UNREADABLE`, which does not name Cloud KMS: the broker's log does.
 A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
 No other way to sign exists.
 
@@ -1753,8 +1754,8 @@ The broker evaluates every name
   asks GitHub for no token, so there that `422` refuses the grant's first call instead
   (`403 PROFILE_MINT_REFUSED`). The broker releases a token only once
   GitHub's answer shows it holds no more than the request asked, for every profile, and gives back
-  one that holds more (`502 MINT_FAILED`). A target is an entry of the signed request's
-  `locations`, so the record a
+  one that holds more (`502 MINT_FAILED` at a release, `503 GRANT_UNREADABLE` at a call through the
+  airlock's proxy). A target is an entry of the signed request's `locations`, so the record a
   person approves holds it and the approval page prints it beside the profile's source,
   permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
   `value: app` profile, whose token has no account, repository, permission or target, the page
@@ -3012,9 +3013,12 @@ and none if no call comes. A pod's values stay in its own memory: another pod mi
 first call. GitHub says whether an installation reaches a repository only in its answer to a token
 request, so the release of a GitHub profile that names a repository out of reach succeeds, and the
 grant's first call is answered `403 PROFILE_MINT_REFUSED`, which names the repositories the token
-request asked for. The refusal is not kept: each later call asks GitHub again. The check that
-`Create` makes of a GitHub profile before it asks a person to approve the request still mints the
-token and revokes it at once, since no grant exists yet to spend it.
+request asked for. Where GitHub refuses the token of one name or one account, every call of the grant
+is refused, also a call for another name or account. The refusal is not kept: each later call asks
+GitHub again, and the broker revokes each token that GitHub minted for the grant before the refusal,
+but for the token of a `"value": "token"` profile, which its scope keeps for other grants. The check
+that `Create` makes of a GitHub profile before it asks a person to approve the request still mints
+the token and revokes it at once, since no grant exists yet to spend it.
 
 The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
 grants that hold the same installation token: an entry's key holds the grant, the token after the
