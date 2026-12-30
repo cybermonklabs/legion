@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -351,6 +353,83 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 			}
 			if tc.failed != 0 && (result.Failed.Checks[0] != "build" || result.FailingChecks[0].Name != "build" || result.FailingChecks[0].URL != "https://example.com/build/20") {
 				t.Fatalf("settlement %s, want the failing build and its URL", reply.Body)
+			}
+		})
+	}
+}
+
+func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const oldTime = "2026-01-01T12:00:00Z"
+	const newTime = "2026-01-01T12:00:01Z"
+	for i, tc := range []struct {
+		name          string
+		observations  []string
+		wantRunID     uint64
+		wantApps      []cistore.CheckRunRef
+		wantConcluded []cistore.ConcludedRunRef
+		wantStatuses  []cistore.StatusRef
+	}{
+		{
+			name: "app-pinned run",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":30,"app_id":1,"conclusion":"success"},{"name":"build","id":20,"app_id":2,"conclusion":"failure"}]`,
+				`"generation":1,"check_runs":[{"name":"build","id":31,"app_id":1,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":31,"app_id":1,"conclusion":"success"},{"name":"build","id":10,"app_id":2,"conclusion":"success"}]`,
+			},
+			wantRunID: 31,
+			wantApps: []cistore.CheckRunRef{
+				{Name: "build", ID: 31, AppID: 1, Conclusion: "success"},
+				{Name: "build", ID: 20, AppID: 2, Conclusion: "failure"},
+			},
+		},
+		{
+			name: "skipped rerun",
+			observations: []string{
+				`"generation":9,"check_runs":[{"name":"build","id":20,"conclusion":"failure"}],"failed":{"count":1,"checks":["build"]}`,
+				`"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"skipped":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID:     21,
+			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
+		},
+		{
+			name: "newer status on a stale check attempt",
+			observations: []string{
+				`"generation":8,"check_runs":[{"name":"build","id":20,"conclusion":"success"}],"statuses":[{"context":"policy","state":"success","created_at":"` + oldTime + `"}]`,
+				`"generation":1,"check_runs":[{"name":"build","id":19,"conclusion":"success"}],"statuses":[{"context":"policy","state":"failure","created_at":"` + newTime + `"}]`,
+			},
+			wantRunID:    20,
+			wantStatuses: []cistore.StatusRef{{Context: "policy", State: "failure", CreatedAt: newTime}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := 72 + i
+			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
+			for _, observation := range tc.observations {
+				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
+				publish(t, client, newEnvelope("github", subject, payload))
+			}
+			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, request)
+			var result cistore.Summary
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			if len(result.CheckRuns) != 1 || result.CheckRuns[0].ID != tc.wantRunID {
+				t.Fatalf("check runs %+v, want build run %d", result.CheckRuns, tc.wantRunID)
+			}
+			if !slices.Equal(result.CheckRunsByApp, tc.wantApps) {
+				t.Errorf("check runs by App %+v, want %+v", result.CheckRunsByApp, tc.wantApps)
+			}
+			if !slices.Equal(result.ConcludedRuns, tc.wantConcluded) {
+				t.Errorf("concluded runs %+v, want %+v", result.ConcludedRuns, tc.wantConcluded)
+			}
+			if !slices.Equal(result.Statuses, tc.wantStatuses) {
+				t.Errorf("statuses %+v, want %+v", result.Statuses, tc.wantStatuses)
 			}
 		})
 	}

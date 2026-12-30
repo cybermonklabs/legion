@@ -28,6 +28,7 @@ _CI_WAIT = [
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
+    "TestCIWaitPreservesIndependentSettlementEvidence",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
     "TestCIWaitReportsADeniedConsumerGrant",
@@ -1828,7 +1829,6 @@ go_test_part(
         }],
     })},
     services = [],
-    shared = True,
 )
 
 # keep
