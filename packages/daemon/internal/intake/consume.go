@@ -194,7 +194,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:        WakeConsumerName(spec.Project),
-		FilterSubjects: []string{legionWakeSubject, privateSubject(spec.Project, legionWakeSubject)},
+		FilterSubjects: []string{legionWakeSubject},
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	})
