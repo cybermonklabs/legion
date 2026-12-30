@@ -98,7 +98,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v2/going-requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+	if _, err := api.ServerRunSearchForTest(served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, context.Background()), model.BrowserActor("alice")), searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
 		Text: "lighthouse keeper", Project: "CALLERS", Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
 		Viewer: apitest.EveryProjectViewer,
 	})); err != nil {

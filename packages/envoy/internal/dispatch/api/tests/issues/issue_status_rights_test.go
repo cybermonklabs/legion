@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,43 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type childStatusRoute struct {
-	name, method, version, suffix string
-	cascade, marked, state        bool
-}
-
-var childStatusRoutes = []childStatusRoute{
-	{name: "v1 patch", method: http.MethodPatch, version: "v1"},
-	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
-	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
-	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
-	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
-	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
-	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
-	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
-}
-
-func cascadingStatusRoutes() []childStatusRoute {
-	return slices.DeleteFunc(slices.Clone(childStatusRoutes), func(route childStatusRoute) bool { return !route.cascade })
-}
-
-func (route childStatusRoute) Write(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
-	t.Helper()
-	body := map[string]any{"status": status}
-	if route.state {
-		body = map[string]any{"state": status}
-	}
-	if route.cascade {
-		body["include_children"] = true
-		if dryRun {
-			body["dry_run"] = true
-		}
-	}
-	if route.marked {
-		body["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, key)
-		body["write_id"] = uuid.NewString()
-	}
-	return as.Send(t, route.method, "/api/"+route.version+"/issues/"+key+route.suffix, body)
+func cascadingStatusRoutes() []testserver.ChildStatusRoute {
+	return slices.DeleteFunc(slices.Clone(testserver.ChildStatusRoutes), func(route testserver.ChildStatusRoute) bool { return !route.Cascade })
 }
 
 type childStatusSnapshot struct {
@@ -122,7 +85,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 			"holders": []core.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
 		}), http.StatusOK)
 
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	child := rig.Issue(t, nil, legacyRoot, "triage")
 	apitest.RequireTaken(t, "shared-token row still qualifies while proven sessions are off",
 		patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
@@ -170,7 +133,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	}
 	child := rig.Issue(t, nil, root, "triage")
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	requireChildStatusRefusal(t, childStatusRoutes[1].Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
+	requireChildStatusRefusal(t, testserver.ChildStatusRoutes[1].Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
 func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T) {
@@ -183,7 +146,7 @@ func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T
 	blocker := rig.Issue(t, nil, "", "todo")
 	child := rig.Issue(t, []string{"legion"}, parent, "triage")
 	path := "/api/v2/issues/" + child
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	apitest.RequireTaken(t, "the person places the child with an open dependency in backlog", person.Send(t, http.MethodPatch, path,
 		map[string]any{"status": "backlog", "blocked_by": []string{blocker}}), http.StatusOK)
 
@@ -247,11 +210,11 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	unrelated := rig.ProvenSession(t, "ses-architect-of-other-tree")
 	other := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, other, testserver.ArchitectOf("ses-architect-of-other-tree"))
-	for _, route := range childStatusRoutes {
-		t.Run(route.name, func(t *testing.T) {
+	for _, route := range testserver.ChildStatusRoutes {
+		t.Run(route.Name, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, "triage")
 			before := childStatusSnapshotOf(t, rig, root, child)
-			if route.cascade {
+			if route.Cascade {
 				requireChildStatusRefusal(t, route.Write(t, rig, unrelated, child, "todo", true), "STATUS_WRITE_NOT_PERMITTED", "architect")
 			}
 			requireChildStatusRefusal(t, route.Write(t, rig, unrelated, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "architect")
@@ -264,7 +227,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 				where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1`, child).Scan(&authorized); err != nil || !authorized {
 				t.Errorf("%s todo lacks the status_rights event fact: %v", child, err)
 			}
-			if !route.marked {
+			if !route.Marked {
 				after := childStatusSnapshotOf(t, rig, root, child)
 				apitest.RequireTaken(t, "the same todo is a no-op", route.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 				requireChildStatusUnchanged(t, rig, after, root, child)
@@ -272,7 +235,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		})
 	}
 
-	patch := childStatusRoutes[0]
+	patch := testserver.ChildStatusRoutes[0]
 	for _, row := range []struct{ prior, current, reason string }{
 		{"", "icebox", "paused"}, {"", "in_progress", "started"},
 		{"in_progress", "triage", "started"}, {"todo", "triage", "paused"}, {"todo", "backlog", "paused"},
@@ -287,10 +250,10 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	}
 
 	t.Run("a child a person put in backlog before anyone asked for its work", func(t *testing.T) {
-		for _, route := range childStatusRoutes {
+		for _, route := range testserver.ChildStatusRoutes {
 			child := rig.Issue(t, nil, root, "backlog")
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "backlog", root)
-			apitest.RequireTaken(t, route.name+": the managing architect sets a never-run child in initial backlog to todo",
+			apitest.RequireTaken(t, route.Name+": the managing architect sets a never-run child in initial backlog to todo",
 				route.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)
 		}
@@ -329,7 +292,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			stored := testserver.RuleRig{Database: rig.Database}
 			stored.RequireIssue(t, child, "backlog", root)
 			apitest.RequireTaken(t, "the managing architect sets the edited child to todo",
-				childStatusRoutes[1].Write(t, rig, architect, child, "todo", false), http.StatusOK)
+				testserver.ChildStatusRoutes[1].Write(t, rig, architect, child, "todo", false), http.StatusOK)
 			stored.RequireIssue(t, child, "todo", root)
 		})
 	}
@@ -345,7 +308,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			stored := testserver.RuleRig{Database: rig.Database}
 			stored.RequireIssue(t, child, "backlog", root)
 			before := childStatusSnapshotOf(t, rig, child, root)
-			v2 := childStatusRoutes[1]
+			v2 := testserver.ChildStatusRoutes[1]
 			requireChildStatusRefusal(t, v2.Write(t, rig, architect, child, "todo", false),
 				"STATUS_WRITE_NOT_PERMITTED", "legion label was removed")
 			requireChildStatusUnchanged(t, rig, before, child, root)
@@ -482,7 +445,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		}
 
 		child := rig.Issue(t, nil, target, "triage")
-		apitest.RequireTaken(t, "controller sets child to todo", childStatusRoutes[1].Write(t, rig, controller, child, "todo", false), http.StatusOK)
+		apitest.RequireTaken(t, "controller sets child to todo", testserver.ChildStatusRoutes[1].Write(t, rig, controller, child, "todo", false), http.StatusOK)
 		expectEvent(child, "todo", "controller", "true")
 
 		person := apitest.LegionCredential{Send: rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson),
@@ -684,7 +647,7 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	requireChildStatusRefusal(t, testwait.Receive(t, "the replaced manager's status response", answered), "STATUS_WRITE_NOT_PERMITTED", "architect")
 	requireChildStatusUnchanged(t, rig, before, parent, child)
 	fresh := rig.ProvenSession(t, successor)
-	apitest.RequireTaken(t, "the new manager moves the same child", childStatusRoutes[1].Write(t, rig, fresh, child, "todo", false), http.StatusOK)
+	apitest.RequireTaken(t, "the new manager moves the same child", testserver.ChildStatusRoutes[1].Write(t, rig, fresh, child, "todo", false), http.StatusOK)
 	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", parent)
 }
 
@@ -853,6 +816,159 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireChildStatusUnchanged(t, rig, before, root, child)
 	apitest.RequireTaken(t, "the person's own token parks the child", rig.Serve(caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
+}
+
+func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.Issue(t, nil, root, "in_progress")
+	path := "/api/v1/issues/" + child + "/status-change"
+	scoped := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
+	unscoped := testserver.PersonalTokenHolding(t, rig.Database)
+	change := func(t *testing.T, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		return rig.Serve(request)
+	}
+	before := childStatusSnapshotOf(t, rig, root, child)
+	for _, tc := range []struct{ name, body string }{
+		{"omitted actor", `{"status":"done"}`},
+		{"blank session", `{"status":"done","actor":{"kind":"session","id":" "}}`},
+		{"user actor", fmt.Sprintf(`{"status":"done","actor":{"kind":"user","id":%q}}`, apitest.BrokerTestPerson)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireStatusChangeRefusal(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		})
+	}
+
+	const session = "ses-personal-status"
+	body := fmt.Sprintf(`{"status":"done","actor":{"kind":"session","id":%q,"owner":"forged-owner","proven":true,"act":{"session":"forged-session","session_proven":true}}}`, session)
+	requireChildStatusRefusal(t, change(t, unscoped, body), "STATUS_WRITE_NOT_PERMITTED", "done")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+
+	apitest.RequireTaken(t, "the personal bearer closes the issue", change(t, scoped, body), http.StatusOK)
+	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", root)
+	requireStatusCloseActor(t, rig, child, session, false)
+}
+
+func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.Issue(t, nil, root, "in_progress")
+	path := "/api/v1/issues/" + child + "/status-change"
+	caller := testserver.NewBrokerCaller(t)
+	credential := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	const token = "proven-status-writer"
+	rig.Broker.Says(token, credential)
+	before := childStatusSnapshotOf(t, rig, root, child)
+	for _, actor := range []map[string]any{
+		{"kind": "session", "id": "another-session"},
+		{"kind": "user", "id": apitest.BrokerTestPerson},
+	} {
+		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done", "actor": actor}))
+		requireStatusChangeRefusal(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+		requireChildStatusUnchanged(t, rig, before, root, child)
+	}
+	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done"}))
+	apitest.RequireTaken(t, "the credential's own session closes the issue", response, http.StatusOK)
+	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", root)
+	requireStatusCloseActor(t, rig, child, credential.Session, true)
+}
+
+func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}), http.StatusCreated)
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.Issue(t, nil, root, "in_progress")
+	tag, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = $2 where key = $1`,
+		apitest.BrokerTestProject, apitest.BrokerTestPerson)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the fixture project private: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	path := "/api/v1/issues/" + child + "/status-change"
+	caller := testserver.NewBrokerCaller(t)
+	own := apitest.LiveNamedToken(caller.Jkt)
+	own.Session = apitest.ChildStatusController
+	foreign := own
+	foreign.Projects = []string{apitest.LegionOtherProject}
+	rig.Broker.Says("own-project-controller", own)
+	rig.Broker.Says("other-project-controller", foreign)
+
+	before := childStatusSnapshotOf(t, rig, root, child)
+	body := map[string]any{"status": "backlog"}
+	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "other-project-controller", body))
+	requireStatusChangeRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+
+	response = rig.Serve(caller.Presenting(t, http.MethodPost, path, "own-project-controller", body))
+	apitest.RequireTaken(t, "the controller of the target project parks the same issue", response, http.StatusOK)
+	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "backlog", root)
+}
+
+func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	server := httptest.NewServer(rig.Handler)
+	t.Cleanup(server.Close)
+	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
+	const session = "ses-cli-status"
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	ordinary := rig.Issue(t, nil, root, "in_progress")
+	parent := rig.Issue(t, nil, root, "in_progress")
+	child := rig.Issue(t, nil, parent, "in_progress")
+	rows := testserver.RuleRig{Database: rig.Database}
+
+	closeIssue := func(t *testing.T, issue string, options ...string) {
+		t.Helper()
+		args := []string{"issue-update", "--issue", issue, "--status", "done", "--reason", "Work completed."}
+		result := apitest.RunDispatchCLIWithCredential(t, server.URL, session, t.TempDir(),
+			[]string{"DISPATCH_TOKEN=" + token}, append(args, options...)...)
+		if result.Code != 0 {
+			t.Fatalf("issue-update %s %v: %s", issue, options, result)
+		}
+	}
+	t.Run("ordinary close", func(t *testing.T) {
+		closeIssue(t, ordinary)
+		rows.RequireIssue(t, ordinary, "done", root)
+		requireStatusCloseActor(t, rig, ordinary, session, false)
+	})
+	t.Run("cascade close", func(t *testing.T) {
+		closeIssue(t, parent, "--include-children")
+		rows.RequireIssue(t, parent, "done", root)
+		rows.RequireIssue(t, child, "done", parent)
+		requireStatusCloseActor(t, rig, parent, session, false)
+		requireStatusCloseActor(t, rig, child, session, false)
+	})
+}
+
+func requireStatusChangeRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	if response.Code != status || refusal.Code != code {
+		t.Errorf("status=%d body=%s; want %d %s", response.Code, response.Body, status, code)
+	}
+}
+
+func requireStatusCloseActor(t *testing.T, rig *testserver.LegionStatusRig, issue, session string, proven bool) {
+	t.Helper()
+	var actor model.Actor
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select actor from events
+		where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, issue).Scan(&actor); err != nil {
+		t.Fatalf("read %s's close event actor: %v", issue, err)
+	}
+	if actor.Kind != "session" || actor.ID != session || actor.Owner == nil ||
+		*actor.Owner != apitest.BrokerTestPerson || actor.Proven != proven ||
+		(proven && (actor.Act == nil || actor.Act.Session != session || !actor.Act.SessionProven)) ||
+		(!proven && actor.Act != nil) {
+		t.Errorf("%s's close event actor = %+v, want session %q owned by %s with proven=%t", issue, actor, session, apitest.BrokerTestPerson, proven)
+	}
 }
 
 func TestIssueLabelWriteRecordsOnlyAnActualLegionTransition(t *testing.T) {

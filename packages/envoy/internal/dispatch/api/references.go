@@ -234,8 +234,6 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	return ref, true
 }
 
-const sourceQuestionsCacheControl = "private, max-age=60"
-
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +272,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
 			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 				w.Header().Add("Vary", sourceQuestionsVary)
 			}
 			w.WriteHeader(http.StatusNotModified)
@@ -291,7 +288,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -368,7 +364,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer snapshot.Rollback(ctx)
-	ctx, viewer, err := core.SnapshotViewerOf(ctx, snapshot)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, snapshot.Tx())
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -624,6 +620,8 @@ type oneTripTx struct {
 	pgx.Tx
 	pool *store.Pool
 }
+
+func (t oneTripTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)

@@ -58,7 +58,7 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 	hub := &HubRig{
 		Handler: rig.Handler, Database: rig.Database, Deps: (*api.ServerDepsForTest(rig.Served)),
 		Hub: api.ServerDeliveryHubForTest(rig.Served), Relay: (*api.ServerEventRelayForTest(rig.Served)),
-		hubStore: api.ServerDepsForTest(rig.Served).Store, Clock: clock,
+		hubStore: api.ServerDepsForTest(rig.Served).System, Clock: clock,
 	}
 	(*core.DeliveryHubClockForTest(hub.Hub)) = clock
 	hub.observeHub()

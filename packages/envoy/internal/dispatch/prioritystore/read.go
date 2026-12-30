@@ -53,9 +53,14 @@ func advancesChainWhere(chain, where string) string {
 }
 
 func AdvancesTermsJoining(chain, live string) string {
+	return AdvancesTermsNamed("advances", chain, live)
+}
+
+// AdvancesTermsNamed is AdvancesTermsJoining with its answer in a term called name.
+func AdvancesTermsNamed(name, chain, live string) string {
 	return chain + `, advances_current as (
 		` + AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `
-	), advances as (
+	), ` + name + ` as (
 		select c.start as issue_key,
 		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
 		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,

@@ -82,6 +82,32 @@ func TestAGitHubLinkWhoseEveryAttemptConflictsEndsItsFlow(t *testing.T) {
 	}
 }
 
+func signOut(t *testing.T, database *store.Store, sessions *peoplestore.PgSessionStore, signedIn identity.Identity, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+		SigningKey: testSigningKey,
+		People:     newMemoryPeople(),
+		Sessions:   sessions,
+		Identity:   signedIn,
+		ServerURL:  linkOrigin,
+		Store:      database,
+		Lifetime:   t.Context(),
+	}))
+	if err != nil {
+		t.Fatalf("build context: %v", err)
+	}
+	handler, background := New(ctx, api.Register, roles.All)
+	cleanupRouterBackground(t, background)
+	request := httptest.NewRequest(http.MethodPost, linkOrigin+"/auth/logout", nil)
+	request.Header.Set("Origin", linkOrigin)
+	for _, cookie := range cookies {
+		request.AddCookie(cookie)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 func TestASignOutThatConflictsRunsAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -90,32 +116,32 @@ func TestASignOutThatConflictsRunsAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey: testSigningKey,
-		People:     newMemoryPeople(),
-		Sessions:   sessions,
-		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
-		ServerURL: linkOrigin,
-		Store:     database,
-		Lifetime:  t.Context(),
-	}))
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	handler, background := New(ctx, api.Register, roles.All)
-	cleanupRouterBackground(t, background)
 	written := conflictFirst(t, database, "user_sessions", 1)
-	request := httptest.NewRequest(http.MethodPost, linkOrigin+"/auth/logout", nil)
-	request.Header.Set("Origin", linkOrigin)
-	for _, cookie := range signedInAt(t, generation) {
-		request.AddCookie(cookie)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	response := signOut(t, database, sessions, identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
+		Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}}, signedInAt(t, generation))
 	after, _, err := sessions.CurrentSessionGeneration(t.Context(), linkEmail)
 	if response.Code != http.StatusOK || err != nil || after != generation+1 || written() < 2 {
 		t.Fatalf("the sign-out answered %d %s and moved the sessions from %d to %d (%v), want 200 and one revocation",
 			response.Code, response.Body.String(), generation, after, err)
+	}
+}
+
+func TestASignOutThatOnlyItsFirstRunAcceptedNamesNoCaller(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	if _, err := sessions.EnsureSession(t.Context(), linkEmail); err != nil {
+		t.Fatal(err)
+	}
+	written, reads := conflictFirst(t, database, "user_sessions", 1), 0
+	response := signOut(t, database, sessions, signInStub(func(*http.Request) (string, error) {
+		if reads++; reads > 1 {
+			return "", identity.ErrNoIdentity
+		}
+		return linkEmail, nil
+	}), nil)
+	if named := response.Header().Values("Dispatch-Caller"); response.Code != http.StatusUnauthorized || len(named) != 0 || reads != 2 || written() != 1 {
+		t.Fatalf("the sign-out answered %d %s and named %q after %d reads of the sign-in, want 401 and no caller after 2",
+			response.Code, response.Body.String(), named, reads)
 	}
 }

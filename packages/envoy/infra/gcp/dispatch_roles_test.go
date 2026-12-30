@@ -283,7 +283,7 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 			}),
 		}))
 		m, _, err := constructDispatch(t, inputs, true)
-		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 2`)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 4`)
 		require.Empty(t, m.Types())
 	})
 	t.Run("Construct refuses a nested maxSurge below 1", func(t *testing.T) {

@@ -46,8 +46,9 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	}
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
+		request, system := database.Pool.SharedParts()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"shared", sizes.Shared, "shared_requests", request, "shared_system", system, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
@@ -104,6 +105,11 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 	logSearchRanking(ranking)
+	requests, err := store.OpenRequestStore(ctx, database)
+	if err != nil {
+		slog.Error("dispatch: open the request pool; refusing to start", "error", err)
+		startup.exitBoot()
+	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)
@@ -194,7 +200,7 @@ func (startup *startupState) openDatabase() {
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
-	startup.database = database
+	startup.database, startup.requests = database, requests
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
@@ -282,10 +288,10 @@ func explainMigrateError(err error) error {
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
-				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
-				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
-				"release; not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
+				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
 	}

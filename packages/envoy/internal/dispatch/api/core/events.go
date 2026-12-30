@@ -104,8 +104,8 @@ func (options EventListOptions) excludeTypesCondition(arguments ...any) (string,
 var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
 
 func ChildEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	viewer, held := ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
+	viewer := ViewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
@@ -273,7 +273,7 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
+	if viewer := ViewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		if err := s.projectEventPage(ctx, events, viewer); err != nil {
 			return nil, err
 		}

@@ -11,8 +11,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/resolve",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightUntilPrivateForAPI,
-	Description: "Resolve ?ref=<KEY | owner/repo#n> to an issue key.",
+	Sight:       core.SightFilteredForAPI,
+	Description: "Resolve ?ref=<KEY | owner/repo#n> to an issue key the caller can read. A hidden or nonexistent reference is 404.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).resolveIssue(arg0, arg1)
 	},

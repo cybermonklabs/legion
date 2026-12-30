@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type plannedStep struct {
@@ -77,24 +78,39 @@ func (s *server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller
 
 var errStepReadsStandIn = errors.New("a rule of the step reads an argument that the check has no value for")
 
-// standInQueryer refuses a read that names one of standIns, and makes every other on tx.
-type standInQueryer struct {
-	tx       pgx.Tx
+// standInReader refuses a read that names one of standIns, and makes every other on reads.
+type standInReader struct {
+	reads    store.Queryer
 	standIns []core.StandIn
 }
 
-func (q standInQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+type standInQueryer struct {
+	standInReader
+	batches core.Queryer
+}
+
+func newStandInQueryer(q core.Queryer, standIns []core.StandIn) standInQueryer {
+	return standInQueryer{standInReader: standInReader{reads: q, standIns: standIns}, batches: q}
+}
+
+func (q standInReader) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, q.reads, rule, func(owned store.Queryer) error {
+		return fn(standInReader{reads: owned, standIns: q.standIns})
+	})
+}
+
+func (q standInReader) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if q.names(args) {
 		return core.RefusedRow{Err: errStepReadsStandIn}
 	}
-	return q.tx.QueryRow(ctx, sql, args...)
+	return q.reads.QueryRow(ctx, sql, args...)
 }
 
-func (q standInQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+func (q standInReader) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if q.names(args) {
 		return nil, errStepReadsStandIn
 	}
-	return q.tx.Query(ctx, sql, args...)
+	return q.reads.Query(ctx, sql, args...)
 }
 
 func (q standInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -103,10 +119,10 @@ func (q standInQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Bat
 			return core.RefusedBatch{Err: errStepReadsStandIn}
 		}
 	}
-	return q.tx.SendBatch(ctx, batch)
+	return q.batches.SendBatch(ctx, batch)
 }
 
-func (q standInQueryer) names(args []any) bool {
+func (q standInReader) names(args []any) bool {
 	return slices.ContainsFunc(args, func(arg any) bool {
 		if pointed, held := arg.(*string); held && pointed != nil {
 			arg = *pointed
@@ -124,14 +140,14 @@ const indexedPathBytes = 2000
 // by the rules that do not read it: their refusal stands, and otherwise the answer is the
 // stand-in's.
 func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, caller core.RuleCaller, planned plannedStep, judge core.CapabilityJudge) (core.CapabilityStepAnswer, error) {
-	step := core.RuleStep{Route: planned.route, Path: planned.values, SentPath: planned.path, Body: planned.body, File: planned.call.file, StandIns: planned.call.standIns, Linked: planned.call.linked,
+	step := core.RuleStep{Route: planned.route, Path: planned.values, SentPath: planned.path, Body: planned.body, File: planned.call.file, StandIns: planned.call.standIns, Linked: planned.call.linked, Tx: tx,
 		RefusalOf: func(err error) (int, string, string) {
 			refusal := s.handlerRefusalOf(nil, err)
 			return refusal.status, refusal.code, refusal.message
 		}}
 	var q core.Queryer = tx
 	if len(step.StandIns) > 0 {
-		q = standInQueryer{tx: tx, standIns: step.StandIns}
+		q = newStandInQueryer(tx, step.StandIns)
 	}
 	if caller.Broker && len(step.SentPath) > indexedPathBytes {
 		answer := atCallStep(core.RuleAtCallOf(apicode.ProofStoreUnavailable,
@@ -145,6 +161,9 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		})
 	}
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge, routeLayerTable())
+	if ended := step.EndListedProject(ctx, caller.Viewer); ended != nil {
+		return core.CapabilityStepAnswer{}, errors.Join(err, ended)
+	}
 	pending := step.Pending()
 	if pending == nil {
 		pending = planned.call.closing
@@ -242,12 +261,9 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 
 func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	route := *step.Route
-	if !sightHoldsNoRow(route.Sight) {
-		ctx = core.WithHeldViewer(ctx, caller.Viewer)
-	}
 	if !holdsEveryCaller(route) && caller.Project != "" {
 		holdListedProject(ctx, caller.Viewer, caller.Project)
-		return layerJudgement{marked: ctx}, nil
+		return layerJudgement{marked: ctx}, step.ReadListedProject(ctx)
 	}
 	if route.IDs != nil && route.IDs.Kind == "comment" {
 		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {

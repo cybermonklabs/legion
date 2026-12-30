@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,11 +52,13 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *bus.Client {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store:              tour.Database,
-			Publisher:          client,
-			Broker:             api.ServerDepsForTest(tour.Served).Events,
-			Listen:             tour.Database.Pool.Listener,
-			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
+			Store:     tour.Database,
+			Publisher: client,
+			Broker:    api.ServerDepsForTest(tour.Served).Events,
+			Listen:    tour.Database.Pool.Listener,
+			RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+				api.ServerRunRankOrdersForTest(tour.Served, store.WithSystemWork(ctx), wake)
+			},
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
 		}).Run(ctx)
 	}()

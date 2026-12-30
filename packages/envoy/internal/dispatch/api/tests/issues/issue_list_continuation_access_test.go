@@ -122,7 +122,7 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 					resp, page = readPage(t, signedIn, target)
 					read = append(read, pageKeys(page)...)
 				}
-				if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(read, kept) {
+				if kept := apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys(); !slices.Equal(read, kept) {
 					t.Errorf("the person signed in reads %v of the list the token was refused, want the whole kept list %v", read, kept)
 				}
 			})
@@ -197,7 +197,7 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 					}
 					read = append(read, pageKeys(apitest.DecodeV2IssueListPage(t, resp))...)
 				}
-				if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(read, kept) {
+				if kept := apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys(); !slices.Equal(read, kept) {
 					t.Errorf("the person signed in reads %d keys of the list the token was refused, want the %d kept ones in their order", len(read), len(kept))
 				}
 			})

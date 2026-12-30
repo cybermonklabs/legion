@@ -200,13 +200,13 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 
 // TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead: alice's
 // live view of VAULT's board recomputes after a record of VAULT's daemon; the recompute is held at
-// its begin, after it took the subs whose callers' projects it reads. Bob, a restricted member
-// named on VAULT, subscribes to the same view while it is held, and is then taken off VAULT's
-// access list. Released, the recompute answers alice its delta and Bob nothing, since it read
-// nothing of his projects, and marks the view again; the next recompute reads them and refuses him
-// PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer every sub of the view
-// from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent the board's snapshot
-// before his refusal.
+// its begin, after it took the subs whose callers' projects it reads. Bob subscribes to the same view
+// while it is held, since they share one while every project is public, and VAULT then becomes private
+// to alice. Released, the recompute moves alice to a view of her own, whose snapshot answers her, and
+// tells Bob nothing, since it read nothing of his projects. It marks the view again; the next recompute
+// reads them and refuses him PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer
+// every sub of the view from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent
+// the board's snapshot before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()
 	spec, refusal := core.ParseDeliveryLiveViewForTest(testserver.LegionView("VAULT"))
@@ -232,15 +232,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	apitest.NameLegionDaemon(t, rig.Handler, "VAULT", "http://legion-vault.invalid:13370")
 	apitest.SeedLegionBoard(t, rig.Database, "VAULT", rig.Clock.Now())
 	const bob = "bob@example.com"
-	testserver.SeedMember(t, rig.Database, rig.Deps, bob, "restricted", "VAULT")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	apitest.AccessWrite(t, rig.Database, "make VAULT private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", by.ID, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "VAULT", model.ProjectPrivate, by)
-		return err
-	})
+	testserver.SeedMember(t, rig.Database, rig.Deps, bob, "full", "")
 	caller := model.BrowserActor(bob)
 	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), caller)
 	if err != nil {
@@ -273,13 +265,10 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	if !rig.Hub.Subscribe(joined, core.DeliverySubscriptionForTest{Sub: "b", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
-	apitest.AccessWrite(t, rig.Database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, "VAULT", access.PrincipalPerson, bob, by)
-		return err
-	})
+	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "VAULT", "alice")
 	close(release)
 
-	held.Delta(t, "a")
+	held.Snapshot(t, "a")
 	joined.Refusal(t, "b", "PROJECT_NOT_FOUND")
 	joined.Empty(t, "the refusal of a subscriber who lost VAULT while the board recomputed")
 }

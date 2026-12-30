@@ -77,7 +77,8 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
-		where b.node_id = any($1) and ($2 or b.position is not null)`+kind.andOwned("t")+`
+		where b.node_id = any($1) and ($2 or b.position is not null)
+		and (t.issue_key is null or i.project_key is not null)`+kind.andOwned("t")+`
 		and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var block itemBlockNode
 		var nodeID, blockID, itemID, project, slug, name string
@@ -144,6 +145,7 @@ func loadMessageBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
+		and i.project_key is not null
 		and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var nodeID, blockID, excerpt, messageID, project string
 		var issueKey *string

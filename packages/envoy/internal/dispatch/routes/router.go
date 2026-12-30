@@ -101,6 +101,7 @@ type AppContextOptions struct {
 	SignInRule               identity.SignInRule
 	GitHubLink               GitHubLink
 	Store                    *store.Store
+	System                   *store.Store
 	AgentTokens              *auth.SharedAgentTokens
 	ServerURL                string
 	ServedOrigins            []string
@@ -204,6 +205,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
+		System:                   opts.System,
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
@@ -451,15 +453,15 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
 		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
-	authLogoutPath.HandleFunc(mux, write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout))
-	githubLinkStartRoute.HandleFunc(mux, write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart))
+	authLogoutPath.HandleFunc(mux, api.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
+	githubLinkStartRoute.HandleFunc(mux, api.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, api.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
+	authWhoamiPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares)))
+	rumForwardRoute.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
+	githubRESTPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -668,7 +670,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	if database := r.ctx.apiDeps.Store; database != nil {
+	if database := r.ctx.apiDeps.System; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
@@ -692,6 +694,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
+	core.HoldSignedInPerson(req.Context(), login)
 	return login, true
 }
 

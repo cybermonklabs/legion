@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -205,8 +206,21 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 }
 
 func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
+	var cycle []workflowstore.DependencyNode
+	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var err error
+		cycle, err = workflowstore.NewDependencyGraph(q).PlanCycle(ctx, plan)
+		return err
+	})
 	if err != nil || len(cycle) == 0 {
+		return err
+	}
+	issues := make([]string, len(cycle))
+	for i, node := range cycle {
+		issues[i] = node.Issue
+	}
+	seen, err := core.SeenIssueKeys(ctx, tx, issues)
+	if err != nil {
 		return err
 	}
 	named := make(map[[2]string]string)
@@ -222,7 +236,7 @@ func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowsto
 	for _, node := range cycle {
 		if node.Issue != plan.Issue {
 			label := named[[2]string{node.Issue, node.TaskKey}]
-			if label == "" {
+			if label == "" || !slices.Contains(seen, node.Issue) {
 				label = "another issue's dependency"
 			}
 			path = append(path, label)
@@ -313,11 +327,24 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 
 type planRemovalNoticeRecipient struct {
 	noticeIssue    string
+	noticeSeen     bool
 	architectIssue string
 	waiterVisible  bool
 }
 
-func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
+func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (recipient planRemovalNoticeRecipient, err error) {
+	err = store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+		if recipient, err = planRemovalNoticeRecipientOf(ctx, tx, issue); err != nil {
+			return err
+		}
+		project, _, err := core.IssueProject(ctx, tx, recipient.noticeIssue)
+		recipient.noticeSeen = project != "" && core.ProjectSeen(ctx)(project)
+		return err
+	})
+	return recipient, err
+}
+
+func planRemovalNoticeRecipientOf(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
 	recipient := planRemovalNoticeRecipient{noticeIssue: issue, architectIssue: issue}
 	holder, err := core.ReadTaskPlanHolder(ctx, tx, issue)
 	if err != nil || !holder.Current || holder.TeamIssue == "" || holder.TeamIssue == issue {
@@ -391,11 +418,16 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 				dependency = need.Reference
 			}
 			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
-			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, core.MentionForTarget("role:"+role, "steer"))
+			err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+				return ledger.AsOwner(store.OwnerDerivesIssueEvents, recipient.noticeSeen, func() error {
+					created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, core.MentionForTarget("role:"+role, "steer"))
+					events = append(events, created)
+					return err
+				})
+			})
 			if err != nil {
 				return nil, err
 			}
-			events = append(events, created)
 		}
 	}
 	return events, nil

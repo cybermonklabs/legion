@@ -179,3 +179,29 @@ func IssueUnmetBlockersOf(key string) string {
 		IssueBlockerDecisionJoin("unmet_target") + `
 		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
 }
+
+// RequestUnmetBlockersOf is IssueUnmetBlockersOf in a statement of a request, whose reader may not
+// see each blocker: it names the unmet blockers the reader sees and judges the others as
+// UnseenBlockersHold says.
+func RequestUnmetBlockersOf(key string) string {
+	return `(select ` + UnseenBlockersHold("judged.unmet", "judged.unseen", key) + `
+		from (select issue_unmet_blockers(jsonb_object_agg(unmet_link.target_key, ` +
+		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `) filter (where unmet_target.key is not null)) as unmet,
+				bool_or(unmet_target.key is null) as unseen
+			from issue_links unmet_link left join issues unmet_target on unmet_target.key = unmet_link.target_key` +
+		IssueBlockerDecisionJoin("unmet_target") + `
+			where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by') judged)`
+}
+
+// UnseenBlockersHold is the SQL text[] of the unmet blockers a request answers for the issue keyed
+// by key: unmet, the SQL of those its reader sees, or one null where there are none and something
+// the reader does not see holds the issue. The null names nothing and counts nothing. unseen is the
+// SQL of whether the row of any blocker is missing for the reader: only then, and only where unmet
+// is empty, does the statement ask public.dispatch_issue_has_unmet_blocker (migration
+// 20261229051003), which decides on all blockers at once under OwnerReadsIssueEligibility. An issue
+// it does not decide is held.
+func UnseenBlockersHold(unmet, unseen, key string) string {
+	return `case when cardinality(` + unmet + `) > 0 or ` + unseen + ` is not true then ` + unmet + `
+			when public.dispatch_issue_has_unmet_blocker(` + key + `) is not false then array[null::text]
+			else ` + unmet + ` end`
+}

@@ -423,7 +423,7 @@ const searchRecordInsert = `
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
-	if !trace.origin.Valid() {
+	if !trace.origin.Valid() || answeredByALaterAttempt(ctx) {
 		return
 	}
 	if trace.degraded != "" && trace.status == SearchOutcomeOK {

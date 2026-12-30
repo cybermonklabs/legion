@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -74,6 +75,7 @@ type RouteDecl struct {
 	Method      string
 	Pattern     string
 	Sight       SightClassForAPI
+	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 	Recovery    func(*Server) RecoveryRoute
@@ -121,10 +123,11 @@ type RouteDecl struct {
 
 	HandlerKey HandlerKey
 
-	BodyLimit         RouteBodyLimit
-	Resumes           bool
-	Reread            keyedReread
-	AnswerHoldsSecret bool
+	BodyLimit              RouteBodyLimit
+	Resumes                bool
+	Reread                 keyedReread
+	AnswerHoldsSecret      bool
+	AuthorizeStoredSuccess func(s *Server, w http.ResponseWriter, r *http.Request, stored []byte) bool
 
 	StatusChangeForm    bool
 	AnswersLatency      bool

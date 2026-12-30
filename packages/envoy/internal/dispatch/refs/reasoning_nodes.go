@@ -433,12 +433,14 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool, viewer 
 			) addressed
 			join `+tables.items+` parent_item on parent_item.id = `+store.CanonicalUUID(`addressed.id`)+`
 			left join artifacts parent_document on parent_document.id = `+document+`
-			where true`+owned+itemAccess(item, "parent_item", viewer))
+			where (parent_item.issue_key is null or exists (select 1 from issues parent_issue where parent_issue.key = parent_item.issue_key))`+
+			owned+itemAccess(item, "parent_item", viewer))
 	}
 	if results {
 		kinds = append(kinds, ResultNodeKind)
 		arms = append(arms, `select '`+ResultNodeKind+`', `+noOwner+`, false
 			from check_results parent_result where `+kindExpr+` = '`+ResultNodeKind+`' and parent_result.id = `+store.CanonicalUUID(idExpr)+`
+				and exists (select 1 from issues parent_issue where parent_issue.key = parent_result.check_issue_key)
 				and `+VisibleKind(graphstore.KindIssue, `parent_result.check_issue_key`, credential)+resultReadable)
 	}
 	return `select parent.* from (

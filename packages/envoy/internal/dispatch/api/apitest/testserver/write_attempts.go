@@ -18,7 +18,7 @@ func failOnConflict(t testing.TB, served *api.ServerForTest) {
 	(*api.ServerWriteConflictedForTest(served)) = func(route string, err error) {
 		if _, expected := apitest.ConflictsExpected.Load(t); !expected {
 			t.Errorf("Postgres ended %s for another write (%v), and only its next attempt hides that: "+
-				"take the locks in one order, or call expectConflict in a test that wants the conflict", route, err)
+				"take the locks in one order, or call apitest.ExpectConflict in a test that wants the conflict", route, err)
 		}
 	}
 }

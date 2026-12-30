@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,6 +25,7 @@ import (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.Main(m))
 }
 

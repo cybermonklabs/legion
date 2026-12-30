@@ -139,6 +139,11 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{
+			url.Values{"ref": {of.Issue}}.Encode(),
+			url.Values{"ref": {"example/sight-" + strings.ToLower(of.Key) + "#1"}}.Encode(),
+		}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}

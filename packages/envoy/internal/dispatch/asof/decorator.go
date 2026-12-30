@@ -113,6 +113,9 @@ func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx
 	if options.Settings != "" {
 		return nil, &RefusedAtCutError{Method: "BeginSet", Cut: cut}
 	}
+	if options.Import != "" {
+		return nil, &RefusedAtCutError{Method: "ImportSnapshot", Cut: cut}
+	}
 	options.AccessMode = pgx.ReadOnly
 	tx, err := d.inner.BeginTx(ctx, options)
 	if err != nil {
@@ -190,6 +193,8 @@ type cutTx struct {
 	pgx.Tx
 	cut Cut
 }
+
+func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	savepoint, err := t.Tx.Begin(ctx)

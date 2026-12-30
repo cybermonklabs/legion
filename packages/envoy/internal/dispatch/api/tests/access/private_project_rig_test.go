@@ -12,9 +12,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -571,7 +573,7 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 
 func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	t.Parallel()
-	lost := &apitest.FailingStatement{Marker: "select k.key from unnest($1::text[]) with ordinality"}
+	lost := &relationshipReadFailure{FailingStatement: apitest.FailingStatement{Marker: "select k.key from unnest($1::text[]) with ordinality"}}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: lost})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
 	patched := rig.Issue(t, apitest.BrokerTestProject, "Child to rename", map[string]any{"parent": parent})
@@ -589,7 +591,9 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := lost.Failed.Load()
+			lost.armed.Store(true)
 			answer := rig.Send(t, apitest.ScopedToken, tc.method, tc.path, tc.body)
+			lost.armed.Store(false)
 			if lost.Failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
@@ -616,6 +620,18 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 		})
 	}
+}
+
+type relationshipReadFailure struct {
+	apitest.FailingStatement
+	armed atomic.Bool
+}
+
+func (f *relationshipReadFailure) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() || conn.PgConn().TxStatus() != 'I' {
+		return ctx
+	}
+	return f.FailingStatement.TraceQueryStart(ctx, conn, data)
 }
 
 func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
@@ -829,7 +845,7 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 				t.Fatalf("the request did not replay its kept refusal: %s", scoped.Body)
 			}
-			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != "this request was refused because of an issue that you may not see." {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != core.KeptRefusalWithheldForTest {
 				t.Errorf("the repeat = %s, want %s and no word of the private child", scoped.Body, row.code)
 			}
 			if strings.Contains(scoped.Body.String(), child) {

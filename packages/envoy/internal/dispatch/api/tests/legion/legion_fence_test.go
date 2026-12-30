@@ -626,7 +626,7 @@ func (rig *fenceRig) serveDaemonHoldingPerson(t *testing.T, name string, request
 		Credential: &model.Credential{Session: fenceTestDaemon, Scopes: []string{model.ScopeLegionStatus, model.ScopePerson}}}}
 	mux := http.NewServeMux()
 	mux.HandleFunc(name, func(w http.ResponseWriter, r *http.Request) {
-		layers(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKeyForTest{}, caller)))
+		layers(w, r.WithContext(api.ServerRequestContextForTest(rig.Served, context.WithValue(r.Context(), core.ResolvedCallerKeyForTest{}, caller))))
 	})
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)

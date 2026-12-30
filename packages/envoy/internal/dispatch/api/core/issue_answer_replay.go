@@ -8,48 +8,31 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
-	if !ViewerHidesRows(ctx) {
-		return reply, nil
-	}
-	var issue model.Issue
-	if err := json.Unmarshal(reply, &issue); err != nil {
-		return nil, fmt.Errorf("read the admission receipt's issue: %w", err)
-	}
-	keys := slices.Concat(issue.BlockedBy, issue.Needs)
-	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
-	if len(hidden) == 0 {
-		return reply, nil
-	}
-	fields := []struct {
-		name string
-		keys []string
-	}{{"blocked_by", issue.BlockedBy}, {"needs", issue.Needs}}
-	for _, field := range fields {
-		start, end, found := TopLevelMember(reply, field.name)
-		if !found || !slices.ContainsFunc(field.keys, func(key string) bool { return hidden[key] }) {
-			continue
-		}
-		visible := slices.DeleteFunc(field.keys, func(key string) bool { return hidden[key] })
-		encoded, err := json.Marshal(visible)
-		if err != nil {
-			return nil, err
-		}
-		reply = slices.Concat(reply[:start], encoded, reply[end:])
-	}
-	return reply, nil
+const (
+	hiddenIssueHolder = "an issue of another project"
+	hiddenAncestor    = "an ancestor"
+
+	keptRefusalWithheld = "this saved refusal cannot be shown because an issue key in it is not readable now; " +
+		"send the request under a new Idempotency-Key"
+)
+
+var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
+
+type withheldRefusal struct {
+	Code    string          `json:"code"`
+	Error   string          `json:"error"`
+	Changed json.RawMessage `json:"changed,omitempty"`
 }
 
 func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
@@ -140,8 +123,45 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if !mounted || !ViewerHidesRows(ctx) {
 		return body, false, nil
 	}
-	root, statusChange, refusal := keptIssueAnswerShapes(route.Shape, status)
-	if !root && !statusChange && !refusal {
+	projected, changed, err := projectKeptIssueMembers(ctx, q, route.Shape, status, body)
+	if err != nil || status < http.StatusBadRequest {
+		return projected, changed, err
+	}
+	withheld := withheldRefusal{Code: KeptRefusalCode(body), Error: keptRefusalWithheld}
+	judged := projected
+	if _, statusChange, _ := keptIssueAnswerShapes(route.Shape, status); statusChange {
+		if start, end, found := TopLevelMember(projected, "changed"); found {
+			judged = slices.Concat(projected[:start], projected[end:])
+			withheld.Changed = projected[start:end]
+		}
+	}
+	viewer := ViewerFrom(ctx)
+	readable, err := ReadsEveryIssue(ctx, q, viewer, issueKeyShaped.FindAllString(string(judged), -1))
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: withhold an unverified kept refusal", "route", RouteName(ctx), "error", err)
+	} else if readable {
+		return projected, changed, nil
+	}
+	answer, err := json.Marshal(withheld)
+	return answer, true, err
+}
+
+func ReadsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
+	if len(keys) == 0 {
+		return true, nil
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	var readable int
+	err := q.QueryRow(ctx, `select count(*) from issues i
+		where i.key = any($1::text[]) and `+access.ProjectClause("i.project_key", "$2"),
+		keys, access.VisibilityArgument(viewer)).Scan(&readable)
+	return readable == len(keys), err
+}
+
+func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape RouteShape, status int, body []byte) ([]byte, bool, error) {
+	root, statusChange, conflict := keptIssueAnswerShapes(shape, status)
+	if !root && !statusChange && !conflict {
 		return body, false, nil
 	}
 
@@ -150,21 +170,14 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		key         string
 		replacement []byte
 	}
-	type member struct {
+	type arrayEntry struct {
 		start, end int
 		key        string
 	}
-	type keyList struct {
-		start, end int
-		keys       []string
-	}
 	var edits []edit
-	var lists []keyList
-	var changed []member
-	var changedStart, changedEnd int
-	var answered string
+	var arrays [][]arrayEntry
 	var keys []string
-	nullable := func(object []byte, offset int, field string) {
+	member := func(object []byte, offset int, field string) {
 		start, end, found := TopLevelMember(object, field)
 		if !found || object[start] != '"' {
 			return
@@ -175,29 +188,83 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			keys = append(keys, key)
 		}
 	}
-	issue := func(object []byte, offset int) {
-		nullable(object, offset, "parent")
-		nullable(object, offset, "priority_from")
-		start, end, found := TopLevelMember(object, "unmet_blockers")
-		if !found {
-			return
+	array := func(object []byte, offset int, field, keyField string, visit func([]byte, int) error) error {
+		start, end, found := TopLevelMember(object, field)
+		if !found || object[start] != '[' {
+			return nil
 		}
-		var blockers []string
-		if json.Unmarshal(object[start:end], &blockers) == nil && len(blockers) > 0 {
-			lists = append(lists, keyList{start: offset + start, end: offset + end, keys: blockers})
-			keys = append(keys, blockers...)
+		decoder := json.NewDecoder(bytes.NewReader(object[start:end]))
+		if _, err := decoder.Token(); err != nil {
+			return err
 		}
+		var entries []arrayEntry
+		var record json.RawMessage
+		for decoder.More() {
+			if err := decoder.Decode(&record); err != nil {
+				return err
+			}
+			last := start + int(decoder.InputOffset())
+			first := last - len(record)
+			value := object[first:last]
+			keyText := value
+			if keyField != "" {
+				keyStart, keyEnd, found := TopLevelMember(value, keyField)
+				if !found {
+					return fmt.Errorf("read %s in a kept issue reply: entry has no %s", field, keyField)
+				}
+				keyText = value[keyStart:keyEnd]
+			}
+			var key string
+			if err := json.Unmarshal(keyText, &key); err != nil {
+				return err
+			}
+			entries = append(entries, arrayEntry{start: offset + first, end: offset + last, key: key})
+			keys = append(keys, key)
+			if visit != nil {
+				if err := visit(value, offset+first); err != nil {
+					return err
+				}
+			}
+		}
+		arrays = append(arrays, entries)
+		return nil
 	}
-	issueMember := func(object []byte, offset int) {
-		if start, end, found := TopLevelMember(object, "issue"); found {
-			issue(object[start:end], offset+start)
+	issue := func(object []byte, offset int) error {
+		member(object, offset, "parent")
+		member(object, offset, "priority_from")
+		if start, end, found := TopLevelMember(object, "components"); found {
+			member(object[start:end], offset+start, "inherited_from")
 		}
+		for _, field := range []string{"blocked_by", "needs", "unmet_blockers"} {
+			if err := array(object, offset, field, "", nil); err != nil {
+				return err
+			}
+		}
+		if start, end, found := TopLevelMember(object, "needs_change"); found {
+			for _, field := range []string{"added", "removed"} {
+				if err := array(object[start:end], offset+start, field, "", nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	issueMember := func(object []byte, offset int) error {
+		if start, end, found := TopLevelMember(object, "issue"); found {
+			return issue(object[start:end], offset+start)
+		}
+		return nil
 	}
 	if root {
-		issue(body, 0)
+		if err := issue(body, 0); err != nil {
+			return nil, false, err
+		}
 	}
+	var answered string
 	if statusChange {
-		issueMember(body, 0)
+		if err := issueMember(body, 0); err != nil {
+			return nil, false, err
+		}
 		if start, end, found := TopLevelMember(body, "issue"); found {
 			var named struct{ Key string }
 			if err := json.Unmarshal(body[start:end], &named); err != nil {
@@ -205,32 +272,17 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			}
 			answered = named.Key
 		}
-		if start, end, found := TopLevelMember(body, "changed"); found {
-			changedStart, changedEnd = start, end
-			decoder := json.NewDecoder(bytes.NewReader(body[start:end]))
-			if open, err := decoder.Token(); err == nil && open == json.Delim('[') {
-				for decoder.More() {
-					var entry json.RawMessage
-					if err := decoder.Decode(&entry); err != nil {
-						return nil, false, err
-					}
-					offset := start + int(decoder.InputOffset()) - len(entry)
-					var named struct{ Key string }
-					if err := json.Unmarshal(entry, &named); err != nil {
-						return nil, false, err
-					}
-					changed = append(changed, member{start: offset, end: offset + len(entry), key: named.Key})
-					keys = append(keys, named.Key)
-					nullable(entry, offset, "parent")
-					issueMember(entry, offset)
-				}
-			}
+		if err := array(body, 0, "changed", "key", func(entry []byte, offset int) error {
+			member(entry, offset, "parent")
+			return issueMember(entry, offset)
+		}); err != nil {
+			return nil, false, err
 		}
 	}
-	var details keptRefusalDetails
-	if refusal {
+	var details keptConflictDetails
+	if conflict {
 		var err error
-		details, err = readKeptRefusalDetails(body)
+		details, err = readKeptConflictDetails(body)
 		if err != nil {
 			return nil, false, err
 		}
@@ -242,22 +294,29 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if len(keys) == 0 {
 		return body, false, nil
 	}
-	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", RouteName(ctx), "error", err)
-	} else if len(hidden) == 0 {
+	withheld := WithheldIssueKeys(ctx, q, keys)
+	hides := func(key string) bool { return key != answered && withheld(key) }
+	if !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}
-	hides := func(key string) bool { return err != nil || hidden[key] }
-	for _, list := range lists {
-		if !slices.ContainsFunc(list.keys, hides) {
-			continue
+	for _, entries := range arrays {
+		for i := 0; i < len(entries); {
+			if !hides(entries[i].key) {
+				i++
+				continue
+			}
+			first := i
+			for i < len(entries) && hides(entries[i].key) {
+				i++
+			}
+			start, end := entries[first].start, entries[i-1].end
+			if i < len(entries) {
+				end = entries[i].start
+			} else if first > 0 {
+				start = entries[first-1].end
+			}
+			edits = append(edits, edit{start: start, end: end, replacement: []byte{}})
 		}
-		seen, err := json.Marshal(slices.DeleteFunc(list.keys, hides))
-		if err != nil {
-			return nil, false, err
-		}
-		edits = append(edits, edit{start: list.start, end: list.end, replacement: seen})
 	}
 	if details.hidesIssue(hides) || slices.ContainsFunc(details.reasonKeys, hides) {
 		issueText, reason, err := details.project(hides)
@@ -273,39 +332,30 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			edits = append(edits, edit{start: start, end: end, replacement: reason})
 		}
 	}
-	splice := func(start, end int) []byte {
-		slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
-		projected := make([]byte, 0, end-start)
-		offset := start
-		for _, edit := range edits {
-			if edit.start < start || edit.end > end || edit.replacement == nil && !hides(edit.key) {
-				continue
-			}
-			projected = append(projected, body[offset:edit.start]...)
-			if edit.replacement == nil {
-				projected = append(projected, "null"...)
-			} else {
-				projected = append(projected, edit.replacement...)
-			}
-			offset = edit.end
+	slices.SortFunc(edits, func(a, b edit) int {
+		if order := cmp.Compare(a.start, b.start); order != 0 {
+			return order
 		}
-		return append(projected, body[offset:end]...)
-	}
-	leavesOut := func(entry member) bool { return entry.key != answered && hides(entry.key) }
-	if slices.ContainsFunc(changed, leavesOut) {
-		var seen [][]byte
-		for _, entry := range changed {
-			if !leavesOut(entry) {
-				seen = append(seen, splice(entry.start, entry.end))
-			}
+		return cmp.Compare(b.end, a.end)
+	})
+	projected := make([]byte, 0, len(body))
+	offset := 0
+	for _, edit := range edits {
+		if edit.start < offset || edit.replacement == nil && !hides(edit.key) {
+			continue
 		}
-		edits = slices.DeleteFunc(edits, func(edit edit) bool { return edit.start >= changedStart && edit.end <= changedEnd })
-		edits = append(edits, edit{start: changedStart, end: changedEnd, replacement: slices.Concat([]byte("["), bytes.Join(seen, []byte(",")), []byte("]"))})
+		projected = append(projected, body[offset:edit.start]...)
+		if edit.replacement == nil {
+			projected = append(projected, "null"...)
+		} else {
+			projected = append(projected, edit.replacement...)
+		}
+		offset = edit.end
 	}
-	return splice(0, len(body)), true, nil
+	return append(projected, body[offset:]...), true, nil
 }
 
-func keptIssueAnswerShapes(shape RouteShape, status int) (root, statusChange, refusal bool) {
+func keptIssueAnswerShapes(shape RouteShape, status int) (root, statusChange, conflict bool) {
 	consider := func(body any) {
 		switch body.(type) {
 		case model.Issue, ClaimAnswer, IssuePatchAnswer:
@@ -313,15 +363,9 @@ func keptIssueAnswerShapes(shape RouteShape, status int) (root, statusChange, re
 		case StatusChangeAnswer, StatusChangeRefusal:
 			statusChange = true
 		case StatusChangeConflict:
-			statusChange, refusal = true, true
+			statusChange, conflict = true, true
 		case ParentStatusConflictBody, ForeignChildOpenError:
-			refusal = true
-		}
-	}
-	if status >= http.StatusBadRequest {
-		switch shape.Response.(type) {
-		case model.Issue, IssuePatchAnswer, StatusChangeAnswer:
-			refusal = true
+			conflict = true
 		}
 	}
 	if status == shape.Status {
@@ -336,67 +380,66 @@ func keptIssueAnswerShapes(shape RouteShape, status int) (root, statusChange, re
 		if status == answer.Status {
 			consider(answer.Body)
 		}
+		if _, changes := answer.Body.(StatusChangeRefusal); changes && status >= http.StatusBadRequest {
+			statusChange = true
+		}
 	}
-	return root, statusChange, refusal
+	return root, statusChange, conflict
 }
 
-type keptRefusalIssue struct {
+type keptConflictIssue struct {
 	Key, Status string
 	record      json.RawMessage
 }
 
-type keptRefusalDetails struct {
+type keptConflictDetails struct {
 	code       string
-	issues     []keptRefusalIssue
+	issues     []keptConflictIssue
 	reasonKeys []string
 }
 
-func readKeptRefusalDetails(body []byte) (keptRefusalDetails, error) {
+func readKeptConflictDetails(body []byte) (keptConflictDetails, error) {
 	var wire struct {
 		Code   string
 		Error  string
 		Issues []json.RawMessage
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
-		return keptRefusalDetails{}, fmt.Errorf("decode a kept issue refusal: %w", err)
+		return keptConflictDetails{}, fmt.Errorf("decode a kept issue conflict: %w", err)
 	}
-	details := keptRefusalDetails{
-		code: wire.Code, issues: make([]keptRefusalIssue, 0, len(wire.Issues)), reasonKeys: issueKeysIn(wire.Error),
+	switch wire.Code {
+	case "PARENT_STATUS_CONFLICT", "FOREIGN_CHILD_OPEN":
+	default:
+		return keptConflictDetails{}, nil
+	}
+	details := keptConflictDetails{code: wire.Code, issues: make([]keptConflictIssue, 0, len(wire.Issues))}
+	for word := range strings.FieldsSeq(wire.Error) {
+		key := strings.Trim(word, ".,;:()")
+		if _, ok := contracts.IssueProject(key); ok {
+			details.reasonKeys = append(details.reasonKeys, key)
+		}
 	}
 	for _, record := range wire.Issues {
-		issue := keptRefusalIssue{record: record}
+		issue := keptConflictIssue{record: record}
 		if err := json.Unmarshal(record, &issue); err != nil {
-			return keptRefusalDetails{}, fmt.Errorf("decode an issue in a kept refusal: %w", err)
+			return keptConflictDetails{}, fmt.Errorf("decode an issue in a kept conflict: %w", err)
 		}
 		details.issues = append(details.issues, issue)
 	}
 	return details, nil
 }
 
-func issueKeysIn(text string) []string {
-	var keys []string
-	outsideKey := func(char rune) bool { return char != '-' && !unicode.IsLetter(char) && !unicode.IsDigit(char) }
-	for word := range strings.FieldsFuncSeq(text, outsideKey) {
-		if _, ok := contracts.IssueProject(word); ok {
-			keys = append(keys, word)
-		}
-	}
-	return keys
+func (details keptConflictDetails) hidesIssue(hides func(string) bool) bool {
+	return slices.ContainsFunc(details.issues, func(issue keptConflictIssue) bool { return hides(issue.Key) })
 }
 
-func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {
-	return slices.ContainsFunc(details.issues, func(issue keptRefusalIssue) bool { return hides(issue.Key) })
-}
-
-func (details keptRefusalDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
+func (details keptConflictDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
 	var text strings.Builder
 	switch details.code {
 	case "PARENT_STATUS_CONFLICT":
 		text.WriteString("this change would leave a parent's status out of line with its children's.")
 	case "FOREIGN_CHILD_OPEN":
 		text.WriteString("this issue has an open child of another project.")
-	default:
-		text.WriteString("this request was refused because of an issue that you may not see.")
 	}
 	var visible []json.RawMessage
 	if details.hidesIssue(hides) {
@@ -411,10 +454,9 @@ func (details keptRefusalDetails) project(hides func(string) bool) (issues, reas
 		}
 		fmt.Fprintf(&text, " %s (%s).", issue.Key, issue.Status)
 	}
-	switch details.code {
-	case "PARENT_STATUS_CONFLICT":
+	if details.code == "PARENT_STATUS_CONFLICT" {
 		text.WriteString(" A closed issue has no open issue below it.")
-	case "FOREIGN_CHILD_OPEN":
+	} else {
 		text.WriteString(" It is accepted only once each child is done or in icebox, and closed only once each child is done.")
 	}
 	if visible != nil {

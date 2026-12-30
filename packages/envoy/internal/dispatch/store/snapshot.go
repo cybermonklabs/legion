@@ -89,32 +89,22 @@ func refuseInSnapshot(statement statementClass) error {
 
 var exportedSnapshot = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
 
-// ImportSnapshotError is an import refused before anything was sent.
-type ImportSnapshotError struct{ Reason string }
+// ImportSnapshotError is an import refused before anything was sent, since ID is no id that PostgreSQL
+// gives an exported snapshot.
+type ImportSnapshotError struct{ ID string }
 
-func (e *ImportSnapshotError) Error() string { return "store: ImportSnapshot " + e.Reason }
+func (e *ImportSnapshotError) Error() string {
+	return fmt.Sprintf("store: %q is no id of an exported snapshot", e.ID)
+}
 
-// ImportSnapshot imports id's exported view into a root Snapshot before its first statement.
-// The exporting transaction must remain open until the import succeeds.
-func ImportSnapshot(ctx context.Context, tx pgx.Tx, id string) error {
-	importer, ok := tx.(*classedTx)
-	if !ok || importer == nil || importer.state == nil || !importer.state.snapshot {
-		return &ImportSnapshotError{Reason: "takes a Snapshot"}
+// ImportSnapshot opens a Snapshot of the view that another transaction exported under id. That transaction
+// must stay open until ImportSnapshot returns.
+func (p *Pool) ImportSnapshot(ctx context.Context, id string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
 	}
 	if !exportedSnapshot.MatchString(id) {
-		return &ImportSnapshotError{Reason: fmt.Sprintf("takes the id of an exported snapshot, not %q", id)}
+		return nil, &ImportSnapshotError{ID: id}
 	}
-	if _, err := importer.sendsOn(); err != nil {
-		return err
-	}
-	if importer.parent != nil {
-		return &ImportSnapshotError{Reason: "refuses a savepoint"}
-	}
-	if importer.state.snapshotStarted {
-		return &ImportSnapshotError{Reason: "must be the Snapshot's first statement"}
-	}
-	importer.state.snapshotStarted = true
-	defer importer.state.send()()
-	_, err := importer.inner.Exec(ctx, "set transaction snapshot '"+id+"'")
-	return err
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: snapshotOptions, Snapshot: true, Import: id})
 }

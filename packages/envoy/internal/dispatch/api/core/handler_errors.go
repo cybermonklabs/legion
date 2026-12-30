@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -207,6 +208,9 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if r != nil && StartsAgain(r.Context()) {
+		return
+	}
 	err = s.uploadRefusal(err)
 	conflicted := AnswersConflict(r, err)
 	if value := refusedLongValue(r, err); value != nil {
@@ -215,7 +219,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w) || conflicted
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := RefusalPair(r, apicode.SpecForm)
@@ -494,10 +497,48 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	refused, policy := privilegeRefusal(err)
+	if policy {
+		code, message := apicode.NotFound, "not found"
+		if route, mounted := MountedRoute(r.Context()); mounted {
+			code, message = SightNotFound(route.ProjectOf, route.IDs)
+		}
+		WriteError(w, r, code, message)
+		return
+	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
+	if refused != nil {
+		s.Log().Error("dispatch: the request role lacks a privilege", "table", refusedTable(refused))
+		return
+	}
 	if !unlogged {
 		s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		return nil, false
+	}
+	return refused, strings.Contains(refused.Message, "row-level security policy")
+}
+
+func refusedTable(refused *pgconn.PgError) string {
+	if refused.TableName != "" {
+		return refused.TableName
+	}
+	for _, prefix := range []string{
+		"permission denied for table ",
+		"permission denied for view ",
+		"permission denied for materialized view ",
+		"permission denied for relation ",
+		"permission denied for sequence ",
+	} {
+		if table, ok := strings.CutPrefix(refused.Message, prefix); ok {
+			return table
+		}
+	}
+	return ""
 }
 
 func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {

@@ -36,7 +36,7 @@ const planBuffersRatio = 2
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
-	database := api.ServerDepsForTest(corpus.server).Store
+	database := api.ServerDepsForTest(corpus.server).System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
@@ -137,7 +137,7 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 func readPriorityPlans(t *testing.T, served *api.ServerForTest, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
 	t.Helper()
 	plans.Take(t)
-	body, _, err := api.ServerReadPrioritiesForTest(served, context.Background(), []string{}, summary)
+	body, _, err := api.ServerReadPrioritiesForTest(served, core.AsServerForTest(context.Background()), []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
 	}
@@ -221,6 +221,7 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 				}
 			}
 			for _, statement := range append([]string{
+				"set role none",
 				"load 'auto_explain'",
 				"set auto_explain.log_min_duration = 0",
 				"set auto_explain.log_analyze = on",

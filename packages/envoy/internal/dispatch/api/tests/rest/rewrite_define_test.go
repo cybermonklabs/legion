@@ -1581,9 +1581,11 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
 	const meaning = "The database holds the record of every deployment before it is sent."
+	rest, release := apitest.HeldReply(t)
 	rig := testserver.NewRewriteRig(t, nil, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{
 		Text:       `{"definitions":[{"words":"store","meaning":"` + meaning + `","links":[]}]}`,
 		ChunkDelay: 250 * time.Millisecond,
+		Rest:       rest,
 	}})
 	ask := rig.Ask("The store keeps the deploy record.")
 	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
@@ -1597,7 +1599,7 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	if other.Code != http.StatusNotFound || !strings.Contains(other.Body.String(), "DEFINITION_NOT_FOUND") {
 		t.Fatalf("another person's stream = %d %s, want DEFINITION_NOT_FOUND", other.Code, other.Body)
 	}
-	own := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
+	own := apitest.StreamUntilDrafted(t, rig.Handler, target, "alice", release)
 	if own.Code != http.StatusOK || own.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("own stream = %d %q %s", own.Code, own.Header().Get("Content-Type"), own.Body)
 	}
@@ -2464,7 +2466,7 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	claims := make([]api.SideQuestionClaimForTest, 0, 2)
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
 		rig.OweSideQuestion(id)
-		claim, err := api.ServerClaimSideQuestionForTest(rig.Served, t.Context(), id)
+		claim, err := api.ServerClaimSideQuestionForTest(rig.Served, store.WithSystemWork(t.Context()), id)
 		if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
 			t.Fatalf("claim definition %s's side question: %v, %v", id, claim, err)
 		}

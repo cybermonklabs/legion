@@ -219,8 +219,8 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	if kind := whole.Header().Get("Content-Type"); kind != "text/event-stream" {
 		t.Errorf("Content-Type = %q, want text/event-stream", kind)
 	}
-	if cache := whole.Header().Get("Cache-Control"); cache != "no-cache" {
-		t.Errorf("Cache-Control = %q, want no-cache", cache)
+	if cache := whole.Header().Get("Cache-Control"); cache != api.TaggedAnswerCacheControlForTest {
+		t.Errorf("Cache-Control = %q, want %q", cache, api.TaggedAnswerCacheControlForTest)
 	}
 	const ending = "id: 3\nevent: end\ndata: {\"items\":0,\"words\":2}\n\n"
 	want := "id: 1\nevent: text\ndata: {\"text\":\"Nobody \"}\n\n" +
@@ -279,7 +279,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	start := polls.Now()
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SingleConnection(t, base), Clock: clocktest.Held(), GoingStreamPollClock: polls, Tracer: reads})
+	handler, database, deps, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SingleConnection(t, base), Clock: clocktest.Held(), GoingStreamPollClock: polls, Tracer: reads})
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	ctx := context.Background()
 	run, err := api.ServerRecordGoingRequestForTest(rig.Server, ctx, apitest.GoingAsker, "", "who is answering this?")
@@ -310,7 +310,8 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 	var backend uint32
 	var prepared int
-	if err := rig.Database.Pool.QueryRow(ctx, `
+	readCtx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(server, ctx), model.BrowserActor("alice"))
+	if err := api.ServerDepsForTest(server).Store.Pool.QueryRow(readCtx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
 	`, []string{api.GoingEventsAfterForTest, api.GoingRunStateOfForTest}).Scan(&backend, &prepared); err != nil {
 		t.Fatalf("read the statements the stream's connection has prepared: %v", err)

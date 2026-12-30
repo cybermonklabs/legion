@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -14,11 +15,11 @@ import (
 )
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
-	answer.Changed = s.projectStatusChange(r.Context(), &answer.Issue, answer.Changed)
+	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) projectStatusChange(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
+func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
 	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {
 			issue.IssueEligibility = model.IssueEligibility{}
@@ -32,38 +33,29 @@ func (s *server) projectStatusChange(ctx context.Context, issue *model.Issue, ch
 	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return changed
 	}
-	keys := make([]*string, len(changed))
-	fields := make([]**string, 0, 2+4*len(changed))
-	lists := make([]*[]string, 0, 1+len(changed))
+	changed = slices.Clone(changed)
+	var projection core.IssueKeyProjection
 	if issue != nil {
-		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
-		lists = append(lists, &issue.UnmetBlockers)
+		projection.Issue(issue)
 	}
+	keys := make([]string, 0, len(changed))
 	for i := range changed {
 		entry := &changed[i]
-		keys[i] = &entry.Key
-		if issue == nil || entry.Key != issue.Key {
-			fields = append(fields, &keys[i])
-		}
-		fields = append(fields, &entry.Parent)
+		keys = append(keys, entry.Key)
+		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
-			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
-			lists = append(lists, &entry.Issue.UnmetBlockers)
+			projection.Issue(entry.Issue)
 		}
 	}
-	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
-	seen := make([]core.StatusChangeEntry, 0, len(changed))
-	for i, entry := range changed {
-		if keys[i] != nil {
-			seen = append(seen, entry)
-		}
-	}
-	return seen
+	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
+	projection.Withhold(withheld)
+	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool {
+		return (issue == nil || entry.Key != issue.Key) && withheld(entry.Key)
+	})
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
-	changed = s.projectStatusChange(r.Context(), nil, changed)
+	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
 	}

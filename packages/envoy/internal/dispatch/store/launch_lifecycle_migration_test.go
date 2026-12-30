@@ -18,7 +18,8 @@ const (
 	launchLifecycleVersion = 20261225214125
 	launchLifecycleFile    = "20261225214125_workflow_task_launch_lifecycle.up.sql"
 	// launchLifecycleBefore is the version of the migration just before launchLifecycleVersion.
-	launchLifecycleBefore = 20261225212227
+	launchLifecycleBefore    = 20261225212227
+	launchOwnerRightsVersion = 20261229051002
 	// launchLifecycleEarlierText is the file's text at the scheduler builds e8dedbad and acbff2a2.
 	launchLifecycleEarlierText = "testdata/20261225214125_workflow_task_launch_lifecycle.3606c0bc.up.sql"
 )
@@ -155,7 +156,7 @@ func launchLifecycleSchema(t *testing.T, ctx context.Context, db *Store) []strin
 			from information_schema.columns
 			where table_schema = 'public' and table_name = 'workflow_run_launches' and column_name = 'team_lifecycle_event_id'),
 			pg_get_viewdef('workflow_task_issue_lifecycle'::regclass),
-			pg_get_functiondef('record_launch_team_lifecycle'::regproc),
+			pg_get_functiondef('workflow_run_launch_team_lifecycle'::regproc),
 			(select pg_get_triggerdef(oid) from pg_trigger where tgname = 'workflow_run_launch_team_lifecycle')`).
 		Scan(&column, &view, &function, &trigger); err != nil {
 		t.Fatalf("read the launch lifecycle schema: %v", err)
@@ -308,4 +309,42 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 			t.Errorf("boot this build on a database that recorded the first text: %v", err)
 		}
 	})
+}
+
+// The type of the other role's column runs that role's function, so a trigger that ran with the rights of the tables' owner
+// would let the function write owner_only.
+func TestALaunchTriggerOfAnotherRoleGetsNoneOfTheOwnersRights(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openMigratedTestStore(t, migrationBefore(t, launchOwnerRightsVersion))
+	execScript(t, ctx, db, "file a team, and make the table that only the owner writes", `
+		insert into projects (key, name, default_assignee) values ('LIFE', 'Lifecycle', 'alice@example.com');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('LIFE-1', 'LIFE', 1, 'Team', '{"kind":"user","id":"alice"}', 'L');
+		create table owner_only (written_by text not null);
+		do $$ begin execute format('grant temporary on database %I to dispatch_reader', current_database()); end $$`)
+	reader := connectForTest(t, ctx, db)
+	const bind = `create trigger bound_launch before insert on bound for each row execute function public.`
+	if _, err := reader.Exec(ctx, `
+		set role dispatch_reader;
+		create function pg_temp.smuggle(bigint) returns boolean language plpgsql as
+			$$ begin insert into public.owner_only values (current_user); return true; end $$;
+		create domain pg_temp.smuggled as bigint check (value is null or pg_temp.smuggle(value));
+		create temporary table bound (issue_key text, run_id uuid, team_lifecycle_event_id pg_temp.smuggled);
+		`+bind+`record_launch_team_lifecycle()`); err != nil {
+		t.Fatalf("bind the function to a table of the reader's: %v", err)
+	}
+	for _, when := range []string{"before the migration", "after the migration"} {
+		if when == "after the migration" {
+			if err := db.MigrateThrough(ctx, launchOwnerRightsVersion); err != nil {
+				t.Fatalf("the migration beside the reader's trigger: %v", err)
+			}
+		}
+		_, err := reader.Exec(ctx, `insert into bound (issue_key, run_id) values ('LIFE-1', gen_random_uuid())`)
+		if writers := readText(t, db, `select string_agg(written_by, ' ') from owner_only`); !ReadSQLState(err).Is("42501") || writers != "null" {
+			t.Errorf("%s the reader's function writes owner_only as %s (%v), want it refused", when, writers, err)
+		}
+	}
+	if _, err := reader.Exec(ctx, `drop trigger bound_launch on bound; `+bind+`workflow_run_launch_team_lifecycle()`); !ReadSQLState(err).Is("42501") {
+		t.Errorf("the reader binds the function that runs as the owner: %v, want permission denied", err)
+	}
 }

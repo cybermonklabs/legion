@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 )
 
@@ -13,8 +12,6 @@ import (
 // names has a package of its own.
 
 var SameRoleHoldersForTest = sameRoleHolders
-
-func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }
 
 var ServerRunGitHubSnippetEvictionsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 <-chan struct{}) {
 	(&github.Server{Server: apiMoveServer.Server}).RunGitHubSnippetEvictions(arg0, arg1)

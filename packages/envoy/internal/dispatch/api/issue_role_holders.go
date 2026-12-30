@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -76,7 +77,7 @@ func provesIssueDaemon(credential *model.Credential, key string) bool {
 	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == core.LegionDaemonSessionOf(key)
 }
 
-func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) (issueRoleHolders, bool, error) {
+func readIssueRoleHolders(ctx context.Context, q store.Queryer, issueKey string) (issueRoleHolders, bool, error) {
 	set, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
 	if err != nil {
 		return issueRoleHolders{}, false, err
@@ -243,7 +244,7 @@ func putIssueRoleHoldersFrom[A any](
 			if !writer.Actor.Proven {
 				var project string
 				var provenSessions bool
-				if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
+				if err := s.Deps.Store.Pool.QueryRow(core.WithAdmittedReads(r.Context()), `
 					select i.project_key, p.proven_sessions
 					from issues i join projects p on p.key = i.project_key where i.key = $1
 				`, key).Scan(&project, &provenSessions); err != nil {
@@ -397,7 +398,7 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	getRoleHolders(s, w, r, core.ReadIssueRoleHolderSet)
 }
 
-func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q core.Queryer, key string) (A, bool, error)) {
+func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q store.Queryer, key string) (A, bool, error)) {
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.Deps.Store.Pool, key)
 	if err != nil {

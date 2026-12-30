@@ -116,6 +116,10 @@ The check also comes before a `PATCH` settles the documents of an issue that it 
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
+A project counts as private from the start of its change to private: while its newest row in `project_privacy_preparations` is `preparing` or `committed`, new requests are judged as they are once it is private.
+A blocker list that a patch sends replaces only the blockers that its writer sees: a hidden blocker stays, and neither the answer nor the events that the writer reads name it.
+The limit of 20 blockers counts what the writer sees after the write, so an issue can hold more in all, and only a write that adds a blocker is refused for it.
+`needs_remove` removes nothing where the writer does not see the issue that it names among the blockers.
 A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows: `GET /api/v2/handoffs/{id}`, as under `/api/v1`, gives any full member a private project's handoff, and `GET /api/v2/me/marks` still names a person's own marks on items that they no longer see.
 

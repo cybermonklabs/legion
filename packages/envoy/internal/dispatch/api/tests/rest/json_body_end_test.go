@@ -41,7 +41,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 		}
 	}
 	for _, tail := range append(jsonBodyTails(), jsonBodyTail{"blanks and bracket", " \n]"}, jsonBodyTail{"second object", "{}"}, jsonBodyTail{"word", "x"}) {
-		if err := read(`{"title":"One."}` + tail.text); refusalCodeOf(err) != "INVALID_JSON" {
+		if err := read(`{"title":"One."}` + tail.text); testserver.RefusalCodeOf(err) != "INVALID_JSON" {
 			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.name, err)
 		}
 	}
@@ -74,7 +74,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
 		for _, tail := range jsonBodyTails() {
-			if err := read(body + tail.text); refusalCodeOf(err) != "INVALID_JSON" {
+			if err := read(body + tail.text); testserver.RefusalCodeOf(err) != "INVALID_JSON" {
 				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.name, err)
 			}
 		}

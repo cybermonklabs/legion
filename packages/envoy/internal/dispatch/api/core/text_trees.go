@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -66,8 +67,8 @@ func (s *Server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	if !texttrees.Storable(ctx) {
 		return
 	}
-	storing := poolguard.ForConcurrentWorker(DetachedFrom(ctx))
-	table, hold := texttrees.For(s.Deps.Store), s.BeforeTreeStore
+	storing := poolguard.ForConcurrentWorker(store.WithSystemWork(DetachedFrom(ctx)))
+	table, hold := texttrees.For(s.Deps.System), s.BeforeTreeStore
 	s.GoDetached(ctx, func() {
 		if hold != nil {
 			hold()

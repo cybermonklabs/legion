@@ -443,6 +443,76 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	}
 }
 
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestAVerifiedCloseJudgesAReviewByAnInputItsCallerCannotSee(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	const number = 73
+	var reasons []string
+	for _, closer := range []struct {
+		name string
+		as   func(testserver.TaskWorkflowRig) testserver.TourCaller
+		sees int
+	}{
+		{"a closer who sees the input", func(testserver.TaskWorkflowRig) testserver.TourCaller { return testserver.TourPerson("alice") }, http.StatusOK},
+		{"a closer who cannot see the input", func(rig testserver.TaskWorkflowRig) testserver.TourCaller { return rig.Daemon }, http.StatusNotFound},
+	} {
+		t.Run(closer.name, func(t *testing.T) {
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
+			apitest.ActivateQualifiedNeedFixture(t, f.Database)
+			rig := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			f.ServeRepositoryRead(apitest.CloseRepo)
+			testserver.SetDefaultRepository(t, f.Handler, rig.Project, apitest.CloseRepo)
+			apitest.SeedExec(t, f.Database, "the default branch of "+apitest.CloseRepo, `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, apitest.CloseRepo, apitest.OriginalPullBaseCommit)
+			testserver.ServeOriginalPull(t, f.TaskWorkflowRig, http.StatusOK, apitest.CloseRepo)
+
+			input := f.RouteTour.Issue(t).Key
+			rig.PatchDone(t, input)
+			request := uuid.NewString()
+			markInput := func(disposition string) {
+				t.Helper()
+				apitest.SeedExec(t, f.Database, "mark the input's close "+disposition, `
+					update events set payload = payload || jsonb_build_object(
+						'close', jsonb_build_object('disposition', $2::text, 'request_id', $3::text, 'actor', actor))
+					where issue_key = $1 and type = 'issue.closed'`, input, disposition, request)
+			}
+			markInput(model.IssueCloseVerified)
+			f.SetPlan(t, map[string]any{"id": "review", "role": "reviewer", "needs": []string{"dispatch://" + input},
+				"repository": apitest.CloseRepo, "pull_request": number, "merges": true})
+			slot := apitest.TaskSlotIn(t, f.Workflow(t), "review")
+			take := apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)
+			take["dependency_inputs"] = slot.DependencyInputs
+			review := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the review on the input's verified close",
+				f.Call(t, http.MethodPost, "/tasks/review/take", f.Daemon, take), http.StatusOK)).Attempt
+			reviewer := f.Worker(t, "session-reviewer")
+			f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "pass")
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.CloseRepo, number, apitest.TaskWorkflowHead, rig.Issue, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.CloseRepo, number)
+			testserver.MakeDependencyNoticeProjectPrivate(t, f.RouteTour, core.LegionProjectOfForTest(input))
+			caller := closer.as(f.TaskWorkflowRig)
+			apitest.WantStatus(t, "read the input as the closer",
+				testserver.TaskWorkflowRig{RouteTour: f.RouteTour, Issue: apitest.TourIssue{Key: input}, Daemon: f.Daemon}.Call(t, http.MethodGet, "", caller, nil), closer.sees)
+
+			markInput(model.IssueCloseOrdinary)
+			response := rig.Close(t, caller, uuid.NewString(), rig.Revision(t))
+			refusal := testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "review")
+			if strings.Contains(response.Body.String(), input) {
+				t.Errorf("the refusal names the input %s: %s", input, response.Body)
+			}
+			reasons = append(reasons, strings.ReplaceAll(refusal.Reason, rig.Issue, "the issue"))
+			markInput(model.IssueCloseVerified)
+			if state := rig.CloseState(t, caller); len(state.Blockers) != 0 {
+				t.Errorf("the closer reads blockers %+v, want none while the review's input stands", state.Blockers)
+			}
+			testserver.WantClosed(t, rig.Close(t, caller, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+		})
+	}
+	if len(reasons) != 2 || reasons[0] != reasons[1] {
+		t.Errorf("the two closers were refused for %q, want one reason for both", reasons)
+	}
+}
+
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLB")

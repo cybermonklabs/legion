@@ -444,8 +444,8 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	for _, credential := range []string{apitest.LegionBrowserSignIn, apitest.LegionDaemonToken} {
 		t.Run(credential, func(t *testing.T) {
 			as := rig.Credential(t, credential)
-			for _, route := range childStatusRoutes {
-				t.Run(route.name, func(t *testing.T) {
+			for _, route := range testserver.ChildStatusRoutes {
+				t.Run(route.Name, func(t *testing.T) {
 					issue := rig.Issue(t, nil, "", "in_progress")
 					apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 					number++
@@ -455,7 +455,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.cascade && !route.state {
+					if route.Cascade && !route.State {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)

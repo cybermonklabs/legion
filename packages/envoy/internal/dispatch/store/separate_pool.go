@@ -59,12 +59,12 @@ func (s SeparatePool) Begin(ctx context.Context) (pgx.Tx, error) {
 // begin in one message, so it holds before the first statement and costs no round trip. With an idle of zero
 // the session's own bound stays.
 func (s SeparatePool) Snapshot(ctx context.Context, idle time.Duration) (pgx.Tx, error) {
-	settings := ""
+	options := BeginOptions{TxOptions: snapshotOptions}
 	if idle != 0 {
-		settings = AllowIdleSetting(idle)
+		options.Settings = AllowIdleSetting(idle)
 	}
 	state := newSnapshotState()
-	options, class, err := beginWithSettings(snapshotOptions, state, settings)
+	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +72,10 @@ func (s SeparatePool) Snapshot(ctx context.Context, idle time.Duration) (pgx.Tx,
 	if err != nil {
 		return nil, err
 	}
-	tx, err := beginOn(ctx, conn, options, state)
+	tx, err := beginOn(ctx, conn, options.begins(nil), state)
 	if err != nil {
 		return nil, err
 	}
-	state.record(settings, class)
+	state.record(options.Settings, class)
 	return tx, nil
 }

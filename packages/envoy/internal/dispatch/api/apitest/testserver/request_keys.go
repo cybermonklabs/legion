@@ -46,10 +46,10 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 	rig := &KeyedRig{Database: database, Server: served}
 	mux := http.NewServeMux()
 	route := api.V1RouteForTest(served, KeyedRigRoute(pattern))
-	mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served,
+	mux.HandleFunc(http.MethodPost+" "+pattern, api.ServerRouteContextForTest(served, api.ServerGateCallerScopesForTest(served, route, api.ServerViewRequestForTest(served, api.ServerKeyedWritesForTest(served,
 		route,
 		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) }),
-	))))
+	)))))
 	rig.Handler = mux
 	return rig
 }
@@ -58,10 +58,10 @@ func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 	route := api.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
 	})[0]
-	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerKeyedWritesForTest(rig.Server, route, write))
+	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerViewRequestForTest(rig.Server, api.ServerKeyedWritesForTest(rig.Server, route, write)))
 	mux := http.NewServeMux()
 	mux.HandleFunc(route.Method+" "+route.Pattern,
-		api.RouteContextForTest(api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
+		api.ServerRouteContextForTest(rig.Server, api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerAddInvocationStepsToRefusalsForTest(rig.Server, route, gated))))
 	return mux
 }
 

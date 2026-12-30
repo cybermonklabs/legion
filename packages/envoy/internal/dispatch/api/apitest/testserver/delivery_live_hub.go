@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -137,13 +138,15 @@ func (c *FakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 
 func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
-	return HubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+	rig := HubOnStore(t, handler, database, deps, storetest.Request(t, deps.Store), clock, configure)
+	rig.hubStore = deps.Store
+	return rig
 }
 
 func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	rig := &HubRig{Handler: handler, Database: database, Deps: deps, hubStore: hubStore, Clock: clock}
-	lifetime, cancel := context.WithCancel(context.Background())
+	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	served := DirectServer(deps)
 	rig.Relay = api.NewEventStreamRelayForTest(served, lifetime)
 	(*api.ServerEventRelayForTest(served)) = rig.Relay
@@ -553,8 +556,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }

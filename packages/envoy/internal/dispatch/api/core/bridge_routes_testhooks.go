@@ -14,6 +14,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type ActorInputForTest = ActorInput
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
@@ -133,8 +135,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -179,6 +179,14 @@ const KindLogForTest = KindLogForAPI
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
+type LazyViewerFieldsForTest struct {
+	Caller model.Actor
+	Held   bool
+	Viewer model.Viewer
+}
+
+func LazyViewerViewerForTest(v *LazyViewer) model.Viewer { return v.Viewer }
+
 var MarkCISupersessionForTest = markCISupersession
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
@@ -197,6 +205,10 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 
 func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
 	return &KeyedAnswer{Request: f.Request, W: f.W}
+}
+
+func NewLazyViewerForTest(f LazyViewerFieldsForTest) *LazyViewer {
+	return &LazyViewer{Caller: f.Caller, held: f.Held, Viewer: f.Viewer}
 }
 
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
@@ -227,6 +239,8 @@ var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
 
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 
+var RefuseChangedGrantsForTest = refuseChangedGrants
+
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
@@ -236,6 +250,8 @@ var RequestWithViewerForTest = RequestWithViewer
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
 func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
+
+var ResolvedViewerForTest = ResolvedViewer
 
 var ResolvesForTest = Resolves
 
@@ -279,6 +295,12 @@ const SuccessorRelForTest = SuccessorRel
 
 var SuccessorValueForTest = SuccessorValue
 
+type SuccessorValuesForTest = SuccessorValues
+
+type SuccessorValuesKeyForTest = SuccessorValuesKey
+
+func SuccessorValuesValuesForTest(v *SuccessorValues) map[string][]string { return v.Values }
+
 type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
@@ -287,9 +309,9 @@ var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 
-const VersionCacheControlForTest = VersionCacheControl
-
 var WholeDurationUnitsForTest = WholeDurationUnits
+
+var WithReadViewerForTest = withReadViewer
 
 var WriteErrorAtForTest = writeErrorAt
 
@@ -300,5 +322,3 @@ type WriteEventCaptureForTest = writeEventCapture
 func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
-
-type ActorInputForTest = ActorInput

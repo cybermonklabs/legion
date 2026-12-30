@@ -9,11 +9,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type PathValues interface {
@@ -49,15 +50,6 @@ func (caller RuleCaller) Writing(actor model.Actor) IssueWriter {
 	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller.Actor, CallerProject: caller.Project}
 }
 
-func (caller RuleCaller) WithViewer(ctx context.Context, q Queryer) (RuleCaller, error) {
-	viewer, err := access.Resolve(asof.WithoutCut(ctx), q, caller.Actor)
-	if err != nil {
-		return RuleCaller{}, err
-	}
-	caller.Viewer = viewer
-	return caller, nil
-}
-
 func (caller RuleCaller) ReadsProjects(context.Context) (model.Viewer, error) {
 	return caller.Viewer, nil
 }
@@ -73,6 +65,24 @@ type RuleStep struct {
 	StandIns  []StandIn                                      `json:"-" dispatch:"private"`
 	Linked    refs.Scope                                     `json:"-" dispatch:"private"`
 	RefusalOf func(error) (status int, code, message string) `json:"-" dispatch:"private"`
+	Tx        pgx.Tx                                         `json:"-" dispatch:"private"`
+	widened   bool
+}
+
+func (step *RuleStep) ReadListedProject(ctx context.Context) error {
+	if step.Tx == nil || AdmittedIssueWriteProject(ctx) == "" {
+		return nil
+	}
+	step.widened = true
+	return store.SetViewer(ctx, step.Tx, storeViewerOf(ViewerFrom(ctx)))
+}
+
+func (step *RuleStep) EndListedProject(ctx context.Context, caller model.Viewer) error {
+	if !step.widened {
+		return nil
+	}
+	step.widened = false
+	return store.SetViewer(ctx, step.Tx, storeViewerOf(caller))
 }
 
 func (step *RuleStep) Send(standIn, value string) {

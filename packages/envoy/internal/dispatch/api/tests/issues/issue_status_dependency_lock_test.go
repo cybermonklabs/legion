@@ -215,7 +215,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 		switch {
 		case sent:
 		case !read:
-			read = strings.Contains(query.SQL, "select issue_unmet_blockers(") && len(query.Args) == 1 && query.Args[0] == key
+			read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) && len(query.Args) == 1 && query.Args[0] == key
 		default:
 			sent = true
 			go func() {
@@ -276,7 +276,7 @@ func TestAnOpenPullRequestOfAMetBlockerStoredDuringACheckedAdmissionWaitsForTheA
 				switch {
 				case sent:
 				case !read:
-					read = strings.Contains(query.SQL, "select issue_unmet_blockers(") && len(query.Args) == 1 && query.Args[0] == waiter
+					read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) && len(query.Args) == 1 && query.Args[0] == waiter
 				default:
 					sent = true
 					go func() {

@@ -15,7 +15,7 @@ import (
 )
 
 func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (report.WorkflowIssueFacts, error) {
-	if _, carried := core.ViewerFrom(ctx); carried {
+	if _, carried := core.CarriedViewer(ctx, true); carried {
 		var err error
 		if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return report.WorkflowIssueFacts{}, err
@@ -23,16 +23,16 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
+	var unmet []*string
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       `+store.IssueUnmetBlockersOf("i.key")+`
+		       `+store.RequestUnmetBlockersOf("i.key")+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &unmet); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = core.WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
-	visible, err := core.SeenIssueKeys(ctx, tx, blockedBy)
+	facts.Admission.Eligible = core.WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, unmet)
+	visible, err := core.SeenIssueKeys(ctx, tx, core.SummaryEligibility(unmet).UnmetBlockers)
 	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}

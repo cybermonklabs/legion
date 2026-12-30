@@ -100,6 +100,7 @@ type Deps struct {
 	ProcessRoles roles.Set
 
 	Store    *store.Store
+	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -350,6 +351,12 @@ type Deps struct {
 // the page's pong deadline is two of them (serveLiveSocket). It is not how often a socket resolves
 // its caller again, which is Deps.CredentialCheck.
 const DefaultStreamHeartbeat = 15 * time.Second
+
+func (d Deps) SystemWork() Deps {
+	d.System = cmp.Or(d.System, d.Store)
+	d.Store = d.System
+	return d
+}
 
 // server holds the construction fields used by named composite literals and one embedded state
 // value for each handler concern. New fields belong to the state file for their concern, so
@@ -633,10 +640,15 @@ func InputErrorf(input string, code apicode.Code, format string, args ...any) *a
 	return apicode.RefuseInput(input, code, format, args...)
 }
 
-func (s *Server) OptionalActor(r *http.Request) (model.Actor, bool, error) {
+func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
+	defer func() {
+		if err == nil {
+			HoldCaller(r.Context(), actor, human)
+		}
+	}()
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -677,7 +689,7 @@ func (s *Server) OptionalActor(r *http.Request) (model.Actor, bool, error) {
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	// A person at a browser is the person, so their cookie holds every scope and names no agent
 	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	return signedInPerson(login), true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
@@ -1254,7 +1266,7 @@ func CutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *Server) ResolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.Store == nil {
+	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.System == nil {
 		return r
 	}
 	if presented, _ := s.CredentialOf(r); presented != credentialPersonalToken {
@@ -1579,7 +1591,7 @@ func invalidJSONBody(err error) error {
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(routing.JSONWriter); ok {
+	if writer, ok := w.(interface{ WriteJSON(status int, body any) }); ok {
 		writer.WriteJSON(status, body)
 		return
 	}

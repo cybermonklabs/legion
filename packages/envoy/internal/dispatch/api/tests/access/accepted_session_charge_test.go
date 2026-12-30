@@ -972,7 +972,11 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 func tracedStore(t *testing.T, tracers ...pgx.QueryTracer) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(append([]pgx.QueryTracer{config.ConnConfig.Tracer, apitest.DatabaseTimeFloor{}}, tracers...)...)
+		traced := []pgx.QueryTracer{config.ConnConfig.Tracer, apitest.DatabaseTimeFloor{}}
+		for _, tracer := range tracers {
+			traced = append(traced, storetest.CallersStatement(tracer))
+		}
+		config.ConnConfig.Tracer = multitracer.New(traced...)
 	})
 }
 

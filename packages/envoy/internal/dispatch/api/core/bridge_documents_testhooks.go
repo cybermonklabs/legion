@@ -127,6 +127,8 @@ const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 
 var SearchPresentTextsForTest = searchPresentTexts
 
+var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
+
 type SuccessorForTest = Successor
 
 type SuggestionSourceForTest = suggestionSource

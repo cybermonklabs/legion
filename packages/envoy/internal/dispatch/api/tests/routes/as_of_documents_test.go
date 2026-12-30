@@ -461,7 +461,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.Settle(t)
-	if _, err := api.ServerDepsForTest(world.Served).Store.Pool.Exec(context.Background(), `
+	if _, err := api.ServerDepsForTest(world.Served).System.Pool.Exec(context.Background(), `
 		update events set payload = payload #- '{approval,documents}'
 		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
 		t.Fatalf("write the request's events as an older build wrote them: %v", err)
@@ -533,7 +533,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDH")
 	ctx := context.Background()
-	pool := api.ServerDepsForTest(world.Served).Store.Pool
+	pool := api.ServerDepsForTest(world.Served).System.Pool
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
@@ -682,11 +682,11 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	t.Run("before the fill", func(t *testing.T) { readAll(t, beforeFill, pin{}) })
 
 	world.Settle(t)
-	newest := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store)
+	newest := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).System)
 	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
 		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
 	}
-	if after := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store); after != newest {
+	if after := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).System); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)
 	}
 	backfilled := pin{hash: notesHash, source: "backfill"}

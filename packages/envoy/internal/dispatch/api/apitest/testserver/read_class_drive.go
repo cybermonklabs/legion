@@ -162,7 +162,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Target: "/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
 			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +
 			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
-			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
+			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec" +
+			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dask%26id%3D$ask",
 		Statement:     apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
 		AlsoStatement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
 	},
@@ -488,7 +489,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	}
 	pairs := w.Pairs()
 	if drive.ProvenDaemon {
-		pairs = [][2]apitest.DriveSend{w.outsideGrantPair}
+		pairs = [][2]apitest.DriveSend{w.OutsideGrantPair}
 	}
 	for _, pair := range pairs {
 		readOnly, writer := pair[0], pair[1]

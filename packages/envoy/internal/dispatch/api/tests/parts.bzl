@@ -12,6 +12,7 @@ package, which they share.
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
+load(":request_role_parts.bzl", "REQUEST_ROLE_PARTS")
 
 _ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -265,6 +266,19 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
+    # about a third of the package's test time, which its go_test's two shards cannot also run inside
+    # their deadline. The tests need the go_test's tools and memory.
+    "route_tour_test": _part(
+        ["route_tour"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
@@ -457,6 +471,25 @@ _PARTS = {
         tags = _ALONE,
     ),
 }
+
+_REQUEST_ROLE_SOURCES = [
+    "rls_listed_writes_test.go",
+    "rls_write_compatibility_test.go",
+]
+
+def _reads_its_source(name):
+    return name.startswith(("request_public_writes_", "request_session_writes_", "request_write_parts_"))
+
+_PARTS.update({
+    name: _part(
+        [name.removesuffix("_test")],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+        data = _REQUEST_ROLE_SOURCES if _reads_its_source(name) else [],
+        services = ["postgres"],
+    )
+    for name in REQUEST_ROLE_PARTS
+})
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
