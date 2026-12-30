@@ -34,7 +34,7 @@ func partiesNamedBy(t *testing.T, body string) []string {
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
-	return core.CommentPartiesTargetsForTest(&parties)
+	return parties.Targets
 }
 
 type mentionLedger struct {

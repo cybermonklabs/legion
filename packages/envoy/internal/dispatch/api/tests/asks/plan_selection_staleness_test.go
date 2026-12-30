@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -110,9 +111,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				}
 				return
 			}
-			var refusal *core.ApiErrorForTest
-			if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" ||
-				core.ApiErrorCodeForTest(refusal).Status() != http.StatusConflict || all != 0 {
+			var refusal *apicode.Refused
+			if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" ||
+				refusal.Code.Status() != http.StatusConflict || all != 0 {
 				t.Fatalf("the carry of %s at %s after the plan write: err=%v, %d carried heads, want 409 RUN_REPORT_CONFLICT and none",
 					receipt.ID, head, err, all)
 			}

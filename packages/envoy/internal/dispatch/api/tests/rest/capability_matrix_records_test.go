@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -75,6 +75,7 @@ const matrixPrivateResult = `select id::text from check_results where issue_key 
 const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-6'`
 
 const matrixPrivateRecordingResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'pass'`
+
 const matrixPrivateRecordingRetractedResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'fail'`
 
 const (
@@ -92,6 +93,7 @@ var (
 )
 
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
+
 const matrixRecordsRestricted = "matrix-records-restricted@example.com"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
@@ -482,7 +484,7 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 		listener := &apitest.ListenerBridgeFixture{Repository: matrixCIRepo, Commit: apitest.HeadCommit, BeforeRead: func(context.Context) {
 			reads.Add(1)
 		}}
-		state := cistore.State{Owner: "acme", Repo: "matrix-records", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
+		state := cirecord.State{Owner: "acme", Repo: "matrix-records", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
 		state.SettledHash = state.Hash()
 		listener.Set(state, true, nil)
 		family := capabilityMatrixFamilies["records"]

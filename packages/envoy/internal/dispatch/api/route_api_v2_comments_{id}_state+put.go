@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -41,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rejected": commentStateInput{},
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.ShapedComment{},
+			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
@@ -51,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: core.DocumentContentRefusals(
-			core.UndeclaredKeyRefusal, commentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
 			core.EditLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},

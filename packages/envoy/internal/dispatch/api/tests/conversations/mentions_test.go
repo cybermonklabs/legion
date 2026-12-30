@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -370,7 +371,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 			if row.deliver {
 				want = []string{apitest.MentionBob}
 			}
-			if got := core.BodyPersonMentionsForTest(row.body, apitest.TestOrigins); !slices.Equal(got, want) {
+			if got := threads.PeopleIn(row.body, apitest.TestOrigins); !slices.Equal(got, want) {
 				t.Errorf("mention recipients = %q, want %q", got, want)
 			}
 			refs := pmdoc.ReadBodyReferences(row.body, apitest.TestOrigins)

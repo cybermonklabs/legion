@@ -28,14 +28,12 @@ def disk(*readings):
 
 
 def alive(pid):
+    """Return whether PID still runs. One that ended does not, whether it is a zombie or is reaped during the read."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
         return False
-    with contextlib.suppress(OSError):
-        if Path(f"/proc/{pid}/stat").read_text().split(") ")[1].startswith("Z"):
-            return False
-    return True
+    return not stat.rpartition(") ")[2].startswith(("Z", "X"))
 
 
 def stop(process):
