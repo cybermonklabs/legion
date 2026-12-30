@@ -17,13 +17,17 @@ go_test(
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
         "block_text_reads_test.go",
+        "outside_turn_test.go",
         "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",
         "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
     ],  # keep
-    data = [":environment_read_sources"],  # keep
+    data = [
+        ":environment_read_sources",
+        ":outside_turn_sources",
+    ],  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
@@ -90,6 +94,16 @@ tree_files(
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
+)
+
+# keep
+filegroup(
+    name = "outside_turn_sources",
+    srcs = [
+        "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//packages/envoy/going/eval:go_files",
+        "//packages/envoy/internal/dispatch/store/storetest:outside_turn.txt",
+    ],
 )
 
 # keep

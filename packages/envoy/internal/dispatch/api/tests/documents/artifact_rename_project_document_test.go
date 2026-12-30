@@ -3,7 +3,6 @@
 package documents_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -45,22 +44,10 @@ func TestARenameOfAProjectDocumentBesideACommentOnItBothSucceed(t *testing.T) {
 			"anchor": map[string]any{"artifact": document.Slug, "quote": quote}, "actor": apitest.SessionActor(),
 		})
 	}()
-	testwait.Until(t, "the comment to wait on a lock the correction's transaction holds (the waiting sessions)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), fixture.Database, "%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return waiting, true
-		}
-		select {
-		case response := <-commented:
-			t.Fatalf("the comment answered while the correction's transaction was held, waiting on nothing: status=%d body=%s",
-				response.Code, response.Body.String())
-		default:
-		}
-		return waiting, false
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, fixture.Database, "the comment behind the title correction", commented); early {
+		t.Fatalf("the comment answered while the correction's transaction was held: status=%d body=%s",
+			response.Code, response.Body.String())
+	}
 	held.Let()
 
 	renameResponse := apitest.AwaitAnswer(t, renamed, "the title correction")
