@@ -1,7 +1,8 @@
 """Analysis tests of the rig guard in rig_binaries.bzl, over fixture collectors and the rig's own."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
-load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("@rules_go//go:def.bzl", "go_test_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load(":rig_binaries.bzl", "rig_binaries")
 
 def _refused_test_impl(ctx):
@@ -49,7 +50,10 @@ _checked_sources_test = analysistest.make(
 def rig_binaries_guard_test(name, collector, untagged):
     """Hold the rig's rule to what it refuses, and collector to what it checks.
 
-    The rule takes no wrapper, as the rig passes Go-test flags directly to each executable.
+    The rule takes no wrapper, as the rig passes Go-test flags directly to each executable. Its
+    fixtures are executables, not tests, so no test run starts them: a Go test binary it takes, and
+    for each wrapper it refuses an sh_binary whose script is that wrapper and whose data holds the
+    binary, as the wrapper a go_test_part writes holds its inner.
 
     Args:
       name: the suite's name.
@@ -58,38 +62,28 @@ def rig_binaries_guard_test(name, collector, untagged):
     """
     binary = name + "_binary"
 
-    # The guard reads only the executable's runfiles, and no test runs this binary, so any small
-    # library of the module gives it sources.
-    go_test(
+    # The guard reads only the executable's runfiles, so any small library of the module gives it
+    # sources.
+    go_test_binary(
         name = binary,
-        size = "small",
         embed = ["//packages/daemon/internal/testwait"],
-        tags = ["manual"],
+        testonly = True,
     )
-    go_test_part(
-        name = name + "_tools_part",
-        size = "small",
-        of = binary,
-        args = [],
-        deadline = 0,
-        services = [],
-        tags = ["manual"],
-        tools = ["gofmt"],
-    )
-    go_test_part(
-        name = name + "_services_part",
-        size = "small",
-        of = binary,
-        args = [],
-        deadline = 0,
-        services = ["nats"],
-        tags = ["manual"],
-    )
+    for part, wrapper in [
+        ("tools", "//bazel/tools:with-tools.sh"),
+        ("services", "//bazel/go:service-test-run.sh"),
+    ]:
+        sh_binary(
+            name = "%s_%s_part" % (name, part),
+            srcs = [wrapper],
+            data = [":" + binary],
+            testonly = True,
+        )
 
     rig_binaries(
         name = name + "_takes_binary",
         testonly = True,
-        binaries = {":" + binary + "_inner": "binary.test"},
+        binaries = {":" + binary: "binary.test"},
         tags = ["manual"],
     )
     _taken_test(
