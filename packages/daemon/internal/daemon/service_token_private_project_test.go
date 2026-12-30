@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,9 +53,9 @@ func privateTokenHub(t *testing.T) (*testnatscallout.Hub, jetstream.JetStream) {
 }
 
 func unexpectedTokenRefusals(refusals, project string) string {
-	expected := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-" + project + "-dispatch-server\""
+	expected := regexp.MustCompile(regexp.QuoteMeta("$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-"+project+"-dispatch-server") + `([^A-Za-z0-9_-]|$)`)
 	lines := slices.DeleteFunc(strings.Split(refusals, "\n"), func(line string) bool {
-		return line == "" || strings.Contains(line, expected)
+		return line == "" || expected.MatchString(line)
 	})
 	return strings.Join(lines, "\n")
 }
