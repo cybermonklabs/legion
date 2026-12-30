@@ -562,14 +562,6 @@ change_base(
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
-testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
-
-testsleep_base(name = "testsleep_base")
-
-moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
-
-moves_since_base(name = "moves_since_base")
-
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
