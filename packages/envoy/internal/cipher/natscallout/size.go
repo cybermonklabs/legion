@@ -25,11 +25,15 @@ const unencodable = math.MaxInt
 
 const measuredSession = "00000000-0000-7000-8000-000000000000"
 
-// A label is as long whatever its record's id is, so any id measures it.
-const measuredID = "measured"
+// A label is as long whatever its record's id is, so any id measures it. Two equal records get one label,
+// so an account that is measured beside a service's name has an id of its own.
+const (
+	measuredID      = "measured"
+	measuredAccount = "measured-account"
+)
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID, Account: measuredAccount,
 }}
 
 type answerSubject struct {

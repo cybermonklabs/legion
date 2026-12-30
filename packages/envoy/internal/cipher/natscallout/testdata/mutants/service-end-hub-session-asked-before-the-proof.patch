@@ -1,0 +1,27 @@
+# service-end-hub-session-asked-before-the-proof: the hub asks for an end before the caller has proved the token's key.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNobodyWithoutTheTokensKeyLearnsThatItsPodHasEnded
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -517,9 +517,6 @@
+ 		expires = longest
+ 	}
+ 	decision.Expires = expires
+-	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+-		return Decision{}, refused
+-	}
+ 	decision, err = outsideTheHold(ctx, deps, decision)
+ 	if err != nil {
+ 		return Decision{}, err
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -483,6 +483,9 @@
+ 	case err != nil:
+ 		return Decision{}, refuse(labelNotASession, "token is no session's credential")
+ 	}
++	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
++		return Decision{}, refused
++	}
+ 	proof, err := base64.RawURLEncoding.DecodeString(req.Sig)
+ 	if err != nil {
+ 		return Decision{}, refuse(labelProofInvalid, "proof invalid: jws")
