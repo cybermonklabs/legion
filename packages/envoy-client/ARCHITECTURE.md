@@ -53,6 +53,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   While the records do not answer, one hold (`createStoreHold`) stops the whole session: no other message shows, no command or side question starts, and nothing is answered `done`, since what the session handles then could not be recorded and would come again.
   One caller asks the store for all of them, so the store is not asked once per message.
   A call that the store leaves open for more than a few seconds counts as no answer too, so a lock that another process keeps, or a sync that hangs, holds the session and is told like a refusal.
+  The agent is told after a minute without an answer, and that minute starts again at each answer, so a call from before an answer never tells again of an outage that is over.
   A row that changed or is gone is an answer of the store, so it holds only its own message.
 
 - One function, `hostRecord` (`src/host/records.ts`), makes each record of a host.
