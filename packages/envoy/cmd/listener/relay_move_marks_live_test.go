@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -80,32 +81,60 @@ func requireRegistered(t *testing.T, sessionID string, answers <-chan barrierReg
 	}
 }
 
-func rebindItself(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string) {
+func holdRebind(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string) listenertest.Hold {
 	t.Helper()
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
+	hold := listener.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
+	seq := listener.Control.Seq(t)
+	durable := bus.ListenerDurable(machine)
+	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("delete the durable of %s: %v", machine, err)
 	}
-	awaitRelaying(t, listener, []bool{true, false, true})
+	listener.Control.AwaitReached(t, seq, hold)
+	if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t))); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("read %s's durable while the rebind is held: %v, want consumer not found", machine, err)
+	}
+	return hold
+}
+
+func finishRebind(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, hold listenertest.Hold, first map[string]any) {
+	t.Helper()
+	from := serverNow(t, publisher)
+	listener.Control.Release(t, hold.ID)
+	second := awaitLogRecords(t, listener, relayEventBind, nil, 2)[1]
+	requireLiveBindRecord(t, second, bindBranchSame, nil, time.Time{}, time.Time{}, from, serverNow(t, publisher), bindReadStreamInfo)
+	if second["bind_id"] == first["bind_id"] || second["process_id"] != first["process_id"] {
+		t.Errorf("rebind %v must have a new bind ID in the same process as %v", second, first)
+	}
+	listener.WaitForOutput(t, `"msg":"durable resubscribed"`)
+}
+
+func rebindItself(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string, first map[string]any) {
+	t.Helper()
+	finishRebind(t, listener, publisher, holdRebind(t, listener, publisher, machine), first)
+}
+
+func requireNoNewRelayGain(t *testing.T, listener *listenertest.Listener, after uint64) {
+	t.Helper()
+	awaitRelaying(t, listener, []bool{true})
+	for _, event := range listener.Control.Events(t, after) {
+		if event.Kind == listenertest.EventGainStart || event.Kind == listenertest.EventStopAll {
+			t.Fatalf("an in-term rebind changed relay ownership: %+v", event)
+		}
+	}
 }
 
 func rollingDeploy(t *testing.T, uri, machine, elsewhere, sessionID string) (p1, p2 *listenertest.Listener, publisher *bus.Client) {
 	t.Helper()
 	p1 = startMoveListener(t, uri, machine, false)
 	publisher = connectPublisher(t, uri)
-	p2 = startMoveListener(t, uri, machine, true)
-	p2.Control.Release(t, initialBindHold(t, p2).ID)
-	p2.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
+	p2 = launchMoveListener(t, uri, machine, true)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, p1, p2)
 	return p1, p2, publisher
 }
 
-// During a rolling deploy, a session whose entry names another machine
-// registers through P2, which does not hold the binding yet, while P1, which holds it, relays the
-// session. P2's relay loop is held at listener-before-ownership-drain from the registration's notice
-// until P1 has stopped and P2 has bound, so one pass of P2's takes the notice and the gain together.
-// P1 stays bound until the control stream reports P2 actually reading it as holder after the
-// registration's answer. That read advances P2's epoch past the mark's. P2's later relay start
-// counts binding and no machine move, since P1 relayed the session meanwhile.
+// The standby's registration notice and receive-term gain reach its loop in the same pass.
+// Its first durable read sees a real push binding without a lease, making the standby's
+// machine-move mark stale before it starts the relay.
 func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -116,23 +145,26 @@ func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.
 	registerMoveSession(t, p2, sessionID)
 	p2.Control.AwaitReached(t, seq, drain)
 	awaitRelayPull(t, p1, relayed, sessionID)
-	p2.Control.Await(t, p2.Control.Seq(t), "P2 to read P1 holding the binding after the registration", func(event listenertest.Event) bool {
-		return event.Kind == listenertest.EventBindHolderRead
-	})
-	stopMoveListener(t, p1, publisher, machine)
-	awaitRelaying(t, p2, []bool{true})
+	requireStandbyBeforeBind(t, p2)
+	finishRollingBind(t, p1, p2, publisher, machine)
 	seq = p2.Control.Seq(t)
 	p2.Control.Release(t, drain.ID)
 	awaitRelayPull(t, p2, seq, sessionID)
 	requireProcessMoves(t, p2, 0, 1)
 }
 
-// T5, a machine move during a rolling deploy. A session whose entry names another machine
-// registers through P2, which does not hold the binding yet, while P1 holds it. P1, which relays
-// the session, counts its machine move: its session cache applied P2's write, a change from the
-// other machine's entry to this machine's, which marked the session. P1 stays bound until the
-// control stream reports P2 reading it as holder after the registration's answer. P2's start of
-// the session, once P1 has stopped and P2 has bound, counts binding and no machine move.
+func finishRollingBind(t *testing.T, active, standby *listenertest.Listener, publisher *bus.Client, machine string) {
+	t.Helper()
+	stopMoveListener(t, active, publisher, machine)
+	hold := initialBindHold(t, standby)
+	standby.Control.AwaitReached(t, 0, hold)
+	binding, _ := bindWithoutReceiveLease(t, publisher, machine)
+	releaseBindAfterHolderRead(t, standby, hold, binding, 1)
+	awaitRelaying(t, standby, []bool{true})
+}
+
+// The lease holder counts the machine move from a write served by the standby. When that
+// standby takes the lease and reads a push binding, it counts binding, not machine.
 func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -142,39 +174,39 @@ func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedI
 	registerMoveSession(t, p2, sessionID)
 	awaitRelayPull(t, p1, relayed, sessionID)
 	requireProcessMoves(t, p1, 1, 0)
-	p2.Control.Await(t, p2.Control.Seq(t), "P2 to read P1 holding the binding after the registration", func(event listenertest.Event) bool {
-		return event.Kind == listenertest.EventBindHolderRead
-	})
+	requireStandbyBeforeBind(t, p2)
 	seq := p2.Control.Seq(t)
-	stopMoveListener(t, p1, publisher, machine)
+	finishRollingBind(t, p1, p2, publisher, machine)
 	awaitRelayPull(t, p2, seq, sessionID)
 	requireProcessMoves(t, p2, 0, 1)
 }
 
-// T2, a crossing write. A registration of a session whose entry names another machine sets its
-// mark while the listener holds the binding, and registration-after-mark-before-entry-write holds
-// its entry write while the listener loses the binding, binds it again and its relay loop applies
-// that gain, which finds the session another machine's. Released, the write starts the session's
-// relay here, held at listener-before-ownership-drain until the registration has answered, and
-// that relay's start counts a machine move.
+// The entry write straddles a real receive-term loss and gain. The gain pass still sees the
+// earlier entry on the other machine; when the marked write is released it counts a machine move.
 func TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const machine, elsewhere, sessionID = "marks-crossing", "marks-crossing-elsewhere", "ses_marks_crossing"
-	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false)
+	proxy := startListenerRelay(t, uri)
+	const instance = "marks-crossing-pod"
+	listener := startMoveListener(t, proxy.relayed, machine, false, "ENVOY_INSTANCE_ID="+instance)
 	publisher := connectPublisher(t, uri)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, listener)
 	write := listener.Control.Arm(t, barrierRegistrationAfterMarkBeforeEntryWrite, listenertest.Selector{SessionID: sessionID})
 	answers := registerBehind(t, listener, sessionID)
 	listener.Control.AwaitReached(t, 0, write)
 	seq := listener.Control.Seq(t)
-	rebindItself(t, listener, publisher, machine)
-	gain := listener.Control.Await(t, seq, "the relay loop to start the rebind's gain", func(event listenertest.Event) bool {
+	heal := cutMoveLease(t, proxy, instance)
+	awaitMoveTermLoss(t, listener, seq)
+	seq = listener.Control.Seq(t)
+	heal()
+	gain := listener.Control.Await(t, seq, "the relay loop to start a new receive term", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventGainStart
 	})
 	listener.Control.Await(t, gain.Seq, "the relay loop to finish the gain's pass", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventLoopPass && event.Owned != nil && *event.Owned
 	})
+	awaitRelaying(t, listener, []bool{true, false, true})
 	drain := listener.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq = listener.Control.Seq(t)
 	listener.Control.Release(t, write.ID)
@@ -257,54 +289,45 @@ func TestADepartedSessionsMarkCountsNoMoveForItsNextRegistration(t *testing.T) {
 	requireProcessMoves(t, listener, 0, 0)
 }
 
-// F, a rebind of the same process. A session whose entry names another machine registers through a
-// listener that holds the binding, which stamps its mark, while listener-before-ownership-drain
-// holds the relay loop, so its relay has not started. The listener loses the binding and binds it
-// again itself, with no other process holding it between: the rebind read no other holder, so it
-// keeps the bind epoch the mark was stamped with. Released, the loop's gain starts the session's
-// relay, whose start counts a machine move: the mark still stands for a session no other process of
-// the machine relayed.
+// A registration stamps its mark before an in-term durable rebuild. The mark still counts once
+// the relay loop resumes because the rebuild does not hand ownership to another process.
 func TestARebindOfTheSameProcessKeepsAMarkStampedBeforeIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const machine, elsewhere, sessionID = "marks-rebind", "marks-rebind-elsewhere", "ses_marks_rebind"
-	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false)
+	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false, relayLogOn)
+	first := awaitLogRecords(t, listener, relayEventBind, nil, 1)[0]
 	publisher := connectPublisher(t, uri)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, listener)
 	drain := listener.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq := listener.Control.Seq(t)
 	registerMoveSession(t, listener, sessionID)
 	listener.Control.AwaitReached(t, seq, drain)
-	rebindItself(t, listener, publisher, machine)
-	seq = listener.Control.Seq(t)
+	rebindItself(t, listener, publisher, machine, first)
 	listener.Control.Release(t, drain.ID)
 	awaitRelayPull(t, listener, seq, sessionID)
+	requireNoNewRelayGain(t, listener, seq)
 	requireProcessMoves(t, listener, 1, 0)
 }
 
-// F2, a mark made while the listener does not hold the binding. A listener that held the binding
-// loses it, and listener-before-bind holds its rebuild's bind; meanwhile a session whose entry names
-// another machine registers through it, which stamps its mark with the bind epoch, which the loss
-// left as it was. Released, the rebind reads no other holder and keeps that epoch, and its gain's
-// start of the session counts a machine move.
+// The listener records the move while there is no durable. Its receive term and mark survive the
+// rebuild, so the ensuing registration start counts a machine move without a new gain.
 func TestARebindWithNoOtherHolderKeepsAMarkMadeWhileUnbound(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const machine, elsewhere, sessionID = "marks-unbound", "marks-unbound-elsewhere", "ses_marks_unbound"
-	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false)
+	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false, relayLogOn)
+	first := awaitLogRecords(t, listener, relayEventBind, nil, 1)[0]
 	publisher := connectPublisher(t, uri)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, listener)
-	bind := listener.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
 	seq := listener.Control.Seq(t)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("delete the durable of %s: %v", machine, err)
-	}
-	listener.Control.AwaitReached(t, seq, bind)
-	awaitRelaying(t, listener, []bool{true, false})
+	bind := holdRebind(t, listener, publisher, machine)
+	drain := listener.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	registerMoveSession(t, listener, sessionID)
-	seq = listener.Control.Seq(t)
-	listener.Control.Release(t, bind.ID)
-	awaitRelaying(t, listener, []bool{true, false, true})
+	listener.Control.AwaitReached(t, seq, drain)
+	finishRebind(t, listener, publisher, bind, first)
+	listener.Control.Release(t, drain.ID)
 	awaitRelayPull(t, listener, seq, sessionID)
+	requireNoNewRelayGain(t, listener, seq)
 	requireProcessMoves(t, listener, 1, 0)
 }

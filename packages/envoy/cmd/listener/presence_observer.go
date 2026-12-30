@@ -54,6 +54,7 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 	ticks := clock.NewTicker(clk, interval, false)
 	go func() {
 		defer close(ended)
+		defer observeBeforePresenceExit()
 		defer ticks.Stop()
 		for {
 			select {
@@ -144,7 +145,7 @@ func (o *presenceObserver) walkExpiry(ctx context.Context) {
 
 func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {
 	var owed []uint64
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	for record := range m.records {
 		for key, identity := range record.identities {
@@ -154,7 +155,7 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 			case identity.sends == 0:
 			case key.seq < firstSeq:
 				m.settleLocked(record, identity)
-				removed++
+				removed = removedOf(removed, record.sessionID)
 			default:
 				owed = append(owed, key.seq)
 			}
@@ -166,23 +167,37 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
 	slices.Sort(owed)
 	return slices.Compact(owed)
 }
 
 func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
-	removed := 0
+	var removed map[string]uint64
 	m.framesMu.Lock()
 	for record := range m.records {
 		if identity := record.identities[key]; identity != nil && identity.sends > 0 {
 			m.settleLocked(record, identity)
-			removed++
+			removed = removedOf(removed, record.sessionID)
 		}
 	}
 	m.framesMu.Unlock()
-	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+	m.expiredRemoved(removed)
+}
+
+func removedOf(removed map[string]uint64, session string) map[string]uint64 {
+	if removed == nil {
+		removed = map[string]uint64{}
+	}
+	removed[session]++
+	return removed
+}
+
+func (m *sessionRelays) expiredRemoved(removed map[string]uint64) {
+	for session, n := range removed {
+		m.outcomes().expired(session, expiryStreamRemoved, n)
+	}
 }
 
 type heldStreamFront struct {

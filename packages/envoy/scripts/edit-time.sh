@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 readonly built_in_shapes='table blocks prose'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
+readonly edit_tests='internal/dispatch/api/tests/documents'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
 readonly out='/work/out'
 
@@ -57,7 +58,7 @@ archives=()
 IFS=, read -r -a named_shapes <<<"$shapes"
 for shape in "${named_shapes[@]}"; do
   if [[ $shape == history ]]; then
-    grep -rqs "^func $history_test(" internal/dispatch/api || refuse "the shape history needs $history_test, which this checkout has not"
+    grep -rqs "^func $history_test(" "$edit_tests" || refuse "the shape history needs $history_test, which this checkout has not"
     tests+=("$history_test")
   elif is_one_of "$shape" "$built_in_shapes"; then
     timed+=("$shape")
@@ -99,7 +100,7 @@ pattern=$(IFS='|'; echo "${tests[*]}")
 set +e
 EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations EDIT_TIME_RUNS=$runs \
   EDIT_TIME_PROFILE=$profile EDIT_TIME_STATES=$states \
-  go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" ./internal/dispatch/api/ 2>&1 | tee "$log"
+  go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 exit "$status"
