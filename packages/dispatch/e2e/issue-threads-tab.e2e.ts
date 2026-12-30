@@ -1534,6 +1534,57 @@ test("away from the top of the list, Jump to latest counts the threads since the
   }
 });
 
+async function endOfList(page: Page): Promise<{ readonly below: number; readonly top: number }> {
+  return page.locator("[data-issue-threads-scroller]").evaluate(async (element) => {
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+    }
+    return {
+      below: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop),
+      top: Math.round(element.scrollTop),
+    };
+  });
+}
+
+// SLOW(>=2s): it seeds fifteen threads and reads the list at three widths.
+test("End from the top of the list reaches its end, and the reader's own scroll after it stays @webkit @firefox", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(15);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1440, 600],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(15);
+      await list(page).focus();
+      for (const press of ["the first End", "End after Home"]) {
+        await page.keyboard.press("End");
+        await expect(jumpTo, `${width} px, ${press}`).toBeInViewport({ ratio: 1 });
+        expect.soft((await endOfList(page)).below, `${width} px, ${press}: px left below`).toBe(0);
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      await page.keyboard.press("End");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await page.locator("[data-issue-threads-scroller]").hover();
+      const { top } = await endOfList(page);
+      await page.mouse.wheel(0, -60);
+      await expect.poll(async () => (await endOfList(page)).top).toBeLessThan(top);
+      const moved = await endOfList(page);
+      expect((await endOfList(page)).top, `${width} px: the reader's own place`).toBe(moved.top);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("sorted by Type, the newest thread's row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async ({
   browser,
 }) => {
