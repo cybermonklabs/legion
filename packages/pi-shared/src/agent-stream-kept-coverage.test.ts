@@ -43,9 +43,16 @@ function difference(check: AgentStreamCoverageCheck): unknown {
   return held === -1 ? undefined : { kept: check.kept.held[held], fresh: check.fresh.held[held] };
 }
 
-test.each([1, 2, 3])(
-  "T9 exception 24: the kept source walk answers as a fresh walk after every step of seeded run %i",
-  (seed) => {
+test.each([
+  [1, "one list"],
+  [2, "one list"],
+  [3, "one list"],
+  [1, "a list made again on each read"],
+  [2, "a list made again on each read"],
+  [3, "a list made again on each read"],
+] as const)(
+  "T9 exception 24: the kept source walk answers as a fresh walk after every step of seeded run %i (%s)",
+  (seed, mode) => {
     const random = seeded(seed);
     const pick = (count: number) => Math.floor(random() * count);
     let messages: unknown[] = [];
@@ -59,9 +66,25 @@ test.each([1, 2, 3])(
       ringBytes: 30_000,
       transcriptSources: () => ({ kind: "none" }),
     });
+    let handed: unknown[] = [];
+    let grownInPlace = 0;
+    const handOut = () => {
+      if (mode === "one list") return messages;
+      const made = [...messages];
+      if (made.length < handed.length || handed.some((raw, index) => made[index] !== raw)) {
+        handed = made;
+        return handed;
+      }
+      if (made.length > handed.length) grownInPlace += 1;
+      for (let index = handed.length; index < made.length; index += 1) handed.push(made[index]);
+      return handed;
+    };
     const attach = () =>
       stream.attachHistory(SESSION, {
-        read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
+        read: () => ({
+          messages: handOut(),
+          withMessageBodies: (use) => use(async (message) => message),
+        }),
       });
     attach();
     stream.noteViewer();
@@ -200,6 +223,16 @@ test.each([1, 2, 3])(
       [3, "restore", () => stream.restore(messages)],
       [3, "branch", moveBranch],
       [
+        3,
+        "note moves",
+        () => {
+          const from = pick(messages.length);
+          const moved = messages[from];
+          if (moved === undefined || messages.length < 2) return;
+          messages = [...messages.slice(0, from), ...messages.slice(from + 1), moved];
+        },
+      ],
+      [
         2,
         "branch and restore",
         () => {
@@ -244,5 +277,6 @@ test.each([1, 2, 3])(
     }
     expect(answers.covered).toBeGreaterThan(STEPS);
     expect(answers.uncovered).toBeGreaterThan(STEPS);
+    expect(grownInPlace).toBeGreaterThanOrEqual(mode === "one list" ? 0 : STEPS / 4);
   }
 );
