@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -246,7 +248,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		over := copyDatabase(t, server, c0)
 		ran := execInTransaction(ctx, over.URL(), text)
 		findings := upgrade(t, over, ran, fresh1, fresh2, text, head)
-		if !hasFinding(findings, "migration", "42P07", "a_t") {
+		if !hasFinding(findings, "migration", pgerrcode.DuplicateTable, "a_t") {
 			t.Errorf("the upgrade half does not fail on the existing table a_t; findings:%s", findingsOf(findings))
 		}
 	})

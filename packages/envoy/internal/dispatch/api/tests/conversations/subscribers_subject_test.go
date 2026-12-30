@@ -70,7 +70,7 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))}})
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-	rows, ok := api.ServerSubscribersOfForTest(s, response, request, api.IssueSubscriberBasesForTest("TEST", "TEST-1")...)
+	rows, ok := api.ServerSubscribersOfForTest(s, response, request, api.IssueSubjectsForTest("TEST", "TEST-1")...)
 	if ok || rows != nil {
 		t.Fatalf("subscribersOf of a listener that ignores ids = %+v, %v, want no list", rows, ok)
 	}
