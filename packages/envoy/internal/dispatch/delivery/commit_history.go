@@ -391,11 +391,13 @@ func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, n
 	if err != nil {
 		return headCredit{}, nil, err
 	}
+	answered := heldIdentity(repo, repo, payload)
+	refreshed := prior.state == "merged" && prior.readVia == "" && !prior.ids.heldToHead
 	switch {
-	case !identified || prior.state == "merged" && prior.readVia == "":
-	case prior.ids.repositoryID > 0 || prior.ids.pullID > 0:
-		identified = !prior.ids.contradicts(heldIdentity(repo, repo, payload))
-	default:
+	case !identified || refreshed:
+	case prior.ids.contradicts(answered):
+		identified = false
+	case !prior.ids.sharesID(answered):
 		identified = !slices.ContainsFunc(deliveries, func(row DeliveryPullRequest) bool { return anotherMerge(row, payload) })
 	}
 	if !identified {
@@ -407,6 +409,10 @@ func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, n
 func (p pullIdentity) contradicts(other pullIdentity) bool {
 	differ := func(left, right int64) bool { return left > 0 && right > 0 && left != right }
 	return differ(p.repositoryID, other.repositoryID) || differ(p.pullID, other.pullID)
+}
+
+func (p pullIdentity) sharesID(other pullIdentity) bool {
+	return p.repositoryID > 0 && p.repositoryID == other.repositoryID || p.pullID > 0 && p.pullID == other.pullID
 }
 
 func samePullIdentity(left, right pullIdentity) bool {

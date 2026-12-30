@@ -821,8 +821,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A history read's response under another repository name must first match every positive stored repository or pull-request ID under every head spelling; a missing ID is ignored.
   With no stored ID, the recorded repository ID decides next, then every delivery row's merge commit or both creation and merge times, or every stored head commit when no delivery row exists.
   A response under the row's own name needs no stored ID, but another repository can have taken the name.
-  So before a delivery step reads the history, a stored open or closed head, or one read through a fork, refuses a response whose repository or pull-request ID contradicts its own.
-  With no head row, or with such a head that holds neither ID, the delivery step refuses a response under any name where a delivery row's merge commit and merge time both differ from the response's.
+  So before a delivery step reads the history, it compares the response with the stored head, unless that is a merged head of the delivery's own repository, whose refresh writes the response's IDs.
+  It refuses a response that contradicts the head's repository or pull-request ID.
+  Where the head shares no ID with the response, or no head row exists, it refuses a response under any name where a delivery row's merge commit and merge time both differ from the response's.
   The intake's write of a head and a head's refresh accept a response under the row's own name.
   A parent's pull request held through a fork uses the fork's recorded repository ID and its stored head commit, never the fork's own delivery row with the same number.
   A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay, and one whose head contradicts the response waits so until an event or a refresh writes that head.

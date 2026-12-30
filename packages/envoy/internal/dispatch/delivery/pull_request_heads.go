@@ -388,23 +388,24 @@ func markHeadNotStored(err error) error {
 // guarded statements returned. With no head it computes the qualified delivery verdict itself.
 // An existing merged head supplies its entire identity tuple, including missing ids. An existing
 // open or closed head that is not newer than the answer becomes merged in that transaction. An
-// answer that is another pull request's by the ids of an open or closed head, or of one read
-// through a fork, or by the delivery's merge where that head holds no id, is refused before
-// (identifiedPullRequest). A head read through a fork is judged against the fork: the transaction
-// writes no part of it, gives the delivery the inputs of that judgement and the head's issue
-// (followForkHead), and marks the head due for its own refresh where the answer shows more than it
-// holds, an open one or a merged one whose long history was never read whole. Unknown legacy credit
-// is recovered only from matching current payload metadata and immutable history, not from an older
-// envelope's text. A body-cut event leaves its head incomplete while delivery stores the history's
-// keys. A complete write of a merged head from a list that may be cut (a results write, the
-// read-through of a recorded result: PullRequestHead.cutList) takes, under the lock, the issue the
-// keys a whole read stored at its head and base after its own read name, where there are such keys,
-// so it does not replace the issue a whole read gave the row. It takes them only after the check of
-// its own read against Dispatch (below) finds the issue that read chose unchanged: a link change
-// since the read leaves the row unread, whatever the keys name. A parent's pull request read under
-// the fork's row is not judged so: keys stored under the fork are the fork's own pull request's of
-// the number. Nor is a pull request GitHub answers under another repository name than the row's, as
-// after a rename: its list can replace that issue.
+// answer that contradicts an id of the head, or that shares none with it and is another merge than
+// the delivery's, is refused before, unless the head is a merged one of the delivery's own
+// repository, whose refresh writes the answer's ids (identifiedPullRequest). A head read through a
+// fork is judged against the fork: the transaction writes no part of it, gives the delivery the
+// inputs of that judgement and the head's issue (followForkHead), and marks the head due for its
+// own refresh where the answer shows more than it holds, an open one or a merged one whose long
+// history was never read whole. Unknown legacy credit is recovered only from matching current
+// payload metadata and immutable history, not from an older envelope's text. A body-cut event
+// leaves its head incomplete while delivery stores the history's keys. A complete write of a merged
+// head from a list that may be cut (a results write, the read-through of a recorded result:
+// PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read stored at its
+// head and base after its own read name, where there are such keys, so it does not replace the
+// issue a whole read gave the row. It takes them only after the check of its own read against
+// Dispatch (below) finds the issue that read chose unchanged: a link change since the read leaves
+// the row unread, whatever the keys name. A parent's pull request read under the fork's row is not
+// judged so: keys stored under the fork are the fork's own pull request's of the number. Nor is a
+// pull request GitHub answers under another repository name than the row's, as after a rename: its
+// list can replace that issue.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
