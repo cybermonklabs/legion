@@ -5,13 +5,16 @@ package delivery_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -91,8 +94,8 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 
 func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	t.Parallel()
-	var pause *notePause
-	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	var pause *testserver.NotePause
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
 	seed := seedHubDelivery(t, rig)
 	y := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Page the search on-call"})
 	yc := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Write the incident timeline", "parent": y})
@@ -130,7 +133,7 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 				t.Errorf("after %s, with the views' recompute held, the hub's open-P0 set holds %s: %t, want %t, which the write's events tell it", step.name, seed.names.Name(want.key), got, want.p0)
 			}
 		}
-		point.proceed()
+		point.Proceed()
 
 		rig.Settle(t)
 		deltas := conn.DeltasQueued(t)
@@ -192,10 +195,10 @@ type p0SetSeed struct {
 	names                        testserver.IssueNames
 }
 
-func newP0SetRig(t *testing.T) (*testserver.HubRig, *notePause, p0SetSeed) {
+func newP0SetRig(t *testing.T) (*testserver.HubRig, *testserver.NotePause, p0SetSeed) {
 	t.Helper()
-	var pause *notePause
-	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	var pause *testserver.NotePause
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
 	apitest.SeedHubSettings(t, rig.Database)
 	var seed p0SetSeed
 	seed.root = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Payments are down", "priority": 0})
@@ -225,10 +228,10 @@ func setOwnPriority(t *testing.T, rig *testserver.HubRig, key string, priority *
 	}
 }
 
-func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
+func holdRecomputes(t *testing.T, pause *testserver.NotePause) *testserver.PausePoint {
 	t.Helper()
 	point := pause.At(testserver.RecomputeBegin(""))
-	testcleanup.Add(t, point.proceed)
+	testcleanup.Add(t, point.Proceed)
 	return point
 }
 
@@ -349,7 +352,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.child), eventType, alice, map[string]any{"key": seed.child}))
 				seed.require(t, rig, "after "+eventType+" on child", seed.child, true)
 				point.Wait(t, "the measures view's recompute, which "+eventType+" on child, in the set, marks")
-				point.proceed()
+				point.Proceed()
 				rig.Settle(t)
 			}
 		}},
@@ -383,13 +386,13 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the read", seed.low, false)
 			start := rig.Mark()
 			point := pause.At(testserver.NoteIs("recompute read"))
-			testcleanup.Add(t, point.proceed)
+			testcleanup.Add(t, point.Proceed)
 			apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-2*time.Hour)))
 			point.Wait(t, "recompute read")
 			setOwnPriority(t, rig, seed.other, new(0))
 			rig.HeardEvent(t, updated(seed.low, resolvedPayload(seed.low, "todo", nil, new(0), &seed.other)))
 			seed.require(t, rig, "once the event is heard, while the read from before it is held", seed.low, true)
-			point.proceed()
+			point.Proceed()
 			rig.WaitFor(t, start, "the held recompute's end", testserver.NoteIs("recompute end"))
 			seed.require(t, rig, "once the read from before the event, which does not find it, is installed", seed.low, true)
 		}},
@@ -408,5 +411,41 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			t.Parallel()
 			row.run(t)
 		})
+	}
+}
+
+func TestTheTimelineKeepsAPriorityInheritedFromAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewHubRig(t, nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.RequireTaken(t, "make a second project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "HID", "name": "Hidden"}, "alice"), http.StatusCreated)
+	parent := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"project": "HID", "title": "Checkout fails for every cart", "priority": 1})
+	child := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Drain the cart queue", "parent": parent})
+	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-time.Hour), child))
+	testserver.SeedMember(t, rig.Database, rig.Deps, "limited@example.com", "restricted", "HUB")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "full@example.com", "full", "")
+	server := api.DeliveryHubServerForTest(rig.Hub)
+	for login, from := range map[string]*string{"full@example.com": &parent, "limited@example.com": nil} {
+		caller := model.BrowserActor(login)
+		viewer, err := api.ServerViewerOfForTest(server, t.Context(), caller)
+		if err != nil {
+			t.Fatalf("read the projects %s sees: %v", login, err)
+		}
+		caller.Viewer = &viewer
+		frame := testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "priority=P1"))
+		frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(server).Epoch(), viewer.Sees
+		conn := testserver.NewFakeLiveConn()
+		rig.Hub.Subscribe(conn, frame)
+		var timeline struct {
+			PRs []delivery.DeliveryPRView `json:"prs"`
+		}
+		if body := conn.Snapshot(t, "t").Body; json.Unmarshal(body, &timeline) != nil || len(timeline.PRs) != 1 {
+			t.Errorf("%s reads the pull requests of P1 %s, want the one of %s", login, body, child)
+			continue
+		}
+		if pr := timeline.PRs[0]; pr.Priority == nil || *pr.Priority != "P1" || !reflect.DeepEqual(pr.PriorityFrom, from) {
+			t.Errorf("%s reads %s at the priority %v from %v, want P1 from %v", login, child, pr.Priority, pr.PriorityFrom, from)
+		}
 	}
 }

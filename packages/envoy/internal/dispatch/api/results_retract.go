@@ -242,8 +242,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 	return nil
 }
 
-// (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
-func projectOfRetractedCheck(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil

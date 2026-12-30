@@ -29,13 +29,18 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
+	return NewCloseRigOn(t, project, map[string]bool{apitest.CloseRepo: true}, nil)
+}
+
+func NewCloseRigOn(t *testing.T, project string, repos, held map[string]bool, routes ...apitest.GitHubRoute) CloseRig {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	options := ResultsGitHubOptions(t, repos, held, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	})
+	}, routes...)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}

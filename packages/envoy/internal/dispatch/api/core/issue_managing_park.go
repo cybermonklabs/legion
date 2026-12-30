@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -88,10 +89,12 @@ func markParkUnchanged(payload *model.IssueEventPayload) {
 
 func requireRunnableChild(ctx context.Context, q Queryer, key string) error {
 	var blocked bool
-	err := q.QueryRow(ctx, `select exists (
-		select from issue_links l join issues i on i.key = l.target_key
-		where l.issue_key = $1 and l.kind = 'blocked_by' and i.status <> 'done'
-	)`, key).Scan(&blocked)
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (
+			select from issue_links l join issues i on i.key = l.target_key
+			where l.issue_key = $1 and l.kind = 'blocked_by' and i.status <> 'done'
+		)`, key).Scan(&blocked)
+	})
 	if err != nil {
 		return fmt.Errorf("read the open dependencies of %s: %w", key, err)
 	}

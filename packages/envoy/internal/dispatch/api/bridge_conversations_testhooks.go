@@ -46,15 +46,9 @@ var AnswerReplyForTest = answerReply
 
 func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
 
-var CommentPostAttemptsReadForTest = commentPostAttempts.read
-
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
-type CommentListWarmPlanFieldsForTest struct {
-	Active      time.Duration
-	Lists       int
-	MinComments int
-}
+var CommentPostAttemptsReadForTest = commentPostAttempts.read
 
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
@@ -122,10 +116,6 @@ var MyRepliesInboxCountQueryForTest = myRepliesInboxCountQuery
 var MyRepliesInboxPageQueryForTest = myRepliesInboxPageQuery
 
 type MyThreadsV2ForTest = myThreadsV2
-
-func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
-	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
-}
 
 func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
 	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
@@ -225,8 +215,6 @@ var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
 var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
-
-var ServerWarmCommentListsForTest = (*server).warmCommentLists
 
 const StopAnswerWaitForTest = stopAnswerWait
 

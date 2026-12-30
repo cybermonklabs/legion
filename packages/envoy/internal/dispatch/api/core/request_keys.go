@@ -408,6 +408,14 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
+func KeptRefusalCode(body []byte) string {
+	var refusal ErrorBody
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
+}
+
 func OutlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
 		return r.Context()

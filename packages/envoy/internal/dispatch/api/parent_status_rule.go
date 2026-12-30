@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,14 +61,6 @@ func locksHeld[Step plannedWrite](held []string, steps []Step) bool {
 		}
 	}
 	return true
-}
-
-func lockIssueWriteOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
-	owners := make([]store.Owner, 0, len(keys))
-	for _, key := range keys {
-		owners = append(owners, store.IssueOwner(key))
-	}
-	return store.LockOwners(ctx, tx, owners...)
 }
 
 func previewReopenAbove(ctx context.Context, q core.Queryer, writer core.IssueWriter, rule core.ParentStatusRule, above []string) ([]core.StatusChangeEntry, error) {

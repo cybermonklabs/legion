@@ -11,8 +11,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != defaultSystemPoolSize {
+		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, defaultSystemPoolSize)
 	}
 	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		maxConns int32
 	}{
 		{"requests", sharedPoolSize - defaultSystemPoolSize},
-		{"system", sharedPoolSize},
+		{"system", defaultSystemPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},

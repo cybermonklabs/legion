@@ -63,22 +63,10 @@ func decodeQuery(t *testing.T, route core.ApiRouteForTest, target string) (widge
 	return core.V2QueryForTest[widgetQuery](request), nil
 }
 
-func refusalCodeOf(err error) string {
-	var refusal *apicode.Refused
-	if errors.As(err, &refusal) {
-		return refusal.Code.Name()
-	}
-	var unknown *api.QueryKeyUnknownErrorForTest
-	if errors.As(err, &unknown) {
-		return apicode.QueryKeyUnknown.Name()
-	}
-	return ""
-}
-
 func assertQueryRefused(t *testing.T, route core.ApiRouteForTest, target string, code apicode.Code, names ...string) {
 	t.Helper()
 	_, err := decodeQuery(t, route, target)
-	if refusalCodeOf(err) != code.Name() {
+	if testserver.RefusalCodeOf(err) != code.Name() {
 		t.Fatalf("%s: decoded with %v, want %s", target, err, code.Name())
 	}
 	for _, name := range names {
@@ -289,7 +277,7 @@ func TestTheV2DecoderRefusesAStateUnionWithAnUnknownState(t *testing.T) {
 	route := madeUpStateRoute()
 	for _, body := range []string{`{"state":"bogus"}`, `{"text":"no state"}`, `{"state":7}`} {
 		_, err := api.DecodeV2RequestForTest(apitest.RawJSONRequest(http.MethodPut, "/api/v2/widgets/w1/state", body), route)
-		if refusalCodeOf(err) != "STATE_INVALID" || !strings.Contains(err.Error(), "answered, resolved") {
+		if testserver.RefusalCodeOf(err) != "STATE_INVALID" || !strings.Contains(err.Error(), "answered, resolved") {
 			t.Errorf("%s: decoded with %v, want STATE_INVALID naming answered, resolved", body, err)
 		}
 	}
@@ -579,7 +567,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 		return core.V2QueryForTest[renderedWidgetQuery](request), nil
 	}
 	for _, target := range []string{"/api/v2/widgets?include=mark&limit=21", "/api/v2/widgets?include=thread,mark&limit=200"} {
-		if _, err := decode(t, core.ListBoundsForTest{}, target); refusalCodeOf(err) != apicode.InvalidLimit.Name() ||
+		if _, err := decode(t, core.ListBoundsForTest{}, target); testserver.RefusalCodeOf(err) != apicode.InvalidLimit.Name() ||
 			!strings.Contains(err.Error(), "limit must be one integer from 1 to 20 with include=mark, which renders each listed row") {
 			t.Errorf("%s: decoded with %v, want 400 INVALID_LIMIT naming 1 to 20 and include=mark alone", target, err)
 		}

@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -297,12 +298,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			}
 			request := presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token, nil)
 			api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, versioned *http.Request) { request = versioned })(httptest.NewRecorder(), request)
-			advice := func() core.CapabilityStepAnswerForTest {
-				tx, err := rig.Database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = tx.Rollback(t.Context()) }()
+			advice := func() (judged core.CapabilityStepAnswerForTest) {
 				caller, err := testserver.CheckCaller(rig.Served, request)
 				if err != nil {
 					t.Fatal(err)
@@ -311,19 +307,16 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 					core.RuleCallerActorForTest(&caller).Service == nil || *core.RuleCallerActorForTest(&caller).Service != service || core.RuleCallerCredentialForTest(&caller) == nil || !core.RuleCallerCredentialForTest(&caller).DeploysOnly {
 					t.Fatalf("resolved caller = %+v, want verified deploy recorder %s for %s", caller, session, service)
 				}
-				caller, err = core.RuleCallerWithViewerForTest(caller, t.Context(), tx)
-				if err != nil {
-					t.Fatal(err)
-				}
 				encoded, err := json.Marshal(body)
 				if err != nil {
 					t.Fatal(err)
 				}
-				judged, err := api.ServerJudgeStepForTest(rig.Served, t.Context(), tx, request, caller,
-					*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
-				if err != nil {
-					t.Fatal(err)
-				}
+				testserver.WithCheckTx(t, rig.Served, caller, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
+					if judged, err = api.ServerJudgeStepForTest(rig.Served, ctx, tx, request, caller,
+						*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern])); err != nil {
+						t.Fatal(err)
+					}
+				})
 				return judged
 			}()
 			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != string(advice.Reason) ||

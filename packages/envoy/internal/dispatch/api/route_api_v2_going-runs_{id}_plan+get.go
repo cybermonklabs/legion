@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightOwnForAPI,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsIssueEligibility},
 		Description: "Read the latest stored plan of the caller's run. A missing run, another person's run, and an owned run with no plan return 404.",
 		Handler:     (&server{Server: s}).getGoingPlan, Resource: "plan", Kind: core.KindSingletonForAPI,
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingplan.Plan{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},

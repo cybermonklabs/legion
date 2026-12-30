@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultsCurrencyClientVersion = "17.1.0"
@@ -17,10 +18,11 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", core.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/issues/{key}/results",
+	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:      core.SightPathForAPI,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +

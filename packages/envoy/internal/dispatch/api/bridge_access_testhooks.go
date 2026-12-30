@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -17,9 +16,7 @@ const AnswerEndedQueryForTest = answerEndedQuery
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
-	return v.run
-}
+var CheckStatesSettlerRunForTest = (*checkStatesSettler).run
 
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
@@ -30,6 +27,8 @@ type DocumentSocketReaderForTest = documentSocketReader
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
 
 const KeyedClaimTriesForTest = keyedClaimTries
+
+const MaxTokenProjectsForTest = maxTokenProjects
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 
@@ -49,6 +48,8 @@ func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.no
 
 var PremortemChecksForTest = premortemChecks
 
+type ProjectV2ForTest = projectV2
+
 var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 
 var RefuseUncoveredCheckForTest = refuseUncoveredCheck
@@ -56,6 +57,8 @@ var RefuseUncoveredCheckForTest = refuseUncoveredCheck
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var RouteFactsOfForTest = routeFactsOf
+
+var ServerAgentOpenAskCountsForTest = (*server).agentOpenAskCounts
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
@@ -79,6 +82,8 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 
 func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
 
+var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
+
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
 var ServerSignInLoginForTest = (*server).SignInLogin
@@ -88,6 +93,8 @@ var ServerTimeAuthForTest = (*server).timeAuth
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
+
+var ServerWriteRecipientsForTest = (*server).WriteRecipients
 
 type SessionMoveAnswerForTest = sessionMoveAnswer
 

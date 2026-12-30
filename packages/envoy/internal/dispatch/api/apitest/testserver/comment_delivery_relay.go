@@ -14,6 +14,7 @@ import (
 
 func RunOutboxBeside(t *testing.T, deps core.Deps, publisher outbox.Publisher) {
 	t.Helper()
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

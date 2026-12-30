@@ -31,12 +31,12 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 	comment(small, "Only.")
 	world.Settle(t)
-	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(context.Background(),
+	if _, err := api.ServerDepsForTest(served).System.Pool.Exec(context.Background(),
 		`update issues set last_event_at = now() - interval '2 hours' where key = $1`, quiet); err != nil {
 		t.Fatalf("age the quiet issue's newest event: %v", err)
 	}
 
-	api.ServerWarmCommentListsForTest(served, t.Context(), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
+	api.ServerWarmCommentListsForTest(served, (*api.ServerLifetimeForTest(served)), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 2, Lists: 10}))
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
 		kept := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: key, Trees: true})) != nil
 		if kept != want {

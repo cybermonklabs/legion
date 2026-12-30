@@ -81,7 +81,7 @@ type startupState struct {
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time

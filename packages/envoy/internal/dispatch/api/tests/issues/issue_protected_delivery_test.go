@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func writeMergeWindowRepository(t *testing.T, database *store.Store, defaultBranch string) {
-	t.Helper()
-	apitest.SeedExec(t, database, "the merge window's read of "+apitest.ProtectedDeliveryRepo, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, $2, $3, '{}', now())`, apitest.ProtectedDeliveryRepo, defaultBranch, strings.Repeat("0", 40))
-}
-
 func setDeliveryHeadState(t *testing.T, database *store.Store, number int, baseRef, state string) {
 	t.Helper()
 	merge := ""
@@ -48,7 +41,7 @@ func newDeliveryRig(t *testing.T) (testserver.TaskWorkflowRig, testserver.TourCa
 	apitest.EnablePlannedBlockerDelivery(t, rig.Database)
 	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
-	writeMergeWindowRepository(t, rig.Database, "main")
+	apitest.WriteMergeWindowRepository(t, rig.Database, "main")
 	return rig, rig.Worker(t, "session-delivery")
 }
 
@@ -320,7 +313,7 @@ func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	blocker, dependent := createBlockerAndWaiter(t, handler)
 	setBlockerLinks(t, handler, dependent, blocker)
-	writeMergeWindowRepository(t, database, "main")
+	apitest.WriteMergeWindowRepository(t, database, "main")
 	testserver.RequireListedEligibility(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
 
 	closeTestIssue(t, handler, blocker)
@@ -339,7 +332,7 @@ func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	blocker, dependent := createBlockerAndWaiter(t, handler)
 	setBlockerLinks(t, handler, dependent, blocker)
-	writeMergeWindowRepository(t, database, "main")
+	apitest.WriteMergeWindowRepository(t, database, "main")
 
 	closeTestIssue(t, handler, blocker)
 	recordCloseDisposition(t, database, blocker, "verified")
@@ -364,7 +357,7 @@ func TestACloseRecordedCancelledMeetsNoWaiter(t *testing.T) {
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	blocker, dependent := createBlockerAndWaiter(t, handler)
 	setBlockerLinks(t, handler, dependent, blocker)
-	writeMergeWindowRepository(t, database, "main")
+	apitest.WriteMergeWindowRepository(t, database, "main")
 
 	closeTestIssue(t, handler, blocker)
 	recordCloseDisposition(t, database, blocker, "cancelled")

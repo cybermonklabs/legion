@@ -537,6 +537,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 	send := built.send.rekeyed()
 	send.bearerActor = send.bearerActor || declaresActor(v.mount.route.Body)
 	presented := v.kind.present(t, v.w, send, built.target)
+	presented = presented.WithContext(api.ServerRequestContextForTest(v.w.served, presented.Context()))
 	actor, human := v.resolve(t, presented)
 	var body struct {
 		Actor *model.Actor `json:"actor"`

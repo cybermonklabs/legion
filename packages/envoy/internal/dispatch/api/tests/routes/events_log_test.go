@@ -235,7 +235,7 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 		}
 	}
 	readers := []eventLogReader{
-		{name: "the server", ctx: core.WithHeldViewer(t.Context(), *model.ServerViewer)},
+		{name: "the server", ctx: core.AsServerForTest(store.WithSystemWork(t.Context()))},
 		{name: "the private project's owner", request: person(apitest.BrokerTestPerson)},
 		{name: "a member outside the private project", request: person(outsider)},
 		{name: "a token cut to one project", request: func(target string) *http.Request {
@@ -249,7 +249,7 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 		}
 		request := testserver.WithAdmittedCaller(t, rig.Served, reader.request("/api/v1/events/log"))
 		reader.who = rig.Served.RequestReader(request)
-		reader.ctx = core.WithRequestViewer(request.Context(), reader.who)
+		reader.ctx = core.WithRequestViewer(api.ServerRequestContextForTest(rig.Served, request.Context()), reader.who)
 		if _, err := rig.Served.RequestViewer(reader.ctx); err != nil {
 			t.Fatalf("resolve what %s sees: %v", reader.name, err)
 		}
@@ -331,7 +331,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, core.MaxEventReplay)
+				_, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, core.MaxEventReplay)
 				return err
 			})
 		}
@@ -465,8 +465,8 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	pages(func(after, through int64, limit int) {
 		at := eventMoment(t, rig.Database, after)
 		for _, afterAt := range []time.Time{at, at.Add(time.Second)} {
-			got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, afterAt, through, limit))
-			want := joined(t.Context(), model.Actor{}, "", `
+			got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, after, afterAt, through, limit))
+			want := joined(core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, "", `
 				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`, after, through, limit, afterAt)
 			if got != want {
 				t.Errorf("the relay after %d of %s through %d limit %d reads %s, want %s", after, afterAt, through, limit, got, want)

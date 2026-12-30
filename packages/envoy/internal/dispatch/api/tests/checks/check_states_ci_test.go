@@ -831,7 +831,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue))
 		after := apitest.LastEventID(t, rig.Database)
-		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		defer cancel()
 		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) { cancel() }
 		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
@@ -1319,7 +1319,7 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 
 	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 902, 902, "queued", "", apitest.CiRunStartedAt, "")
 	rig.Ci.WorkflowRun(apitest.CiJobRepository, apitest.EachHeadH1, 902, apitest.CiWorkflowPath, "schedule", 902, 1, apitest.CiAttemptStartedAt)
-	recorded, err := (*api.CheckStatesSettlerEvidenceForTest(rig.Settler)).Read(t.Context(), apitest.CiJobRepository, apitest.EachHeadH1)
+	recorded, err := (*api.CheckStatesSettlerEvidenceForTest(rig.Settler)).Read(store.WithSystemWork(t.Context()), apitest.CiJobRepository, apitest.EachHeadH1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1399,7 +1399,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 	held := newHoldOnce(t)
 	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = held.hook
 	settled := make(chan [3]bool, 1)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	go func() {
 		ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, ctx, rig.Issue)
 		settled <- [3]bool{ran, failed, owed}
@@ -1581,7 +1581,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
-		subjects, err := core.CheckStateSubjectsForTest(t.Context(), api.CheckStatesSettlerPoolForTest(rig.Settler), []delivery.AttributedHead{{
+		subjects, err := core.CheckStateSubjectsForTest(store.WithSystemWork(t.Context()), api.CheckStatesSettlerPoolForTest(rig.Settler), []delivery.AttributedHead{{
 			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
 		}})
 		if err != nil {
@@ -2365,7 +2365,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue))
 		after := apitest.LastEventID(t, rig.Database)
-		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		defer cancel()
 		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) { cancel() }
 		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)

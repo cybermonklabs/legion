@@ -582,8 +582,16 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 ## Row security
 
+<<<<<<< refs/scratch/c29
 No server runs a statement as `dispatch_app` or `dispatch_open` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 `Open` gives that pool the whole of `DISPATCH_POOL_SIZE_SHARED`, so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
+=======
+A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables.
+The two pools divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), so that a deployment counts one shared pool.
+A process with the role `worker` alone opens a request pool of two connections too, so that its start checks the role and nothing in it can answer a reader from the owner's pool.
+A write that a token's listed project admits keeps that project in view inside its own read-committed transaction, and nowhere else by itself.
+A check that it makes before that transaction reads through `core.ReadIssueWritePreflight` (`api/core/issue_patch_rank.go`), or under `core.WithAdmittedReads` (`api/core/graph_reader.go`) where GitHub answers in between, or it finds no row and the admitted write answers as for a missing issue.
+>>>>>>> refs/scratch/j14201
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
@@ -622,7 +630,8 @@ On a table that is closed to requests, `dispatch_other_roles` therefore names `d
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
-A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
+A text match (`search @@ query`) is not leakproof in any form, so no statement of a request pool can search `issues_search`: a search finds issues by text in `search_items`, which has no policy, and then reads their rows by key.
+A request asks `dispatch_issue_has_unmet_blocker()` whether a blocker that the viewer cannot read holds an issue: it takes the waiting issue alone, decides as the owner on all of its blockers at once, and returns null for an issue that the viewer cannot read, so that no caller learns which blocker holds it or whether a link to a key exists.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.

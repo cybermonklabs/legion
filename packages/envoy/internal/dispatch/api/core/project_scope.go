@@ -52,7 +52,7 @@ func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
 	return actor.ID, true, nil
 }
 
-type ProjectResolver func(ctx context.Context, q Queryer, path PathValues) (project string, private bool, err error)
+type ProjectResolver func(ctx context.Context, q store.Queryer, path PathValues) (project string, private bool, err error)
 
 func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 	if stated != ProjectPathNoneForAPI {
@@ -87,13 +87,25 @@ func addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
-func IssueProject(ctx context.Context, q Queryer, key string) (project string, private bool, err error) {
+func IssueProject(ctx context.Context, q store.Queryer, key string) (project string, private bool, err error) {
 	return ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
 		join public.projects p on p.key = i.project_key
 		where i.key = $1
 	`, key))
+}
+
+func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string) (project string, private bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		project, private, err = ScanProjectKey(q.QueryRow(ctx, `
+			select i.project_key, p.visibility = 'private'
+			from public.issues i join public.projects p on p.key = i.project_key
+			where i.key = $1 and i.project_key = $2
+		`, key, listed))
+		return err
+	})
+	return project, private, err
 }
 
 // isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
@@ -105,7 +117,13 @@ func isRowID(value string) bool {
 }
 
 func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string) (string, bool, error) {
-	project, private, err := IssueProject(ctx, q, checkIssue)
+	var project string
+	var private bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		var err error
+		project, private, err = IssueProject(ctx, q, checkIssue)
+		return err
+	})
 	if err != nil {
 		return "", false, err
 	}
@@ -127,7 +145,6 @@ func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, fou
 	return private, true, nil
 }
 
-// parameter). Those are the ids a handler answers 404 or 400 for, and withinProjectScope refuses
 func ScanProjectKey(row pgx.Row) (string, bool, error) {
 	var project string
 	var private bool
@@ -144,9 +161,6 @@ func Unaddressed(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
-// name and an invented one would say something about what exists. withinProjectScope answers it
-// (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
-// whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)

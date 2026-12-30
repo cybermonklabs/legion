@@ -292,7 +292,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim core.RequestKey
 }
 
 func (s *server) renewRequestKey(claim core.RequestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), core.KeyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())), core.KeyedBookkeeping)
 	defer cancel()
 	tag, err := s.Deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -1123,28 +1123,20 @@ func storedStatus(status int) bool {
 func storedAnswer(status int, body []byte) bool {
 	switch status {
 	case http.StatusForbidden:
-		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+		return core.KeptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
-		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		return core.KeptRefusalCode(body) == contracts.CheckStatesUnsettled
 	case http.StatusConflict:
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
-		switch keptRefusalCode(body) {
+		switch core.KeptRefusalCode(body) {
 		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
 	}
 	return storedStatus(status)
-}
-
-func keptRefusalCode(body []byte) string {
-	var refusal core.ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
-		return ""
-	}
-	return refusal.Code
 }
 
 func (s *server) settleRequestKey(

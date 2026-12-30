@@ -228,7 +228,7 @@ func startSettlingProcess(t *testing.T, rig *testserver.CheckStatesRig, caller s
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
 	apitest.RunCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) {
-		api.ServerRunCheckStatesForTest(served, ctx, leases, wake)
+		api.ServerRunCheckStatesForTest(served, store.WithSystemWork(ctx), leases, wake)
 	}, nil)
 	return handler
 }

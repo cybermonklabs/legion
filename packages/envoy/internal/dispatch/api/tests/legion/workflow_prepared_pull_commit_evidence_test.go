@@ -33,24 +33,40 @@ type preparedCommitEvidenceRead struct {
 var preparedAttributionQuery = []string{`s.n, s.key collate`, `unnest($4::text[]) with ordinality b(key, n)`}
 
 func (read *preparedCommitEvidenceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if len(data.Args) < 5 || data.Args[0] != "https://github.com/acme/widgets/pull/47" {
-		return ctx
+	read.see(data.SQL, data.Args)
+	return ctx
+}
+
+func (read *preparedCommitEvidenceRead) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		read.see(queued.SQL, queued.Arguments)
+	}
+	return ctx
+}
+
+func (*preparedCommitEvidenceRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (*preparedCommitEvidenceRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (read *preparedCommitEvidenceRead) see(sql string, args []any) {
+	if len(args) < 5 || args[0] != "https://github.com/acme/widgets/pull/47" {
+		return
 	}
 	for _, marker := range preparedAttributionQuery {
-		if !strings.Contains(data.SQL, marker) {
-			return ctx
+		if !strings.Contains(sql, marker) {
+			return
 		}
 	}
 	read.calls++
 	if read.calls == 3 && read.dropBranch {
-		branches, ok := data.Args[3].([]string)
-		messages, messagesOK := data.Args[4].([]string)
+		branches, ok := args[3].([]string)
+		messages, messagesOK := args[4].([]string)
 		if ok && slices.Contains(branches, read.issue) && messagesOK && len(messages) == 0 {
-			data.Args[3] = []string{}
+			args[3] = []string{}
 			read.mutated = true
 		}
 	}
-	return ctx
 }
 
 func (*preparedCommitEvidenceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

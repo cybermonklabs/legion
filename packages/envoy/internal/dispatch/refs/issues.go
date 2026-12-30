@@ -22,7 +22,9 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors)
+	}); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
@@ -42,13 +44,20 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
-// TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
-// the issue itself where it has none.
-func TopIssueOf(issue string) string {
+// TopIssueOf selects the topmost issue above the issue with the key, which is the issue itself where
+// it has no parent. For a reader who may not see every issue (hidesRows), it is the topmost one that
+// they reach through issues that they see.
+func TopIssueOf(issue string, hidesRows bool) string {
+	top := `select key from ancestors where parent_key is null`
+	if hidesRows {
+		top = `select top.key from ancestors top where not exists (select 1 from ancestors above where above.key = top.parent_key)`
+	}
 	return `(with recursive ancestors as (
-  select key, parent_key from issues where key = ` + issue + `
-  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
- ) select key from ancestors where parent_key is null)`
+  select named.key, named.parent_key from (select ` + issue + ` as key offset 0) asked
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = asked.key limit 1) named
+  union select parent.key, parent.parent_key from ancestors child
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = child.parent_key limit 1) parent
+ ) ` + top + `)`
 }
 
 // IssuesUnder selects the keys of the issue with the key root and of every issue under it.
@@ -88,11 +97,11 @@ type IssueDescendant struct {
 }
 
 func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
+	return readIssueDescendantRows(ctx, q, key, false)
 }
 
 func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
+	return readIssueDescendantRows(ctx, q, key, true)
 }
 
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
@@ -156,16 +165,30 @@ var (
 		issueDescendantRowsAnswer
 )
 
-func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statement, what string) ([]IssueDescendant, error) {
+func readIssueDescendantRows(ctx context.Context, q store.Queryer, key string, inheriting bool) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
-	rows, err := q.Query(ctx, statement, key)
+	var descendants []IssueDescendant
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var rows pgx.Rows
+		var err error
+		if inheriting {
+			rows, err = q.Query(ctx, issueInheritingDescendantRowsStatement, key)
+		} else {
+			rows, err = q.Query(ctx, issueDescendantRowsStatement, key)
+		}
+		if err != nil {
+			return err
+		}
+		descendants, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
-	if err != nil {
+		what := ""
+		if inheriting {
+			what = " that take its priority"
+		}
 		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
 	}
 	return descendants, nil
@@ -379,9 +402,19 @@ func errIssueRepoTooDeep(key string) error {
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {
+	return issuePriorityTermsFrom("i", subjects+` s join issues i on i.key = s.key`, resolved)
+}
+
+// IssuePriorityTermsOfRows is IssuePriorityTermsOver whose climb starts from rows, a term that
+// holds each issue's key, parent_key and priority, so it reads none of those issues again.
+func IssuePriorityTermsOfRows(rows, resolved string) string {
+	return issuePriorityTermsFrom("s", rows+` s`, resolved)
+}
+
+func issuePriorityTermsFrom(row, from, resolved string) string {
 	return resolved + `_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from ` + subjects + ` s join issues i on i.key = s.key
+		select s.key as start, ` + row + `.key, ` + row + `.parent_key, ` + row + `.priority, 0 as depth
+		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
 		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
@@ -390,11 +423,16 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 }
 
 func IssuePriorityTermsOn(chain string) string {
-	return `priority_resolved_chain as (
+	return IssuePriorityTermsNamed("priority_resolved", chain)
+}
+
+// IssuePriorityTermsNamed is IssuePriorityTermsOn with its answer in a term called resolved.
+func IssuePriorityTermsNamed(resolved, chain string) string {
+	return resolved + `_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from ` + chain + ` c
 		where c.priority_open
-	), ` + issuePriorityAnswer("priority_resolved")
+	), ` + issuePriorityAnswer(resolved)
 }
 
 func issuePriorityAnswer(resolved string) string {

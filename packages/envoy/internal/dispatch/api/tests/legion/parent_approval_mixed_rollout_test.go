@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,7 +20,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	t.Parallel()
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)

@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -49,8 +50,13 @@ func requirePlannedForItsValues(t *testing.T, database *store.Store, target stri
 		t.Fatalf("%s sent none of the statements read here", target)
 	}
 	runs := forced.warm(t, target, began, planStableWarmBudget)
+	tx, err := beginAsRequest(forced.server)
+	if err != nil {
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, statement := range statements {
-		generic, custom := plannedRuns(t, forced.store.Pool, statement)
+		generic, custom := plannedRuns(t, tx, statement)
 		t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan: %.60s", target, custom, generic, statement.Sql)
 		if generic != 0 || custom < int64(runs) {
 			t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values: %.200s",

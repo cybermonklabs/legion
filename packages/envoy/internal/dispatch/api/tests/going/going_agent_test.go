@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -856,11 +857,11 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 
 func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, instance, state string) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	var persisted string
 	var finished, released bool
 	var frames int
-	if err := api.ServerDepsForTest(api.AgentListenerSForTest(listener)).Store.Pool.QueryRow(ctx, `
+	if err := api.ServerDepsForTest(api.AgentListenerSForTest(listener)).System.Pool.QueryRow(ctx, `
 		select state, finished_at is not null, lease_token is null and lease_owner is null and lease_ends_at is null,
 		  (select count(*) from going_run_events where run_id = r.id and name = 'end' and data->>'state' = $2)
 		from going_runs r where id = $1`, run, state).Scan(&persisted, &finished, &released, &frames); err != nil {

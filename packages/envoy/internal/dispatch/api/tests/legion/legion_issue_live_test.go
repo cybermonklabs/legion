@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -538,4 +544,438 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 		}
 		return dirty, len(dirty) == 0
 	})
+}
+
+type heldLegionIssue struct {
+	rig                *testserver.HubRig
+	held, blocker, ask string
+}
+
+func newHeldLegionIssue(t *testing.T) heldLegionIssue {
+	t.Helper()
+	return newHeldLegionIssueOn(t, testserver.TestServerOptions{})
+}
+
+func newHeldLegionIssueOn(t *testing.T, options testserver.TestServerOptions) heldLegionIssue {
+	t.Helper()
+	handler, database, deps := testserver.NewTestServer(t, options)
+	world := heldLegionIssue{rig: testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)}
+	apitest.SeedLegionProjects(t, handler, "SEEN", "HIDE")
+	apitest.NameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
+	apitest.NameLegionDaemon(t, handler, "HIDE", "http://legion-hide.internal:13370")
+	world.held = apitest.SeedLegionIssue(t, database, "SEEN", 1, "Held by work of another project", "a", nil, "")
+	world.blocker = apitest.SeedLegionIssue(t, database, "HIDE", 1, "The work that holds it", "a", nil, "")
+	world.ask = apitest.CreateSessionAsk(t, handler, world.blocker, "Which way?")
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	apitest.SeedLegionObservation(t, database, "HIDE", world.blocker, legion.FieldPhase, `"planning"`, at)
+	apitest.SeedLegionObservation(t, database, "SEEN", world.held, legion.FieldPhase, `"awaiting_person"`, at)
+	apitest.SeedLegionObservation(t, database, "SEEN", world.held, legion.FieldWaitingOn, fmt.Sprintf(`{"kind":"ask","ask":%q}`, world.ask), at)
+	apitest.SeedLegionObservation(t, database, "SEEN", legion.AdmissionKey, legion.FieldAdmission,
+		fmt.Sprintf(`{"cap":1,"active":[],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, world.blocker, world.held), at)
+	testserver.SeedMember(t, database, deps, "limited@example.com", "restricted", "SEEN")
+	testserver.SeedMember(t, database, deps, "full@example.com", "full", "")
+	return world
+}
+
+func (world heldLegionIssue) Open(t *testing.T, login, issue string) *testserver.FakeLiveConn {
+	t.Helper()
+	caller := model.BrowserActor(login)
+	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(world.rig.Hub), t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects %s sees: %v", login, err)
+	}
+	caller.Viewer = &viewer
+	frame := testserver.SubscribeFrame(legionIssueSub, legionIssueSubscription(issue))
+	frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)) = caller, api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Epoch()
+	conn := testserver.NewFakeLiveConn()
+	world.rig.Hub.Subscribe(conn, frame)
+	return conn
+}
+
+func (world heldLegionIssue) requireBlocker(t *testing.T, what string, body []byte, named bool) {
+	t.Helper()
+	for _, secret := range []string{world.blocker, world.ask} {
+		if strings.Contains(string(body), secret) != named {
+			t.Errorf("%s names %s: %t, want %t: %s", what, secret, !named, named, body)
+		}
+	}
+}
+
+func TestAnIssuesLegionLiveViewNamesItsReaderWhatTheRouteDoes(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
+	for login, sees := range map[string]bool{"alice": true, "full@example.com": false, "limited@example.com": false} {
+		live := world.Open(t, login, world.held).Snapshot(t, legionIssueSub).Body
+		route := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, "/api/v1/issues/"+world.held+"/legion", nil, login)
+		apitest.RequireTaken(t, "the route's read as "+login, route, http.StatusOK)
+		world.requireBlocker(t, login+"'s live view of "+world.held, live, sees)
+		if got, want := apitest.DecodeLegionIssue(t, live), apitest.DecodeLegionIssue(t, route.Body.Bytes()); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s's live view of %s differs from the route's read:\nlive:  %s\nroute: %s", login, world.held, live, route.Body.String())
+		}
+		hidden := world.Open(t, login, world.blocker)
+		if sees {
+			hidden.Snapshot(t, legionIssueSub)
+		} else {
+			hidden.Refusal(t, legionIssueSub, "NOT_FOUND")
+		}
+	}
+}
+
+func TestAReaderWhoJoinsALegionIssueViewDuringItsReadIsCheckedBeforeItAnswers(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	pause := testserver.PauseNotes(world.rig.Hub)
+	begun := pause.At(testserver.NoteIs("recompute begin"))
+	alice := world.Open(t, "alice", world.held)
+	begun.Wait(t, "recompute begin")
+	joined := world.Open(t, "full@example.com", world.held)
+	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
+	begun.Proceed()
+	passLegionDue(t, world.rig)
+	world.requireBlocker(t, "the view of the reader who opened it", alice.Snapshot(t, legionIssueSub).Body, true)
+	world.requireBlocker(t, "the view of the reader who joined during its read", joined.Snapshot(t, legionIssueSub).Body, false)
+}
+
+func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	readers := map[string]bool{"alice": true, "full@example.com": false}
+	pages := map[string]*testserver.FakeLiveConn{}
+	for login := range readers {
+		pages[login] = world.Open(t, login, world.held)
+		world.requireBlocker(t, login+"'s view while everything is public", pages[login].Snapshot(t, legionIssueSub).Body, true)
+		world.rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
+		settleLegionHub(t, world.rig)
+	}
+	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
+	world.touch(t, 5)
+	for login, sees := range readers {
+		body := pages[login].Snapshot(t, legionIssueSub).Body
+		world.requireBlocker(t, login+"'s next view", body, sees)
+		if !strings.Contains(string(body), "architect") {
+			t.Errorf("%s's next view lacks the change that sent it: %s", login, body)
+		}
+	}
+}
+
+func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view core.DeliveryLiveView) *testserver.FakeLiveConn {
+	t.Helper()
+	return world.resume(t, caller, view, nil)
+}
+
+func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view core.DeliveryLiveView, held *core.DeliveryLiveResume) *testserver.FakeLiveConn {
+	t.Helper()
+	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(world.rig.Hub), t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects %v sees: %v", caller, err)
+	}
+	caller.Viewer = &viewer
+	frame := testserver.SubscribeFrame(legionIssueSub, view)
+	frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Epoch(), viewer.Sees
+	frame.Resume = held
+	conn := testserver.NewFakeLiveConn()
+	world.rig.Hub.Subscribe(conn, frame)
+	passLegionDue(t, world.rig)
+	return conn
+}
+
+func (world heldLegionIssue) touch(t *testing.T, minute int) {
+	t.Helper()
+	at := time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC)
+	for project, issue := range map[string]string{"SEEN": world.held, "HIDE": world.blocker} {
+		apitest.SeedLegionObservation(t, world.rig.Database, project, issue, legion.ClaimFieldPrefix+"architect", fmt.Sprintf(`"working %d"`, minute), at)
+		apitest.SeedLegionObservation(t, world.rig.Database, project, issue, legion.InTurnFieldPrefix+"architect", strconv.FormatBool(minute == 7), at)
+		from := world.rig.Mark()
+		announce(t, world.rig, project)
+		passLegionQuietWindow(t, world.rig, "the hub", from, legion.StateChannel, project)
+	}
+}
+
+func TestAPageRefusedALegionViewIsAnsweredWhenItResumesOnceItsReaderIsLetInAgain(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	for name, row := range map[string]struct {
+		view    func(heldLegionIssue) core.DeliveryLiveView
+		refused string
+	}{
+		"an issue": {func(w heldLegionIssue) core.DeliveryLiveView { return legionIssueSubscription(w.blocker) }, "NOT_FOUND"},
+		"a board":  {func(heldLegionIssue) core.DeliveryLiveView { return testserver.LegionView("HIDE") }, "PROJECT_NOT_FOUND"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newHeldLegionIssue(t)
+			rig, caller := world.rig, model.BrowserActor(person)
+			apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "HIDE", "alice")
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+			world.subscribe(t, model.BrowserActor("alice"), row.view(world))
+			page := world.subscribe(t, caller, row.view(world))
+			held := page.Snapshot(t, legionIssueSub)
+			rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
+			settleLegionHub(t, rig)
+			apitest.AccessWrite(t, rig.Database, "take the grant away", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+			api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(rig.Hub)).Invalidate()
+			from := rig.Mark()
+			announce(t, rig, "HIDE")
+			passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "HIDE")
+			page.Refusal(t, legionIssueSub, row.refused)
+			rig.Hub.Close(page)
+
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+			api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(rig.Hub)).Invalidate()
+			page = world.resume(t, caller, row.view(world), &core.DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})
+			if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+				t.Errorf("the page that was refused and let in again is sent %q, want the whole answer", sent)
+			}
+		})
+	}
+}
+
+func TestAResumedLegionViewIsSentNoSecondSnapshotWhereEverythingIsPublic(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	caller := model.BrowserActor("full@example.com")
+	for name, view := range map[string]core.DeliveryLiveView{"an issue": legionIssueSubscription(world.held), "a board": testserver.LegionView("SEEN")} {
+		page := world.subscribe(t, caller, view)
+		held := page.Snapshot(t, legionIssueSub)
+		world.rig.Hub.Close(page)
+		if sent := sentTo(world.resume(t, caller, view, &core.DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})); strings.Contains(sent, `"type":"snapshot"`) {
+			t.Errorf("the page of %s that holds the newest answer is sent %q, want no second snapshot", name, sent)
+		}
+	}
+}
+
+func TestALegionBoardIsAnsweredWholeOnceItsProjectNamesItsDaemonAgain(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	page := world.subscribe(t, model.BrowserActor("alice"), testserver.LegionView("SEEN"))
+	page.Snapshot(t, legionIssueSub)
+	rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
+	settleLegionHub(t, rig)
+
+	from := rig.Mark()
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/SEEN/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+		t.Fatalf("remove SEEN's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+	}
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	page.Refusal(t, legionIssueSub, "LEGION_NOT_CONFIGURED")
+
+	from = rig.Mark()
+	apitest.NameLegionDaemon(t, rig.Handler, "SEEN", "http://legion-seen.internal:13370")
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+		t.Errorf("the page of a board whose project names its daemon again is sent %q, want the whole answer", sent)
+	}
+}
+
+func sentTo(conn *testserver.FakeLiveConn) string {
+	var frames []byte
+	for {
+		select {
+		case sent := <-conn.Frames:
+			raw, _ := json.Marshal(sent.Frame)
+			frames = append(append(frames, raw...), '\n')
+		default:
+			return string(frames)
+		}
+	}
+}
+
+func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	gate := storetest.NewStatementGate()
+	world := newHeldLegionIssueOn(t, testserver.TestServerOptions{Tracer: gate})
+	rig := world.rig
+	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "HIDE", "alice")
+	position := testserver.PauseNotes(rig.Hub).At(testserver.NoteIs("recompute position"))
+	page := world.Open(t, person, world.held)
+	position.Wait(t, "recompute position")
+	testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+	reading, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, release)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "from legion_observations") },
+		func(context.Context, *pgx.Conn) { reading <- struct{}{}; <-resume })
+	position.Proceed()
+	testwait.Receive(t, "the issue's Legion state to be read under the grant", reading)
+	apitest.AccessWrite(t, rig.Database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	release()
+	passLegionDue(t, rig)
+	world.requireBlocker(t, "the answer after the grant is gone", page.Snapshot(t, legionIssueSub).Body, false)
+	world.requireBlocker(t, "the answer kept for a page opened later", world.Open(t, person, world.held).Snapshot(t, legionIssueSub).Body, false)
+}
+
+func TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "HIDE", "alice")
+	testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "HIDE")
+	reader := model.BrowserActor(person)
+	looked, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), reader)
+	if err != nil {
+		t.Fatalf("look up what %s sees: %v", person, err)
+	}
+	reader.Viewer = &looked
+	board := func(t *testing.T, granted bool) {
+		t.Helper()
+		spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: core.LegionBoardViewForTest, Project: "SEEN", Reader: &reader, Visible: looked.Sees})
+		ctx := api.ServerRequestContextForTest(api.DeliveryHubServerForTest(rig.Hub), core.SocketReaderContextForTest(t.Context(), reader))
+		var read core.DeliveryViewReadForTest
+		body, err := core.DeliveryHubReadLegionBoardViewForTest(rig.Hub, ctx, spec, time.Now(), &read)
+		if err != nil {
+			t.Fatalf("read the board, the grant standing %t: %v", granted, err)
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the board: %v", err)
+		}
+		if named := strings.Contains(string(encoded), world.blocker); named != granted {
+			t.Errorf("the board names %s of HIDE: %t, the grant standing %t: %s", world.blocker, named, granted, encoded)
+		}
+		if sees := slices.Contains(core.DeliveryViewReadViewerForTest(&read).Sees, "HIDE"); sees != granted {
+			t.Errorf("the board was read for a reader who sees HIDE: %t, the grant standing %t", sees, granted)
+		}
+	}
+	board(t, true)
+	apitest.AccessWrite(t, rig.Database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	board(t, false)
+}
+
+func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	world := newHeldLegionIssue(t)
+	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
+	pause := testserver.PauseNotes(world.rig.Hub)
+	begun := pause.At(testserver.NoteIs("recompute begin"))
+	first := world.Open(t, person, world.blocker)
+	begun.Wait(t, "recompute begin")
+	joined := world.Open(t, person, world.blocker)
+	again := pause.At(testserver.NoteIs("recompute begin"))
+	begun.Proceed()
+	first.Refusal(t, legionIssueSub, "NOT_FOUND")
+	world.rig.WaitFor(t, 0, "the end of the refused read", testserver.NoteIs("recompute end"))
+	if sent := sentTo(joined); sent != "" {
+		t.Fatalf("the page that joined during the refused read is told %s without a check of its own", sent)
+	}
+	again.Wait(t, "recompute begin")
+	testserver.SeedMember(t, world.rig.Database, world.rig.Deps, person, "full", "HIDE")
+	again.Proceed()
+	passLegionDue(t, world.rig)
+	if body := joined.Snapshot(t, legionIssueSub).Body; !strings.Contains(string(body), `"planning"`) {
+		t.Errorf("the page that joined during the refused read is answered %s, want the issue it may see since", body)
+	}
+}
+
+// Two credentials of one person see the same until the person is granted a private project that the token
+// does not list, so one view for both would give the token what the browser may read since. The board
+// names the blockers that the daemon reports to every reader, so its rows look at the priority's source.
+func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	for name, row := range map[string]struct {
+		view   func(heldLegionIssue) core.DeliveryLiveView
+		secret func(heldLegionIssue) string
+		change string
+	}{
+		"a visible issue": {
+			func(w heldLegionIssue) core.DeliveryLiveView { return legionIssueSubscription(w.held) },
+			func(w heldLegionIssue) string { return w.ask },
+			`"working 7"`,
+		},
+		"a hidden issue": {
+			func(w heldLegionIssue) core.DeliveryLiveView { return legionIssueSubscription(w.blocker) },
+			func(w heldLegionIssue) string { return `"planning"` },
+			"",
+		},
+		"the board": {
+			func(heldLegionIssue) core.DeliveryLiveView { return testserver.LegionView("SEEN") },
+			func(w heldLegionIssue) string { return `"priority_from":"` + w.blocker + `"` },
+			`"roles":["architect"]`,
+		},
+	} {
+		for _, first := range []string{"browser", "token"} {
+			for _, noticed := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, the %s first, the grant noticed %t", name, first, noticed), func(t *testing.T) {
+					t.Parallel()
+					world := newHeldLegionIssue(t)
+					apitest.LegionExec(t, world.rig.Database, `update issues set priority = 1 where key = $1`, world.blocker)
+					below := apitest.SeedLegionIssue(t, world.rig.Database, "SEEN", 2, "Below hidden work", "b", nil, world.blocker)
+					apitest.SeedLegionObservation(t, world.rig.Database, "SEEN", below, legion.FieldPhase, `"planning"`, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+					apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "HIDE", "alice")
+					owner := person
+					callers := map[string]model.Actor{
+						"browser": model.BrowserActor(person),
+						"token":   {Kind: "session", Owner: &owner, Credential: &model.Credential{TokenID: uuid.NewString(), TokenName: "a token that lists no project"}},
+					}
+					second := map[string]string{"browser": "token", "token": "browser"}[first]
+					conns := map[string]*testserver.FakeLiveConn{}
+					for _, who := range []string{first, second} {
+						conns[who] = world.subscribe(t, callers[who], row.view(world))
+						if sent := sentTo(conns[who]); sent == "" || strings.Contains(sent, row.secret(world)) {
+							t.Fatalf("the %s is sent %q before the grant, want an answer that names nothing of HIDE", who, sent)
+						}
+					}
+					world.rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
+					settleLegionHub(t, world.rig)
+
+					testserver.SeedMember(t, world.rig.Database, world.rig.Deps, person, "full", "HIDE")
+					if noticed {
+						api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Invalidate()
+					}
+					for minute := range 3 {
+						world.touch(t, 5+minute)
+					}
+					sent := sentTo(conns["token"])
+					if strings.Contains(sent, row.secret(world)) {
+						t.Errorf("the token, which does not see HIDE, is sent %s", sent)
+					}
+					if !strings.Contains(sent, row.change) {
+						t.Errorf("the token is sent %s, which lacks %s, a change of an issue it sees", sent, row.change)
+					}
+					if sent := sentTo(conns["browser"]); !strings.Contains(sent, row.secret(world)) {
+						t.Errorf("the browser, which sees HIDE since the grant, is sent %s, want it to hold %s", sent, row.secret(world))
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestALegionBoardOpenedWhileEverythingWasPublicNamesNothingMadePrivateSince(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	conns := map[string]*testserver.FakeLiveConn{}
+	for _, login := range []string{"alice", "full@example.com"} {
+		conns[login] = world.subscribe(t, model.BrowserActor(login), testserver.LegionView("SEEN"))
+	}
+	world.rig.WaitFor(t, 0, "the listener's first connection", testserver.ListenerConnected)
+	settleLegionHub(t, world.rig)
+
+	apitest.SeedLegionProjects(t, world.rig.Handler, "NEW")
+	above := apitest.SeedLegionIssue(t, world.rig.Database, "NEW", 1, "Work of a project made since", "a", nil, "")
+	apitest.LegionExec(t, world.rig.Database, `update issues set priority = 1 where key = $1`, above)
+	apitest.LegionExec(t, world.rig.Database, `update issues set parent_key = $1 where key = $2`, above, world.held)
+	apitest.MakeProjectPrivateTo(t, world.rig.Database, world.rig.Deps.Events, "NEW", "alice")
+	world.touch(t, 5)
+
+	source := `"priority_from":"` + above + `"`
+	for login, sees := range map[string]bool{"alice": true, "full@example.com": false} {
+		if sent := sentTo(conns[login]); strings.Contains(sent, source) != sees || !strings.Contains(sent, `"resolved_priority":1`) {
+			t.Errorf("the board of %s, who sees NEW: %t, is sent %s", login, sees, sent)
+		}
+	}
 }

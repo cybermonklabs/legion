@@ -526,10 +526,12 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 
 // AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, the two chains through the private project with
-// the priorities its corpus names, the stating child under the hidden middle with its own priority
-// and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
-// links and no deeper, the two roots blocked across into the private project, a leaf and an issue
-// with no event, and its private project's access as the access package stores it.
+// the priorities its corpus names, a repository and components on the hidden middle and on the
+// visible priority top, which no issue of another project takes, the stating child under the hidden
+// middle with its own priority and the issue below it, each `advances` relation its corpus names, a
+// chain of refs.IssueDepthCap links and no deeper, the two roots blocked across into the private
+// project, a leaf and an issue with no event, and its private project's access as the access package
+// stores it.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
 	database, corpus := seeded(t, AccessTree)
@@ -598,6 +600,27 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	if top := number(t, database, "the priority top's own priority", `select count(*) from issues where key = $1 and project_key = $2 and priority = $3`,
 		corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority); top != 1 {
 		t.Errorf("%s is not an issue of %s with priority %d of its own", corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority)
+	}
+	for _, stored := range []struct{ what, key, repo, components, owner string }{
+		{"the hidden issue that states both", corpus.HiddenMiddle, accessHiddenMiddleRepo, componentID(0), corpus.HiddenMiddle},
+		{"the visible issue below it", corpus.VisibleChild, "", "", ""},
+		{"the visible issue that states both", corpus.PriorityTop, accessPriorityTopRepo, componentID(1), corpus.PriorityTop},
+		{"the hidden issue below that", corpus.HiddenLink, "", "", ""},
+		{"the visible issue below the hidden one between", corpus.BelowHiddenLink, "", "", ""},
+		{"a visible issue beside the hidden one", accessTreeLayout().issues[accessBesideHiddenLink].key, "", "", corpus.PriorityTop},
+	} {
+		var repo, components, resolvedRepo, owner string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(i.repo, ''), coalesce((select string_agg(m.component_id, ',' order by m.component_id) from issue_component_members m where m.issue_key = i.key), ''),
+			       coalesce(r.repo, ''), coalesce(r.component_owner, '')
+			from issues i join issue_resolved r on r.issue_key = i.key where i.key = $1`, stored.key).Scan(&repo, &components, &resolvedRepo, &owner); err != nil {
+			t.Fatalf("read the repository and components of %s: %v", stored.key, err)
+		}
+		takes := map[string]string{corpus.HiddenMiddle: accessHiddenMiddleRepo, corpus.PriorityTop: accessPriorityTopRepo}[stored.owner]
+		if repo != stored.repo || components != stored.components || owner != stored.owner || resolvedRepo != takes {
+			t.Errorf("%s, %s, states %q and %q and takes %q and the components of %q, want %q and %q, and %q and %q",
+				stored.what, stored.key, repo, components, resolvedRepo, owner, stored.repo, stored.components, takes, stored.owner)
+		}
 	}
 	for _, stated := range []struct {
 		key      string

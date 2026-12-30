@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -657,7 +658,7 @@ func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) 
 	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "the settler whose repository read fails", core.CheckStatesHooksForTest{})
 	rig.Owe(t, rig.Issue)
 	after := apitest.LastEventID(t, rig.Database)
-	ran, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	if refused.Failed.Load() == 0 {
 		t.Fatal("the settle sent no read of the issue's repository")
 	}
@@ -686,14 +687,14 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	rig.Exec(t, `update check_state_serials set basis_owed = pg_current_xact_id() where issue_key = $1`, rig.Issue)
 	reads, marks := 0, apitest.MarksHeld(t, rig.Database, rig.Issue)
 	other := rig.SettlerOf(t, (*api.ServerDepsForTest(rig.Served)), "another process", *core.NewCheckStatesHooksForTest(core.CheckStatesHooksFieldsForTest{AfterMarks: func(string) { reads++ }}))
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	left := apitest.MarksHeld(t, rig.Database, rig.Issue)
 	if !ran || failed || owed || reads != 0 || len(marks) != 1 || len(left) != 1 || left[0].Id != marks[0].Id || !left[0].DueAt.Equal(marks[0].DueAt) {
 		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, the marks %+v; want a turn that reads nothing and leaves %+v", ran, failed, owed, reads, left, marks)
 	}
 	listed := func() bool {
 		t.Helper()
-		issues, err := api.CheckStatesSettlerOwedIssuesForTest(other, poolguard.WithTransactionTracking(t.Context()))
+		issues, err := api.CheckStatesSettlerOwedIssuesForTest(other, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		if err != nil {
 			t.Fatalf("list the issues that are due: %v", err)
 		}
@@ -706,7 +707,7 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	if !listed() {
 		t.Fatal("a pass leaves out the issue at its retry time")
 	}
-	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !ran || failed || reads == 0 {
+	if ran, failed, _ := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue); !ran || failed || reads == 0 {
 		t.Fatalf("the settle at the retry time: ran=%t failed=%t, %d reads; want one that reads", ran, failed, reads)
 	}
 }

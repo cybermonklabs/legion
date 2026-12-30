@@ -1,16 +1,19 @@
 package api
 
 import (
+	"net/http"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"net/http"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/issues/{key}/messages",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	Method:     http.MethodPost,
+	Pattern:    "/api/v1/issues/{key}/messages",
+	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:      core.SightPathForAPI,
 	Description: "Post an issue message; target and delivery address a session or role. A reply names the message it answers in in_reply_to, and one block of it in in_reply_to_block. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + " A reply to a deleted message is 409 POST_DELETED: a withdrawn post takes no new text." +
 		" " + core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
 		" POST /api/v1/agents/{session_id}/messages also accepts in_reply_to_block. For the delivery callback " +

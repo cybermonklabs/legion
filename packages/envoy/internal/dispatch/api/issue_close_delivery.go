@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -19,7 +20,11 @@ func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
-	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	if core.AdmittedIssueWriteProject(ctx) != "" {
+		options = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	}
+	if err := pgx.BeginTxFunc(ctx, pool, options, func(tx pgx.Tx) error {
 		var err error
 		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		return err

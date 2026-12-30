@@ -55,7 +55,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	var page continuedFirstPage
 	var items []issueListItemV2
 	if read.routeStatus == "" {
-		err := s.inContinuationSnapshot(ctx, func(tx pgx.Tx) error {
+		err := s.InContinuationSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
 				return err
@@ -74,7 +74,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 		s.enrichIssueListV2(ctx, items, read.known)
 	} else {
 		var ok bool
-		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
+		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InContinuationSnapshot,
 			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 				var err error
 				if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
@@ -103,13 +103,13 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.steps {
+	if err == nil {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
 }
 
-func (s *Server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+func (s *Server) InContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, read)
 }
 
@@ -325,7 +325,7 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 			`where `+issueFilteredRowFilterOver(f.ProjectScan, true, issueListArmsOverSets)+issuePriorityTypeGuard+issueAdvancesTypeGuard)
 	case terms.Priority || terms.Advances:
 		startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
-		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, true, columns, "", terms.Priority, terms.Advances)
+		with = startTerms + `, ` + issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, true, f.HidesRows, columns, "", terms.Priority, terms.Advances)
 	default:
 		startTerms, _ := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", false)
 		with = startTerms + `, ` + issueContinuedFiltered("candidates i", pinnedJoin, columns,

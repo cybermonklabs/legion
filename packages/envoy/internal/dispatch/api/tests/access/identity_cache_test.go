@@ -17,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -160,26 +158,6 @@ func newCacheStores(t *testing.T, off bool, raw *store.Store) (*cacheProcess, *s
 		process.cache = identity.NewCache(process.clock)
 	}
 	return process, recorded
-}
-
-func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Store {
-	t.Helper()
-	at = at.UTC().Truncate(time.Microsecond)
-	const schema = "standing_clock"
-	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
-		create schema %[1]s;
-		create function %[1]s.now() returns timestamptz language sql stable as $$ select '%[2]s'::timestamptz $$;
-	`, schema, at.Format(time.RFC3339Nano))); err != nil {
-		t.Fatalf("stand the database's clock still: %v", err)
-	}
-	standing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
-	})
-	var now time.Time
-	if err := standing.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil || !now.Equal(at) {
-		t.Fatalf("the standing clock reads %s (%v), want %s", now, err, at)
-	}
-	return standing
 }
 
 func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, person identity.Identity) *docs.Service {
@@ -503,7 +481,7 @@ func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
 // use, since the database finds a minute not yet passed at each; one whose use is dated 61
 // seconds back has its use written by the first read alone, and the two refills after it, each a
 // read of last_used_at again, write none. Requests inside an entry write nothing either. The
-// database's clock stands still (standingDatabaseClock), so the second short of the minute stays
+// database's clock stands still (storetest.ClockAt), so the second short of the minute stays
 // short of it however long the runner takes.
 func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	t.Parallel()
@@ -517,7 +495,7 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			process := newAPIProcess(t, false, standingDatabaseClock(t, storetest.Open(t), time.Now()), func(p *cacheProcess) identity.Identity {
+			process := newAPIProcess(t, false, storetest.ClockAt(t, storetest.Open(t), time.Now()), func(p *cacheProcess) identity.Identity {
 				return identity.HeaderIdentity{People: p.people, Cache: p.cache}
 			})
 			id, secret := process.mintToken(t, asHeaderPerson, "a busy agent's token", []string{model.ScopePerson})

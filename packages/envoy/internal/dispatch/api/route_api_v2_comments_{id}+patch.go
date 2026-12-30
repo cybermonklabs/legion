@@ -1,14 +1,17 @@
 package api
 
 import (
+	"net/http"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"net/http"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		Method:     http.MethodPatch, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +

@@ -356,6 +356,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	apitest.SeedPeople(t, database, "carol")
 	issue := apitest.CreateInteractionIssue(t, handler, "SET", "Settled by agents", "A paragraph to look at.\n")
 	spec := "dispatch://" + issue.Key + "/spec"
 	pod := func(subject string) string {

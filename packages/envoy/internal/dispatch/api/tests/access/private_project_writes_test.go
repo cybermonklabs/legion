@@ -113,6 +113,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 		rig.Issue(t, apitest.BrokerTestProject, "Put under a missing parent", nil),
 		rig.Issue(t, apitest.BrokerTestProject, "Put under a parent by the naming token", nil),
 	}
+	waiter := rig.Issue(t, apitest.BrokerTestProject, "Waits on the private issue", map[string]any{"blocked_by": []string{private}})
 	rig.MakePrivate(t)
 	value := func(field, key string) any {
 		if field == "blocked_by" {
@@ -191,6 +192,24 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 			t.Fatalf("the create made %s blocked by %v, want %s", issue.Key, issue.BlockedBy, private)
 		}
 	})
+
+	t.Run("writeBlockedBy: a PATCH that clears the list of an issue blocked by the private issue", func(t *testing.T) {
+		clear := func(token string) *httptest.ResponseRecorder {
+			return rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+waiter, map[string]any{"blocked_by": []string{}})
+		}
+		kept := clear(apitest.ScopedToken)
+		apitest.RequireTaken(t, "the PATCH of a token that does not name the private project", kept, http.StatusOK)
+		if issue := apitest.DecodeBody[model.Issue](t, kept); len(issue.BlockedBy) != 0 {
+			t.Fatalf("the PATCH answered the blockers %v, want none", issue.BlockedBy)
+		}
+		if apitest.CountRows(t, rig.Database, `select count(*) from issue_links where issue_key = $1 and target_key = $2`, waiter, private) != 1 {
+			t.Fatal("the PATCH of a token that does not name the private project removed the private blocker")
+		}
+		apitest.RequireTaken(t, "the PATCH of the token that names the private project", clear(apitest.NamingToken), http.StatusOK)
+		if apitest.CountRows(t, rig.Database, `select count(*) from issue_links where issue_key = $1`, waiter) != 0 {
+			t.Fatal("the PATCH of the token that names the private project kept the private blocker")
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -200,7 +219,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	private := rig.Issue(t, apitest.PrivateTestProject, "A private project's issue", nil)
 	own := rig.Issue(t, apitest.BrokerTestProject, "An issue of the caller's own project", nil)
 	rig.MakePrivate(t)
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 	for _, site := range []struct {
 		name, code string
 		read       func(tx pgx.Tx, caller, key string) error
@@ -259,7 +278,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
 	rig.MakePrivate(t)
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 	for _, site := range []struct {
 		name, code string
 		status     int

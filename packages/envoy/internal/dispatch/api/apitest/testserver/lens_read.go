@@ -15,21 +15,21 @@ import (
 )
 
 func (r ReasoningRig) LensesResponse(on, login string) *httptest.ResponseRecorder {
-	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, login)
+	r.T.Helper()
+	return apitest.DispatchRequest(r.T, r.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, login)
 }
 
 func (r ReasoningRig) Lenses(on, login string) api.NodeLensesForTest {
-	r.t.Helper()
+	r.T.Helper()
 	response := r.LensesResponse(on, login)
 	if response.Code != http.StatusOK {
-		r.t.Fatalf("read the lenses on %s as %s: status=%d body=%s", on, login, response.Code, response.Body.String())
+		r.T.Fatalf("read the lenses on %s as %s: status=%d body=%s", on, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.NodeLensesForTest](r.t, response)
+	return apitest.DecodeBody[api.NodeLensesForTest](r.T, response)
 }
 
 func (r ReasoningRig) InvokeChain(on string, n int, stacked bool) []api.LensInvokedForTest {
-	r.t.Helper()
+	r.T.Helper()
 	chain := make([]api.LensInvokedForTest, 0, n)
 	for index := range n {
 		at, extra := on, map[string]any(nil)

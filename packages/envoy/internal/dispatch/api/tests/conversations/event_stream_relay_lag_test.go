@@ -26,7 +26,7 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	awaitNoSettlementPending(t, database)
+	apitest.AwaitNoSettlementPending(t, database)
 
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
 	(*core.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond

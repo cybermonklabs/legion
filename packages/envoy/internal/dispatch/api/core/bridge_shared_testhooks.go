@@ -5,23 +5,21 @@ package core
 import (
 	"context"
 	"encoding/json"
-
 	"net/http"
 	"net/url"
 	"sync"
-
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -29,14 +27,19 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AdmitCallerForTest = AdmitCaller
+
 type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
 
+<<<<<<< refs/scratch/c29
 const AgentTokenUseForTest = agentTokenUse
 
 const SessionUseBeginForTest = sessionUseBegin
 
+=======
+>>>>>>> refs/scratch/j14201
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 const AnyAdvancesFilterForTest = AnyAdvancesFilter
@@ -94,6 +97,8 @@ const AsOfAnswersForTest = AsOfAnswersForAPI
 const AsOfNoHistoryForTest = AsOfNoHistoryForAPI
 
 const AsOfParameterForTest = AsOfParameter
+
+var AsServerForTest = AsServer
 
 var AskRewriteBoundForTest = AskRewriteBound
 
@@ -208,6 +213,10 @@ func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string
 
 type CheckStatesHooksForTest = CheckStatesHooks
 
+func CheckStatesHooksWaitingForTest(v *CheckStatesHooks) *func(at time.Time, ok bool) {
+	return &v.Waiting
+}
+
 type CheckStatesScheduleFieldsForTest struct {
 	Batch    int
 	MinGap   time.Duration
@@ -239,9 +248,15 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
 var CodePairForTest = CodePair
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
+
+var CommentListCacheGetForTest = (*CommentListCache).get
+
+type CommentListKeyFieldsForTest struct {
+	Filter string
+	Owner  string
+	Trees  bool
+}
 
 type CommentReadForTest = CommentRead
 
@@ -260,8 +275,6 @@ const CompressibleMinimumForTest = CompressibleMinimum
 const ControllerRuleForTest = ControllerRuleForAPI
 
 var CountBM25ForTest = countBM25
-
-var CurrentSessionMoveForTest = CurrentSessionMove
 
 var CutTextForTest = CutText
 
@@ -315,6 +328,8 @@ type DeliveryHubForTest = DeliveryHub
 
 func DeliveryHubGenerationForTest(v *DeliveryHub) *hubGeneration { return v.generation }
 
+func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
+
 func DeliveryHubMuForTest(v *DeliveryHub) *sync.Mutex { return &v.mu }
 
 func DeliveryHubNoteCauseForTest(v *deliveryHubNote) string { return v.cause }
@@ -367,7 +382,9 @@ type DeliveryLiveSpecFieldsForTest struct {
 	Preset  int
 	Project string
 	Query   url.Values
+	Reader  *model.Actor
 	To      time.Time
+	Visible []string
 }
 
 func DeliveryLiveSpecFromForTest(v *deliveryLiveSpec) *time.Time { return &v.from }
@@ -399,6 +416,8 @@ type DeliveryViewReadForTest = deliveryViewRead
 type DeliveryWriteForTest = DeliveryWrite
 
 var DepsCiEvidenceForTest = Deps.CiEvidence
+
+var DepsSystemWorkForTest = Deps.SystemWork
 
 var DerefForTest = Deref
 
@@ -452,11 +471,21 @@ func EventStreamRelayWaitFuncForTest(v *EventStreamRelay) func() { return v.Wait
 
 var EveryReaderForTest = EveryReader
 
-var ExternalURLForTest = externalURL
-
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
 var FootnoteParseOfForTest = footnoteParseOf
+
+func GitHubSnippetFilesComparedForTest(v *GitHubSnippetFiles) *func() { return &v.compared }
+
+func GitHubSnippetFilesFilesForTest(v *GitHubSnippetFiles) *bytelru.Cache[string, string] {
+	return v.files
+}
+
+func GitHubSnippetFilesGenerationsForTest(v *GitHubSnippetFiles) map[string]int64 {
+	return v.generations
+}
+
+func GitHubSnippetFilesMuForTest(v *GitHubSnippetFiles) *sync.Mutex { return &v.mu }
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -549,6 +578,7 @@ func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
 var JudgedRoutesForTest = JudgedRoutes
 
 const KeyedAnswerKeptForTest = KeyedAnswerKept
+const KeptRefusalWithheldForTest = keptRefusalWithheld
 
 var KeyedBodyCloseForTest = (*KeyedBody).Close
 
@@ -565,6 +595,8 @@ const KindStateForTest = KindStateForAPI
 type KnownSessionForTest = KnownSession
 
 const KnownSessionIDMaxForTest = KnownSessionIDMax
+
+type LazyViewerForTest = LazyViewer
 
 type LegionBoardCardForTest = legionBoardCard
 
@@ -647,6 +679,8 @@ var LockProjectIssueDependenciesForTest = LockProjectIssueDependencies
 
 type LoneCRWarnerForTest = LoneCRWarner
 
+var LostReaderObserverForTest = &lostReaderObserver
+
 type MarkV2ForTest = MarkV2
 
 const MarkdownRoundTripLimitForTest = MarkdownRoundTripLimit
@@ -679,6 +713,8 @@ const MessageDeliveryColumnsForTest = MessageDeliveryColumns
 
 type MessageRecoveryForTest = MessageRecovery
 
+type MountForTest = Mount
+
 type MyReviewsReadForTest = MyReviewsRead
 
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
@@ -699,8 +735,12 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
+func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
+	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
+}
+
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
-	return &deliveryLiveSpec{at: f.At, from: f.From, issue: f.Issue, kind: f.Kind, preset: f.Preset, project: f.Project, query: f.Query, to: f.To}
+	return &deliveryLiveSpec{at: f.At, from: f.From, issue: f.Issue, kind: f.Kind, preset: f.Preset, project: f.Project, query: f.Query, reader: f.Reader, to: f.To, visible: f.Visible}
 }
 
 func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
@@ -710,8 +750,6 @@ func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 	return &HeldRequestKey{Kept: f.Kept, Recovery: f.Recovery, Response: f.Response, Status: f.Status}
 }
-
-var NewLensForTest = NewLens
 
 func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
 	return &LiveKind{Resumes: f.Resumes, Start: f.Start}
@@ -731,6 +769,10 @@ func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRu
 
 func NewPastAnswerForTest(f PastAnswerFieldsForTest) *PastAnswer {
 	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, Misnamed: f.Misnamed, Route: f.Route}
+}
+
+func NewReadAttemptForTest(f ReadAttemptFieldsForTest) *ReadAttempt {
+	return &ReadAttempt{began: f.Began}
 }
 
 func NewReasoningCallerForTest(f ReasoningCallerFieldsForTest) *ReasoningCaller {
@@ -824,6 +866,8 @@ const NoPlanTaskReasonForTest = noPlanTaskReason
 var NodeNotFoundForTest = NodeNotFound
 
 var NullableTextForTest = NullableText
+
+var ObserveSnapshotOnceBeganForTest = &observeSnapshotOnceBegan
 
 const OnlyV2ForTest = OnlyV2ForAPI
 
@@ -932,8 +976,6 @@ const ProjectPathProjectForTest = ProjectPathProjectForAPI
 
 const ProjectPathResultForTest = ProjectPathResultForAPI
 
-const ProjectPathSessionForTest = ProjectPathSessionForAPI
-
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
@@ -943,6 +985,12 @@ type QueryerForTest = Queryer
 type QueuedLiveEventForTest = QueuedLiveEvent
 
 func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
+
+type ReadAttemptFieldsForTest struct {
+	Began bool
+}
+
+type ReadAttemptKeyForTest = ReadAttemptKey
 
 var ReadBM25ForTest = readBM25
 
@@ -1070,6 +1118,8 @@ type RequestKeyClaimForTest = RequestKeyClaim
 
 type RequestKeyClaimKeyForTest = RequestKeyClaimKey
 
+type RequestViewerKeyForTest = RequestViewerKey
+
 const ResolutionAttemptsForTest = ResolutionAttempts
 
 func ResolvedCallerActorForTest(v *ResolvedCaller) *model.Actor { return &v.Actor }
@@ -1150,8 +1200,6 @@ type RuleCallerFieldsForTest struct {
 }
 
 type RuleCallerForTest = RuleCaller
-
-var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
 	Body     []byte
@@ -1482,9 +1530,15 @@ const ViewQuietForTest = viewQuiet
 
 var ViewerFromForTest = ViewerFrom
 
+var ViewerHidesRowsForTest = ViewerHidesRows
+
+var ViewerReadsForTest = ViewerReads
+
 var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
+
+type WithheldRefusalForTest = withheldRefusal
 
 var WriteErrorForTest = WriteError
 
@@ -1493,5 +1547,3 @@ var WriteIssueClaimForTest = writeIssueClaim
 var WriteReasoningNodesForTest = WriteReasoningNodes
 
 type WriteRecipientFieldsForTest = writeRecipientFields
-
-var AdmitCallerForTest = AdmitCaller

@@ -14,7 +14,7 @@ func TestAListOfTheAsksThatWaitOnAnEmptyLoginIsEmpty(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssues(t, database)
 	seedAsk(t, database, question("Who follows?"))
-	reads := NewReads(database.Pool, Settings{})
+	reads := NewReads(database.Pool, Settings{HidesRows: func(context.Context) bool { return false }})
 	reader := alice
 	reader.Credential = &model.Credential{}
 	credential, err := access.CredentialArgument(reader)

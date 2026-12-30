@@ -6,11 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRepositories},
+		Method:     http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +

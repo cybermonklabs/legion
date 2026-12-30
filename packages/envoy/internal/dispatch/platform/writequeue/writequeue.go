@@ -27,6 +27,7 @@ var errAfterWrites = errors.New("writequeue: Send runs no step of AfterWrites, a
 // Hooks tie state that a caller holds outside the transaction to its commit. Each may be nil.
 //
 // Reads returns the context under which a read finds the writes the queue still holds.
+// Step returns each write that the queue is given as the queue is to run it.
 // LastWrites writes behind every queued step, in the queue's own batch.
 //
 // AroundCommit calls commit once and returns its error. What it locks before that call cannot
@@ -36,6 +37,7 @@ var errAfterWrites = errors.New("writequeue: Send runs no step of AfterWrites, a
 // Discarded runs at each Discard, and where Commit rolls back a write that failed.
 type Hooks struct {
 	Reads        func(ctx context.Context) context.Context
+	Step         func(step Step) Step
 	LastWrites   func(ctx context.Context) error
 	AroundCommit func(ctx context.Context, commit func(context.Context) error) error
 	Discarded    func()
@@ -87,7 +89,7 @@ func (w *Writes) Queue(step Step) error {
 	if err := w.Refusal(); err != nil {
 		return err
 	}
-	w.queue = append(w.queue, step)
+	w.queue = append(w.queue, w.given(step))
 	return nil
 }
 
@@ -96,7 +98,7 @@ func (w *Writes) AfterWrites(step Step) error {
 	if err := w.Refusal(); err != nil {
 		return err
 	}
-	w.afterWrites = append(w.afterWrites, step)
+	w.afterWrites = append(w.afterWrites, w.given(step))
 	return nil
 }
 
@@ -147,9 +149,11 @@ func (w *Writes) Refusal() error {
 // Write queues step while the queue is open. It adds step to the queue's batch in LastWrites,
 // and runs it at once after that batch went.
 func (w *Writes) Write(ctx context.Context, step Step) error {
-	switch {
-	case w == nil:
+	if w == nil {
 		return ErrNoQueue
+	}
+	step = w.given(step)
+	switch {
 	case !w.sealed:
 		w.queue = append(w.queue, step)
 		return nil
@@ -157,6 +161,13 @@ func (w *Writes) Write(ctx context.Context, step Step) error {
 		return step(w.batch)
 	}
 	return store.RunWrite(ctx, w.tx, step)
+}
+
+func (w *Writes) given(step Step) Step {
+	if w.hooks.Step == nil {
+		return step
+	}
+	return w.hooks.Step(step)
 }
 
 // ReadContext returns the context under which a read finds the writes the queue still holds.

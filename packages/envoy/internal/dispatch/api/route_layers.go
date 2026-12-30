@@ -30,6 +30,16 @@ func routeUsesControllerRule(route core.ApiRoute) bool {
 	return routeWrites(route) && callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI
 }
 
+func routeTakesCredential(route core.ApiRoute) bool {
+	return !core.CallerKindFactsOf(route.Caller.Kind).NoCredential
+}
+
+func routeReads(route core.ApiRoute) bool { return route.Method == http.MethodGet }
+
+func (*server) judgeViewer(ctx context.Context, _ core.Queryer, caller core.RuleCaller, _ *core.RuleStep, _ []byte) (layerJudgement, error) {
+	return layerJudgement{marked: core.WithStepViewer(ctx, caller.Actor, caller.Viewer)}, nil
+}
+
 func (*server) judgesNothing(context.Context, core.Queryer, core.RuleCaller, *core.RuleStep, []byte) (layerJudgement, error) {
 	return layerJudgement{}, nil
 }

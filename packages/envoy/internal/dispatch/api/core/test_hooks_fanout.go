@@ -89,7 +89,7 @@ func (f *TestHookFanout) Dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.Partial)
 	f.mu.Unlock()
-	conn, err := f.Server.Deps.Store.Pool.TestHooksListener(ctx)
+	conn, err := f.Server.Deps.System.Pool.TestHooksListener(ctx)
 	if err != nil {
 		return nil, err
 	}

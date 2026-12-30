@@ -930,7 +930,7 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 // create before that is refused naming the issue there, the control that the gate would name it.
 func TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.AfterTheViewerRead{}
+	hook := &testserver.AfterTheViewerRead{}
 	options := testserver.NearCopyVerdictOptions(t)
 	options.Tracer = hook
 	rig := testserver.NewPrivateProjectRig(t, options)

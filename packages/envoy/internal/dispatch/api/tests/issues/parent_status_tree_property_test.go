@@ -357,7 +357,7 @@ func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 	return met
 }
 
-func (m *treeModel) apply(e treeEvent, created string) {
+func (m *treeModel) Apply(e treeEvent, created string) {
 	switch e.kind {
 	case treeCreate:
 		m.issues[created] = treeModelIssue{project: e.project, status: model.IssueStatusTriage, parent: e.parent}
@@ -611,7 +611,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		}
 		cases := m.cases(e, want)
 		if want.taken {
-			m.apply(e, "")
+			m.Apply(e, "")
 		}
 		return cases
 	case treeProjectMove:
@@ -665,7 +665,7 @@ func (run *treeRun) step(e treeEvent) []string {
 			run.Fail("the create took the key %q, which an issue holds or held, or which is not of project %s", answer.Key, e.project)
 		}
 	}
-	m.apply(e, answer.Key)
+	m.Apply(e, answer.Key)
 	return cases
 }
 

@@ -258,7 +258,7 @@ func (s *Server) ReadProjectedCloseChecks(
 	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.WithoutBeforeCommit(WithAdmittedReads(ctx))
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
@@ -287,9 +287,10 @@ func (s *Server) ReadProjectedCloseChecks(
 }
 
 func (s *Server) startCloseCheckRead(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*CloseCheckRead, error) {
-	if _, open, err := IssueStatus(ctx, key, PooledOwnerRead(q)); err != nil || !open {
+	if _, open, err := admittedIssueStatus(ctx, q, key); err != nil || !open {
 		return nil, err
 	}
+	ctx = WithAdmittedReads(ctx)
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
 		return nil, err

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -365,8 +367,25 @@ var verificationDocumentOfReadQuery = `
 	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + RoleHolderFirst
 
 func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, RepositoryAnswer, error) {
+	var artifact model.Artifact
 	var repo repoScan
-	artifact, err := docs.ScanArtifact(s.Deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+	var err error
+	read := func(q store.Queryer) error {
+		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+		return err
+	}
+	listed := AdmittedIssueWriteProject(ctx)
+	if listed == "" || access.HidesIssue(ctx, issueKey) {
+		err = read(s.Deps.Store.Pool)
+	} else {
+		var project string
+		project, _, err = listedIssueProject(ctx, s.Deps.Store.Pool, issueKey, listed)
+		if err == nil && project == listed {
+			err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerWalksIssueTree, read)
+		} else if err == nil {
+			err = read(s.Deps.Store.Pool)
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, RepositoryAnswer{}, nil
 	}

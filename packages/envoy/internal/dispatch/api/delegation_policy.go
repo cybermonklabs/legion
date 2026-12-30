@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -278,7 +279,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	return nil
 }
 
-func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(context.Context, core.Queryer, string) (string, bool, error), covers, id string) error {
+func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(context.Context, store.Queryer, string) (string, bool, error), covers, id string) error {
 	project, _, err := lookup(ctx, q, id)
 	if err != nil {
 		return err

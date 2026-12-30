@@ -413,6 +413,48 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, want)
 }
 
+func TestAFullBlockerListCountsTheLinksReadUnderTheDependencyLock(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	keys := apitest.CreateListedIssues(t, handler, "CORE", 22)
+	issue, held := keys[0], keys[1:]
+	apitest.SeedExec(t, database, "hold twenty-one blockers", `insert into issue_links (issue_key, kind, target_key) select $1, 'blocked_by', unnest($2::text[])`, issue, held)
+
+	ctx := context.Background()
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+		t.Fatal(err)
+	}
+	writeHandler, pid := testserver.OneConnectionHandler(t, deps)
+	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"blocked_by": held}, "alice")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		writeHandler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
+		t.Fatalf("the full list answered %d %s before it queued behind CORE's dependency lock", response.Code, response.Body.String())
+	}
+	if _, err := gate.Exec(ctx, `delete from issue_links where issue_key = $1 and target_key = $2`, issue, held[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response := apitest.AwaitResponse(t, answered)
+	if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || text != "blocked_by is 1 over the 20-item limit (21/20)" {
+		t.Fatalf("a list that adds back a removed blocker answered %d %s, want its refusal at the 20-item limit", response.Code, response.Body.String())
+	}
+	if stored := apitest.ReadTestIssue(t, handler, issue).BlockedBy; !sameBlockerKeys(stored, held[1:]) {
+		t.Fatalf("%s is blocked by %v after the refusal, want %v", issue, stored, held[1:])
+	}
+}
+
 type blockerChangeAnswer struct {
 	Needs       *[]string       `json:"needs"`
 	BlockedBy   []string        `json:"blocked_by"`

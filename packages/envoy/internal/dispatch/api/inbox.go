@@ -66,6 +66,9 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+		return nil, err
+	}
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
 	shown, err := s.AskUses().Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, asks.Waiting(credential, project, assignee, unassigned), asking.Showing{

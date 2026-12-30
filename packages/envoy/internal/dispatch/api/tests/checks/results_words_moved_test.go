@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -215,7 +216,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 	wantPublished(t, "before edit", rig, id, apitest.CiJobRepository, ciJobCommit, want)
 	rig.Upload(t, rig.Issue, block(wordsMovedBranch))
 	after := apitest.LastEventID(t, rig.Database)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	marks, _, err := api.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
 	if err != nil || len(marks) == 0 {
 		t.Fatalf("the edit left no due mark: %v (%v)", marks, err)

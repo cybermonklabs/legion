@@ -48,7 +48,7 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 		return Listed{}, err
 	}
 	var listed Listed
-	err = a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+	err = a.Reads.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer) error {
 		first := &store.ReadBatch{}
 		asks.QueueSnapshotTime(first, &listed.AsOf)
 		page := &list.Page
@@ -58,10 +58,7 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				return err
 			}
 			first = nil
-			viewer, err := access.Resolve(ctx, tx, caller)
-			if err != nil {
-				return err
-			}
+			var err error
 			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
 				return err
 			}

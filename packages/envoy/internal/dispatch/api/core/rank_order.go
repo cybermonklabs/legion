@@ -20,9 +20,11 @@ func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string
 		return nil, nil
 	}
 	var projects []string
-	if err := q.QueryRow(ctx, `
-		select array(select p from delivery_rank_order_projects($1::text[]) p order by p)
-	`, seeds).Scan(&projects); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerMaintainsRankOrders, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select array(select p from delivery_rank_order_projects($1::text[]) p order by p)
+		`, seeds).Scan(&projects)
+	}); err != nil {
 		return nil, fmt.Errorf("read the projects whose delivery-rank order %v can move: %w", seeds, err)
 	}
 	return projects, nil
@@ -54,12 +56,21 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 
 func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrders, error) {
 	orders := rankOrders{projects: projects, before: make([]deliveryrank.ProjectOrder, len(projects))}
-	for index, project := range projects {
-		order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
-		if err != nil {
-			return rankOrders{}, err
+	if len(projects) == 0 {
+		return orders, nil
+	}
+	err := store.AsOwner(ctx, tx, store.OwnerMaintainsRankOrders, func(tx pgx.Tx) error {
+		for index, project := range projects {
+			order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
+			if err != nil {
+				return err
+			}
+			orders.before[index] = order
 		}
-		orders.before[index] = order
+		return nil
+	})
+	if err != nil {
+		return rankOrders{}, err
 	}
 	return orders, nil
 }
@@ -69,41 +80,47 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 		return nil
 	}
 	return ledger.AfterWrites(func(batch *store.WriteBatch) error {
-		for index, project := range orders.projects {
-			if _, err := tx.Exec(ctx, `insert into delivery_rank_project_revisions (project_key, revision)
-				values ($1, 0) on conflict do nothing`, project); err != nil {
-				return err
+		return store.AsOwner(ctx, tx, store.OwnerMaintainsRankOrders, func(tx pgx.Tx) error {
+			for index, project := range orders.projects {
+				if _, err := tx.Exec(ctx, `insert into delivery_rank_project_revisions (project_key, revision)
+					values ($1, 0) on conflict do nothing`, project); err != nil {
+					return err
+				}
+				if err := store.ExecLockWait(ctx, tx, `select revision from delivery_rank_project_revisions where project_key = $1 for update`, project); err != nil {
+					return err
+				}
+				after, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
+				if err != nil {
+					return err
+				}
+				before := orders.before[index]
+				if after.Unread != nil || (before.Unread == nil && slices.Equal(before.Keys, after.Keys)) {
+					continue
+				}
+				if _, err := tx.Exec(ctx, `select delivery_rank_advance_project($1)`, project); err != nil {
+					return fmt.Errorf("advance the delivery-rank revision of %s: %w", project, err)
+				}
+				var revision int64
+				if err := tx.QueryRow(ctx, `select revision from delivery_rank_project_revisions where project_key = $1`, project).Scan(&revision); err != nil {
+					return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
+				}
+				after.Revision = revision
+				event, err := s.RankOrderEvent(ctx, tx, project, actor, after)
+				if err != nil {
+					return err
+				}
+				var queued error
+				store.QueueAsOwner(batch, store.OwnerMaintainsRankOrders, func(batch *store.WriteBatch) {
+					queued = s.Deps.Events.QueueAppend(batch, event, func(written model.Event) {
+						*appended = append(*appended, &written)
+					})
+				})
+				if queued != nil {
+					return queued
+				}
 			}
-			if err := store.ExecLockWait(ctx, tx, `select revision from delivery_rank_project_revisions where project_key = $1 for update`, project); err != nil {
-				return err
-			}
-			after, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
-			if err != nil {
-				return err
-			}
-			before := orders.before[index]
-			if after.Unread != nil || (before.Unread == nil && slices.Equal(before.Keys, after.Keys)) {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `select delivery_rank_advance_project($1)`, project); err != nil {
-				return fmt.Errorf("advance the delivery-rank revision of %s: %w", project, err)
-			}
-			var revision int64
-			if err := tx.QueryRow(ctx, `select revision from delivery_rank_project_revisions where project_key = $1`, project).Scan(&revision); err != nil {
-				return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
-			}
-			after.Revision = revision
-			event, err := s.RankOrderEvent(ctx, tx, project, actor, after)
-			if err != nil {
-				return err
-			}
-			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) {
-				*appended = append(*appended, &written)
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 

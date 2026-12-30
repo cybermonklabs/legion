@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -59,7 +60,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		comment := rig.SupersededAttempt(issue)
 		before := storetest.LaterReleaseRows(t, database, []string{comment}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.NameAttemptByMessageIntent(issue, comment, 1) })
-		if err := api.ServerSettleSupersededMentionsForTest(served, context.Background()); err != nil {
+		if err := api.ServerSettleSupersededMentionsForTest(served, store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's superseded pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -80,7 +81,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		gone := rig.StrandMentions(issue, 1, "9 minutes", false)[0]
 		before := storetest.LaterReleaseRows(t, database, []string{gone}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.NameAttemptByMessageIntent(issue, gone, 1) })
-		if err := api.ServerSettleUndeliverableForTest(served, context.Background()); err != nil {
+		if err := api.ServerSettleUndeliverableForTest(served, store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's undeliverable pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -106,7 +107,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		comment := rig.SupersededAttempt(issue)
 		laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
 		before := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...)
-		if err := api.ServerSettleSupersededMentionsForTest(served, ctx); err != nil {
+		if err := api.ServerSettleSupersededMentionsForTest(served, store.WithSystemWork(ctx)); err != nil {
 			t.Fatalf("the sweep's superseded pass: %v", err)
 		}
 		var state, failure string
@@ -162,7 +163,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	mirroredRetriesBefore := storetest.LaterReleaseRows(t, database, replies, mirroredRetryAttemptsRead)
 
 	for pass := range 3 {
-		if err := api.ServerSettleOwedDeliveriesForTest(served, ctx); err != nil {
+		if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(ctx)); err != nil {
 			t.Fatalf("the sweep's pass %d: %v", pass+1, err)
 		}
 	}

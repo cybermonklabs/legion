@@ -48,7 +48,7 @@ type DriveWorld struct {
 	ReadOnly, Writer, PersonalReadOnly, PersonalWriter string
 	untiedReadOnly                                     string
 	outsideGrant                                       apitest.RosterGrant
-	outsideGrantPair                                   [2]apitest.DriveSend
+	OutsideGrantPair                                   [2]apitest.DriveSend
 	Values                                             map[string]string
 	ResultIssues                                       map[string]string
 	Entries                                            *clocktest.Fake
@@ -65,6 +65,22 @@ func (w *DriveWorld) Fill(t *testing.T, target string) string {
 		}
 		return value
 	})
+}
+
+func NewDriveWorld(t *testing.T) *DriveWorld {
+	t.Helper()
+	world := NewDriveRig(t)
+	world.Seed(t)
+	world.SeedReportReads(t)
+	world.SeedWorkflowReads(t)
+	world.SeedOutsideGrantRead(t)
+	AwaitSettledDocuments(t, world.Raw)
+	world.As(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
+	AwaitSettledDocuments(t, world.Raw)
+	apitest.DrainSearchItems(t, t.Context(), world.Raw)
+	world.Tracer.Checked = world.Tracer.Count()
+	world.Tracer.CheckGaps = true
+	return world
 }
 
 func NewDriveRig(t *testing.T) *DriveWorld {
@@ -348,7 +364,7 @@ func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	w.Rig.Broker.Says(readToken, narrowed)
 	w.outsideGrant = grant
 	w.Values["outsideExecutor"] = project
-	w.outsideGrantPair = [2]apitest.DriveSend{
+	w.OutsideGrantPair = [2]apitest.DriveSend{
 		{Who: "the executing project's daemon session with a read-only credential", Request: func(t *testing.T, target string) *http.Request {
 			return drivenRequest(daemon.Broker.Presenting(t, http.MethodGet, target, readToken, nil))
 		}},

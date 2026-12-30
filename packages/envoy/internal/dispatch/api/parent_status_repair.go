@@ -24,13 +24,13 @@ func runParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) (*server, 
 	if !deps.ParentStatusRule.On() {
 		return nil, nil
 	}
-	s := &server{Server: &core.Server{Deps: deps}}
+	s := &server{Server: &core.Server{Deps: deps.SystemWork()}}
 	return s, s.repairParentStatuses(ctx)
 }
 
 type parentStatusRepair struct {
-	key, open string
-	distance  int
+	key, open, openProject string
+	distance               int
 }
 
 func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.ParentStatusRule) ([]parentStatusRepair, error) {
@@ -43,7 +43,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 			from up join issues i on i.key = up.key
 			where i.parent_key is not null and up.distance < $1
 		)
-		select distinct on (i.key) i.key, up.open_key, up.distance
+		select distinct on (i.key) i.key, up.open_key, o.project_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
 		where i.status = 'done' and i.project_key = any($2)
@@ -54,7 +54,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 	}
 	repairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusRepair, error) {
 		var repair parentStatusRepair
-		err := row.Scan(&repair.key, &repair.open, &repair.distance)
+		err := row.Scan(&repair.key, &repair.open, &repair.openProject, &repair.distance)
 		return repair, err
 	})
 	if err != nil {
@@ -67,6 +67,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 }
 
 func (s *server) repairParentStatuses(ctx context.Context) error {
+	ctx = core.AsServer(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -106,7 +107,7 @@ func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 		AdviceRoute: parentStatusRepairRoute,
 		Comment: &core.IssueComment{Author: core.ParentStatusRuleActor, Words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, core.IssueBelowForComment(before.Project, open), core.StatusChangeRuleSentence)
+				before.Status, core.IssueBelowForComment(before.Project, repair.openProject, open), core.StatusChangeRuleSentence)
 		}},
 		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, q core.Queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {

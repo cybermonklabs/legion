@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type myAnswerRowRead struct {
+type MyAnswerRowRead struct {
 	Kind     string                 `json:"kind"`
 	At       string                 `json:"at"`
 	AskID    string                 `json:"ask_id"`
@@ -30,7 +30,7 @@ type myAnswerRowRead struct {
 }
 
 type MyAnswersRead struct {
-	Rows   []myAnswerRowRead `json:"rows"`
+	Rows   []MyAnswerRowRead `json:"rows"`
 	Total  int               `json:"total"`
 	Limit  int               `json:"limit"`
 	Offset int               `json:"offset"`

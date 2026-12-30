@@ -57,6 +57,13 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
+func (s *Server) refuseMovedSession(ctx context.Context, caller ciphertoken.Caller) error {
+	if s.Deps.System == nil {
+		return nil
+	}
+	return CheckBrokerSessionAssignment(ctx, s.Deps.System.Pool, caller)
+}
+
 func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
@@ -81,10 +88,8 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(err)
 	}
-	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
-		if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
-			return model.Actor{}, false, err
-		}
+	if err := s.refuseMovedSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
@@ -260,7 +265,7 @@ type sessionRecords struct {
 }
 
 func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
-	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
+	if s.Deps.System == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
 	session, person := caller.Session, caller.Person
@@ -276,7 +281,11 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
+<<<<<<< refs/scratch/c29
 	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
+=======
+	if err := access.TieSession(ctx, s.Deps.System.Pool, session, person); err != nil {
+>>>>>>> refs/scratch/j14201
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()

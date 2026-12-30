@@ -1671,7 +1671,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	if stored != nil {
-		markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
+		markdown, err := s.visiblePlanMarkdown(ctx, q, stored.Text)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

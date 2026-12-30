@@ -235,11 +235,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
+<<<<<<< refs/scratch/c29
 		"20261225194952_issue_inheritance_function": {},
 		"20261225194953_issue_search_function":      {},
 		"20261229080503_issues_open_role": {
 			"issues": {"AccessExclusiveLock"},
 		},
+=======
+		"20261225194951_session_content_groups":             {},
+		"20261225194952_issue_inheritance_function":         {},
+		"20261225194953_issue_search_function":              {},
+>>>>>>> refs/scratch/j14201
 		"20261227193000_priority_members_lock_shared_grant": {},
 		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
@@ -248,6 +254,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
 		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
+		"20261229051002_launch_team_lifecycle_owner_rights":             {},
+		"20261229051003_issue_eligibility":                              {},
 		"20261225215433_search_omit_plan_bindings":                      {},
 		"20261229185600_search_keep_plan_values":                        {},
 		"20261229063508_delivery_rank_trigger_owners":                   {},

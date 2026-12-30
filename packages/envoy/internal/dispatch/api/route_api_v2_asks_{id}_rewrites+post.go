@@ -6,13 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		Method:     http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +

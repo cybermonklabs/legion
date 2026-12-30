@@ -60,6 +60,11 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if err != nil {
 		return errBatchResults{err: err}
 	}
+	if _, request := tx.(*requestTx); request {
+		if err := requireBatchRules(ctx, batch); err != nil {
+			return errBatchResults{err: err}
+		}
+	}
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}
@@ -114,8 +119,12 @@ func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
 	if tracked, ok := tx.(*trackedTx); ok {
 		tx = tracked.Tx
 	}
-	if _, plain := tx.(*pgxpool.Tx); !plain {
-		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
+	under := tx
+	if request, ok := tx.(*requestTx); ok {
+		under = request.Tx
+	}
+	if _, plain := under.(*pgxpool.Tx); !plain {
+		return nil, fmt.Errorf("store: a %T sends no one-trip batch", under)
 	}
 	return tx, nil
 }

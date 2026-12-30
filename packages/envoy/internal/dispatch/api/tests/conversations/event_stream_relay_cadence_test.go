@@ -119,7 +119,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	awaitNoSettlementPending(t, database)
+	apitest.AwaitNoSettlementPending(t, database)
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := testserver.SubscribeRelay(t, relay)
 	settleCadenceRelay(t, relay, fake, reads)
@@ -170,19 +170,6 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	if left := horizon.left(); left != 0 {
 		t.Fatalf("the relay published after %d of its 3 scripted observations", 3-left)
 	}
-}
-
-func awaitNoSettlementPending(t *testing.T, database *store.Store) {
-	t.Helper()
-	testwait.Until(t, "every document of the setup to be settled (the documents doc_settlements_pending still names)", func() (string, bool) {
-		var pending []string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from doc_settlements_pending
-		`).Scan(&pending); err != nil {
-			t.Fatalf("read doc_settlements_pending: %v", err)
-		}
-		return fmt.Sprint(pending), len(pending) == 0
-	})
 }
 
 func newCadenceRelay(t *testing.T, deps core.Deps, database *store.Store) (*core.EventStreamRelayForTest, *relayClock, *cadenceHorizonDB, <-chan relayRead) {

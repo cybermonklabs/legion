@@ -140,7 +140,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := api.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
+	row, answered, err := api.ScanMyReplyRowForTest(core.WithHeldViewerForTest(t.Context(), model.Viewer{}), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}

@@ -173,8 +173,9 @@ once, at the next `events_start`, unless that start says its replay is complete.
 is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or `STREAM_UNAVAILABLE`).
 
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
-last change it applied and the revisions it holds, and is sent a delta of what changed since; a
-resume from before the day of changes Dispatch keeps is answered with a snapshot.
+last change it applied and the revisions it holds, and is sent a delta of what changed since. A
+resume of a view of Legion's state (`legion`, `legion_issue`), and one from before the day of changes
+Dispatch keeps, is answered with a snapshot.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch

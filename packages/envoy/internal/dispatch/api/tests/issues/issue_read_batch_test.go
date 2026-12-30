@@ -13,9 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -24,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
@@ -45,52 +49,99 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 		}
 	}
 	read := apitest.DecodeBody[struct {
-		Blocks    []string `json:"blocks"`
-		Artifacts []struct {
+		Key           string               `json:"key"`
+		Project       string               `json:"project"`
+		Number        int                  `json:"number"`
+		Title         string               `json:"title"`
+		Status        string               `json:"status"`
+		BlockedBy     []string             `json:"blocked_by"`
+		ExternalLinks []model.ExternalLink `json:"external_links"`
+		Blocks        []string             `json:"blocks"`
+		CommentCount  int                  `json:"comment_count"`
+		Artifacts     []struct {
+			Name     string `json:"name"`
 			Kind     string `json:"kind"`
+			Primary  bool   `json:"primary"`
+			Approval *struct {
+				State string `json:"state"`
+			} `json:"approval"`
 			Versions []struct {
 				Number int `json:"number"`
 			} `json:"versions"`
 		} `json:"artifacts"`
 		OpenAsks []struct {
-			ID                string `json:"id"`
-			OpenedEventID     *int64 `json:"opened_event_id"`
-			ReferencedByCount *int   `json:"referenced_by_count"`
+			ID                string              `json:"id"`
+			Question          string              `json:"question"`
+			OpenedEventID     *int64              `json:"opened_event_id"`
+			ReferencedByCount *int                `json:"referenced_by_count"`
+			LastReply         *model.AskLastReply `json:"last_reply"`
 		} `json:"open_asks"`
-		Children          []struct{} `json:"children"`
-		ReferencedByCount int        `json:"referenced_by_count"`
+		Children []struct {
+			Key           string               `json:"key"`
+			Title         string               `json:"title"`
+			Status        string               `json:"status"`
+			SubtreeDone   int                  `json:"subtree_done"`
+			SubtreeTotal  int                  `json:"subtree_total"`
+			ExternalLinks []model.ExternalLink `json:"external_links"`
+		} `json:"children"`
+		ReferencedByCount int `json:"referenced_by_count"`
 	}](t, response)
-	if read.ReferencedByCount == 0 {
-		t.Fatal("the issue's referenced_by_count is zero though another issue cites it")
+	if read.Key != "BATCH-1" || read.Project != "BATCH" || read.Number != 1 || read.Title != "Batched issue read" || read.Status != "triage" {
+		t.Fatalf("fixed issue fields = %+v", read)
 	}
-	if len(read.Children) != 1 {
-		t.Fatalf("children = %d, want the one child", len(read.Children))
+	if !slices.Equal(read.BlockedBy, []string{"BATCH-2"}) {
+		t.Fatalf("blocked_by = %v, want [BATCH-2]", read.BlockedBy)
 	}
-	if len(read.Blocks) != 1 {
-		t.Fatalf("blocks = %v, want the one issue blocked by it", read.Blocks)
+	if !slices.Equal(read.ExternalLinks, []model.ExternalLink{{URL: "https://example.com/batched-issue-read", Kind: "url"}}) {
+		t.Fatalf("external_links = %+v", read.ExternalLinks)
 	}
-	if len(read.Artifacts) != 4 {
-		t.Fatalf("artifacts = %d, want the spec, two documents and the file", len(read.Artifacts))
+	if read.CommentCount != 1 {
+		t.Fatalf("comment_count = %d, want 1", read.CommentCount)
 	}
-	for _, artifact := range read.Artifacts {
-		if artifact.Kind == "doc" && len(artifact.Versions) == 0 {
-			t.Fatal("a document carries no version")
-		}
+	if read.ReferencedByCount != 7 {
+		t.Fatalf("referenced_by_count = %d, want 7: its child, the issue it blocks, its four artifacts and the message that cites it", read.ReferencedByCount)
 	}
-	cited := false
+	if len(read.Children) != 1 || read.Children[0].Key != "BATCH-4" || read.Children[0].Title != "Child of the read" ||
+		read.Children[0].Status != "triage" || read.Children[0].SubtreeDone != 0 || read.Children[0].SubtreeTotal != 2 ||
+		!slices.Equal(read.Children[0].ExternalLinks, []model.ExternalLink{{URL: "https://example.com/child", Kind: "url"}}) {
+		t.Fatalf("children = %+v, want BATCH-4 with grandchild rollup and external link", read.Children)
+	}
+	if !slices.Equal(read.Blocks, []string{"BATCH-3"}) {
+		t.Fatalf("blocks = %v, want [BATCH-3]", read.Blocks)
+	}
+	if len(read.Artifacts) != 4 || !read.Artifacts[0].Primary || read.Artifacts[0].Kind != "doc" || len(read.Artifacts[0].Versions) == 0 ||
+		read.Artifacts[1].Name != "Design notes.md" || read.Artifacts[1].Kind != "doc" || len(read.Artifacts[1].Versions) != 2 || read.Artifacts[1].Approval == nil || read.Artifacts[1].Approval.State != "approved" ||
+		read.Artifacts[2].Name != "Rollout plan.md" || read.Artifacts[2].Kind != "doc" || len(read.Artifacts[2].Versions) != 2 || read.Artifacts[2].Approval == nil || read.Artifacts[2].Approval.State != "awaiting" ||
+		read.Artifacts[3].Name != "notes.txt" || read.Artifacts[3].Kind != "file" {
+		t.Fatalf("artifacts = %+v, want spec, Design notes.md (approved, v2), Rollout plan.md (awaiting, v2) and notes.txt", read.Artifacts)
+	}
+	if len(read.OpenAsks) != 3 {
+		t.Fatalf("open asks = %d, want the two questions and the approval request, never the answered ask", len(read.OpenAsks))
+	}
+	repliedSeen, secondSeen := false, false
 	for _, ask := range read.OpenAsks {
 		if ask.OpenedEventID == nil || ask.ReferencedByCount == nil {
 			t.Fatalf("open ask %q carries no opened_event_id or referenced_by_count", ask.ID)
 		}
-		if ask.ID == fixture.OpenAsk && *ask.ReferencedByCount > 0 {
-			cited = true
+		if ask.Question == "Is the migration reversible?" {
+			t.Fatal("open asks included the answered ask")
+		}
+		if ask.ID == fixture.OpenAsk {
+			repliedSeen = true
+			if ask.Question != "Which release should ship first?" || *ask.ReferencedByCount != 1 || ask.LastReply == nil ||
+				ask.LastReply.Author.Kind != "user" || ask.LastReply.Author.ID != "alice" || ask.LastReply.CreatedAt == "" {
+				t.Fatalf("replied open ask = %+v", ask)
+			}
+		}
+		if ask.Question == "Who owns the rollout?" {
+			secondSeen = true
+			if *ask.ReferencedByCount != 0 {
+				t.Fatalf("uncited open ask referenced_by_count = %d, want 0", *ask.ReferencedByCount)
+			}
 		}
 	}
-	if !cited {
-		t.Fatal("the cited ask's referenced_by_count is zero though another issue's message cites it")
-	}
-	if len(read.OpenAsks) != 3 {
-		t.Fatalf("open asks = %d, want the two questions and the approval request, never the answered ask", len(read.OpenAsks))
+	if !repliedSeen || !secondSeen {
+		t.Fatalf("open asks = %+v, want both open questions beside the approval ask", read.OpenAsks)
 	}
 }
 
@@ -189,10 +240,6 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	}
 }
 
-func issueRowReadPath(key string) string {
-	return "/api/v2/issues/" + key + "?exclude=artifacts"
-}
-
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
 		core.IssueExternalLinksStatementForTest: "issueExternalLinksStatement",
@@ -220,18 +267,78 @@ func issueReadStatementNames(statements []string) []string {
 
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
+	database := storetest.Open(t)
+	seedHandler, _, seedDeps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
+	fixture := testserver.BuildFullIssueRead(t, seedHandler)
+	if err := seedDeps.Docs.Quiesce(context.Background()); err != nil {
+		t.Fatalf("quiesce seeded document rooms: %v", err)
+	}
 	counter := &testserver.RoundTrips{}
-	options, _ := testserver.TracedIssueReadOptions(t, counter)
-	rig := testserver.NewBrokerTokenRigOn(t, options)
-	fixture := testserver.BuildFullIssueRead(t, rig.Handler)
-	target := issueRowReadPath(fixture.Key)
+	sent := &storetest.SentStatements{}
+	countedStore := storetest.SentStore(t, database, sent,
+		storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
+			config.ConnConfig.Tracer = counter
+			config.MinConns, config.MinIdleConns = 0, 0
+			config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Store:             countedStore,
+		Identity:          apitest.HeaderIdentity(database),
+		Settle:            time.Hour,
+		NoCompactionQueue: true,
+	})
+	testwait.Receive(t, "the counted server's boot mark", api.ServerBootMarkForTest(rig.Served))
+	target := apitest.IssueRowReadPath(fixture.Key)
+	warm := apitest.CountedGet(t, rig.Handler, target)
+	if warm.Code != http.StatusOK {
+		t.Fatalf("warm %s: status=%d body=%s", target, warm.Code, warm.Body)
+	}
+	testserver.WaitBackgroundOf(t, rig.Served)
+	counter.TakeBatched()
+	beforeStatements, beforeTrips := len(sent.Statements()), sent.RoundTripCount()
 
 	response := apitest.CountedGet(t, rig.Handler, target)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
+	trips, batched := counter.TakeBatched()
+	const settings = "select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
+		"set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), " +
+		"set_config('dispatch.viewer_open', $5, true), set_config('role', coalesce(public.dispatch_role_for_build(1), 'dispatch_app'), true)"
+	if want := []string{access.VisibleProjectsSQL, "batch of 3 statements"}; !slices.Equal(trips, want) {
+		t.Errorf("row read round trips = %v; want its grant read and one three-statement batch", issueReadStatementNames(trips))
+	}
+	if want := []string{settings, core.IssueRowStatements[core.IssueRowForm{Eligibility: true}], core.IssueExternalLinksStatementForTest}; !slices.Equal(batched, want) {
+		t.Errorf("row read batch = %v; want viewer/role installation, issue row and external links only", issueReadStatementNames(batched))
+	}
+	wire := sent.Statements()[beforeStatements:]
+	wireSQL := make([]string, len(wire))
+	for index, statement := range wire {
+		wireSQL[index] = statement.SQL
+		if statement.Failed {
+			t.Errorf("row read statement %d failed with %s: %s", index+1, statement.Code, statement.SQL)
+		}
+	}
+	if want := []string{access.VisibleProjectsSQL, settings, core.IssueRowStatements[core.IssueRowForm{Eligibility: true}], core.IssueExternalLinksStatementForTest}; !slices.Equal(wireSQL, want) {
+		t.Errorf("row read wire statements = %v; want grant, viewer/role installation, row and links, with no transaction or other SQL", issueReadStatementNames(wireSQL))
+	}
+	wireTrips := sent.RoundTripsSince(beforeTrips)
+	if len(wireTrips) != 2 {
+		t.Errorf("row read sent %d wire exchanges, want exactly 2, including its grant, viewer and role SQL: %+v", len(wireTrips), wireTrips)
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("row read wire recorder lost statements or exchanges: %v", blind)
+	}
 
 	row := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	fixed := apitest.DecodeBody[model.Issue](t, response)
+	if fixed.Key != "BATCH-1" || fixed.Project != "BATCH" || fixed.Number != 1 || fixed.Title != "Batched issue read" || fixed.Status != "triage" ||
+		!slices.Equal(fixed.BlockedBy, []string{"BATCH-2"}) ||
+		!slices.Equal(fixed.ExternalLinks, []model.ExternalLink{{URL: "https://example.com/batched-issue-read", Kind: "url"}}) ||
+		fixed.CreatedBy == nil || fixed.CreatedBy.Kind != "user" || fixed.CreatedBy.ID != "alice" ||
+		fixed.PrimaryArtifactID == "" || fixed.LastSeq <= 0 {
+		t.Fatalf("row read fixed issue fields = %+v", fixed)
+	}
 	issue, _, err := core.LoadIssueForm(context.Background(), rig.Deps.Store.Pool, fixture.Key, core.IssueRowForm{Progress: true, Eligibility: true})
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.Key, err)
@@ -287,9 +394,9 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 			target, brokered.Code, brokered.Body.String(), response.Body.String())
 	}
 
-	missing := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, issueRowReadPath("NOPE-1"), nil, "alice")
+	missing := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.IssueRowReadPath("NOPE-1"), nil, "alice")
 	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
-		t.Errorf("read %s: status=%d body=%s, want 404 %s", issueRowReadPath("NOPE-1"), missing.Code, missing.Body.String(), apicode.IssueNotFound.Name())
+		t.Errorf("read %s: status=%d body=%s, want 404 %s", apitest.IssueRowReadPath("NOPE-1"), missing.Code, missing.Body.String(), apicode.IssueNotFound.Name())
 	}
 }
 
@@ -437,7 +544,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	fixture := testserver.BuildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
 	served := testserver.DirectServer(deps)
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 
 	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, api.EveryIssueReadPartForTest); err != nil {
 		t.Fatalf("read the issue: %v", err)

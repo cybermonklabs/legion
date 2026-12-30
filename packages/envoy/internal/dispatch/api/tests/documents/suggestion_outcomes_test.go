@@ -63,7 +63,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 
 func sweepSuggestionOutcomes(t *testing.T, srv *api.ServerForTest) error {
 	t.Helper()
-	_, err := api.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).Store.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, 0)
+	_, err := api.SweepSuggestionOutcomePagesForTest(t.Context(), api.ServerDepsForTest(srv).System.Pool, testserver.SafeHorizon(t, srv), api.SuggestionOutcomePageForTest, 0)
 	return err
 }
 
@@ -347,7 +347,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	srv := testserver.DirectServer(deps)
 	apitest.CreateSuggestionProject(t, handler, "OPAGE")
@@ -560,7 +560,7 @@ func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 func suggestionOutcomeAt(t *testing.T, srv *api.ServerForTest, sourceIssueKey, suggestedID string) *time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := api.ServerDepsForTest(srv).Store.Pool.QueryRow(context.Background(), `
+	if err := api.ServerDepsForTest(srv).System.Pool.QueryRow(context.Background(), `
 		select outcome_at from write_suggestions where source_issue_key = $1 and suggested_id = $2
 	`, sourceIssueKey, suggestedID).Scan(&at); err != nil {
 		t.Fatalf("read when the suggestion was judged: %v", err)

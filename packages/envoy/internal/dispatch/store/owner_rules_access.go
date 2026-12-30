@@ -1,5 +1,6 @@
 package store
 
+<<<<<<< refs/scratch/c29
 // OwnerCreatesProject writes a new project, its delivery-rank setting and its event before the viewer can see it.
 const OwnerCreatesProject OwnerRule = "create a project before its viewer sees it"
 
@@ -11,6 +12,8 @@ const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its ow
 // applies the caller's policy, and the statement answers no score and no weight of a word.
 const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
 
+=======
+>>>>>>> refs/scratch/j14201
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 

@@ -51,8 +51,17 @@ type RouteTour struct {
 	PersonToken, ScopelessToken string
 	RewriteModel                *modeltest.Model
 	Statements                  *apitest.StatementCounter
+	CompatibilityPremortem      *CompatibilityPremortemFixture
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+}
+
+type CompatibilityPremortemFixture struct {
+	Rig       PremortemRig
+	Project   string
+	Documents []string
+	RefKeys   []string
+	state     string
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {

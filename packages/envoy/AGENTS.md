@@ -81,7 +81,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise search can miss them or show them in the wrong project.
 
   - A statement whose answer reaches a reader: can that reader learn something that they may not see?
-    No rule of the database checks this.
+    The database checks this only for rows of `issues`, and only for a statement on the request pool.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?

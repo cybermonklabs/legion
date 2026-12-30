@@ -489,7 +489,7 @@ const (
 	keyedOffMain    = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
 )
 
-var keyedVerification = siblingChecks + "\n" + apitest.CiCheckBlock("c1", apitest.CiCheckKept) + "\n" +
+var keyedVerification = apitest.SiblingChecks + "\n" + apitest.CiCheckBlock("c1", apitest.CiCheckKept) + "\n" +
 	apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="go-vet"`) + "\n" +
 	apitest.ParityDefaultBranchCheck + "\n" + parityAfterMergeCheck
 

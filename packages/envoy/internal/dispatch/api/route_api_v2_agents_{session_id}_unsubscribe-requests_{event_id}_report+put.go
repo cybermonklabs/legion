@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,8 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"SESSION_SCOPE. 404 UNSUBSCRIBE_REQUEST_NOT_FOUND for an event_id that is malformed or unknown, of another " +
 			"session, or of an event that is no unsubscribe request. A session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID.",
-		Handler:  (&server{Server: s}).putUnsubscribeRequestReportV2,
-		Resource: "report", Kind: core.KindSingletonForAPI, Key: "{event_id}",
+		Handler:    (&server{Server: s}).putUnsubscribeRequestReportV2,
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents},
+		Resource:   "report", Kind: core.KindSingletonForAPI, Key: "{event_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",

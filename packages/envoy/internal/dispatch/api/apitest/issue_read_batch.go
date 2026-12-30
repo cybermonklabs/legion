@@ -44,6 +44,10 @@ func CountedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 	return response
 }
 
+func IssueRowReadPath(key string) string {
+	return "/api/v2/issues/" + key + "?exclude=artifacts"
+}
+
 func IsViewerResolve(statement string) bool {
 	return statement == access.VisibleProjectsSQL
 }

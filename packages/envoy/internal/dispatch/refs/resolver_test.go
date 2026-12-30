@@ -372,7 +372,7 @@ func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 
 var errResolverRead = errors.New("the database is unreachable")
 
-type failingQueryer struct{}
+type failingQueryer struct{ pgx.Tx }
 
 func (failingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errResolverRead
@@ -648,18 +648,18 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 }
 
 type countingQueryer struct {
-	store.Queryer
+	pgx.Tx
 	reads *int
 }
 
 func (q countingQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	*q.reads++
-	return q.Queryer.Query(ctx, sql, args...)
+	return q.Tx.Query(ctx, sql, args...)
 }
 
 func (q countingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	*q.reads++
-	return q.Queryer.QueryRow(ctx, sql, args...)
+	return q.Tx.QueryRow(ctx, sql, args...)
 }
 
 func TestAResolverResolvesEachPrefixOnce(t *testing.T) {
@@ -678,7 +678,7 @@ func TestAResolverResolvesEachPrefixOnce(t *testing.T) {
 
 	cite := "dispatch://ACME-1/ask/" + resolverAsk[:8]
 	reads := 0
-	resolve := NewReader(ctx, countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
+	resolve := NewReader(ctx, countingQueryer{Tx: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
 	if located := resolve.Mentions("See " + cite + "."); len(located) != 1 || located[0].ID != resolverAsk {
 		t.Fatalf("the first text read %#v; want the whole id of %s", located, resolverAsk)
 	}

@@ -1856,7 +1856,8 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id = any(`+listedUUIDs+`) and `+seen+readable, args, func(row pgx.CollectableRow) error {
+		where k.id = any(`+listedUUIDs+`) and (k.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var id, project, slug, name, question string
 		var issueKey, scope *string
 		var author, editedBy []byte
@@ -1942,7 +1943,8 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id = any(`+listedUUIDs+`) and `+seen+ItemComment.andOwned("c")+readable, args, func(row pgx.CollectableRow) error {
+		where c.id = any(`+listedUUIDs+`) and (c.issue_key is null or i.project_key is not null)
+		  and `+seen+ItemComment.andOwned("c")+readable, args, func(row pgx.CollectableRow) error {
 		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID, scope, scopeOfParent *string
 		var author, deletedBy []byte
@@ -2001,7 +2003,8 @@ func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id = any(`+listedUUIDs+`) and `+seen+readable, args, func(row pgx.CollectableRow) error {
+		where m.id = any(`+listedUUIDs+`) and (m.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var id, project, body string
 		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
 		var author, deletedBy []byte

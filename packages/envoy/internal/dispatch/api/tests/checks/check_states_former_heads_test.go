@@ -418,7 +418,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 func computedPullRequests(t *testing.T, rig *testserver.CheckStatesRig, repo, head string) []int {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", rig.Issue, err)
 	}

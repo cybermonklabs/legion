@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 //nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.
@@ -44,7 +45,8 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		r.Header.Set("Content-Type", "application/octet-stream")
 		r.Header.Set("X-Dispatch-User", "alice")
 		r.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return testserver.WithAdmittedCaller(t, served, r)
+		r = testserver.WithAdmittedCaller(t, served, r)
+		return r.WithContext(core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, r.Context()), model.BrowserActor("alice")))
 	}
 	requireSpool := func(t *testing.T) string {
 		t.Helper()

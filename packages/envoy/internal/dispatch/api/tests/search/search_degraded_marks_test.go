@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,7 +108,7 @@ func TestADegradedAnswerNamesTheCauseOfItsReason(t *testing.T) {
 			core.SearchTraceNoteShapeForTest(trace, row.shape)
 			core.SearchTraceNoteEmbeddingForTest(trace, 0, row.fallback)
 			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
-			served.StoreSearchRecord(t.Context(), trace)
+			served.StoreSearchRecord(testserver.AsRequest(served), trace)
 			api.ServerDetachedForTest(served).Wait()
 			record := searchRecordThroughAPI(t, handler, trace.RecordID())
 			if core.DerefForTest(record.Degraded) != row.reason || core.DerefForTest(record.DegradedCause) != row.cause {
@@ -187,7 +188,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			apitest.ProcessAllPending(t, database, hiddenRowsEmbedder{})
 			apitest.DrainSearchItems(t, t.Context(), database)
 			parameters := core.SearchParameters{Text: "meridian", Limit: api.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
-			ctx, cancel := context.WithCancel(core.WithHeldViewerForTest(t.Context(), parameters.Viewer))
+			ctx, cancel := context.WithCancel(core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice")))
 			defer cancel()
 			type result struct {
 				answer displaymodel.SearchResponse
@@ -288,7 +289,7 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimitForTest})
 			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
 			(*core.SearchTraceDegradedCauseForTest(trace)) = row.cause
-			err := core.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
+			err := core.ServerInsertSearchRecordForTest(served.Server, testserver.AsRequest(served), trace, "marks-test")
 			var refusal *pgconn.PgError
 			switch {
 			case row.refusedBy == "" && err != nil:

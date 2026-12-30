@@ -69,7 +69,7 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 // default after.
 func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 	database := storetest.Open(t)
 	atCut := asof.WithCut(ctx, apitest.DatabaseCut(t, database))
 	bound := store.StatementTimeoutSetting(api.IssueReadAtCutStatementTimeoutForTest)
@@ -130,7 +130,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 // role's default and read-write after.
 func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 	database := storetest.Open(t)
 
 	var answer api.PriorityReadAnswerForTest

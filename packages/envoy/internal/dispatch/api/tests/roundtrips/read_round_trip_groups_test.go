@@ -264,11 +264,11 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 			if atCut {
 				cut = apitest.DatabaseCut(t, database)
 			}
-			names, descriptions := testserver.RoundTripStatementNames(t, cut)
 			rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{})
+			names, descriptions := testserver.RoundTripStatementNames(t, rig.Texts, cut)
 			first, second := rig.Acquire(t), rig.Acquire(t)
-			first.Release()
-			second.Release()
+			first.Release(t)
+			second.Release(t)
 			targetAt := func(t *testing.T, target string) string {
 				if atCut {
 					return testserver.WithAsOf(t, target, cut)
@@ -339,7 +339,7 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 		}
 	}
 	cut := apitest.DatabaseCut(t, rig.Database)
-	names, descriptions := testserver.RoundTripStatementNames(t, cut)
+	names, descriptions := testserver.RoundTripStatementNames(t, rig.Texts, cut)
 	limited := rig
 	limited.Login = apitest.AccessRestricted
 	for _, row := range roundTripRoutes {
@@ -357,7 +357,7 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 			owner = "sightIssueStatement"
 		}
 		t.Run(row.label(), func(t *testing.T) {
-			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, []apitest.ReadStage{{owner}}),
+			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(apitest.ReadStage{owner})),
 				stages, status, code, testserver.WithAsOf(t, row.Target(corpus), cut), n, "cut", names, descriptions, counts)
 		})
 	}
@@ -370,7 +370,7 @@ func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, s
 	ask := apitest.CreateAnswerListAsk(t, seed, issue, question(0)[0])
 	copyRoundTripUnit(t, rig.Database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
 	cut := apitest.DatabaseCut(t, rig.Database)
-	names, descriptions := testserver.RoundTripStatementNames(t, cut)
+	names, descriptions := testserver.RoundTripStatementNames(t, rig.Texts, cut)
 	for _, form := range []struct{ pattern, query, target string }{
 		{apitest.IssueAsksRoute, "thread=1", "/api/v1/issues/" + issue + "/asks?thread=1"},
 		{apitest.InboxRoute, "project=RDOC", "/api/v1/inbox?project=RBARE"},

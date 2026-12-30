@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
+func RoundTripStatementNames(t *testing.T, texts apitest.RequestPoolTexts, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
 	t.Helper()
 	names, descriptions = map[string]string{}, map[string]bool{}
 	add := func(name, sql string) {
@@ -85,6 +85,10 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}
+	add(apitest.NoReaderSettings, texts.NoReader)
+	add(apitest.ReaderSettings, texts.Reader)
+	add(apitest.SwitchToOwner, texts.ToOwner)
+	add(apitest.SwitchBack, texts.Back)
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
 		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil, nil); err != nil {
@@ -137,7 +141,8 @@ func NewReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 	options.Store, options.Identity, options.Settle = recorded, apitest.HeaderIdentity(database), time.Hour
 	handler, _, _, served := NewRegisteredTestServer(t, options)
 	testwait.Receive(t, "the recorded server's boot mark", api.ServerBootMarkForTest(served))
-	return ReadWireRig{Handler: handler, Database: database, pool: recorded.Pool, sent: sent, arguments: arguments,
+	return ReadWireRig{Handler: handler, Database: database, pool: recorded.Pool, requests: api.ServerDepsForTest(served).Store.Pool, sent: sent, arguments: arguments,
+		Texts:       apitest.LearnRequestPoolTexts(t, database),
 		prepared:    &apitest.PreparedTexts{ByConnection: map[int]map[string]bool{}},
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], Login: "alice"}
 }
@@ -145,7 +150,8 @@ func NewReadWireRig(t *testing.T, database *store.Store, maxConns int32, options
 type ReadWireRig struct {
 	Handler        http.Handler
 	Database       *store.Store
-	pool           *store.Pool
+	pool, requests *store.Pool
+	Texts          apitest.RequestPoolTexts
 	sent           *storetest.SentStatements
 	arguments      *storetest.LargeArguments
 	prepared       *apitest.PreparedTexts
@@ -155,13 +161,18 @@ type ReadWireRig struct {
 	AnchoredRoot   bool
 }
 
-func (r ReadWireRig) Acquire(t *testing.T) *pgxpool.Conn {
+func (r ReadWireRig) Acquire(t *testing.T) apitest.HeldLane {
 	t.Helper()
-	conn, err := r.pool.Acquire(t.Context())
+	system, err := r.pool.Acquire(t.Context())
 	if err != nil {
+		t.Fatalf("acquire a system connection: %v", err)
+	}
+	request, err := r.requests.Begin(store.WithViewer(t.Context(), store.Viewer{}))
+	if err != nil {
+		system.Release()
 		t.Fatalf("acquire a request connection: %v", err)
 	}
-	return conn
+	return apitest.HeldLane{System: system, Request: request}
 }
 
 func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, apitest.SentRead) {
@@ -181,6 +192,7 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 	read := apitest.SentRead{LargestArgumentBytes: r.arguments.Largest(measured)}
 	for _, trip := range r.sent.RoundTripsSince(before) {
 		unprepared := r.prepared.Add(trip)
+		r.Texts.SplitBegin(trip)
 		if strings.HasSuffix(trip.ApplicationName, apitest.DocumentStorePool) {
 			read.Documents = append(read.Documents, trip)
 			continue

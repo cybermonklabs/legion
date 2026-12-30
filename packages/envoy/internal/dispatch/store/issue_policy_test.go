@@ -488,6 +488,7 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	policyIssueKeys(t, unknown, request, nil)
 }
 
+<<<<<<< refs/scratch/c29
 func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -630,6 +631,8 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 	}
 }
 
+=======
+>>>>>>> refs/scratch/j14201
 func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

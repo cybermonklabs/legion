@@ -222,7 +222,7 @@ func (r *EventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	dial := r.dial
 	if dial == nil {
 		dial = func(ctx context.Context) (*pgx.Conn, error) {
-			return r.Server.Deps.Store.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
+			return r.Server.Deps.System.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
 		}
 	}
 	listener := &pglisten.Listener{
@@ -364,7 +364,7 @@ func (r *EventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 			defer ended()
 		}
 	}
-	return r.Server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, MaxEventReplay)
+	return r.Server.readEventsAfterIDOnLog(AsServer(ctx), model.Actor{}, after, afterAt, through, MaxEventReplay)
 }
 
 func (r *EventStreamRelay) publish(g *relayGeneration, page []RelayedEvent) {
@@ -520,15 +520,15 @@ func firstEventInGaps(ctx context.Context, q Queryer, gaps eventLogGaps) (int64,
 
 func (s *Server) Horizon() *events.Horizon {
 	s.HorizonOnce.Do(func() {
-		pool, err := s.Deps.Store.Pool.Horizon()
+		pool, err := s.Deps.System.Pool.Horizon()
 		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
-			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
+			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the system pool, behind the server's other work, until the process restarts",
 				"error", err)
 		}
 		if err == nil {
 			s.EventHorizon = events.NewHorizon(pool)
 		} else {
-			s.EventHorizon = events.NewHorizon(s.Deps.Store.Pool)
+			s.EventHorizon = events.NewHorizon(s.Deps.System.Pool)
 		}
 		s.EventHorizon.PersistProven()
 		s.EventHorizon.SetStallWarning(s.Deps.HorizonStallAfter, s.Deps.HorizonWarnEvery)

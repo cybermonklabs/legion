@@ -39,8 +39,15 @@ const latestPrivacyPreparation = `
 	select revision, state from project_privacy_preparations
 	where project_key = $1 order by revision desc limit 1`
 
+func (s *server) systemPool() (*store.Pool, error) {
+	if s.Deps.System == nil || s.Deps.System.Pool == nil {
+		return nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	}
+	return s.Deps.System.Pool, nil
+}
+
 func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.ReadyPool()
+	pool, err := s.systemPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -75,7 +82,7 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	pool, err := s.ReadyPool()
+	pool, err := s.systemPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

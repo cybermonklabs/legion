@@ -62,8 +62,6 @@ type AttemptClaimFieldsForTest struct {
 
 type BlockSchemaReadForTest = blockSchemaRead
 
-const BodyNoneForTest = bodyNone
-
 type BroadcastReadForTest = broadcastRead
 
 type BroadcastTargetFieldsForTest struct {
@@ -80,6 +78,8 @@ var CallerRuleAuthForTest = callerRuleAuth
 var CallerRuleScopesForTest = callerRuleScopes
 
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultDryRunForTest = checkResultDryRun
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 
@@ -159,6 +159,12 @@ func CommentBodyV2RevisionForTest(v *commentBodyV2) *int { return &v.revision }
 
 const CommentListCacheBytesForTest = commentListCacheBytes
 
+type CommentListWarmPlanFieldsForTest struct {
+	Active      time.Duration
+	Lists       int
+	MinComments int
+}
+
 type CommentRelayFieldsForTest struct {
 	Actor   model.Actor
 	Comment model.Comment
@@ -222,6 +228,8 @@ var ErrQueuedPublishNotStartedAtExitForTest = errQueuedPublishNotStartedAtExit
 var ErrQueuedPublishWaitAtExitForTest = errQueuedPublishWaitAtExit
 
 var EveryIssueReadPartForTest = everyIssueReadPart
+
+var EveryRouteOwnerRulesForTest = everyRouteOwnerRules
 
 var FirstTermForTest = firstTerm
 
@@ -328,6 +336,8 @@ type IssueDecisionsForTest = issueDecisions
 type IssueDesignGatesForTest = issueDesignGates
 
 type IssueProposedForTest = issueProposed
+
+type IssueRefResolvedForTest = issueRefResolved
 
 type IssueRoleHolderForTest = issueRoleHolder
 
@@ -448,6 +458,10 @@ var NewCheckStatesSettlerForTest = newCheckStatesSettler
 
 var NewCommentListCacheForTest = newCommentListCache
 
+func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
+	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
+}
+
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *commentRelay {
 	return &commentRelay{actor: f.Actor, comment: f.Comment, intent: f.Intent, s: f.S}
 }
@@ -455,10 +469,6 @@ func NewCommentRelayForTest(f CommentRelayFieldsForTest) *commentRelay {
 var NewDeliveryHubForTest = newDeliveryHub
 
 var NewEventStreamRelayForTest = newEventStreamRelay
-
-func NewGateReaderForTest(f GateReaderFieldsForTest) *GateReader {
-	return &GateReader{s: f.S}
-}
 
 func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
 	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
@@ -574,6 +584,8 @@ type ProjectDefaultRepositoryForTest = projectDefaultRepository
 
 type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
 
+type QueryKeyUnknownErrorForTest = queryKeyUnknownError
+
 var ReadClassRefusalsForTest = readClassRefusals
 
 var ReadKeyedBodyForTest = readKeyedBody
@@ -628,8 +640,6 @@ type RiskWrittenForTest = riskWritten
 const RoleHolderWaitForTest = roleHolderWait
 
 const RoomReadIntervalForTest = roomReadInterval
-
-var RouteContextForTest = routeContext
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
@@ -715,6 +725,8 @@ var ServerCallerStillResolvesForTest = (*server).callerStillResolves
 
 func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
+func ServerCheckStatesHooksForTest(v *server) *core.CheckStatesHooks { return &v.CheckStatesHooks }
+
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
 }
@@ -755,6 +767,24 @@ type ServerForTest = server
 
 func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.EmbedBudget }
 
+var ServerGraphReaderForTest = (*server).GraphReader
+
+var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+
+var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
+
+var ServerBeginCapabilityCheckForTest = (*server).beginCapabilityCheck
+
+var ServerJudgeStepForTest = (*server).judgeStep
+
+func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
+
+var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
+
+var ServerRecordedActorForTest = (*server).RecordedActor
+
+var ServerRequestReaderForTest = (*server).RequestReader
+
 func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
 
 var KeptNamesReadableQueryForTest = keptNamesReadableQuery
@@ -777,19 +807,13 @@ var ServerGateCallerRuleLateForTest = (*server).gateCallerRuleLate
 
 var ServerGateCallerScopesForTest = (*server).gateCallerScopes
 
-var ServerGoingBodiesForTest = (*server).goingBodies
+func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }
 
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
+var ServerGoingBodiesForTest = (*server).goingBodies
 
 var ServerGoingSearchForTest = (*server).goingSearch
 
-func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
-
 func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExcerptLogs }
-
-var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
-
-var ServerGraphReaderForTest = (*server).GraphReader
 
 func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
 
@@ -802,10 +826,6 @@ func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
 func ServerInboxStatementBoundForTest(v *server) *time.Duration { return &v.InboxStatementBound }
 
 func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimit }
-
-var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
-
-var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = (*server).keepGoingReview
 
@@ -847,8 +867,6 @@ func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Priorit
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
-func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
-
 func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 	return &v.QuestionBlocksCache
 }
@@ -865,8 +883,6 @@ var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
-var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
-
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
@@ -881,11 +897,7 @@ func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receivi
 
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
 
-var ServerRecordedActorForTest = (*server).RecordedActor
-
 func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.ReferencesBound }
-
-var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
 var ServerRelatedCheckForTest = (*server).RelatedCheck
 
@@ -895,11 +907,11 @@ var ServerRepairIssueAsksForTest = (*server).repairIssueAsks
 
 func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.RepeatFoundInFlight }
 
+var ServerRequestContextForTest = (*server).RequestContext
+
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
-
-var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
 
@@ -913,6 +925,8 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.RoomRead
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
+var ServerRouteContextForTest = (*server).routeContext
+
 var ServerRouteHandlerForTest = (*server).routeHandler
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
@@ -925,9 +939,7 @@ var ServerRoutesForTest = (*server).routes
 
 var ServerRunKeywordSearchForTest = (*server).RunKeywordSearch
 
-func ServerRunRankOrdersFuncForTest(v *server) func(ctx context.Context, wake <-chan struct{}) {
-	return v.runRankOrders
-}
+var ServerRunRankOrdersForTest = (*server).runRankOrders
 
 func ServerSearchBoundForTest(v *server) *time.Duration { return &v.SearchBound }
 
@@ -959,11 +971,15 @@ var ServerUndecidableWritesForTest = (*server).undecidableWrites
 
 var ServerVerificationDocumentForTest = (*server).VerificationDocument
 
+var ServerViewRequestForTest = (*server).viewRequest
+
 var ServerViewerOfForTest = (*server).ViewerOf
 
 var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
+
+var ServerWarmCommentListsForTest = (*server).warmCommentLists
 
 var ServerWriteBroadcastForTest = (*server).writeBroadcast
 

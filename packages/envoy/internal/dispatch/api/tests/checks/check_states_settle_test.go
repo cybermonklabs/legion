@@ -35,7 +35,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	a, b := rig.Settler, rig.NewSettler(t, "check states of a second process")
 	testserver.SettleOwedBy(t, rig.Database, b)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	var k1 []apitest.CheckStatesEvent
 
 	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); held {
@@ -581,7 +581,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 			rig.Exec(t, `update check_states_owed set due_at = now() - interval '1 millisecond' where issue_key = $1`, second)
 		}
 	}
-	next := api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
+	next := api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("the pass left %d marks of %s, want its settle to have deleted them", left, rig.Issue)
 	}
@@ -597,7 +597,7 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 	seqs := storedSeqs(t, rig, apitest.EachHeadH1)
@@ -649,7 +649,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
 	counting.Reads.Store(0)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	for range 10 {
 		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	}
@@ -673,7 +673,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 			a, b := rig.Settler, rig.NewSettler(t, "check states of a second process")
 			testserver.SettleOwedBy(t, rig.Database, b)
-			ctx := poolguard.WithTransactionTracking(t.Context())
+			ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			settleBy(t, rig, b)
 			wantK1 := func(step, state, reason string) {
@@ -777,7 +777,7 @@ func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
 				rig.Exec(t, `create trigger lose_lease after update of ci_record_expires_at on pull_request_heads
 					for each row execute function lose_lease('`+lease+`')`)
 			}
-			if _, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
+			if _, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue); !failed {
 				t.Fatal("the settle that lost its lease did not fail")
 			}
 			if after := held(); after != before {
@@ -808,7 +808,7 @@ func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
 		t.Fatal("the settle of #70 read no CI record, want the record of H1")
 	}
 	counting.reads.Store(0)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	for range 10 {
 		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	}

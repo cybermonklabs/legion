@@ -47,27 +47,27 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 		anySince = `exists (select 1 from ` + built(asof.AskCandidatesSince(clock, `$2::timestamptz`, inScope)) + ofScope + `)`
 	}
 	var list OpenList
-	if err := r.db.QueryRow(ctx, `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL(`$4`)+` as arg), mine as (
+	statement := `
+		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL(`$4`) + ` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from `+source+ofScope+`
+			from ` + source + ofScope + `
 		), subjects as (
 			-- The priority walk climbs from the issues of the asks listed below, once for them all.
 			select distinct a.issue_key as key from mine a
-			where `+rows.OpenOf(`a`)+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
+			where ` + rows.OpenOf(`a`) + ` and a.issue_key is not null
+		), ` + refs.IssuePriorityTerms + `, active as (
 			select
 				a.id::text,
-				`+rows.ItemRoute+` as ref,
+				` + rows.ItemRoute + ` as ref,
 				a.question,
 				a.kind,
 				a.urgency,
 				a.created_at,
-				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
+				greatest(0, floor(extract(epoch from (` + clock + ` - a.created_at))))::bigint as age_seconds,
 				i.priority,
-				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
+				` + refs.IssuePriorityResolved + ` as resolved_priority,
+				` + refs.IssuePrioritySource + ` as priority_from,
 				-- The issue's assignee need not be whom the ask waits on, which waiting_on_person is.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
@@ -81,18 +81,22 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 					'author', lr.author,
 					'created_at', lr.created_at
 				) end as last_reply,
-				`+rows.WhoseTurn+` as waiting_on,
-				`+rows.AskedOfPersonExpression+` as waiting_on_person
-			from mine a`+rows.AskedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+`
-			left join lateral (`+rows.NewestReply+`) lr on true
-			where `+rows.OpenOf(`a`)+` and (`+rows.IssueIsOpen+`)
+				` + rows.WhoseTurn + ` as waiting_on,
+				` + rows.AskedOfPersonExpression + ` as waiting_on_person
+			from mine a` + rows.AskedOfPersonJoins + `
+			` + refs.IssuePriorityJoin + `
+			left join lateral (` + rows.NewestReply + `) lr on true
+			where ` + rows.OpenOf(`a`) + ` and (` + rows.IssueIsOpen + `)
 		)
 		select
-			`+clock+`,
-			`+anySince+`,
+			` + clock + `,
+			` + anySince + `,
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&list.AsOf, &list.OpenedSince, &list.Asks); err != nil {
+	`
+	if r.HidesRows(ctx) {
+		statement = refs.ReadPastHiddenParents(statement)
+	}
+	if err := r.db.QueryRow(ctx, statement, args...).Scan(&list.AsOf, &list.OpenedSince, &list.Asks); err != nil {
 		return OpenList{}, fmt.Errorf("list the open asks: %w", err)
 	}
 	return list, nil

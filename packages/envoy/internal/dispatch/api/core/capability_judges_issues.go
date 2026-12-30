@@ -64,6 +64,12 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			call.rankVisibility = access.VisibilityArgument(caller.Viewer)
 		}
 	}
+	if namesLongBlockerList(call) {
+		var err error
+		if call.seenBlockers, err = seenBlockersForLongLists(ctx, q, call); err != nil {
+			return nil, err
+		}
+	}
 	read, err := ReadIssueWrite(ctx, q, call)
 	if err != nil {
 		return nil, err
@@ -118,6 +124,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	}
 	before, err := s.LoadIssue(ctx, q, key)
 	if err != nil {
+		return nil, err
+	}
+	if before, err = s.OwnerIssueRead(ctx, q, before); err != nil {
 		return nil, err
 	}
 	if read.fold != nil && before.Status == "done" {
@@ -179,11 +188,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			return laterStepConflictAtCall(), nil
 		}
 	}
-	var needsChange issueNeedsChange
-	if read.changesBlockers {
-		if needsChange, err = mergeNeeds(before.BlockedBy, read.blockerAdds, read.blockerRemoves); err != nil {
-			return nil, err
-		}
+	needsChange, err := blockerChangeOf(ctx, q, callerProject, before, read)
+	if err != nil {
+		return nil, err
 	}
 	labels, labelsAfter, mergeRefusal, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -446,7 +453,7 @@ func (s *Server) judgeIssueCreate(ctx context.Context, q Queryer, caller RuleCal
 		return nil, err
 	}
 	if create.existing != "" {
-		return nil, externalProjectRefusal(ctx, q, input.External, create.existing, input.Project)
+		return nil, nil
 	}
 	if input.External == "" && !input.Force {
 		return RuleAtCallOf(apicode.PossibleDuplicate,

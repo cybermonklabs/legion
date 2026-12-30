@@ -59,7 +59,6 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 		if atCut {
 			cut = apitest.DatabaseCut(t, database)
 		}
-		names, descriptions := testserver.RoundTripStatementNames(t, cut)
 		for _, form := range forms {
 			row := roundTripRowOf(t, form.pattern, form.query)
 			target := row.Target(corpus)
@@ -74,9 +73,10 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 				apitest.RequireSeedCount(t, "replies of the anchored root", strings.Count(answer, "Anchored reply "), n)
 				rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{})
 				rig.AnchoredRoot, rig.ReadsDocuments = true, !atCut
+				names, descriptions := testserver.RoundTripStatementNames(t, rig.Texts, cut)
 				first, second := rig.Acquire(t), rig.Acquire(t)
-				first.Release()
-				second.Release()
+				first.Release(t)
+				second.Release(t)
 				stages, status, code := row.expected(when)
 				runRoundTripRead(t, rig, table, row, row.label()+" (anchored to a passage)", apitest.SightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
 			})

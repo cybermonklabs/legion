@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -70,7 +71,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 		t.Fatal("the head's write marked nothing, want the issue owed")
 	}
 
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("the refused settle answered ran=%v failed=%v owed=%v, want ran, no failure and nothing owed", ran, failed, owed)
 	}
@@ -83,7 +84,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 	if holdsPublishedSet(t, rig.Database, rig.Issue, apitest.CiJobRepository, refusedHead) {
 		t.Fatal("the refused settle stored a set of checks, want nothing stored")
 	}
-	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
+	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
 		t.Fatalf("%d marks of %s are left after the next pass, want none", left, rig.Issue)
 	}
@@ -96,7 +97,7 @@ func TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo(t *testing.T) {
 			rig.Owe(t, issue)
 		}
 	}
-	more, err := api.CheckStatesSettlerSettleRoundForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	more, err := api.CheckStatesSettlerSettleRoundForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	(*core.CheckStatesHooksAfterMarksForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 	if err != nil || !more {
 		t.Fatalf("the refused round answered more=%v, %v; want the mark written after its read left due", more, err)
@@ -135,7 +136,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 				t.Fatal("the head's write marked nothing, want the issue owed")
 			}
 
-			ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), bare)
+			ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), bare)
 			left := apitest.MarksOf(t, rig.Database, bare)
 			switch {
 			case !ran || owed:
@@ -154,7 +155,7 @@ func TestOnlyARefusalForGoodDropsTheMarks(t *testing.T) {
 
 func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
@@ -207,7 +208,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 
 func TestASettleThatStoresReleasesARefusedIssue(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)

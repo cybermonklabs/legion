@@ -777,7 +777,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				first := recordPass("The first run passed.")
 				beforeRetraction := f.Workflow(t).Revision
 				raceDeps := deps
-				evidence := core.DepsCiEvidenceForTest(deps)
+				evidence := core.DepsCiEvidenceForTest(core.DepsSystemWorkForTest(deps))
 				retracted := false
 				raceDeps.CIEvidence = joinedGateCIReader(func(ctx context.Context, repository, head string) (cievents.Head, error) {
 					record, err := evidence.Read(ctx, repository, head)

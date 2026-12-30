@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var legionBoardColumnsText = func() string {
@@ -23,7 +24,8 @@ var legionBoardColumnsText = func() string {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+		Method:     http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +

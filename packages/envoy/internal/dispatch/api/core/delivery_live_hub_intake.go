@@ -362,7 +362,7 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	case delivery.ChangeKindIssueFilings:
 		return false
 	default:
-		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
+		return view.spec.classes().Reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
 	}
 }
 

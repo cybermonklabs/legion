@@ -214,7 +214,6 @@
 ["TestArchitectureTreeCountsAttachedWork"]	300
 ["TestArchitectureTreeWithoutSource"]	300
 ["TestAssigningAnIssueNobodyHeldNamesTheProjectDefault"]	300
-["TestBatchedIssueReadAnswersTheSequentialLoadersBytes"]	300
 ["TestBatchedIssueReadStillAnswersAMissingKey"]	300
 ["TestBlockedByCrossesAProjectAndStillRefusesACycle"]	300
 ["TestBoardMoveStatusAndDependencyWriteDoNotDeadlock"]	300
@@ -538,7 +537,6 @@
 ["TestTheIssueReadRefusesAnyCountFormButNone"]	300
 ["TestTheIssueReadWithoutExcludeKeepsItsArtifacts"]	300
 ["TestTheIssueReferencesRouteListsNoDecidedBy"]	300
-["TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300
 ["TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300

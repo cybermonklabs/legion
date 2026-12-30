@@ -592,6 +592,16 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 	if reportPrivate.Code != http.StatusNoContent {
 		t.Fatalf("PUT report on private-project request: status=%d body=%s, want 204", reportPrivate.Code, reportPrivate.Body.String())
 	}
+	var eventSeq, lastSeq int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select e.seq, i.last_seq from events e join issues i on i.key = e.issue_key
+		where e.issue_key = $1 and e.payload -> 'reported' = 'true'::jsonb
+	`, privateFixture.Issue).Scan(&eventSeq, &lastSeq); err != nil {
+		t.Fatalf("read the report's event on the private issue: %v", err)
+	}
+	if eventSeq <= reqPrivate.Seq || lastSeq != eventSeq {
+		t.Fatalf("the report on the private issue is event %d and the issue's last_seq is %d, want both to follow the request's %d", eventSeq, lastSeq, reqPrivate.Seq)
+	}
 
 	after := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
 	if after.Code != http.StatusOK {

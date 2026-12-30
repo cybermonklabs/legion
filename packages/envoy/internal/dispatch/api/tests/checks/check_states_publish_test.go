@@ -196,7 +196,7 @@ func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	good := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.CiJobRepository, Head: apitest.EachHeadH1, PullRequests: []int{70}, Checks: []string{}})
 	bad := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Head: eachHeadH3, PullRequests: []int{71}, Checks: []string{}})
 	after := apitest.LastEventID(t, rig.Database)
@@ -893,7 +893,7 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	appeared := testserver.SettleOwed(t, rig)
 	apitest.WantEvents(t, "H1 appears", appeared, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
@@ -969,7 +969,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 
 	after := apitest.LastEventID(t, rig.Database)
-	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
+	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 
 	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, check); !held || row.State != "yes" || row.Reason != "" {
 		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
@@ -986,7 +986,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 	rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
 	after = apitest.LastEventID(t, rig.Database)
-	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()))
+	api.CheckStatesSettlerPassForTest(rig.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	apitest.WantEvents(t, "the pass found the new approval without an ordinary mark",
 		apitest.CheckStateEventsAfter(t, rig.Database, after), apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 }
@@ -1021,7 +1021,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 			repairs++
 		}
 	}
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	if repairs != 1 {
@@ -1038,7 +1038,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WantEvents(t, "H1 appears", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
@@ -1080,7 +1080,7 @@ func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
 	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
 
 	started := rig.NewSettler(t, "a process that starts while CI cannot be read")
-	if err := api.CheckStatesSettlerReadBacklogForTest(started, poolguard.WithTransactionTracking(t.Context())); err != nil {
+	if err := api.CheckStatesSettlerReadBacklogForTest(started, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))); err != nil {
 		t.Fatalf("read the backlog at the start: %v", err)
 	}
 	evidence := (*api.CheckStatesSettlerEvidenceForTest(started))
@@ -1149,7 +1149,7 @@ func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)

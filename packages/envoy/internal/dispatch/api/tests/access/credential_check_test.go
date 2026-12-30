@@ -375,7 +375,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		const life = 4 * time.Second
 		database := storetest.Open(t)
 		at := testserver.DatabaseNow(t, database.Pool).Add(time.Minute)
-		pair := newCheckPairOn(t, database, databaseClockAt(t, database, at), check)
+		pair := newCheckPairOn(t, database, storetest.ClockAt(t, database, at), check)
 		var id string
 		liveRow(t, pair, func(pair *checkPair) http.Header {
 			var secret string
@@ -1432,7 +1432,7 @@ func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
 	const life = 4 * time.Second
 	database := storetest.Open(t)
 	at := testserver.DatabaseNow(t, database.Pool).Add(time.Minute)
-	pair := newCheckPairOn(t, database, databaseClockAt(t, database, at), check)
+	pair := newCheckPairOn(t, database, storetest.ClockAt(t, database, at), check)
 	artifact := pair.CreateSpec(t)
 	id, secret := pair.Mint(t, map[string]any{"name": "the expiring document token", "scopes": []string{model.ScopePerson}, "expires_at": at.Add(life).Format(time.RFC3339Nano)})
 	opened := pair.b.Clock.Now()

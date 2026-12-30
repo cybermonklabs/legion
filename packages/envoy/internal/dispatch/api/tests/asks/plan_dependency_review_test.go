@@ -92,7 +92,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			}), http.StatusOK))
 			if example.carried {
 				writePull(observePull(actual, ""), nil)
-				gate := api.NewGateReaderForTest(api.GateReaderFieldsForTest{S: tour.Served})
+				gate := api.NewGateReader((*api.ServerDepsForTest(tour.Served)), nil)
 				snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), ctx, source.Issue.Key)
 				if err != nil {
 					t.Fatal(err)

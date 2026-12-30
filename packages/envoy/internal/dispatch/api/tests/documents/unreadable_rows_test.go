@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -100,6 +101,7 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	ask := func(login string) (run, given string) {
 		t.Helper()
 		reader := model.BrowserActor(login)
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), reader)
 		asked, err := api.ServerRecordGoingRequestForTest(served, ctx, reader.Recorded(), "", "How many children are open?")
 		if err != nil {
 			t.Fatal(err)

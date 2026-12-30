@@ -13,6 +13,7 @@ import (
 )
 
 func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+	ctx = core.AsServer(ctx)
 	if actor.Kind != "system" || actor.ID == "" {
 		return "", fmt.Errorf("a system message's author must be a system actor, not %q %q", actor.Kind, actor.ID)
 	}

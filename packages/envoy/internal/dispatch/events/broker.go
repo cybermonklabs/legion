@@ -202,63 +202,70 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
-	batch.Queue("", `
-		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
-		), issue as (
-			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-				updated_at = greatest(issues.updated_at, appended.created_at)
-			from appended where issues.key = $1
-			returning issues.key, issues.project_key, appended.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
-			from issue
-			`+store.IssueLastEventOnConflict("stored")+`
-		), artifact as (
-			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-		), project as (
-			update projects set last_seq = appended.seq from appended where projects.key = $3
-		)
-		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
-		var threadLogins []string
-		var closedAt *time.Time
-		var rankRevision *int64
-		var unmet []string
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
-			return fmt.Errorf("insert event: %w", err)
-		}
-		if logins != nil {
-			withLogins, err := withThreadLogins(event.Payload, threadLogins)
-			if err != nil {
-				return err
+	insert := func(batch *store.WriteBatch) {
+		batch.Queue("", `
+			with appended as (
+				insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+				values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+					case when $8::boolean then now() end)
+				returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+					`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
+			), issue as (
+				update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
+					updated_at = greatest(issues.updated_at, appended.created_at)
+				from appended where issues.key = $1
+				returning issues.key, issues.project_key, appended.id
+			), issue_last as (
+				insert into issue_last_event as stored (key, project_key, last_event_id)
+				select issue.key, issue.project_key, greatest(coalesce(
+					(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+				from issue
+				`+store.IssueLastEventOnConflict("stored")+`
+			), artifact as (
+				update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
+			), project as (
+				update projects set last_seq = appended.seq from appended where projects.key = $3
+			)
+			select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
+		`, args...).QueryRow(func(row pgx.Row) error {
+			var threadLogins []string
+			var closedAt *time.Time
+			var rankRevision *int64
+			var unmet []string
+			if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
+				return fmt.Errorf("insert event: %w", err)
 			}
-			event.Payload = withLogins
-			opened.ThreadLogins = threadLogins
-		}
-		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
-			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
-		}
-		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
-			event.Payload = carrier.WithRankRevision(rankRevision)
-		}
-		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
-			event.Payload = carrier.WithOwnerClosedAt(closedAt)
-		}
-		if takesEligibility {
-			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
-		}
-		if event.Type != "ask.opened" {
-			appended(*event)
-		}
-		return nil
-	})
+			if logins != nil {
+				withLogins, err := withThreadLogins(event.Payload, threadLogins)
+				if err != nil {
+					return err
+				}
+				event.Payload = withLogins
+				opened.ThreadLogins = threadLogins
+			}
+			if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
+				event.Payload = carrier.WithOwnerLastSeq(event.Seq)
+			}
+			if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
+				event.Payload = carrier.WithRankRevision(rankRevision)
+			}
+			if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
+				event.Payload = carrier.WithOwnerClosedAt(closedAt)
+			}
+			if takesEligibility {
+				event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
+			}
+			if event.Type != "ask.opened" {
+				appended(*event)
+			}
+			return nil
+		})
+	}
+	if takesEligibility {
+		store.QueueAsOwnerWithin(batch, store.OwnerRecordsIssueWrites, store.OwnersOfIssueEvents, insert)
+	} else {
+		insert(batch)
+	}
 	if e.Type == "ask.opened" {
 		batch.Queue("record ask.opened event identity", `
 			update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))

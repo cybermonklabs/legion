@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -153,7 +154,7 @@ const issueRoleHolderSetStatement = `
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
 
-func ReadIssueRoleHolderSet(ctx context.Context, q Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
+func ReadIssueRoleHolderSet(ctx context.Context, q store.Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return IssueRoleHolderSet{}, false, err

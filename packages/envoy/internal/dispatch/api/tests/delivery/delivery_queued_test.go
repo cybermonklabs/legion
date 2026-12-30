@@ -216,7 +216,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (author, body, target)
@@ -617,7 +617,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := api.ServerSettleOwedDeliveriesForTest(rig.served, context.Background()); err != nil {
+	if err := api.ServerSettleOwedDeliveriesForTest(rig.served, store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }

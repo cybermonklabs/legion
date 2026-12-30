@@ -19,15 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-const otherTestProject = "OTH"
-
 func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": otherTestProject, "name": "Other"}); created.Code != http.StatusCreated {
-		t.Fatalf("create project %s: %d %s", otherTestProject, created.Code, created.Body.String())
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.OtherTestProject, "name": "Other"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: %d %s", apitest.OtherTestProject, created.Code, created.Body.String())
 	}
-	a, b := apitest.BrokerTestProject, otherTestProject
+	a, b := apitest.BrokerTestProject, apitest.OtherTestProject
 	a1 := rig.Issue(t, a, "a1", nil)
 	b1 := rig.Issue(t, b, "b1", nil)
 	b2 := rig.Issue(t, b, "b2", nil)

@@ -35,7 +35,7 @@ func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
+			hook := &testserver.AfterTheViewerRead{}
 			rig := &testserver.PrivateDocumentRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})}
 			apitest.SeedSnapshotReader(t, rig.Database)
 			handbook := rig.Place(t, apitest.PrivateTestProject)
@@ -84,7 +84,7 @@ func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("control: %s as %s, who reads %s: %d %s, want the handbook's question %s and its ask %s",
 					path, apitest.BrokerTestPerson, apitest.PrivateTestProject, owner.Code, owner.Body.String(), apitest.HandbookQuestion, ask)
 			}
-			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
+			testserver.RequireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
 				return rig.AsPerson(t, http.MethodGet, path, nil).Code
 			})
 		})

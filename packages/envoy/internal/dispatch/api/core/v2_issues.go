@@ -291,7 +291,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	parent := strings.TrimSpace(filters.Parent)
 	viewerArg := access.VisibilityArgument(viewer)
 
-	var filterSet v2IssueFilterSet
+	filterSet := v2IssueFilterSet{HidesRows: ViewerHidesRows(r.Context())}
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -361,8 +361,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
 		if filterSet.hasFilter() {
 			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
+			read.continued.filters.HidesRows = filterSet.HidesRows && namesPriority
 		} else {
-			read.continued.filters.ProjectScan = len(projects) == 1
+			read.continued.filters = v2IssueFilterSet{ProjectScan: len(projects) == 1}
 			read.continued.index = index && !board
 			read.continued.stored = namesPriority || namesAdvances
 			read.continued.drops = namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
@@ -383,7 +384,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,

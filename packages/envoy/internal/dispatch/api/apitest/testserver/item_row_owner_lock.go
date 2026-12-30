@@ -170,5 +170,5 @@ func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
 
 func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
 	t.Helper()
-	return apitest.OneConnectionStoreOn(t, deps.Store.Pool.Config())
+	return apitest.OneConnectionStoreOn(t, deps.System.Pool.Config())
 }

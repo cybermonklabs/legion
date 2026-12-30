@@ -41,9 +41,9 @@ func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher ou
 
 func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
-		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
+		Store: api.ServerDepsForTest(served).System, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
-		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
+		Listen:     api.ServerDepsForTest(served).System.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents: api.ServerBackgroundForTest(served).RelayIntent,
 	}

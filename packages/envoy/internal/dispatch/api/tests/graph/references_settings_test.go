@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -43,7 +45,8 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 		return read
 	}
 
-	if err := api.ServerInSettingsReadForTest(registered, t.Context(), api.ClosureSettingsForTest, func(tx pgx.Tx) error {
+	reader := core.WithRequestViewerForTest(api.ServerRequestContextForTest(registered, t.Context()), model.BrowserActor("alice"))
+	if err := api.ServerInSettingsReadForTest(registered, reader, api.ClosureSettingsForTest, func(tx pgx.Tx) error {
 		if got, want := settings(tx), [2]string{"off", "force_generic_plan"}; got != want {
 			t.Errorf("the closure's settings leave jit and plan_cache_mode at %q in their transaction, want %q", got, want)
 		}

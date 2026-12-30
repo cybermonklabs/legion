@@ -39,7 +39,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
 	ctx := context.Background()
-	tx, err := api.ServerBeginForTest(served, ctx)
+	tx, err := api.ServerDepsForTest(served).System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 	resolved := api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
-	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
+	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, (*api.ServerLifetimeForTest(served)), intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
 	}
@@ -369,7 +369,8 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 // the validator over the answer's own bytes could only be known by building the answer - and the
 // count below is the number that says the build is gone. The sight gate's resolve of the
 // caller's viewer, which every request of the route sends before the handler, is left out
-// (withoutViewerResolve), as the sign-in lookup is.
+// (withoutViewerResolve), as the sign-in lookup is. The statement that installs that viewer goes in
+// the validator statement's own round trip.
 // If this test fails because it is brittle, delete it.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
@@ -389,7 +390,9 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
 	counter.Take()
 	second := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true, Counted: true})
-	counted := apitest.WithoutViewerResolve(t, counter.Take())
+	trips, batched := counter.TakeBatched()
+	counted := apitest.WithoutViewerResolve(t, trips)
+	statements := apitest.CallersStatements(counted, batched)
 
 	if got := apitest.ListETagOf(t, second, "the second read of "+target); got != etag {
 		t.Fatalf("the second read of %s answers %s, want the %s the first gave", target, got, etag)
@@ -397,11 +400,11 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
 		t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept", written, target)
 	}
-	if len(counted) != 1 || !strings.Contains(counted[0], "comment_watermarks") {
-		t.Fatalf("the warm read ran %d statements, want the one its validator is read with:\n%s",
-			len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"))
+	if len(counted) != 1 || len(batched) != 2 || len(statements) != 1 || !strings.Contains(statements[0], "comment_watermarks") {
+		t.Fatalf("the warm read made %d round trips and ran %d statements, want one round trip of its viewer's settings and the one statement its validator is read with:\n%s\nits batches hold:\n%s",
+			len(counted), len(statements), strings.Join(apitest.RoundTripLines(counted), "\n"), strings.Join(apitest.RoundTripLines(batched), "\n"))
 	}
-	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(apitest.RoundTripLines(counted), "\n"))
+	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(apitest.RoundTripLines(statements), "\n"))
 }
 
 // No two comment lists of one deploy share a validator: not two issues standing at the same
