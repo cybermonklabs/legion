@@ -112,9 +112,14 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 	return events, nil
 }
 
-// EventsPage serves the event log EventsAfter serves, in one page, as Dispatch's history read
-// answers it: the task workflow reads a begun root's history through it.
-func (d *droppingDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+// taskPathDispatch is the stand-in Dispatch as the task workflow reads it: with Dispatch's paged
+// history read, which serves the event log EventsAfter serves, in one page. The task workflow reads
+// a begun root's history through it before it applies the root's status.
+type taskPathDispatch struct {
+	*droppingDispatch
+}
+
+func (d taskPathDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
 	events, err := d.EventsAfter(ctx, key, after)
 	if err != nil {
 		return dispatch.EventPage{}, err
@@ -318,6 +323,7 @@ func (r *issueReconcileRig) onTheTaskPath(t *testing.T) *issueReconcileRig {
 	t.Cleanup(end)
 	w.life = life
 	w.bootStore = openOutboxStore(t, w.pool)
+	w.dispatch = taskPathDispatch{r.client}
 	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
 	})
