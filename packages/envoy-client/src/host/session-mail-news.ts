@@ -142,8 +142,7 @@ function noticesOf(
     const change = [...native.changes.values()]
       .reverse()
       .find(({ id, topic }) => topic === refusal.topic && news.answered.includes(id));
-    if (saved !== undefined) add(refusedWords(refusal));
-    else if (change !== undefined || ![...native.noticeIds].some((id) => id.startsWith(about)))
+    if (change !== undefined || ![...native.noticeIds].some((id) => id.startsWith(about)))
       add(refusedWords(refusal), `${about}${change?.id ?? ""}`);
   };
   const staysFollowed = (topic: string): boolean => next?.has(topic) === true;
