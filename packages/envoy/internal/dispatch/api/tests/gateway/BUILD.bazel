@@ -98,7 +98,20 @@ go_test_part(
     of = "gateway_test",
     args = [
         "-test.run",
-        _RESULT + "/" + _PROOF,
+        _RESULT + "/^clean-proof-503$$",
+    ],
+    check = _CHECK,
+    shared = True,
+    tools = _TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "gateway_result_mixed_proof_test",
+    of = "gateway_test",
+    args = [
+        "-test.run",
+        _RESULT + "/^(quota|reset)-proof-503$$",
     ],
     check = _CHECK,
     shared = True,
