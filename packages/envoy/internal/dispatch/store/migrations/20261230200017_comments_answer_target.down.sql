@@ -3,3 +3,4 @@
 set local lock_timeout = '500ms';
 
 alter table comments drop column answer_target;
+delete from public.schema_migrations where version = 20261230200017;

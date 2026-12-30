@@ -2,3 +2,4 @@
 -- again.
 drop trigger comment_block_state_owner on comment_block_state;
 drop function comment_block_state_owner();
+delete from public.schema_migrations where version = 20261230200031;

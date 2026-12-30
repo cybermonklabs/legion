@@ -3,3 +3,4 @@
 -- back only where an operator queues their items (docs/site, server/search.md).
 drop trigger search_items_no_message on search_items;
 drop function search_items_no_message();
+delete from public.schema_migrations where version = 20261230200105;

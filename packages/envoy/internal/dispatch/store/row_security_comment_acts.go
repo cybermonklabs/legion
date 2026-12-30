@@ -12,6 +12,8 @@ const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 202612
 -- for readers of every project alone. Run it only once no process serves a build that writes one.
 `
 
+const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20261230200121;\n"
+
 var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
 
 func commentDeliveryOf(types string) RowSecurityParent {
@@ -40,5 +42,6 @@ func RowSecurityCommentActsSQL() (string, error) {
 
 // RowSecurityCommentActsDownSQL puts back the stamp of events that stood before.
 func RowSecurityCommentActsDownSQL() (string, error) {
-	return eventsStampSQL(commentActKeysDownHead, beforeCommentActs(cloneRowSecurityClasses(RowSecurityClasses)))
+	stamp, err := eventsStampSQL(commentActKeysDownHead, beforeCommentActs(cloneRowSecurityClasses(RowSecurityClasses)))
+	return stamp + commentActKeysDownVersion, err
 }

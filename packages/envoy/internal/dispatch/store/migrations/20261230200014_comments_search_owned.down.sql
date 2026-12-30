@@ -14,3 +14,4 @@ end $$;
 
 create or replace trigger comments_search before insert or update of body on comments
   for each row execute function comments_search();
+delete from public.schema_migrations where version = 20261230200014;

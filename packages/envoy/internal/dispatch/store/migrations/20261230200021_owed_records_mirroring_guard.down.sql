@@ -67,3 +67,4 @@ $function$
 $sql$;
 end
 $restore$;
+delete from public.schema_migrations where version = 20261230200021;

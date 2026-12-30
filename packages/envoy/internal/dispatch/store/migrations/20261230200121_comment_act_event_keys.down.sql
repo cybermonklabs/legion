@@ -287,3 +287,4 @@ return new;
 end
 $$;
 revoke all on function public.events_row_security_stamp() from public;
+delete from public.schema_migrations where version = 20261230200121;

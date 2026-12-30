@@ -32,3 +32,4 @@ begin
   return null;
 end;
 $function$;
+delete from public.schema_migrations where version = 20261230200022;

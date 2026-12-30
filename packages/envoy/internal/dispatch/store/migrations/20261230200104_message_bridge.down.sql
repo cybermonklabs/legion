@@ -1,5 +1,7 @@
 -- The rollback an operator runs by hand, once no build that writes messages serves beside this
 -- release: a message and its comment are then two records that no write keeps together.
+-- It also deletes the version row of 20261230200120, which lets dispatch_reader read the table, so
+-- the next upgrade grants that again.
 drop trigger write_comment_of_message on messages;
 drop trigger write_comment_history_of_message on post_body_history;
 drop trigger write_comment_person_of_message on item_person_mentions;
@@ -40,3 +42,4 @@ drop function write_comment_of_message(), write_comment_history_of_message(), wr
   message_retry_mention_added(uuid, timestamptz), message_thread_session(uuid), message_thread_head(uuid),
   message_bridge_enter();
 drop table comment_block_texts_owed;
+delete from public.schema_migrations where version in (20261230200104, 20261230200120);
