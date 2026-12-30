@@ -577,18 +577,25 @@ func requireProbeProjectsPrivate(ctx context.Context, pool *store.Pool) error {
 	return fmt.Errorf("the copy does not hold %s as private, and the access probe reads both probe projects as private ones: make them private with loadgen copy -probe-visibility private", strings.Join(open, ", "))
 }
 
+// requireNothingPrivate reads the server's condition over projects taken as public, so that switching holds each one
+// that stays hidden once its visibility is public, a private one too.
 func requireNothingPrivate(ctx context.Context, pool *store.Pool) error {
-	var private []string
+	var private, switching []string
 	var limited int64
 	if err := pool.QueryRow(ctx, `
 		select (select coalesce(array_agg(key order by key), '{}') from projects where visibility = 'private'),
+			(select coalesce(array_agg(p.key order by p.key), '{}') from (select key, 'public' as visibility from projects) p
+				where `+store.HiddenProjectSQL+`),
 			(select count(*) from people where member_kind = $1)
-	`, string(model.MemberRestricted)).Scan(&private, &limited); err != nil {
+	`, string(model.MemberRestricted)).Scan(&private, &switching, &limited); err != nil {
 		return fmt.Errorf("read the copy's private projects and limited members: %w", err)
 	}
 	var held []string
 	if len(private) > 0 {
 		held = append(held, "private projects: "+strings.Join(private, ", "))
+	}
+	if len(switching) > 0 {
+		held = append(held, "projects whose switch to private stands: "+strings.Join(switching, ", "))
 	}
 	if limited > 0 {
 		held = append(held, fmt.Sprintf("limited members: %d", limited))
@@ -596,8 +603,11 @@ func requireNothingPrivate(ctx context.Context, pool *store.Pool) error {
 	if len(held) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the copy holds what production does not, and Dispatch answers by other paths while it does (%s): make %s and %s public with loadgen copy -probe-visibility public, and any other project public (projects.visibility) and any limited member full (people.member_kind) in the copy's database",
-		strings.Join(held, "; "), probeProjectA, probeProjectB)
+	remedy := fmt.Sprintf("make %s and %s public with loadgen copy -probe-visibility public, and any other project public (projects.visibility) and any limited member full (people.member_kind) in the copy's database", probeProjectA, probeProjectB)
+	if len(switching) > 0 {
+		remedy += "; that does not end a switch to private, so for each project whose switch stands also add a row with state cancelled and a revision above its others to project_privacy_preparations there"
+	}
+	return fmt.Errorf("the copy holds what production does not, and Dispatch answers by other paths while it does (%s): %s", strings.Join(held, "; "), remedy)
 }
 
 func outsideProbeProjects(project string) string {
