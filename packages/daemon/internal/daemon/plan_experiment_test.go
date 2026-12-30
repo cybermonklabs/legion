@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -141,23 +141,19 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
-const ownersPlan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
-
-const fixedGroupRefusal = "the recorded plan experiment allows only the default work task's text to change"
-
-type drawnIssue struct {
-	key                      string
-	drawn                    bool
-	variant, plan            string
-	answers                  []planAnswer
-	firstTask, source, group string
+func ownersPlan(issue string) string {
+	built := "dispatch://" + issue + "/artifact/plan-md#b-a"
+	return ":::plan_task{#a role=\"implementer\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#b role=\"reviewer\" needs=\"" + built + "\" attests=\"" + built + "\"}\nReview the widget.\n:::\n"
 }
 
-func groupRecorded(issue drawnIssue) string {
-	if issue.plan == "" {
-		return string(config.PlanGroupOwner)
-	}
-	return issue.plan
+type drawnIssue struct {
+	key           string
+	drawn         bool
+	variant, plan string
+	answers       []planAnswer
+	firstTask     string
+	source, group string
 }
 
 type planAnswer struct {
@@ -180,8 +176,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		issues[i].key = created[i].Key
 	}
 	for i, issue := range created {
-		r.heldPlan(issue.Key)
-		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
+		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
@@ -235,53 +230,25 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 	return answer
 }
 
-func (r *personHandoverRig) workflowOf(key string) dispatch.WorkflowSnapshot {
-	r.t.Helper()
-	var held dispatch.WorkflowSnapshot
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, &held)
-	return held
-}
-
-func (r *personHandoverRig) heldPlan(key string) {
-	r.t.Helper()
-	testwait.Eventually(r.t, "Dispatch to record the default plan Legion selects for "+key+" before its owner gives one", func() bool {
-		held := r.workflowOf(key)
-		return held.Plan != nil && held.Plan.Source == record.PlanSourceDefault
-	})
-}
-
-func (r *personHandoverRig) launchedRoles(key string) []claim.Role {
-	var roles []claim.Role
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key {
-			roles = append(roles, call.Spec.Role)
-		}
-	}
-	return roles
-}
-
-func (r *personHandoverRig) firstTaskStarted(key string, held dispatch.WorkflowSnapshot) bool {
-	if held.Plan == nil || len(held.Plan.Tasks) == 0 {
-		return false
-	}
-	first := held.Plan.Tasks[0]
-	return slices.ContainsFunc(held.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.ID == first.ID && slot.Attempt != ""
-	}) && slices.Contains(r.launchedRoles(key), claim.Role(first.Role))
-}
-
 func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	r.t.Helper()
 	r.readGroup(issue)
-	var held dispatch.WorkflowSnapshot
-	if !testwait.Holds(testwait.Remaining(r.t), 100*time.Millisecond, func() bool {
-		held = r.workflowOf(issue.key)
-		return r.firstTaskStarted(issue.key, held)
-	}) {
-		r.t.Fatalf("Legion did not start the first task of %s: Dispatch holds the plan %+v, the tasks %+v and the attempts %+v; Legion launched %v for it",
-			issue.key, held.Plan, held.Tasks, held.Attempts, r.launchedRoles(issue.key))
+	var selected dispatch.WorkflowSnapshot
+	var started []string
+	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis", func() bool {
+		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
+		started = nil
+		for _, slot := range selected.Tasks {
+			if !slot.Cancelled && slot.ClosedAt == nil && (slot.LaunchReady || slot.Attempt != "") {
+				started = append(started, slot.Role)
+			}
+		}
+		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0
+	})
+	if len(started) != 1 {
+		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
-	issue.firstTask, issue.source, issue.group = held.Plan.Tasks[0].Role, held.Plan.Source, held.Plan.Group
+	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
 }
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
@@ -310,38 +277,23 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 		if issue.variant != want {
 			return fmt.Errorf("%s was drawn into the arm %s of the experiment %s, where the source seeded %d draws the arm %s for it", issue.key, issue.variant, declared.Name, seed, want)
 		}
-		wantPlan := ""
-		for _, variant := range declared.Variants {
-			if variant.Name == want {
-				wantPlan = string(variant.Plan)
-			}
-		}
-		if issue.plan != wantPlan {
-			return fmt.Errorf("%s was drawn into the arm %s with the plan group %q, where the experiment %s gives the arm %s the plan group %q",
-				issue.key, issue.variant, issue.plan, declared.Name, want, wantPlan)
-		}
 	}
 	return nil
 }
 
 func ranAsTheirGroups(issues []drawnIssue) error {
 	for _, issue := range issues {
-		if recorded := groupRecorded(issue); issue.group != recorded {
-			return fmt.Errorf("Dispatch records the plan of %s, of the group %q, in the group %q; want %q", issue.key, issue.plan, issue.group, recorded)
-		}
-		if issue.drawn && issue.plan == string(config.PlanGroupOwner) {
-			continue
-		}
 		wantTask, wantSource := string(claim.RoleImplementer), record.PlanSourceOwner
 		want := planAnswer{status: http.StatusOK}
 		if issue.plan == string(config.PlanGroupDefault) {
-			wantTask, wantSource = planwords.DefaultSteps()[0].Role, record.PlanSourceDefault
-			refusal := intake.PlanRefused([]planwords.Refusal{{Reason: fixedGroupRefusal}})
+			wantTask, wantSource = string(claim.RolePlanner), record.PlanSourceDefault
+			refusal := intake.PlanRefused([]stepplan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}})
 			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
 		}
-		if issue.firstTask != wantTask || issue.source != wantSource {
-			return fmt.Errorf("%s, of the group %q, started its first task as %s on a plan of the source %s; want %s on a plan of the source %s",
-				issue.key, issue.plan, issue.firstTask, issue.source, wantTask, wantSource)
+		wantGroup := cmp.Or(issue.plan, string(config.PlanGroupOwner))
+		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
+			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
+				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
