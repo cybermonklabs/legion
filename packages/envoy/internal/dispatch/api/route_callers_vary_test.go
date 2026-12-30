@@ -355,6 +355,16 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { v.w.served.deps.OutageIssueProjects = prior }()
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
 		}},
+	{code: apicode.SessionProjectHidden, check: "the store's refusal of an entry that would tell of a private project which its session used (session_use_judged)",
+		why: "the rules admit the session's credential, and only the write's transaction reads which projects the session used and which of them are private",
+		mounts: append(slices.Concat(callerOnBothVersions(http.MethodPost, "/broadcasts"), callerOnBothVersions(http.MethodPost, "/agents/{session_id}/messages")),
+			"POST /api/v2/going-requests"),
+		witness: callerMounted{mount: "POST /api/v2/going-requests"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			v.exec(t, `update projects set visibility = 'public' where key = $1`, callerUsedProject)
+			defer v.exec(t, `update projects set visibility = 'private' where key = $1`, callerUsedProject)
+			return v.send(t, v.built.send.rekeyed(), v.built.target)
+		}},
 }
 
 func (mount callerMount) handlerCheck(reply callerReply) (string, callerHandlerCheck, bool) {

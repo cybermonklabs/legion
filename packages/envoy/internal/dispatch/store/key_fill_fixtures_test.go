@@ -216,7 +216,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = contracts.MaxBroadcastRecipients
 	case "events":
 		fixture.row = event
-		fixture.dearest = map[string]string{"type": `'comment.delivery'`, "payload": `jsonb_build_object('id', ` + keyFillSource("comments", "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'attempt', 1000001, 'target', 'person:dave')`}
+		fixture.dearest = map[string]string{"type": `'comment.delivery'`, "payload": `jsonb_build_object('id', ` + keyFillSource("comments", "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'attempt', 1000001, 'target', 'person:dave', 'error', 'words')`}
 		fixture.named = []keyFillClone{{relation: "comment_deliveries", rows: 1, row: map[string]string{
 			"comment_id": keyFillSource("comments", "n"),
 			"target":     `'person:dave'`,

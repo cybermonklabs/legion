@@ -25,7 +25,7 @@ func sessionWaitsFor(t *testing.T, database *store.Store, session string) string
 	return cause
 }
 
-func walkOldEntries(t *testing.T, database *store.Store, project string) {
+func walkOldEntries(t *testing.T, database *store.Store, project string, brokerConfigured bool) {
 	t.Helper()
 	var revision int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
@@ -36,7 +36,7 @@ func walkOldEntries(t *testing.T, database *store.Store, project string) {
 	since := time.Now()
 	for progressed := true; progressed; {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			step, err := store.StepSessionUseWork(t.Context(), tx, project, revision, since, true)
+			step, err := store.StepSessionUseWork(t.Context(), tx, project, revision, since, brokerConfigured)
 			progressed = step.Progressed
 			return err
 		}); err != nil {
@@ -174,10 +174,10 @@ func TestAPriorityByAnAgentReachesEveryFullMemberAtOnce(t *testing.T) {
 		t.Fatalf("the sealed agent still waits for %q", cause)
 	}
 	decideWaitingEntries(t, rig.database)
-	walkOldEntries(t, rig.database, privateTestProject)
+	walkOldEntries(t, rig.database, privateTestProject, true)
 	requireStillOpen("Once the agent is judged")
 	closeSessionUses(t, rig.database, hidden)
 	decideWaitingEntries(t, rig.database)
-	walkOldEntries(t, rig.database, privateTestProject)
+	walkOldEntries(t, rig.database, privateTestProject, true)
 	requireStillOpen("Once a restore closed the agent")
 }

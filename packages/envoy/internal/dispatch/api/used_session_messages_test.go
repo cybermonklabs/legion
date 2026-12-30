@@ -356,7 +356,7 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 				rig.requireReaders(t, "the message of a person outside the project, "+when, path(byOutsider), whoIsFull)
 				rig.requireReaders(t, "the message of a person who sees the project, "+when, path(byMember), whoSeesPrivate)
 				rig.requireReaders(t, "the message under a token held to the public project, "+when, path(byHeldToken), whoSeesOpen)
-				walkOldEntries(t, rig.database, privateTestProject)
+				walkOldEntries(t, rig.database, privateTestProject, false)
 			}
 		})
 	}
@@ -386,19 +386,11 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 				late.change(t, message)
 			}
 			rig.personTold(t, late.session, privateTestProject)
-			walkOldEntries(t, rig.database, privateTestProject)
+			walkOldEntries(t, rig.database, privateTestProject, false)
 			rig.requireReaders(t, "the message", path(message), late.want)
 			if reads := dispatchRequest(t, rig.handler, http.MethodGet, path(message), nil, late.writer).Code == http.StatusOK; reads != late.writerReads {
 				t.Errorf("its writer reads it: %t, want %t", reads, late.writerReads)
 			}
-			var debug string
-			if err := rig.database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n', (select row_to_json(m)::text from (select id, project_key, owner, target, author, writer_origin, copied_project_keys, target_project_keys from messages where id = $1::uuid) m),
-				(select jsonb_agg(to_jsonb(u))::text from session_use_unseen u), (select jsonb_agg(to_jsonb(w))::text from session_use_waiting w),
-				(select jsonb_agg(to_jsonb(k))::text from session_use_work k where k.source_table = 'messages'),
-				(select to_jsonb(f)::text from session_use_facts($2) f), (select jsonb_agg(jsonb_build_object('id', m.id, 't', m.target, 'k', m.copied_project_keys))::text from messages m))`, message, late.session).Scan(&debug); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("DEBUG %s", debug)
 		})
 	}
 
@@ -411,7 +403,7 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 		requireTaken(t, "report the error", sendAsReceiver(t, rig.privateProjectRig, agent.token, session, "", "v1", message, usedErrorCall), http.StatusOK)
 		rig.requireAttempt(t, "dave", message, model.DeliveryStateFailed, usedError, "")
 		rig.personTold(t, session, privateTestProject)
-		walkOldEntries(t, rig.database, privateTestProject)
+		walkOldEntries(t, rig.database, privateTestProject, false)
 		rig.requireAttempt(t, "dave", message, model.DeliveryStateFailed, store.WithheldReason, "")
 		rig.requireAttempt(t, "carol", message, model.DeliveryStateFailed, usedError, "")
 	})
