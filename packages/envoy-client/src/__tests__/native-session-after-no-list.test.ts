@@ -157,3 +157,17 @@ test("rule 11: a read that hears no_list the third time in a row waits its 20 se
   rig.advance(now + 20_000);
   expect(reads(rig)).toBe(count + 1);
 });
+
+test("rule 11: the page of a read from before the list was lost ends no pause of the recovery's own read", () => {
+  const rig = bothOut(1);
+  const older = rig.last("mail").call;
+  rig.answer("list", { status: "no_list" });
+  signsIn(rig);
+  const { call } = rig.advance(5_000).last("mail");
+  expect(call).toBeGreaterThan(older);
+  answers(rig, call, { refusal: { code: "other_mailbox", mailbox_id: "m1" } });
+  const count = reads(rig);
+  answers(rig, older, { result: page([], 1n) });
+  expect(reads(rig.advance(14_999))).toBe(count);
+  expect(reads(rig.advance(15_000))).toBe(count + 1);
+});
