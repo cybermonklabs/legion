@@ -24,6 +24,9 @@ const (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
+		if !viewer.Open {
+			return false
+		}
 		var all bool
 		err := s.Deps.System.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
 		return err == nil && all
@@ -31,23 +34,25 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 }
 
 func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
-	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	sight, err := s.ReadEventSight(ctx, viewer, events)
+	if err != nil {
+		return err
+	}
 	var plans []recordedPlan
 	for i := range events {
+		if _, err := sight.Project(&events[i]); err != nil {
+			return err
+		}
 		if events[i].Type != model.PlanRecordedEventType {
-			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
-				return err
-			}
 			continue
 		}
-		hideWorkflowEventActor(&events[i], viewer)
 		plan, err := decodeRecordedPlan(&events[i])
 		if err != nil {
 			return err
 		}
 		plans = append(plans, plan)
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	_, err = s.projectRecordedPlans(ctx, plans, viewer)
 	return err
 }
 
