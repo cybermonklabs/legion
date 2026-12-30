@@ -1,12 +1,10 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
-import { whoAmIQuery } from "./api/queries";
 import {
   aliceWrite,
   assertSingleDelete,
@@ -22,6 +20,7 @@ import {
   pendingDeleteRow,
   renderApp,
   seedRefusedDelete,
+  whoAmIReadWhenAsked,
 } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS, SignInChannel } from "./features/shell/sign-in-channel";
@@ -31,12 +30,6 @@ import "./features/margin/Margin";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-function whoAmIReadWhenAsked(): QueryClient {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
-  return queryClient;
-}
 
 const managedIdentityRoutes = (["broadcast", "gone holder"] as const).flatMap((route) =>
   (["same login", "different login", "signed out", "unknown"] as const).map(

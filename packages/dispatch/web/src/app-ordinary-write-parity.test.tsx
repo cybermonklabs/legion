@@ -9,7 +9,7 @@ import { TEST_ORIGIN } from "./__tests__/register-dom";
 import { resetRouteAnswers } from "./__tests__/send-answers";
 import { ApiError, api, issuePatchRequest, priorityPatchRequest } from "./api/client";
 import type { Priority } from "./api/types";
-import { renderApp } from "./app-sign-out-fixture";
+import { renderApp, whoAmIReadWhenAsked } from "./app-sign-out-fixture";
 import { priorityTextWrite } from "./features/priorities/priority-writes";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SignInChannel } from "./features/shell/sign-in-channel";
@@ -273,6 +273,7 @@ async function asAlice(
   const channelName = `dispatch-sign-in:${crypto.randomUUID()}`;
   const channel = new BroadcastChannel(channelName);
   const app = renderApp({
+    queryClient: whoAmIReadWhenAsked(),
     signIns: new SignInChannel(channel, undefined),
     whoAmI: api.whoAmI.bind(api),
   });
@@ -282,7 +283,7 @@ async function asAlice(
     await screen.findByRole("link", aliceLink);
     await tick(0);
     const initialReads = [...wire.requests];
-    expect(initialReads).toEqual([identityRead, identityRead]);
+    expect(initialReads).toEqual([identityRead]);
     expect(rows(writes)).toEqual([]);
     expect(keptWrites()).toEqual([]);
     await scenario({ channelName, client: app.queryClient, initialReads, wire, writes });

@@ -9,11 +9,18 @@ import { requestPath } from "./__tests__/request-path";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { whoAmIQuery } from "./api/queries";
 import { AuthGate } from "./app";
 import type { DurableDeleteRecord } from "./features/artifacts/document-delete-kind";
 import type { SignInChannel, UnsentChange } from "./features/shell/sign-in-channel";
 import { resetWriteStorage } from "./features/writes/write-storage";
 import { type ManagedDeletePress, plainWrite, writesOf } from "./features/writes/write-store";
+
+export function whoAmIReadWhenAsked(): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  return queryClient;
+}
 
 export function renderApp({
   at = "/",
