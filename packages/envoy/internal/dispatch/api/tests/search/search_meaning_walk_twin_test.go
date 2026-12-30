@@ -41,7 +41,7 @@ const (
 	walkTwinReader        = "bob"
 	walkTwinCheckTitle    = "Zenithprobe quillon"
 	walkTwinCheckText     = "Zenithprobe quillon."
-	walkTwinItems         = 120
+	walkTwinItems         = 60
 	walkTwinHiddenPassing = 2*walkTwinItems + 3
 )
 
@@ -58,7 +58,7 @@ func walkTwinVector(text string) []float32 {
 			similarity = 0.60 + float64(n)/1000
 			return walkTwinDecoy(similarity, axis, 1500+int(sum%30))
 		}
-		similarity = 0.40 + 0.003*float64(n%walkTwinItems)
+		similarity = 0.40 + 0.36*float64(n%walkTwinItems)/walkTwinItems
 	}
 	if strings.Contains(lower, walkTwinMarker) {
 		similarity = 0.85 + float64((sum>>16)%100)/1000
