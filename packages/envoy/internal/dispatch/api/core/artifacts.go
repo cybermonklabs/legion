@@ -91,8 +91,9 @@ func (target ArtifactTarget) RefPrefix() string {
 	return target.Project
 }
 
-// Owned is the condition, with owner as its $1, that an artifact is the target's. It names the one
-// column that holds the target, because an expression over the three columns reads no index.
+// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
+// says that the other two columns are null, because the planner reads artifacts_project_documents
+// only for a condition that states its predicate.
 func (target ArtifactTarget) Owned() (where, owner string) {
 	switch {
 	case target.Session != "":
@@ -104,8 +105,14 @@ func (target ArtifactTarget) Owned() (where, owner string) {
 }
 
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
-	where, owner := target.Owned()
-	return where + ` and ref_key = $2`, []any{owner, target.RefPrefix() + "/" + slug}
+	refKey := target.RefPrefix() + "/" + slug
+	switch {
+	case target.Session != "":
+		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+	case target.IssueKey != nil:
+		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+	}
+	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
 }
 
 type JsonArtifactUpload struct {
@@ -586,7 +593,6 @@ func (s *Server) storeArtifact(
 	target ArtifactTarget,
 	answer uploadAnswer,
 ) {
-	// Before the file is stored: no artifact would name the file of an issue that does not exist.
 	if target.IssueKey != nil {
 		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -2825,8 +2831,7 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	where, owner := target.Owned()
-	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where `+where+` and $2 in (name, slug)
+	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where `+where+` and $2 in (name, slug)
 		order by slug = $2 desc, created_at, id limit 1`, owner, name))
 }
 
