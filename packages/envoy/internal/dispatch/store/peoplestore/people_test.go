@@ -66,7 +66,7 @@ func TestTheRecordOfARequestLeavesTheLimitOnItsWaitsInForce(t *testing.T) {
 	for name, record := range map[string]func(context.Context, string) error{"Record": people.Record, "RecordRequest": people.RecordRequest} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			email, busy := name+"@example.test", store.IssueOwner("TRN-"+name)
+			email, busy := strings.ToLower(name)+"@example.test", store.IssueOwner("TRN-"+name)
 			if _, err := database.Pool.Exec(t.Context(), `insert into people (email, last_request_at) values ($1, now() - interval '2 hours')`, email); err != nil {
 				t.Fatal(err)
 			}
