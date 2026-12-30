@@ -265,6 +265,7 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 			c.since = cmp.Or(c.since, c.began)
 		}
 	case c.running && state.State == "unknown":
+		// codex-acp also says this of a thread that Codex closes, but Codex closes only one that rests.
 		j.die()
 	case c.running:
 		c.running = false

@@ -246,7 +246,8 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 //
 // Untold stands in the place of Blocks where the program itself brings the result to the model. It gives what
 // the model must hear all the same, and nothing when the model has the result. The runner calls it when no
-// turn runs, and one can start meanwhile. It says the text once, and asks again after each later turn.
+// turn runs, and one can start meanwhile, and when the program died. It says the text once, and asks again
+// after each later turn.
 //
 // A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
 // prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
