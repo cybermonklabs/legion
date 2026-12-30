@@ -3,6 +3,6 @@
 --
 -- begin;
 -- alter table claims drop column boot_relaunch_owed;
--- delete from schema_version where version = 20261230015546;
+-- delete from schema_version where version = 20261230195906;
 -- commit;
 alter table claims add column boot_relaunch_owed boolean not null default false;
