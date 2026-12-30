@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -99,16 +102,19 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	loads := &countedLoads{VersionedStore: NewPgVersioned(database), room: artifactID}
-	service := newPreloadServiceOn(t, database, loads)
+	service := newPreloadServiceOn(t, database, loads, nil)
 	seedServiceText(t, service, artifactID, markdown)
 	closeDocumentRoom(t, service, artifactID)
 	return service, database, loads, artifactID
 }
 
-func newPreloadServiceOn(t *testing.T, database *store.Store, versioned VersionedStore) *Service {
+func newPreloadServiceOn(t *testing.T, database *store.Store, versioned VersionedStore, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Persistence, deps.Settle, deps.SafeDeleteHooks = versioned, time.Hour, &safedeletehooks.Switches{}
+	if logger != nil {
+		deps.Logger = logger
+	}
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -546,13 +552,96 @@ func TestALoadBeforeLockFailureKeepsItsRefusalAndReleasesTheTurn(t *testing.T) {
 	}
 }
 
+type coldLoadFaultStore struct {
+	VersionedStore
+	room     string
+	edit     func(LoadedDocument) (LoadedDocument, error)
+	fold     func(StoredLoad) (StoredLoad, error)
+	injected atomic.Bool
+}
+
+func (s *coldLoadFaultStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err != nil || room != s.room || s.edit == nil || !s.injected.Load() {
+		return loaded, err
+	}
+	return s.edit(loaded)
+}
+
+func (s *coldLoadFaultStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || room != s.room || s.fold == nil || !s.injected.Load() {
+		return loaded, err
+	}
+	return s.fold(loaded)
+}
+
+func TestAFailedColdEditLoadLogsItsCause(t *testing.T) {
+	t.Parallel()
+	timeout := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	unfit := func(loaded LoadedDocument) (LoadedDocument, error) {
+		loaded.Doc = nil
+		return loaded, nil
+	}
+	const (
+		roomFailed    = "dispatch: a document room failed"
+		preloadFailed = "dispatch: the load before a document edit's lock failed"
+	)
+	for _, row := range []struct {
+		name    string
+		preload bool
+		edit    func(LoadedDocument) (LoadedDocument, error)
+		fold    func(StoredLoad) (StoredLoad, error)
+		message string
+		logged  string
+		want    error
+	}{
+		{name: "the load before the lock", preload: true, message: preloadFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: func(LoadedDocument) (LoadedDocument, error) { return LoadedDocument{}, timeout }},
+		{name: "the edit's load under the lock", message: roomFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: func(LoadedDocument) (LoadedDocument, error) { return LoadedDocument{}, timeout }},
+		{name: "the fold under the lock", message: roomFailed, logged: "postgres sqlstate=" + pgerrcode.QueryCanceled, want: ErrServiceUnavailable,
+			edit: unfit, fold: func(StoredLoad) (StoredLoad, error) { return StoredLoad{}, timeout }},
+		{name: "a fold that does not decode", message: roomFailed, logged: "invalid_update", want: ErrDocumentUnloadable,
+			edit: unfit, fold: func(loaded StoredLoad) (StoredLoad, error) { loaded.Update = []byte{0xff}; return loaded, nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			faults := &coldLoadFaultStore{VersionedStore: NewPgVersioned(database), room: artifactID, edit: row.edit, fold: row.fold}
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newPreloadServiceOn(t, database, faults, logger)
+			seedServiceText(t, service, artifactID, preloadedText)
+			closeDocumentRoom(t, service, artifactID)
+			before := logs.Len()
+			faults.injected.Store(true)
+			var err error
+			if row.preload {
+				_, _, err = service.LoadBeforeLock(context.Background(), artifactID, false)
+			} else {
+				_, _, err = applyLoadedEdit(service, context.Background(), artifactID, replaceOp("Bravo", "Baker"), nil, func() {})
+			}
+			faults.injected.Store(false)
+			if !errors.Is(err, row.want) {
+				t.Fatalf("the edit whose load failed answered %v, want %v", err, row.want)
+			}
+			awaitRecovered(t, service, artifactID)
+			want := fmt.Sprintf("level=WARN msg=%q room=%s error=%s", row.message, artifactID, row.logged)
+			if failures := loggedLines(logs.String()[before:], fmt.Sprintf("msg=%q", row.message)); !slices.Equal(failures, []string{want}) {
+				t.Fatalf("the failed load logged\n%s\nwant, after its time, the one line\n%s", strings.Join(failures, "\n"), want)
+			}
+		})
+	}
+}
+
 func TestALoadBeforeLockPanicKeepsThePanicAndReleasesTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%t", conditional), func(t *testing.T) {
 			t.Parallel()
 			_, database, _, artifactID := newPreloadService(t, preloadedText)
-			service := newPreloadServiceOn(t, database, &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID})
+			service := newPreloadServiceOn(t, database, &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}, nil)
 			panicked := func() (recovered any) {
 				defer func() { recovered = recover() }()
 				_, release, err := service.LoadBeforeLock(context.Background(), artifactID, conditional)

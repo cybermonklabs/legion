@@ -39,6 +39,9 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 	if s.srv.GetDoc(artifactID) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
+			if blamesDocument(err) {
+				s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+			}
 			return nil, nil, editLoadError(err)
 		}
 		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
@@ -56,7 +59,7 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
 	bounds, kept, err := caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
 	if err != nil {
-		return nil, editLoadError(err)
+		return nil, err
 	}
 	if !kept {
 		edit.loaded = LoadedDocument{}
