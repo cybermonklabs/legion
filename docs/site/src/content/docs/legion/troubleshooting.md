@@ -1148,7 +1148,16 @@ It also refuses a claim whose launch is in flight, a claim whose agent has regis
 ready yet, which `--fresh-session` reaches, a claim left working under a relaunch the wake pacing
 parked, and a claim whose role runs on Claude Code behind Legion's shim, which has no Oh My Pi session.
 An agent whose program the pod's launcher runs itself (a role in `acp_roles`) is compacted by that
-program, as [Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged) says.
+program: the daemon asks the launcher (`launcher_compact`), and the launcher gives the program its
+`/compact` command with the daemon's instructions, in a turn of its own.
+A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
+The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the
+turn as a person's stop does: the launcher starts no new try, and the agent stays with its
+conversation.
+`ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have
+followed the order.
+The compaction of such an agent changes the conversation alone, and `dispatch start-task` asks the
+daemon which task the agent may work.
 For a claim the daemon records as working it reads that claim's process at the runtime, at the
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
