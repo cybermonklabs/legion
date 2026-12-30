@@ -119,7 +119,7 @@ func (f seedFinisher) waitImageBootWork(ctx context.Context, db pgSession) error
 		return err
 	}
 	var owed []string
-	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+	if err := f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		owed = owed[:0]
 		for _, work := range bootwork.Works {
 			if imageReplacesBootWork(work.Name) {
@@ -146,5 +146,8 @@ func (f seedFinisher) waitImageBootWork(ctx context.Context, db pgSession) error
 			}
 		}
 		return int64(len(owed)), nil
-	}, func(int64) string { return "Dispatch owes live boot work again: " + strings.Join(owed, "; ") })
+	}, func(int64) string { return "Dispatch owes live boot work again: " + strings.Join(owed, "; ") }); err != nil {
+		return err
+	}
+	return f.checkImageDisplayTrees(ctx, db)
 }
