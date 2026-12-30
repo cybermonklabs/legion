@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -586,7 +587,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
 				return nil, nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
@@ -762,10 +763,26 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
+// queuePersonHandover queues the status write of a person's handover seen at Dispatch's sequence seq.
+// A daemon's own status write of the issue at a reading at or past seq queues nothing: seq is older
+// than that write, and the write's own event decides the issue (its own_write_askers row stays until
+// that event applies).
+func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
 		return err
+	}
+	askers, err := a.store.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(askers, func(asker record.OwnWriteAsker) bool { return asker.ReadingSeq >= seq }); i >= 0 {
+		written := askers[i]
+		pg.OnCommit(ctx, func() {
+			a.log.Info("admission: a person's handover seen no later than the daemon's own status write of the issue is not queued; that write's event decides it",
+				"issue", key, "source", source, "seq", seq, "write_reading", written.ReadingSeq, "write_status", written.Status)
+		})
+		return nil
 	}
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
 		return err
@@ -1244,7 +1261,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
-			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
+			return a.queuePersonHandover(ctx, tx, summary.Key, summary.Seq, "triage", "listing")
 		}
 		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
