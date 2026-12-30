@@ -12,6 +12,42 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestAdminRegistersOnlySupportedEngineSettings(t *testing.T) {
+	for _, row := range []struct {
+		name, value string
+		refused     bool
+	}{
+		{name: "CODEGRAPH_PARSE_TIMEOUT_MS", value: "20000"},
+		{name: "CODEGRAPH_VALUE_REFS", value: "0"},
+		{name: "CODEGRAPH_AMBIGUOUS_NAME_CEILING", value: "600"},
+		{name: "CODEGRAPH_UNKNOWN_SETTING", value: "1", refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := setup(t)
+			registration := engine(engineA, true)
+			registration.Settings = map[string]string{row.name: row.value}
+			err := f.admin.AddEngine(f.ctx, registration)
+			if row.refused {
+				if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), row.name) {
+					t.Fatalf("unsupported engine setting returned %v", err)
+				}
+				engines, err := f.admin.ListEngines(f.ctx, true)
+				requireOK(t, err)
+				if len(engines) != 0 {
+					t.Fatalf("unsupported setting left %d engine rows", len(engines))
+				}
+				return
+			}
+			requireOK(t, err)
+			engines, err := f.admin.ListEngines(f.ctx, true)
+			requireOK(t, err)
+			if len(engines) != 1 || !maps.Equal(engines[0].Settings, registration.Settings) {
+				t.Fatalf("registered engine settings = %+v, want %v", engines, registration.Settings)
+			}
+		})
+	}
+}
+
 func TestSourceRevisionAndListJobRollbackTogether(t *testing.T) {
 	f := setup(t)
 	tx, err := f.db.BeginTx(f.ctx, pgx.TxOptions{})
