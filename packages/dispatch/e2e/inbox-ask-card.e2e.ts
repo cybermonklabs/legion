@@ -353,6 +353,53 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
     .toBeGreaterThanOrEqual(0.5);
 });
 
+// SLOW(>=2s): one question seeded and its head read at two widths of the page and three of the drawer.
+test("the issue key stands 4 px more than a space before the title in the card's head, and copied text keeps the space", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  const expectGap = async (card: Locator, at: string) => {
+    const issue = card.locator(`[data-ask-card-head] [data-issue-unit="${key}"]`).first();
+    await expect(issue, `${at}: the head names the issue`).toBeVisible();
+    const read = await issue.evaluate((link) => {
+      const drawnKey = link.querySelector("[data-ask-issue-key]");
+      const title = link.querySelector("[data-card-issue-title]");
+      const text = drawnKey?.firstChild;
+      if (!(drawnKey instanceof HTMLElement) || title === null || !(text instanceof Text)) {
+        return null;
+      }
+      const box = (from: Node, start: number, end: number) => {
+        const range = document.createRange();
+        range.setStart(from, start);
+        range.setEnd(from, end);
+        return range.getBoundingClientRect();
+      };
+      const letters = text.data.trimEnd().length;
+      const words = document.createRange();
+      words.selectNodeContents(title);
+      const space = box(text, letters, text.data.length).width;
+      return {
+        gap: words.getBoundingClientRect().left - box(text, 0, letters).right,
+        space,
+        text: text.data,
+      };
+    });
+    if (read === null) throw new Error(`${at}: the head draws no key and title`);
+    expect(read.text, `${at}: the key ends with a no-break space`).toBe(`${key}\u00a0`);
+    expect(read.space, `${at}: the space is drawn`).toBeGreaterThan(1);
+    expect(read.gap - read.space, `${at}: the gap after the space`).toBeCloseTo(4, 0);
+  };
+  for (const width of [1440, 1024]) {
+    await expectGap(await openCard(page, width, id), `at ${width} px`);
+  }
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}`);
+    await openInboxDrawer(page);
+    await expectGap(drawer(page), `in the drawer at ${width} px`);
+  }
+});
+
 async function questionAndFirstControl(
   card: Locator,
   at: string
