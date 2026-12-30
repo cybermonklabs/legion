@@ -106,10 +106,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	reader.Run = id
-	said := []string{plan.Summary}
+	said := []core.GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
-		said = append(said, row.Reason)
+		said = append(said, core.GoingDispatchSaid(row.Reason))
 		before, after := row.Before, row.After
 		err := reader.ReleaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -147,7 +147,7 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	hides, err := reader.NamesHidden(r.Context(), "", append(said, written...))
+	hides, err := reader.PlanSaidHidden(r.Context(), append(said, written...))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

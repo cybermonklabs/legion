@@ -302,7 +302,7 @@ func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
 		if err != nil {
 			return err
 		}
-		l.passOn(words)
+		l.passOn(words.Words)
 	}
 	return nil
 }
@@ -634,7 +634,7 @@ func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.A
 	if err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
 	}
-	typed, said := map[string]string{}, map[string][]string{}
+	typed, said := map[string]string{}, map[string][]GoingSaid{}
 	var run, words string
 	var data []byte
 	if _, err := pgx.ForEachRow(rows, []any{&run, &words, &data}, func() error {
@@ -654,7 +654,7 @@ func (s *Server) runsNamingHidden(ctx context.Context, q Queryer, reader model.A
 	names := &PlanBackend{server: s, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer)}
 	hidden := make(map[string]bool)
 	for run, frames := range said {
-		hides, err := names.NamesHidden(ctx, typed[run], frames)
+		hides, err := names.SaidHidden(ctx, typed[run], frames)
 		if err != nil {
 			return nil, err
 		}

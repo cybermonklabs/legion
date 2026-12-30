@@ -278,7 +278,7 @@ func (w *changeWork) keepPlanSources(ctx context.Context, request agentwire.Call
 		if err != nil {
 			return request, goingAgentFailed(agentwire.CallStep, err)
 		}
-		w.sources.passOn(words)
+		w.sources.passOn(words.Words)
 	}
 	if !w.sources.wantsSaving() {
 		return request, nil

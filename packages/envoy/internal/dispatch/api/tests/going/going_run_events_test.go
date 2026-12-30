@@ -129,7 +129,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 					t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
 				}
 				want := tc.hidden
-				if name == "the issue it was asked of" {
+				if name == "the issue it was asked of" || tc.madeFrom == nil && name == "a project" {
 					want = reply
 				}
 				if got := read(name, apitest.AgentRequest(t, w.Handler, http.MethodGet, paths[name], nil, token)); got != want {
@@ -139,7 +139,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 			w.LeaveVault(t, private)
 			for name, reply := range replies {
 				want := tc.hidden
-				if name == "the issue it was asked of" {
+				if name == "the issue it was asked of" || tc.madeFrom == nil && name == "a project" {
 					want = reply
 				}
 				if got := read(name, apitest.DispatchRequest(t, w.Alice, http.MethodGet, paths[name], nil, "")); got != want {

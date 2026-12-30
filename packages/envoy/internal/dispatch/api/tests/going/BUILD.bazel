@@ -51,6 +51,7 @@ go_test(
         "going_plan_review_grant_test.go",
         "going_plan_store_test.go",
         "going_plan_undo_lasting_test.go",
+        "going_plan_words_test.go",
         "going_question_test.go",
         "going_routes_test.go",
         "going_run_corrections_test.go",

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -32,14 +35,54 @@ var (
 	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
 )
 
+// GoingSaid is one text that a run shows its reader. In Words only an issue key names anything: a word shaped as
+// a project key is prose. Projects are the project keys that the text holds as whole values of its fields.
+type GoingSaid struct {
+	Words    string
+	Projects []string
+}
+
+// GoingDispatchSaid is a sentence that Dispatch wrote, such as a refusal, in which each word shaped as a project key
+// names that project.
+func GoingDispatchSaid(words string) GoingSaid {
+	return GoingSaid{Words: words, Projects: goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)}
+}
+
+func goingProjectWhole(value string) bool {
+	return !text.IsIssueKey(value) && goingWordsProject.FindString(value) == value
+}
+
 func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []string) ([]bool, error) {
+	said := make([]GoingSaid, len(texts))
+	for at, words := range texts {
+		said[at].Words = words
+	}
+	return b.SaidHidden(ctx, typed, said)
+}
+
+// SaidHidden reports for each text whether it names an issue or a project that the run's reader may not see now
+// and that stood in no text the run read. A key in typed releases only the sentence that says it was not found.
+func (b *PlanBackend) SaidHidden(ctx context.Context, typed string, texts []GoingSaid) ([]bool, error) {
+	return b.saidHidden(ctx, typed, texts, nil)
+}
+
+// PlanSaidHidden is SaidHidden for the words of a plan, where no name that its person typed hides anything: a name
+// in a request of the run's conversation, or in a value that the person changed when they approved a plan of it.
+func (b *PlanBackend) PlanSaidHidden(ctx context.Context, texts []GoingSaid) ([]bool, error) {
+	typed, err := b.typedNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.saidHidden(ctx, "", texts, typed)
+}
+
+func (b *PlanBackend) saidHidden(ctx context.Context, typed string, texts []GoingSaid, known []string) ([]bool, error) {
 	named := make([][]string, len(texts))
 	var issues, projects []string
-	for at, words := range texts {
-		keys := goingWordsKey.FindAllString(strings.ToUpper(words), -1)
-		others := goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)
-		issues, projects = append(issues, keys...), append(projects, others...)
-		named[at] = append(keys, others...)
+	for at, said := range texts {
+		keys := goingWordsKey.FindAllString(strings.ToUpper(said.Words), -1)
+		issues, projects = append(issues, keys...), append(projects, said.Projects...)
+		named[at] = append(keys, said.Projects...)
 	}
 	hides := make([]bool, len(texts))
 	hidden, err := b.hiddenNames(ctx, issues, projects)
@@ -50,13 +93,42 @@ func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []str
 	if err != nil {
 		return nil, err
 	}
-	hidden = slices.DeleteFunc(hidden, func(name string) bool { return slices.Contains(mentioned, name) })
-	for at, words := range texts {
+	hidden = slices.DeleteFunc(hidden, func(name string) bool { return slices.Contains(mentioned, name) || slices.Contains(known, name) })
+	for at, said := range texts {
 		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
 			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
-				func(key string) bool { return words == changeplan.Unfound(key) })
+				func(key string) bool { return said.Words == changeplan.Unfound(key) })
 	}
 	return hides, nil
+}
+
+const goingRunTypedText = `with conversation as (select r.id, r.words from going_runs this
+	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+	where this.id = $1::uuid)
+	select coalesce((select string_agg(c.words, E'\n') from conversation c), ''),
+	coalesce((select string_agg(p.proposal::text, E'\n') from going_plans p join conversation c on c.id = p.run_id), ''),
+	coalesce((select string_agg(n.change::text, E'\n') from going_plan_rows n join conversation c on c.id = n.run_id), '')`
+
+func (b *PlanBackend) typedNames(ctx context.Context) ([]string, error) {
+	if b.Run == "" {
+		return nil, nil
+	}
+	var words, proposed, approved string
+	if err := b.Q.QueryRow(ctx, goingRunTypedText, b.Run).Scan(&words, &proposed, &approved); err != nil {
+		return nil, err
+	}
+	planned := goingNamesIn(strings.ToUpper(goingAnswerWords([]byte(proposed))))
+	edited := slices.DeleteFunc(goingTypedNames(goingAnswerWords([]byte(approved))), func(name string) bool {
+		_, found := slices.BinarySearch(planned, name)
+		return found
+	})
+	return append(goingTypedNames(words), edited...), nil
+}
+
+func goingTypedNames(words string) []string {
+	names := append(goingWordsKey.FindAllString(strings.ToUpper(words), -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)...)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func (b *PlanBackend) hiddenNames(ctx context.Context, issues, projects []string) ([]string, error) {
@@ -98,12 +170,39 @@ func goingNamesIn(text string) []string {
 	return slices.Compact(names)
 }
 
+func goingAnswerWords(answer []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(answer))
+	var words []string
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			words = append(words, string(answer))
+			break
+		}
+		if word, isText := token.(string); isText {
+			words = append(words, word)
+		}
+	}
+	return strings.Join(words, "\n")
+}
+
 var goingAnswerText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
 	"markdown": true, "text": true, "label": true, "labels": true, "quote": true}
 
 var goingAnswerReferences = map[string]bool{"blocked_by": true, "needs": true}
 
 var goingAnswerEchoes = map[string]bool{"filters": true}
+
+var goingProseFields = func() map[string]bool {
+	prose := maps.Clone(goingAnswerText)
+	for _, field := range []string{"summary", "reply", "reason", "message", "description", "words", "diff", "result"} {
+		prose[field] = true
+	}
+	return prose
+}()
 
 const goingProjectList = "/api/v2/projects"
 
@@ -181,7 +280,7 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	}
 	visible := make(map[string]bool, len(names))
 	for _, viewer := range append(slices.Clone(before), after) {
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select i.key, not `+access.IssueKeyHiddenClause("i.key", "$3")+` from issues i where i.key = any($1::text[])
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select k.key, not `+access.IssueKeyHiddenClause("k.key", "$3")+` from unnest($1::text[]) as k(key)
 		union all select p.key, `+access.ProjectClause("p.key", "$3")+` from projects p where p.key = any($2::text[])`,
 			issues, projects, access.VisibilityArgument(viewer))
 		if err != nil {
@@ -209,7 +308,7 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 }
 
 func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
-	answered, returned, addressed := goingNamesIn(string(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
+	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
 	seen, unseen, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err
@@ -317,7 +416,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	if err != nil {
 		return err
 	}
-	said := []string{plan.Summary}
+	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
 			plan.Rows[i].Reason = reason
@@ -327,13 +426,13 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 				}
 			}
 		}
-		said = append(said, plan.Rows[i].Reason)
+		said = append(said, GoingDispatchSaid(plan.Rows[i].Reason))
 	}
 	written, err := GoingRowWords(plan.Rows)
 	if err != nil {
 		return err
 	}
-	hides, err := b.NamesHidden(ctx, "", append(slices.Clone(said), written...))
+	hides, err := b.PlanSaidHidden(ctx, append(slices.Clone(said), written...))
 	if err != nil {
 		return err
 	}
@@ -382,8 +481,8 @@ func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLi
 	return readable, nil
 }
 
-func GoingRowWords(rows []goingplan.Row) ([]string, error) {
-	words := make([]string, 0, 3*len(rows))
+func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
+	words := make([]GoingSaid, 0, 3*len(rows))
 	for _, row := range rows {
 		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
 			if len(written) == 0 {
