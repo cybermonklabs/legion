@@ -24,6 +24,7 @@ mod notify;
 mod own;
 mod span;
 mod trace;
+mod watch;
 mod world;
 
 use std::ffi::OsString;

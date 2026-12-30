@@ -609,6 +609,78 @@ fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
     }
 }
 
+/// What somebody can make where a unit found nothing, or change in a directory that it listed, and take back: the question of the unit,
+/// both changes, and the path that the gap is about.
+const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 7] = [
+    ("a file", "read n", "echo z > n", "rm n", "n"),
+    ("a file that is moved there", "read n", "echo z > old; mv old n", "mv n old", "n"),
+    ("a link", "read n", "ln -s a.txt n", "rm n", "n"),
+    ("a file with the directories on the way", "read d/e/n", "mkdir -p d/e; echo z > d/e/n", "rm -r d", "d/e/n"),
+    ("one more name", "list dir", "echo z > dir/n", "rm dir/n", "dir"),
+    ("a name less", "list dir", "mv dir/a old", "mv old dir/a", "dir"),
+    ("a name less, by another way to the directory", "list way", "mv dir/a old", "mv old dir/a", "dir"),
+];
+
+/// The unit can have met it in between, and at the end all is as before. No stamp says that somebody was there: that nothing is at a path
+/// has none, and that of a directory moves with each name, also the unit's own.
+#[test]
+fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
+    for (number, (how, order, does, undoes, path)) in CAME_AND_WENT.iter().enumerate() {
+        for is_known in [false, true] {
+            let (scratch, settings) = ready(&format!("came-and-went-{number}-{is_known}"));
+            sh(&scratch.at, "mkdir dir; echo a > dir/a; ln -s dir way");
+            let mut worker = start(&settings, &scratch.at);
+            let mut gaps_of = |unit: &str, order: &str, comes: bool| {
+                assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+                assert_eq!(worker.ask(order), "ok");
+                if comes {
+                    sh(&scratch.at, does);
+                    assert_eq!(worker.ask(order), "ok"); // whatever is there now
+                    sh(&scratch.at, undoes);
+                }
+                assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+                worker.watched.seen(unit, &[], &[]).gaps
+            };
+            let first = if is_known { order } else { "read b.txt" };
+            assert_eq!(gaps_of("one", first, false), Vec::<String>::new(), "{how}, known {is_known}");
+            let gaps = gaps_of("two", order, true);
+            assert!(
+                gaps.iter().any(|gap| gap.starts_with(&format!("moved: {path}: "))),
+                "{how}, known {is_known}: {gaps:?}"
+            );
+            // It comes and goes between two units, and neither of them can have met it.
+            sh(&scratch.at, does);
+            sh(&scratch.at, undoes);
+            assert_eq!(
+                gaps_of("three", order, false),
+                Vec::<String>::new(),
+                "{how}, known {is_known}: nobody was there"
+            );
+            worker.end();
+        }
+    }
+}
+
+/// Only the names that a unit asked for count, and what it does there itself never does.
+#[test]
+fn a_name_that_no_unit_asked_for_and_one_of_its_own_are_no_gap() {
+    let (scratch, settings) = ready("came-and-went-elsewhere");
+    sh(&scratch.at, "mkdir dir; echo a > dir/a");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read n", "read d/e/n", "list dir"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    sh(
+        &scratch.at,
+        "for n in 1 2 3 4 5 6 7 8; do echo z > other$n; rm other$n; done; mkdir other; echo z > other/n; rm -r other",
+    );
+    for order in ["make dir/made", "take dir/made", "make dir/made", "list dir", "make n", "take n", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new());
+    worker.end();
+}
+
 /// What a unit can do itself to the file `a.txt` that leaves what it holds. Each gives it another stamp.
 const LEAVES_IT: [&str; 6] = [
     "ln a.txt k",

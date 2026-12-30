@@ -186,6 +186,11 @@ impl Owned {
         ups(path).any(|at| self.made_at(at).is_some_and(|made| made.new && is_own(made.by.span)))
     }
 
+    /// Whether the work made anything at this very path or took it away, or is about to.
+    pub fn did_there(&self, path: &[u8]) -> bool {
+        self.made.contains_key(path) || self.taken.contains_key(path)
+    }
+
     /// Which span made what is at a path, wrote to it or took it away.
     pub fn doer(&self, path: &[u8]) -> Option<usize> {
         self.did(path).map(|by| by.span)

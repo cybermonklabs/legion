@@ -19,6 +19,7 @@ use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
+use crate::watch::{News, Watch};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
@@ -91,6 +92,10 @@ struct Answers {
     /// The names that came or went after the listing while it was open. Those of the work itself did so in the moment in
     /// which it was listed.
     strayed: Vec<Vec<u8>>,
+    /// The names there that somebody else made or took away while it was open, also where all is as before.
+    passed: Vec<Vec<u8>>,
+    /// The kernel tells of a name that comes to where nothing was.
+    is_watched: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -136,6 +141,7 @@ struct State {
     /// The places of each file and link that somebody asked for, by its device and its inode.
     by_file: HashMap<(u64, u64), Vec<usize>>,
     owned: Owned,
+    watch: Watch,
     /// The work's own addresses, ports and sockets, each with the span that made it.
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<(i32, u16), Vec<OwnPort>>,
@@ -178,6 +184,8 @@ pub struct World {
     moving: AtomicUsize,
     /// How many such calls ever came.
     moved: AtomicUsize,
+    /// For the measurement: whether the kernel is asked for names that come and go.
+    is_watching: bool,
 }
 
 /// A call of the work that gives a file or a link another stamp and leaves what is there, such as another name for it. The next call of
@@ -212,6 +220,7 @@ impl World {
             places: HashMap::new(),
             by_file: HashMap::new(),
             owned: Owned::default(),
+            watch: Watch::default(),
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
@@ -236,6 +245,7 @@ impl World {
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
+            is_watching: std::env::var_os("NO_WATCH").is_none(),
         }
     }
 
@@ -483,12 +493,29 @@ impl World {
             && state.answers[place].by != target
             && !state.answers[place].closed
         {
+            self.hears(&mut state);
             self.is_another_now(&mut state, place);
         }
         self.first.fetch_add(1, Relaxed);
         let place = state.place(path, kind);
         state.answers[place].by = target;
+        let was_listed = state.answers[place].names.is_some();
         let gap = look(self, &mut state.answers[place]);
+        // The thread still waits, so the kernel tells of each change from before its call on.
+        let watched = &mut *state;
+        let had = &mut watched.answers[place];
+        if self.is_watching {
+            let from = std::time::Instant::now();
+            if !was_listed && had.names.is_some() {
+                watched.watch.lists(&had.path, place);
+            }
+            let absent = Some(&Got::Absent);
+            if !had.is_watched && [had.file.as_ref(), had.link.as_ref(), had.may.as_ref()].contains(&absent) {
+                had.is_watched = true;
+                watched.watch.lacks(&had.path, place);
+            }
+            watched.watch.counts.spent += from.elapsed();
+        }
         let had = &state.answers[place];
         for at in [had.stamp.map(|(at, _)| at), had.link_at.map(|(at, _)| at)].into_iter().flatten() {
             let same = state.by_file.entry((at.dev, at.ino)).or_default();
@@ -697,11 +724,48 @@ impl World {
         let is_same_link = had.link.is_none() || is_same_link(had, &answer::stat(&had.path, false));
         had.moved |= !is_same || !is_same_link;
         had.strayed = State::strayed(had, &there);
-        let is_another = had.moved || !had.strayed.is_empty();
+        let is_another = had.moved || !had.strayed.is_empty() || !had.passed.is_empty();
         if is_another {
             self.close_one(state, place);
         }
         is_another
+    }
+
+    /// Takes what the kernel tells of names that came and went. What the work did itself is known by then.
+    fn hears(&self, state: &mut State) {
+        if !self.is_watching {
+            return;
+        }
+        let from = std::time::Instant::now();
+        for news in state.watch.news() {
+            let came = match news {
+                News::Name(came) => came,
+                News::Lost(all) => {
+                    for place in all {
+                        state.answers[place].moved |= !state.answers[place].closed;
+                    }
+                    continue;
+                }
+            };
+            if came.paths.iter().any(|path| state.owned.did_there(path)) {
+                state.watch.counts.own += 1;
+                continue;
+            }
+            state.watch.counts.others += 1;
+            if state.watch.counts.names.len() < 20 {
+                state.watch.counts.names.push(answer::text(&came.paths[0]));
+            }
+            for place in came.absent {
+                state.answers[place].moved |= !state.answers[place].closed;
+            }
+            for place in came.listed {
+                let had = &mut state.answers[place];
+                if !had.closed && !had.passed.contains(&came.name) {
+                    had.passed.push(came.name.clone());
+                }
+            }
+        }
+        state.watch.counts.spent += from.elapsed();
     }
 
     /// A name is about to come to the directory of a path or to go from it: who lists that from now on gets other names.
@@ -918,10 +982,14 @@ impl World {
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
+        self.hears(&mut state);
         self.close(&mut state, tid, path);
         self.close_listing(&mut state, path);
         if is_link {
             self.close_below(&mut state, path);
+        }
+        if is_link {
+            state.watch.forget_paths();
         }
         state.owned.make(path, who, true, is_link);
     }
@@ -990,11 +1058,15 @@ impl World {
         }
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
+        self.hears(&mut state);
         if leads && !matches!(state.owner(path, LINK, who.span), Owner::Own) {
             self.close_below(&mut state, path); // paths such as `path/../file`, which lead nowhere afterwards
         }
         self.close(&mut state, tid, path);
         self.close_listing(&mut state, path);
+        if leads {
+            state.watch.forget_paths();
+        }
         state.owned.take(path, who, leads);
     }
 
@@ -1063,6 +1135,7 @@ impl World {
         }
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
+        self.hears(&mut state);
         let target = who.span;
         let is_own = matches!(state.owner(from, LINK, target), Owner::Own);
         if is_dir && !is_own {
@@ -1093,6 +1166,9 @@ impl World {
         } {
             let to = real(&mut state, to);
             state.bound.insert(to, by);
+        }
+        if is_dir || is_link {
+            state.watch.forget_paths();
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
     }
@@ -2143,6 +2219,7 @@ impl World {
     /// `results` what that unit was to make.
     fn facts(&self, items: &[Item], target: usize, results: &[PathBuf]) -> (Vec<Fact>, Vec<Gap>) {
         let state = &mut *self.state();
+        self.hears(state);
         let results = self.results(results);
         let (mut facts, mut moved) = (Vec::with_capacity(items.len()), Vec::new());
         let now = look_again(&state.answers, items);
@@ -2261,7 +2338,7 @@ impl World {
                     let is_own = |name: &Vec<u8>| {
                         state.owned.doer(&join(&path, name)).is_some_and(|by| state.spans.is_own(by, target))
                     };
-                    let has_moved = !strayed.iter().all(is_own);
+                    let has_moved = !had.passed.is_empty() || !strayed.iter().all(is_own);
                     let without = own_names.get(&path).map_or(&[][..], Vec::as_slice);
                     let kept: Vec<_> = names.into_iter().filter(|(name, _)| !without.contains(name)).collect();
                     let left_out = without.iter().map(|name| answer::text(name)).collect();
