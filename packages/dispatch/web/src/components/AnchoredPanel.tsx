@@ -249,7 +249,7 @@ export function AnchoredPanel({
       dismiss.current("press");
     };
     const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event)) return;
       const target = event.target;
       const mine =
         target instanceof Node &&

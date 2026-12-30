@@ -118,10 +118,12 @@ export function useEventFeed({
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    const live = liveSocketFor(queryClient);
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
     let pendingAll = false;
+    let accessChanged = false;
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
@@ -142,6 +144,8 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
+        if (targets === undefined || accessChanged) live.resubscribeHidden();
+        accessChanged = false;
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
@@ -169,7 +173,7 @@ export function useEventFeed({
       scheduleFlush();
     };
 
-    const stop = liveSocketFor(queryClient).subscribeEvents({
+    const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
@@ -202,6 +206,9 @@ export function useEventFeed({
           invalidateGitHubSnippets(
             event.payload.every_repository ? undefined : event.payload.repository_ids
           );
+        }
+        if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+          accessChanged = true;
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

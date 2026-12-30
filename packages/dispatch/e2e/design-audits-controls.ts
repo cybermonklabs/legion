@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { type DesignAudit, designFindings } from "./design-audits";
+import { coveredPresses, type DesignAudit, designFindings } from "./design-audits";
 
 const ROOT = "[data-audit-root]";
 
@@ -333,8 +333,21 @@ async function pressSquares(page: Page): Promise<void> {
   expect((covered.presses ?? []).join("\n")).toMatch(
     /<button> "Save": \d+ presses on its own box land on <button> "Undo"'s press square/u
   );
+  const pair = `<div style="display: flex; gap: 8px; padding: 16px 0">
+    <button class="ds-control" style="height: 36px" type="button">Save</button>
+    <button class="ds-control reach" style="height: 36px" type="button">Undo</button>
+  </div>`;
+  await page.setContent(
+    narrow(`${PRESS_SQUARE_STYLE}${reaching}${pageOf({ extra: `${pair}${pair}` })}`)
+  );
+  expect(await coveredPresses(page, ROOT), "one press area over two like controls").toEqual([
+    expect.stringMatching(/"Save": \d+ presses on its own box land on .+ \(2 times\)$/u),
+  ]);
   await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));
   expect(await designFindings(page, ROOT, "presses")).toEqual([
+    `nothing read: no drawn control under ${ROOT}`,
+  ]);
+  expect(await coveredPresses(page, ROOT)).toEqual([
     `nothing read: no drawn control under ${ROOT}`,
   ]);
 }

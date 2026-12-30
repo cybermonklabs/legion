@@ -41,8 +41,9 @@ import (
 // for a token the release minted, release-cache for its scope's token another release minted),
 // type= (the secret's type), slot= (which of the name's values: a GitHub account's slot, or
 // "value"), what the release minted it from where it knows it (mintedFrom): app= (the GitHub
-// App's id) and account= (the GitHub account of the slot, or the service account the token was
-// minted as), the repositories= of that account and the permissions= the mint asked for (none of
+// App's id), client_id= (the Tailscale federated identity's client id) and account= (the GitHub
+// account of the slot, or the service account the token was minted as), the repositories= of that
+// account and the permissions= the mint asked for (none of
 // the three for a name whose github.value is app, whose JSON Web Token has no account, repository
 // or permission), and sha256=, the hex SHA-256 of the credential. No field holds the credential
 // or any part of it: the hash is what a scan of a pod's files compares against, to tell a minted
@@ -50,7 +51,8 @@ import (
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
-// App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
+// App's id, which a github-app or github-app-kms secret's stored value names (app_id); the client
+// id, which a tailscale-federation secret's stored value names (client_id); the account,
 // which is the service account a google-service-account, anthropic-federation or userdata token
 // is minted as (the stored value's service_account, which must match the deployment's binding of
 // the secret), or the one GitHub account a scope of one account mints for; and the
@@ -61,15 +63,15 @@ const MintMessage = "broker: a token was minted for a call"
 // value is a scope's token (scope_tokens.go), which the release minted or was served, and so one
 // other releases hand out too, which no give-back takes (giveBack).
 type mintedFrom struct {
-	app, account string
-	repositories []string
-	permissions  map[string]string
-	scope        scopeUse
+	app, clientID, account string
+	repositories           []string
+	permissions            map[string]string
+	scope                  scopeUse
 }
 
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
 // given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
-// is read for its two fields that name no credential and no other: the minter has decoded it
+// is read for its three fields that name no credential and no other: the minter has decoded it
 // whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
 // leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
 // none.
@@ -84,6 +86,7 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 	var named struct {
 		AppID          string `json:"app_id"`
 		ServiceAccount string `json:"service_account"`
+		ClientID       string `json:"client_id"`
 	}
 	switch {
 	case policy.ActsAsGitHubApp(secretType):
@@ -93,6 +96,10 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
 		if json.Unmarshal([]byte(value), &named) == nil {
 			from.account = named.ServiceAccount
+		}
+	case secretType == policy.TypeTailscaleFederation:
+		if json.Unmarshal([]byte(value), &named) == nil {
+			from.clientID = named.ClientID
 		}
 	}
 	return from
@@ -125,6 +132,9 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		if from.app != "" {
 			fields = append(fields, "app", from.app)
+		}
+		if from.clientID != "" {
+			fields = append(fields, "client_id", from.clientID)
 		}
 		if account != "" {
 			fields = append(fields, "account", account)
