@@ -243,7 +243,7 @@ func aboutDocument(key, document string, sources []string, state string, withOpe
 		s.where(`a.issue_key = ` + issue)
 		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
 		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = ` + held + `::uuid
-			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.state = 'open'))`)
+			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.node_open))`)
 		s.inState(state)
 		s.orderBy(oldestFirst)
 	}}
@@ -443,15 +443,15 @@ func (s *statement) filter() string {
 	  and `)
 }
 
-var wholeColumns = append(slices.Clone(rows.Whole), rows.State, rows.Open, rows.IssueOpen, rows.ProjectKey)
+var wholeColumns = append(slices.Clone(rows.Whole), rows.State, rows.NodeOpen, rows.Open, rows.IssueOpen, rows.ProjectKey)
 
 func (s *statement) count(b *pgx.Batch, answer *Answer) {
 	columns, counted, into := append(slices.Clone(s.reads), rows.ID), `count(*)`, []any{&answer.Total}
 	if s.viewer != "" {
-		columns, into = append(columns, rows.State, rows.Turn), append(into, &answer.OnHuman, &answer.OnAgent)
+		columns, into = append(columns, rows.NodeOpen, rows.Turn), append(into, &answer.OnHuman, &answer.OnAgent)
 		counted += `,
-		count(*) filter (where a.state = 'open' and a.turn = 'human'),
-		count(*) filter (where a.state = 'open' and a.turn = 'agent')`
+		count(*) filter (where a.node_open and a.turn = 'human'),
+		count(*) filter (where a.node_open and a.turn = 'agent')`
 	}
 	b.Queue(s.with+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -143,8 +145,9 @@ func (s *server) compactDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration" required:"true"`
+	Duration   string `json:"duration,omitempty"`
 	UntilFlush bool   `json:"until_flush,omitempty"`
+	Release    bool   `json:"release,omitempty"`
 }
 
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +158,14 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	var input holdPersistenceInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if input.Release {
+		if err := hooks.ReleaseRoomPersistenceHold(r.PathValue("id")); err != nil {
+			core.WriteDocumentTestHookError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)

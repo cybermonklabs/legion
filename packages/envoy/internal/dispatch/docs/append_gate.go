@@ -148,7 +148,7 @@ func updateAge(observed time.Time) time.Duration {
 	return time.Since(observed)
 }
 
-func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
@@ -181,9 +181,9 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
-			if holdsErr != nil {
-				return 0, 0, false, holdsErr
+			holds, err := replacedHistoryHolds(ctx, logger, tx, room, latest, updates, maxPending)
+			if err != nil {
+				return 0, 0, false, err
 			}
 			if holds {
 				return latest, admitted, true, nil
@@ -198,19 +198,32 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	return latest, admitted, false, nil
 }
 
+func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {
+	err = idleWhileLoading(ctx, tx, func() error {
+		return loadTimedOut(store.Within(ctx, logTo(logger), coldReadTimeout, "an append's read of the stored document", func(ctx context.Context) (err error) {
+			holds, err = storedHistoryHolds(ctx, logger, tx, room, head, updates, maxPending)
+			return err
+		}))
+	})
+	return holds && err == nil, err
+}
+
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	cuts, err := readGuardedCuts(ctx, q, room, head)
 	if err != nil {
 		return false, err
 	}
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
+	doc, err := documentThrough(ctx, logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
 	defer doc.Destroy()
 	guarded, err := cuts.guarded()
 	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
@@ -220,12 +233,18 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 		return false, nil
 	}
 	for _, update := range updates {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
 		if parksOrGuards(doc) {
 			return false, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return true, nil
 }

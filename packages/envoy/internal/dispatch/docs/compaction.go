@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,6 +48,7 @@ const (
 	compactDropped
 	compactBusy
 	compactUnfoldable
+	compactElsewhere
 )
 
 type compactResult struct {
@@ -89,18 +91,37 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if err != nil {
 		return compactResult{}, err
 	}
-	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
-	if err != nil {
-		if passed := p.passRoomLock(ctx, pool, room, wait); passed != nil {
-			err = errors.Join(err, passed)
+	refused := func(err error) (compactResult, error) {
+		passed := p.passRoomLock(ctx, pool, room, wait)
+		switch {
+		case errors.Is(err, roomowner.ErrOwnedElsewhere):
+			return compactResult{outcome: compactElsewhere}, passed
+		case errors.Is(err, roomowner.ErrFenced):
+			return compactResult{outcome: compactDropped}, passed
+		case passed != nil:
+			return compactResult{}, errors.Join(err, passed)
 		}
 		return compactResult{}, err
+	}
+	if _, err := p.owners.Judge(ctx, pool, room); err != nil {
+		return refused(err)
+	}
+	folded, ended, err := p.readCompaction(ctx, pool, room, rule)
+	if err != nil {
+		return refused(err)
 	}
 	if ended == compactUnfoldable {
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
 	}
 	if folded.rows == nil {
 		return compactResult{outcome: ended}, p.passRoomLock(ctx, pool, room, wait)
+	}
+	var held roomowner.Held
+	if folded.misread == nil {
+		if held, err = p.takeRoom(ctx, pool, room); err != nil {
+			return refused(err)
+		}
+		defer p.giveUpUnlessOpen(pool, room)
 	}
 	if p.duringCompactionFold != nil {
 		p.duringCompactionFold(room)
@@ -109,7 +130,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		p.recordUnfoldable(room, folded.point(), folded.misread)
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
 	}
-	result, err := p.writeCompaction(ctx, pool, room, wait, folded)
+	result, err := p.writeCompaction(ctx, pool, room, wait, held, folded)
 	if err == nil && result.outcome == compactCompacted {
 		p.forgetUnfoldable(room)
 	}
@@ -162,7 +183,7 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Po
 		}
 		foldRan = true
 		var err error
-		if folded.state, readBack, folded.misread, err = fold(updates, p.maxPendingItems); err != nil {
+		if folded.state, readBack, folded.misread, err = fold(ctx, updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
 		}
 		return nil
@@ -322,11 +343,15 @@ func (c documentContent) differsFrom(other documentContent) error {
 	return nil
 }
 
-func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
+func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, held roomowner.Held, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
 	err := p.withRoomTx(ctx, room, wait, pool, store.ServerTransactionBound, func(ctx context.Context, tx pgx.Tx) error {
-		ledgerFrom(ctx).dropMembersAhead(room)
+		if err := p.owners.Check(ctx, tx, held); errors.Is(err, roomowner.ErrFenced) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
 		if err != nil {
 			return err

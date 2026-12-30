@@ -20,19 +20,19 @@ type IssueWaitsInput struct {
 	targets  []string
 	Provided bool `json:"-" dispatch:"private"`
 	field    string
+	absent   map[string]bool
 }
 
 type IssueDependencyMembers struct {
 	Needs, BlockedBy json.RawMessage `json:"-" dispatch:"private"`
-	Owner            string          `json:"-" dispatch:"private"`
 }
 
 func (input *CreateIssueInput) dependencyMembers() IssueDependencyMembers {
-	return IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy, Owner: "createIssueInput"}
+	return IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
 }
 
 func (input *UpdateIssueInput) dependencyMembers() IssueDependencyMembers {
-	return IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy, Owner: "updateIssueInput"}
+	return IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
 }
 
 func (input *CreateIssueInput) ValidateJSONBody(body []byte) error {
@@ -73,7 +73,7 @@ func DecodeIssueWaits(members IssueDependencyMembers, body []byte) (IssueWaitsIn
 		return input, nil
 	}
 	var err error
-	input.targets, err = decodeBlockedByJSON(body, members.Owner)
+	input.targets, err = decodeBlockedByJSON(body)
 	if err != nil {
 		return input, InvalidJSONBody(err)
 	}
@@ -81,15 +81,11 @@ func DecodeIssueWaits(members IssueDependencyMembers, body []byte) (IssueWaitsIn
 	return input, nil
 }
 
-func decodeBlockedByJSON(body []byte, owner string) ([]string, error) {
+func decodeBlockedByJSON(body []byte) ([]string, error) {
 	var input struct {
 		BlockedBy []string `json:"blocked_by"`
 	}
 	err := json.NewDecoder(bytes.NewReader(body)).Decode(&input)
-	var wrongType *json.UnmarshalTypeError
-	if errors.As(err, &wrongType) {
-		wrongType.Struct = owner
-	}
 	return input.BlockedBy, err
 }
 
@@ -102,7 +98,7 @@ func FirstDependencyFault(members IssueDependencyMembers, body []byte, decodeErr
 	if !errors.As(decodeErr, &first) || len(members.BlockedBy) == 0 || members.selectsNeeds() {
 		return decodeErr
 	}
-	_, err := decodeBlockedByJSON(body, members.Owner)
+	_, err := decodeBlockedByJSON(body)
 	var dependency *json.UnmarshalTypeError
 	if errors.As(err, &dependency) && dependency.Offset < first.Offset {
 		return err

@@ -21,16 +21,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
-	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, op.rebuildRefused(roomRebuilding)
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	if cause != "" {
-		return nil, 0, op.rebuildRefused(cause)
-	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
 	if err != nil {
@@ -40,7 +30,22 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, err
 	}
-	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed)
+	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
+	if errors.Is(err, ErrDocumentLive) {
+		return nil, 0, op.rebuildRefused(roomRebuilding)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if cause != "" {
+		return nil, 0, op.rebuildRefused(cause)
+	}
+	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
+	var refusal *liveRebuildError
+	if errors.As(err, &refusal) {
+		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
+		return nil, 0, op.rebuildRefused(refusal.cause)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -89,17 +94,17 @@ func (kind capRebuildKind) words() capRebuildWords {
 
 func capRebuildRefused(kind capRebuildKind, cause string) error {
 	words := kind.words()
-	next := words.closeThen
+	next, refusal := words.readThen, ErrDocumentTooLarge
 	switch cause {
-	case roomUnanswered:
-		next = words.afterAnswer
+	case roomOpenHere, roomOpenElsewhere:
+		next = words.closeThen
+	case roomOwnerUnanswered:
+		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
 	case roomOtherBuild:
 		next = words.afterDeploy
-	case roomRebuilding:
-		next = words.readThen
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
-		ErrDocumentTooLarge, words.noun, maxUpdateItems, words.noun, cause, next)
+		refusal, words.noun, maxUpdateItems, words.noun, cause, next)
 }
 
 func readRetiredClients(ctx context.Context, q store.Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {

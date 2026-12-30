@@ -143,7 +143,8 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil || !writes.changedTree() {
 			return err
 		}
-		return writes.writeLive(doc, nil)
+		_, err = rewriteLive(doc, writes.repairLive)
+		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -538,6 +539,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
 	s.settles.Done()
+	if outcome.next == settleEnded && errors.Is(outcome.err, ErrDocumentTooLarge) {
+		return nil
+	}
 	if outcome.err != nil {
 		return outcome.err
 	}

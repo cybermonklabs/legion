@@ -1,41 +1,10 @@
 package docs
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
-	issues := issueRoomSync{service: s}
-	handler := issues.handler()
-	lane := newRoomSyncLane(handler)
-	handler.attach(lane)
-	lane.push(func(ctx context.Context) { handler.channels[0].notified(ctx, issueKey) })
-	for ctx.Err() == nil {
-		work := lane.pop()
-		if work == nil {
-			return
-		}
-		work(ctx)
-	}
-}
-
-func (s *Service) recheckResidentIssues(ctx context.Context) {
-	issues := issueRoomSync{service: s}
-	handler := issues.handler()
-	lane := newRoomSyncLane(handler)
-	handler.attach(lane)
-	lane.pushConnected()
-	for ctx.Err() == nil {
-		work := lane.pop()
-		if work == nil {
-			return
-		}
-		work(ctx)
-	}
-}
 
 func TestAQueuedIssueCloseDoesNotUndoANewerAdmission(t *testing.T) {
 	t.Parallel()
@@ -47,16 +16,11 @@ func TestAQueuedIssueCloseDoesNotUndoANewerAdmission(t *testing.T) {
 		t.Fatal("the document room did not load")
 	}
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	issues := issueRoomSync{service: service}
-	handler := issues.handler()
-	lane := newRoomSyncLane(handler)
-	handler.attach(lane)
 
 	writeIssueClosed(t, service.store, "DOC-1", true)
-	issues.notified(ctx, "DOC-1")
-	visit := lane.pop()
-	if visit == nil {
-		t.Fatal("the close notification did not queue the document")
+	closed, err := service.readRoomIssueStates(ctx, issueDocumentsStatement, "DOC-1")
+	if err != nil || len(closed) != 1 || closed[0].room != room || closed[0].read.open {
+		t.Fatalf("the close notification read %v, %v; want the closed issue's one document %s", closed, err, room)
 	}
 	writeIssueClosed(t, service.store, "DOC-1", false)
 	state := service.holdForAdmission(room)
@@ -68,7 +32,7 @@ func TestAQueuedIssueCloseDoesNotUndoANewerAdmission(t *testing.T) {
 	state.mu.Lock()
 	state.recordIssueLocked(read)
 	service.unlockState(room, state)
-	visit(ctx)
+	service.setRoomIssueOpen(ctx, room, closed[0].read, true)
 	if service.roomClosed(room) || service.srv.GetDoc(room) != live {
 		t.Error("the queued close overrode a newer admission")
 	}

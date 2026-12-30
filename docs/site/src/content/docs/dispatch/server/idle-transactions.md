@@ -15,7 +15,7 @@ PgBouncer refuses a connection that sends a startup parameter it does not know.
 
 A transaction that waits for work outside Postgres ends that work by a limit of its own, and may then sit idle for that limit plus the 15 seconds (`store.AllowIdle`, `store.AllowIdleDuring`):
 
-- 60 seconds for the load of a document, for a command run's calls, for the writes under a pull request head's lock, and for the merge window's read of a head's CI record.
+- 60 seconds for the load of a document, for a command run's calls and for the writes under a pull request head's lock.
 
 - 70 seconds for the document's previous writer.
 

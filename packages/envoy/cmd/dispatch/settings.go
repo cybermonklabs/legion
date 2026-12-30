@@ -193,7 +193,10 @@ func blankFileSetting(name string) error {
 	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
 }
 
-const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+const (
+	blockIndexWakeSetting         = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
+	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+)
 
 const testFleetPodNameSetting = "DISPATCH_TEST_FLEET_POD_NAME"
 
@@ -206,6 +209,8 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MARK_WAIT",
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
+	"DISPATCH_TEST_ROOM_REREAD",
+	"DISPATCH_TEST_ROOM_DROP_LEGACY",
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
 	"DISPATCH_TEST_CREDENTIAL_CHECK",

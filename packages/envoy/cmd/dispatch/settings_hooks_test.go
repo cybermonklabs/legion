@@ -248,6 +248,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_REREAD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_REREAD"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.RereadOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.RereadOff = %t, want %t", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
+		for raw, want := range map[string][]string{
+			"": nil,
+			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
+		} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
+				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		t.Parallel()
 		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {

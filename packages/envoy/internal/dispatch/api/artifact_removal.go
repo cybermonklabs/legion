@@ -62,7 +62,7 @@ func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag de
 	if err != nil {
 		return id, false, err
 	}
-	return id, flag.Allows(project) && core.ViewerReads(viewer.Projects, project), nil
+	return id, flag.Allows(project) && viewer.Projects.Reads(project), nil
 }
 
 func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +255,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Deps.Docs.Reread()
 	s.Publish(ctx, core.AppendedEvents(append(events, event)...)...)
 	core.WriteJSON(w, http.StatusOK, restored)
 }
@@ -424,7 +425,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -441,7 +442,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		return
 	}
 	s.Publish(ctx, event)
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}

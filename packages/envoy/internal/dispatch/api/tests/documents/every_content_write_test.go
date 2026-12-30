@@ -309,17 +309,6 @@ func (f contentWriteFixture) restoreWritten(t *testing.T, document string, want 
 	}
 }
 
-func newestVersionMarkdown(t *testing.T, database *store.Store, document string) string {
-	t.Helper()
-	var markdown string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, document).Scan(&markdown); err != nil {
-		t.Fatalf("read %s's newest version: %v", document, err)
-	}
-	return markdown
-}
-
 func (f contentWriteFixture) requireStored(t *testing.T, what, document string, before pageWriteState, response *httptest.ResponseRecorder, status int, words string) {
 	t.Helper()
 	if response.Code != status {
@@ -360,7 +349,7 @@ func (f contentWriteFixture) checkUnchangedUpdates(t *testing.T, what, document 
 
 func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words string, count int64) {
 	t.Helper()
-	if version := newestVersionMarkdown(t, f.database, document); strings.Contains(version, words) {
+	if version := apitest.NewestVersionMarkdown(t, f.database, document); strings.Contains(version, words) {
 		t.Errorf("%s: the newest version holds the write: %q", what, version)
 	}
 	f.evict(t, document)
@@ -680,7 +669,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 		t.Fatalf("the rewrite of the restored document's ask ended with %q", reason)
 	}
 	apitest.PollUntil(t, 20*time.Second, "a version of the restored document holding the rewrite", func() bool {
-		return strings.Contains(newestVersionMarkdown(t, rig.Database, document), "ship it today or wait for a fix")
+		return strings.Contains(apitest.NewestVersionMarkdown(t, rig.Database, document), "ship it today or wait for a fix")
 	})
 	if after := contentWritesUnder(route, document); after != before {
 		t.Errorf("%s's own request reached %d content writes of the document service, want none", route, after-before)

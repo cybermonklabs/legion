@@ -197,6 +197,10 @@ class CorpusTest(unittest.TestCase):
                     pg.split_dsn(case["url"])
                 self.assertEqual(str(refused.exception),
                                  f"pg: refused a Postgres URL: {case['fault']} (the URL is not printed)")
+                with self.assertRaises(SystemExit) as run_refused:
+                    pg.run(case["url"], "-c", "select 1")
+                self.assertEqual(str(run_refused.exception), str(refused.exception))
+                self.assertFalse(self.calls.exists())
 
     def test_each_refused_case_is_refused_without_disclosing_the_URL(self):
         for case in self.corpus["refused"]:
