@@ -1,21 +1,28 @@
 import type { ComponentPropsWithRef } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import { CountMark } from "./Count";
+import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import { pressOnce } from "./press-once";
 
-export type ToolbarGlyphValue = IconName | { readonly text: string; readonly count?: number };
+export type ToolbarGlyphValue =
+  | IconName
+  | { readonly text: string }
+  | { readonly words: string; readonly count: number | undefined };
 
 export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | undefined }) {
   if (glyph === undefined) return null;
   if (typeof glyph === "string") return <Icon name={glyph} />;
-  const { count, text } = glyph;
-  return count === undefined ? (
-    <span aria-hidden="true" className="text-sm">
-      {text}
-    </span>
-  ) : (
+  if (!("words" in glyph)) {
+    return (
+      <span aria-hidden="true" className="text-sm">
+        {glyph.text}
+      </span>
+    );
+  }
+  return (
     <span aria-hidden="true" className="text-xs tabular-nums">
-      {text} {count}
+      {glyph.count === undefined ? glyph.words : `${glyph.words} ${glyph.count}`}
     </span>
   );
 }
@@ -32,19 +39,21 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 px-3 py-2",
-  compact: "min-h-11 px-2 py-1 md:min-h-8",
-  toolbar: "min-h-11 px-2 py-1 xl:h-8.5 xl:min-h-0",
+const WORDS_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+  comfortable: "px-3",
+  compact: "px-2",
+  toolbar: "px-2",
 };
 
-const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 min-w-11 p-2",
-  compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
-  toolbar: "min-h-11 min-w-11 p-1 xl:h-8.5 xl:min-h-0 xl:min-w-8.5",
+const GLYPH_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+  comfortable: "px-2",
+  compact: "px-1",
+  toolbar: "px-1",
 };
 
-const CORNERS = { left: "rounded-l-lg", none: "rounded-lg", right: "rounded-r-lg" } as const;
+const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
+
+const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -68,6 +77,7 @@ export function ToolbarButton({
   size = "comfortable",
   tone = "quiet",
   "aria-label": ariaLabel,
+  onKeyDown,
   title,
   ...props
 }: ToolbarButtonProps) {
@@ -78,22 +88,16 @@ export function ToolbarButton({
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
+      className={`${CONTROL_TARGET} ${CONTROL_FACE} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? `min-w-9 md:min-w-7 ${GLYPH_PADDING[size]}` : WORDS_PADDING[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
       data-design-focus=""
+      onKeyDown={pressOnce(onKeyDown)}
       title={title ?? name}
       type="button"
     >
       {alone ? (
         <span className="relative inline-flex">
           <ToolbarGlyph glyph={glyph} />
-          {count > 0 ? (
-            <span
-              aria-hidden="true"
-              className="absolute -top-1.5 -right-2 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] leading-4 font-semibold tabular-nums text-on-primary"
-            >
-              {count}
-            </span>
-          ) : null}
+          {count > 0 ? <CountMark value={count} /> : null}
         </span>
       ) : (
         <>
