@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -24,8 +25,8 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 		defer cancel()
 		_ = tx.Rollback(ending)
 	}()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("sessionpath: set the search path: %w", err)
+	if _, err := tx.Exec(ctx, store.EndSilentTransaction+`; set local search_path = pg_catalog, pg_temp`); err != nil {
+		return fmt.Errorf("sessionpath: limit the silence of the transaction and set its search path: %w", err)
 	}
 	commit, err := fn(tx)
 	if err != nil || !commit {
