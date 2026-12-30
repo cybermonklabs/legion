@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,7 +69,7 @@ func readCopiedAskSources(
 		var issueKey *string
 		var project, slug, kind string
 		var primary bool
-		ask, err := ScanAsk(found, &issueKey, &project, &slug, &kind, &primary)
+		ask, err := asks.Scan(found, &issueKey, &project, &slug, &kind, &primary)
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
@@ -142,6 +144,18 @@ func readBlockAsks(
 	if err != nil {
 		return blockAsks{}, err
 	}
+	return blockAsksOf(ctx, tx, artifactID, rows, owner, blocks, copies)
+}
+
+func blockAsksOf(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	rows map[string]model.Ask,
+	owner *artifactOwner,
+	blocks []askBlock,
+	copies copySourcesRead,
+) (blockAsks, error) {
 	read := blockAsks{rows: rows}
 	unindexed := unindexedAskBlockIDs(blocks, rows)
 	if len(unindexed) == 0 {
@@ -155,9 +169,11 @@ func readBlockAsks(
 		owner = &found
 	}
 	read.owner = owner
-	if read.sources, err = copies(ctx, tx, artifactID, *owner, blocks, unindexed); err != nil {
+	sources, err := copies(ctx, tx, artifactID, *owner, blocks, unindexed)
+	if err != nil {
 		return blockAsks{}, err
 	}
+	read.sources = sources
 	return read, nil
 }
 
@@ -200,6 +216,7 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
+	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	_, atCut := asof.CutFrom(ctx)
 	ofItsOwner := ""
 	switch {
@@ -213,7 +230,7 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	if !atCut {
 		place = `place`
 		joinPlace = `
-		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
+		left join artifacts place on place.id = case when not a.named then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
@@ -221,10 +238,10 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
 	}
 	return `
-		select ` + AskColumns + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
+		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
 		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
 		from artifacts d
-		join asks a on a.block_artifact_id = d.id
+		join ` + asks + ` a on a.block_artifact_id = d.id
 			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
 			and a.block_id = any($1)` + ofItsOwner + joinPlace + `
 		where ` + documents + ` and d.id <> $2
@@ -246,7 +263,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			and exists (
 				select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
 				where latest.text like copied.pattern and (
-					select 1 from asks a
+					select 1 from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID) + ` a
 					where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
 						and a.block_id = copied.block_id
 					limit 1
@@ -290,7 +307,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
 		b := &pgx.Batch{}
@@ -411,7 +427,6 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
 	if err != nil {
