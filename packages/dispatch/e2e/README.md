@@ -49,7 +49,7 @@ cd packages/dispatch
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-page-parts
 ```
 
-`//packages/dispatch:e2e_going_agent` runs them so in CI.
+`//packages/dispatch:e2e_going_page_parts` runs them so in CI. `e2e/going-history.e2e.ts` needs the same switches: the command bar's History of a conversation and a waiting plan opened and approved from the Inbox. `//packages/dispatch:e2e_going_history` runs it in CI.
 
 `e2e/going-first-line.e2e.ts` needs both switches as well: it types four sets of words, reads what `POST /api/v2/going-lines` answers for each, and expects the row on top to follow that answer. `//packages/dispatch:e2e_going_first_line` runs it in CI.
 
