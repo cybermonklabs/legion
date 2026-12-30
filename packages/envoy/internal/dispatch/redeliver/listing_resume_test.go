@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -449,6 +450,19 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 	})
 }
 
+type roundTrips func(*http.Request) (*http.Response, error)
+
+func (f roundTrips) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type cutOffBody struct{ stop func() }
+
+func (b cutOffBody) Read([]byte) (int, error) {
+	b.stop()
+	return 0, context.Canceled
+}
+
+func (cutOffBody) Close() error { return nil }
+
 func TestASweepThatIsStoppedLeavesItsDeliveryToTheNextOne(t *testing.T) {
 	t.Parallel()
 
@@ -471,6 +485,39 @@ func TestASweepThatIsStoppedLeavesItsDeliveryToTheNextOne(t *testing.T) {
 		}
 		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
 			t.Fatalf("the sweep that follows at once: outcome %q, want %q, since GitHub refused nothing", got, redeliver.Redelivered)
+		}
+	})
+
+	t.Run("but not once GitHub's refusal of it has arrived", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		h.sweptUpToNow()
+		failed := h.due("guid-refused", "push", http.StatusServiceUnavailable, 1, time.Hour)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		answering := roundTrips(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPost {
+				return http.DefaultTransport.RoundTrip(r)
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: cutOffBody{stop}, Request: r}, nil
+		})
+		client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+			githubapp.WithHTTPClient(&http.Client{Transport: answering}))
+		if err != nil {
+			t.Fatalf("App client: %v", err)
+		}
+		sweeper := h.sweeper()
+		sweeper.GitHub = client
+		_, _ = sweeper.Sweep(ctx, redeliver.Options{})
+		if ctx.Err() == nil {
+			t.Fatal("the sweep read no refusal, so nothing stopped it")
+		}
+		if h.sweep(redeliver.Options{}); len(h.requests()) != 0 {
+			t.Fatalf("the sweep that follows at once asked for %v, want nothing: GitHub refused the request, and the delivery waits its back-off", h.requests())
+		}
+		h.clock.Advance(backoffs[1])
+		if got := outcome(h.sweep(redeliver.Options{}), failed.GUID); got != redeliver.Redelivered {
+			t.Fatalf("the sweep after the back-off: outcome %q, want %q", got, redeliver.Redelivered)
 		}
 	})
 

@@ -536,7 +536,7 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		return decision, false, s.expire(guid, current, time.Time{}, claimRevision, now, decision, "GitHub keeps a delivery 72 hours")
 	}
 	if err := s.mayAsk(ctx); err != nil {
-		if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
+		if ctx.Err() != nil {
 			s.giveBackClaim(guid, current, claim, claimRevision)
 			return decision, false, err
 		}
@@ -544,14 +544,19 @@ func (s *Sweeper) decide(ctx context.Context, delivery deliveryCandidate, delive
 		decision.Outcome = RateLimited
 		return decision, false, err
 	}
-	err = s.GitHub.Redeliver(ctx, newest.ID)
+	err = s.GitHub.Redeliver(s.whileLeased(ctx), newest.ID)
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
 		s.undoClaim(guid, current, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, true, err
 	}
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	if errors.Is(err, errLeaseLost) {
+		s.giveBackClaim(guid, current, claim, claimRevision)
+		return decision, false, err
+	}
+	var refused *githubapp.ResponseReadError
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) && !errors.As(err, &refused) {
 		s.giveBackClaim(guid, current, claim, claimRevision)
 		return decision, true, err
 	}
@@ -693,10 +698,15 @@ func (s *Sweeper) mayAsk(ctx context.Context) error {
 			return &heldLimit{until: limit.Until}
 		}
 	}
-	if s.leaseHeld != nil {
-		return s.leaseHeld()
-	}
 	return nil
+}
+
+func (s *Sweeper) whileLeased(ctx context.Context) context.Context {
+	held := s.leaseHeld
+	if held == nil {
+		return ctx
+	}
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context) error { return held() })
 }
 
 func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, recorded bool, err error) {

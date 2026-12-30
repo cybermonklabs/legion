@@ -2,11 +2,13 @@ package redeliver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,12 +199,13 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 	for i := range 3 {
 		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
 	}
-	next := h.nextHolder()
+	next, lost := h.nextHolder(), false
 	calls := &gitHubCalls{}
 	run := h.sweeper()
 	run.GitHub = askedGitHub{h.client, func(call string) error {
 		calls.add("run")
-		if call == "ask" && len(h.requests()) == 1 {
+		if call == "ask" && len(h.requests()) == 1 && !lost {
+			lost = true
 			return next.takeOver()
 		}
 		return nil
@@ -211,8 +214,8 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 
 	for try := range 2 {
 		h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
-		if got := h.requests(); len(got) != 2 {
-			t.Fatalf("after try %d the run had sent %d requests, want 2: the one the loss met and none after it", try, len(got))
+		if got := h.requests(); len(got) != 1 {
+			t.Fatalf("after try %d the run had sent %d requests, want 1: the one before it lost its lease", try, len(got))
 		}
 		h.clock.Advance(5 * time.Second)
 	}
@@ -230,6 +233,39 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 	slices.Sort(got)
 	if len(got) != 3 || len(slices.Compact(slices.Clone(got))) != 3 {
 		t.Errorf("requests %v, want each of the 3 deliveries asked for once", got)
+	}
+}
+
+func TestARunThatLosesItsLeaseWhileItTakesUpAListingDoesNotGiveThatListingUp(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep(redeliver.Options{})
+	h.clock.Advance(redeliver.Interval)
+	now := h.clock.Now()
+	progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{
+		"next": h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1", "bound": now.Add(-4 * time.Minute),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.state.Put("listing", progress); err != nil {
+		t.Fatalf("write the listing's progress: %v", err)
+	}
+	next, listings := h.nextHolder(), 0
+	run := h.sweeper()
+	run.GitHub = askedGitHub{h.client, func(call string) error {
+		if listings++; call == "list" && listings == 2 {
+			return next.takeOver()
+		}
+		return nil
+	}}
+	runUntilComplete(t, run, storetest.Leases(t, h.database.Pool))
+	h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
+	if listings != 2 {
+		t.Errorf("the run asked for %d pages, want 2: the newest and the one it took up when it lost its lease", listings)
+	}
+	if logs := h.logs.String(); strings.Contains(logs, "cannot take up the listing") {
+		t.Errorf("the run gave the listing up, though GitHub refused nothing:\n%s", logs)
 	}
 }
 
