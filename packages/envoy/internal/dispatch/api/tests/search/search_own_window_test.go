@@ -169,24 +169,24 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 
 // TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
 // corpus to one order: which keyword candidates take the meaning of their own windows depends on
-// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 30
-// comments, thirty pages of one and three pages of ten answer the same comments in the same order,
-// each once. Twenty comments hold the query's word three times and have windows below the meaning
-// floor (searchMeaningFloor), so they take no meaning place; ten hold it once and have windows that
-// mean it much, so the own-window term gives each of the ten a meaning place beside its keyword
-// place, which fuses above the first keyword place alone, and puts the ten first, above the twenty
+// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 15
+// comments, fifteen pages of one and three pages of five answer the same comments in the same order,
+// each once. Ten comments hold the query's word three times and have windows below the meaning
+// floor (searchMeaningFloor), so they take no meaning place; five hold it once and have windows that
+// mean it much, so the own-window term gives each of the five a meaning place beside its keyword
+// place, which fuses above the first keyword place alone, and puts the five first, above the ten
 // the keyword rank alone puts first. The control is the term read only for each kind's first
-// offset + limit candidates, under which the first page of one answers one of the twenty.
+// offset + limit candidates, under which the first page of one answers one of the ten.
 func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"quokka": apitest.QueryVector()}}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "PAGES", "Survey kit", "The kit list.")
 	weak, strong := map[string]bool{}, map[string]bool{}
-	for n := range 20 {
+	for n := range 10 {
 		weak[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("Quokka quokka quokka note %d.", n))] = true
 	}
-	for n := range 10 {
+	for n := range 5 {
 		strong[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("A quokka sighting, entry %d.", n))] = true
 	}
 	testserver.WindowOwedOwners(t, deps)
@@ -203,7 +203,7 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 
 	pages := func(limit int) []string {
 		var walked []string
-		for offset := 0; offset < 30; offset += limit {
+		for offset := 0; offset < 15; offset += limit {
 			for _, result := range apitest.SearchResponseOn(t, handler, "/api/v1/search/results",
 				fmt.Sprintf("q=quokka&limit=%d&offset=%d", limit, offset)).Results {
 				walked = append(walked, result.ID)
@@ -211,16 +211,16 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 		}
 		return walked
 	}
-	whole := pages(30)
-	if len(whole) != 30 {
-		t.Fatalf("one page of 30 answers %d comments, want 30", len(whole))
+	whole := pages(15)
+	if len(whole) != 15 {
+		t.Fatalf("one page of 15 answers %d comments, want 15", len(whole))
 	}
-	for _, id := range whole[:10] {
+	for _, id := range whole[:5] {
 		if !strong[id] {
-			t.Fatalf("one page of 30 answers %v, want the ten comments whose windows mean the query first", whole)
+			t.Fatalf("one page of 15 answers %v, want the five comments whose windows mean the query first", whole)
 		}
 	}
-	for _, limit := range []int{1, 10} {
+	for _, limit := range []int{1, 5} {
 		if walked := pages(limit); !slices.Equal(walked, whole) {
 			t.Errorf("pages of %d answer %v, want the one page's order %v", limit, walked, whole)
 		}

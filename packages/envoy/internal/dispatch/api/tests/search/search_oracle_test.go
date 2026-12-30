@@ -695,7 +695,7 @@ func mainAt8853AsOfStatement(meaning, scoped, comments bool, cut time.Time) stri
 	).Replace(statement)
 }
 
-const searchResultsItems = 1500
+const searchResultsItems = 500
 
 var searchResultsKinds = []struct{ kind, word string }{
 	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},

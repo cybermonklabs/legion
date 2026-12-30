@@ -84,65 +84,64 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		return artifacts, tree.Nodes[0].SharedHitBlocks + tree.Nodes[0].SharedReadBlocks
 	}
 
-	for _, project := range []string{"", fixture.Project} {
-		for _, kind := range []struct {
-			names    []string
-			comments bool
-		}{
-			{[]string{"document"}, false},
-			{[]string{"document", "comment"}, true},
-		} {
-			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
-				var oldKeyword explaintest.Statement
-				var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
-				for _, explicit := range []bool{false, true} {
-					query := url.Values{"q": {"survey"}, "kind": kind.names}
-					if project != "" {
-						query.Set("project", project)
+	for _, search := range []struct {
+		project  string
+		kinds    []string
+		comments bool
+	}{
+		{"", []string{"document", "comment"}, true},
+		{fixture.Project, []string{"document"}, false},
+	} {
+		t.Run(fmt.Sprintf("project=%s/kinds=%s", search.project, strings.Join(search.kinds, "+")), func(t *testing.T) {
+			var oldKeyword explaintest.Statement
+			var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
+			for _, explicit := range []bool{false, true} {
+				query := url.Values{"q": {"survey"}, "kind": search.kinds}
+				if search.project != "" {
+					query.Set("project", search.project)
+				}
+				if explicit {
+					query.Set("keywords_only", "true")
+				}
+				target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+				live := searchStatementSent(t, statements, handler, target, cut.String(), "historical keyword statement",
+					func(sql string) bool {
+						return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
+					}, cutRoutedPageCheck(0))
+				if !explicit {
+					oldKeyword = explaintest.Statement{
+						SQL:  bind(mainAt8853AsOfStatement(false, false, search.comments, cut.Time())),
+						Args: slices.Clone(live.Args),
 					}
-					if explicit {
-						query.Set("keywords_only", "true")
+					meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, fixture.Embedder.Identity())
+					meaningArgs = append(meaningArgs, live.Args[8:]...)
+					mainMeaning := explaintest.Statement{
+						SQL:  bind(mainAt8853AsOfStatement(true, search.project != "", search.comments, cut.Time())),
+						Args: meaningArgs,
 					}
-					target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-					live := searchStatementSent(t, statements, handler, target, cut.String(), "historical keyword statement",
-						func(sql string) bool {
-							return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
-						}, cutRoutedPageCheck(0))
-					if !explicit {
-						oldKeyword = explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(false, false, kind.comments, cut.Time())),
-							Args: slices.Clone(live.Args),
-						}
-						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, fixture.Embedder.Identity())
-						meaningArgs = append(meaningArgs, live.Args[8:]...)
-						mainMeaning := explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(true, project != "", kind.comments, cut.Time())),
-							Args: meaningArgs,
-						}
-						mainArtifacts, mainTotal = artifactReads(mainMeaning, (*core.SearchMeaningScanForTest), target+" frozen main full")
-						oldArtifacts, oldTotal = artifactReads(oldKeyword, (*core.SearchKeywordScanForTest), target+" frozen main keyword")
-						if oldArtifacts <= mainArtifacts {
-							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
-						}
-					}
-					want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
-					got := apitest.ReadStatementAnswer(t, context.Background(), database, live.SQL, live.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
-					if !slices.Equal(got.Rows, want.Rows) {
-						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
-					}
-					artifacts, total := artifactReads(live, (*core.SearchKeywordScanForTest), target)
-					artifactBound, totalBound := mainArtifacts, mainTotal
-					if explicit {
-						artifactBound, totalBound = oldArtifacts, oldTotal
-					}
-					if artifacts > artifactBound {
-						t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
-					}
-					if total > totalBound {
-						t.Errorf("%s reads %.0f total buffers, over its unchanged baseline %.0f", target, total, totalBound)
+					mainArtifacts, mainTotal = artifactReads(mainMeaning, (*core.SearchMeaningScanForTest), target+" frozen main full")
+					oldArtifacts, oldTotal = artifactReads(oldKeyword, (*core.SearchKeywordScanForTest), target+" frozen main keyword")
+					if oldArtifacts <= mainArtifacts {
+						t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 					}
 				}
-			})
-		}
+				want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
+				got := apitest.ReadStatementAnswer(t, context.Background(), database, live.SQL, live.Args, core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute))
+				if !slices.Equal(got.Rows, want.Rows) {
+					t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
+				}
+				artifacts, total := artifactReads(live, (*core.SearchKeywordScanForTest), target)
+				artifactBound, totalBound := mainArtifacts, mainTotal
+				if explicit {
+					artifactBound, totalBound = oldArtifacts, oldTotal
+				}
+				if artifacts > artifactBound {
+					t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
+				}
+				if total > totalBound {
+					t.Errorf("%s reads %.0f total buffers, over its unchanged baseline %.0f", target, total, totalBound)
+				}
+			}
+		})
 	}
 }

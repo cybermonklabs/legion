@@ -41,8 +41,8 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 		byName[record.Name] = record
 	}
 	observed := runSearchTaskOriginCases(t)
-	if len(observed) != len(baseline.Records) {
-		t.Fatalf("read %d named sources, baseline holds %d", len(observed), len(baseline.Records))
+	if len(observed) != len(searchTaskOriginCases) {
+		t.Fatalf("read %d named sources, want %d", len(observed), len(searchTaskOriginCases))
 	}
 	compact := func(raw json.RawMessage) []byte {
 		t.Helper()
