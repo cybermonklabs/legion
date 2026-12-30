@@ -283,7 +283,7 @@ func (r *gcRig) sessionEnds(key string, from int64) int {
 
 // resumeOnItsOwnTodo is the grandchild's own authorized move back to work after its stop: a
 // person's todo, which Dispatch stores at the grandchild's next sequence. The issue worker reads it
-// with production's lifecycle handlers (readWithAdmission): its custody write clears the stop with
+// with production's lifecycle handlers, as every read does: its custody write clears the stop with
 // ResumeStopped, the blockers mirror writes the Dispatch copy at the todo's sequence, and admission
 // re-admits the lingering root (admit.go readmit): its next generation, re-admitted at that
 // generation and named by the todo's sequence (issues.readmitted_generation and readmitted_seq).
@@ -303,7 +303,7 @@ func (r *gcRig) resumeOnItsOwnTodo() (int64, map[string]int) {
 	r.board.setStatus(gcGrandchild, "todo")
 	todo := r.board.store(gcGrandchild, "issue.updated", gcPerson, map[string]any{"key": gcGrandchild, "title": gcGrandchild,
 		"status": "todo", "rank": "Y", "labels": labels, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": parent})
-	r.readWithAdmission(todo)
+	r.read(todo)
 	resumed := readIssue(t, r.pool, gcGrandchild)
 	if resumed == nil || resumed.StoppedBy != "" {
 		t.Fatalf("premise: %s after its own todo stands as %+v, want the issue worker to have cleared its stop", gcGrandchild, resumed)

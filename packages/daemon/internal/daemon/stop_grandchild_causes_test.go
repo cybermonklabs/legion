@@ -64,7 +64,8 @@ import (
 // and release the grandchild; the move-only cases measure that walk by itself.
 //
 // Each case goes through the issue worker as production feeds it (taskIssueQueue.offer, then
-// reconcile), with the workflow engine as its lifecycle handler under taskSynchronize. The worker's
+// reconcile), with production's lifecycle handlers under taskSynchronize (admit.Handlers: the
+// blockers mirror, the workflow engine, admission and the wait and goal reconcilers). The worker's
 // own wakes run live and every step waits for them to settle. Only the snapshot apply (task custody)
 // is left out, so a grandchild's stop is read from its record: its stop mark, its leave, and the
 // release of its working claim.
@@ -403,10 +404,6 @@ type gcRig struct {
 	board   *gcBoard
 	queue   *taskIssueQueue
 	halt    context.CancelFunc // ends the running daemon's issue worker
-	// admitted are the running daemon's lifecycle handlers as production composes them
-	// (admit.Handlers: the blockers mirror, the workflow engine, admission and the wait and goal
-	// reconcilers). The rig reads with its workflow engine alone; readWithAdmission reads with these.
-	admitted []intake.Handler
 	// readmitted is the grandchild as admission re-admitted it on its own todo (resumeOnItsOwnTodo).
 	readmitted *record.Issue
 }
@@ -420,8 +417,8 @@ func newGCRig(t *testing.T, route gcRoute, shape gcShape, by, byStatus string) *
 	return r
 }
 
-// start runs a daemon's issue worker, with its own workflow engine, over the rig's records and
-// board. A restart runs a new one that keeps nothing in memory from the one before.
+// start runs a daemon's issue worker, with its own workflow engine and admission, over the rig's
+// records and board. A restart runs a new one that keeps nothing in memory from the one before.
 func (r *gcRig) start() {
 	t := r.t
 	t.Helper()
@@ -435,21 +432,9 @@ func (r *gcRig) start() {
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
+	queue.life, queue.lifecycleHandlers = life, admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
-}
-
-// readWithAdmission reads hint as read does, but with every lifecycle handler production's issue
-// worker runs (r.admitted) instead of the workflow engine alone, and then goes back to the engine
-// alone. The queue is settled on both sides of the swap: read waits for every read it woke.
-func (r *gcRig) readWithAdmission(hint intake.IssueHint) {
-	r.t.Helper()
-	engineAlone := r.queue.lifecycleHandlers
-	r.queue.lifecycleHandlers = r.admitted
-	defer func() { r.queue.lifecycleHandlers = engineAlone }()
-	r.read(hint)
 }
 
 func (r *gcRig) running(key, tree, parent, rank string) record.Issue {
@@ -893,9 +878,49 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 	}
 	project, _, _ := strings.Cut(key, "-")
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: issue.seq, Open: issue.status != record.DoneStatus,
-		Status: issue.status, Labeled: issue.labeled}
+		Status: issue.status, Labeled: issue.labeled, People: &dispatch.WorkflowPeople{Status: b.statusLocked(key, issue)}}
 	if issue.taskParent {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
 	return snapshot, nil
+}
+
+func (b *gcBoard) statusLocked(key string, issue *gcBoardIssue) dispatch.WorkflowStatus {
+	type storedEvent struct {
+		ID        int64          `json:"id"`
+		Seq       int64          `json:"seq"`
+		Type      string         `json:"type"`
+		Actor     dispatch.Actor `json:"actor"`
+		CreatedAt time.Time      `json:"created_at"`
+		Payload   struct {
+			Status     string   `json:"status"`
+			Changed    []string `json:"changed"`
+			StatusRole string   `json:"status_role"`
+		} `json:"payload"`
+	}
+	status := dispatch.WorkflowStatus{Value: issue.status, IssueRevision: issue.seq}
+	var newest *storedEvent
+	for at, raw := range b.events {
+		if at.issue != key {
+			continue
+		}
+		var event storedEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			panic(err)
+		}
+		moved := slices.Contains([]string{"issue.created", "issue.closed", "issue.reopened"}, event.Type) ||
+			event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status")
+		if moved && (newest == nil || event.Seq > newest.Seq) {
+			newest = &event
+		}
+	}
+	if newest == nil || newest.Payload.Status != issue.status {
+		return status
+	}
+	status.Changed = &dispatch.WorkflowPeopleSource{EventID: newest.ID, Sequence: newest.Seq, At: newest.CreatedAt, Actor: newest.Actor}
+	if newest.Payload.StatusRole != "" {
+		role := newest.Payload.StatusRole
+		status.WriterRole = &role
+	}
+	return status
 }
