@@ -399,6 +399,11 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 			})
 			before := number(t, f, `select count(*) from search_upkeep_enqueues`)
 			exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+			exec(t, f.Pool, `do $c$ declare f record; begin
+				for f in select pg_get_functiondef(p.oid) as def from pg_proc p where p.proname like 'search_upkeep_issue%' and p.prokind = 'f'
+					and pg_get_functiondef(p.oid) like '%if (select marking from public.search_upkeep_state where id) is not true then%' loop
+					execute replace(f.def, 'if (select marking from public.search_upkeep_state where id) is not true then', 'if false then');
+				end loop; end $c$`)
 			for i := range 60 {
 				f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
 			}
