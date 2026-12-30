@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,36 @@ func requireNoRespondersTo(t *testing.T, conn *natsgo.Conn, subject string, body
 	t.Helper()
 	msg, err := jsRequest(t, conn, subject, body)
 	require.ErrorIs(t, err, natsgo.ErrNoResponders, "%s was answered: %v", subject, msg)
+}
+
+// requireNoStoreAnswers sends each of subjects from conn, whose account imports nothing of the
+// JetStream API, and requires that no store answers one: the server refuses the calls that it takes
+// itself, for the account of the client that asks, and answers another that no responder hears it,
+// or nothing.
+func requireNoStoreAnswers(t *testing.T, conn *natsgo.Conn, body []byte, subjects ...string) {
+	t.Helper()
+	inbox, before := conn.NewInbox(), conn.LastError()
+	answers, err := conn.SubscribeSync(inbox + ".*")
+	require.NoError(t, err)
+	defer func() { _ = answers.Unsubscribe() }()
+	for i, subject := range subjects {
+		require.NoError(t, conn.PublishRequest(subject, inbox+"."+strconv.Itoa(i), body))
+	}
+	requireAPIError(t, conn, "$JS.API.INFO", nil, natsserver.JSNotEnabledForAccountErr)
+	testwait.Span(t, noAnswer, "a call that nobody takes draws no word of the server, so the test listens for the wait before it reads what came")
+	require.True(t, conn.LastError() == before, "the server refused a call for the client's grant: %v", conn.LastError())
+	n, _, err := answers.Pending()
+	require.NoError(t, err)
+	for range n {
+		msg, err := answers.NextMsg(testwait.UntilGiveUp(t))
+		if errors.Is(err, natsgo.ErrNoResponders) {
+			continue
+		}
+		require.NoError(t, err)
+		refusal := apiErrorOf(msg)
+		require.NotNil(t, refusal, "%s was answered %s", msg.Subject, msg.Data)
+		require.Equal(t, apiErrorCode(natsserver.JSNotEnabledForAccountErr), refusal.ErrorCode, "%s was answered %s", msg.Subject, msg.Data)
+	}
 }
 
 func requireRefusedBeside(t *testing.T, conn *natsgo.Conn, subject string, body []byte, refusal error, sentinel func(t *testing.T)) {

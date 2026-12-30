@@ -57,14 +57,14 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 	require.ElementsMatch(t, []string{"digest"}, digest.Outputs.Required)
 
 	t.Run("digest computes the declared graph not credentials or stack rows", func(t *testing.T) {
-		containment := renderedDigestFixture(t, natslayout.StepContainment, []string{"one", "host.example"})
+		session := renderedDigestFixture(t, natslayout.StepSession, []string{"one", "host.example"})
 		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: ["B"], response_type: "stream", response_threshold: "2m"}, {stream: "events.>", accounts: ["B"]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: "east"}, {destination: "backup.$1", weight: 40, cluster: "west"}]}}, B {imports: [{service: {account: "A", subject: "api.>"}, to: "local.>"}, {stream: {account: "A", subject: "events.>"}, prefix: "local"}]}}`
 		for _, fixture := range []struct{ name, text, want string }{
 			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
 			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
-			{"containment render", containment, "bebf718f31996f36aaf667170d6929754c4d05fd14046a382c6c4316eecaf7f6"},
-			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "bebf718f31996f36aaf667170d6929754c4d05fd14046a382c6c4316eecaf7f6"},
-			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "6cc8a10cfd634bffbe1d804a9db93b76b92276efbb940e418dd3277c7d7136e8"},
+			{"session render", session, "af2093049069c4439aff931d24a15901218d8dc2e3d66793af0f010a0421cff7"},
+			{"session render of other edge machines", renderedDigestFixture(t, natslayout.StepSession, []string{"different", "another.example", "third"}), "af2093049069c4439aff931d24a15901218d8dc2e3d66793af0f010a0421cff7"},
+			{"session render without JetStream", strings.Replace(session, "jetstream: enabled", "jetstream: false", 1), "dca00a6b38939f0e5749a252ed1caf9f91a9a2bfb02aa413193221e334eb4aa6"},
 			{"graph", graph, "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", `jetstream: enabled, users: [{user: "different", password: "pw", permissions: {publish: ["other"]}}]`, 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: false", 1), "987d9b1a7e62ce22a50d23d4876f0fac26012ee16edab20e42a3c0de6aa4b6e6"},

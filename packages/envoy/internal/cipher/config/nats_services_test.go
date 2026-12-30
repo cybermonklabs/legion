@@ -638,15 +638,13 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	require.Len(t, services, 1)
 	entry := services[0]
 	stores := map[natslayout.Step]map[string]string{
-		natslayout.StepContainment: {
-			"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
-			"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",
-			"operator-rolesuccession": "ROLESUCCESSION", "operator-presence": "PRESENCE", "operator-redelivery": "REDELIVERY",
-			"operator-store": "STORE",
+		natslayout.StepSession: {
+			"operator-notifications": "$G", "operator-mailboxes": "MAILBOXES", "operator-roleleases": "ROLELEASES",
+			"operator-rolesuccession": "ROLESUCCESSION", "operator-store": "STORE",
 		},
 	}
 	want := []string{"service", "hold-census"}
-	for user := range stores[natslayout.StepContainment] {
+	for user := range stores[natslayout.StepSession] {
 		want = append(want, user)
 	}
 	require.ElementsMatch(t, want, entry.Users(), "the CONNECT users that ask for %q", text)
@@ -661,19 +659,43 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 		}
 		require.ElementsMatch(t, slices.Collect(maps.Keys(users)), declared, "the store accounts' operator users at %s", step)
 		for user, account := range users {
-			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}), "%s at %s", user, step)
+			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}, natslayout.Kinds{}), "%s at %s", user, step)
 		}
 	}
 	candidates := append(slices.Clone(want), natscred.StepDownUser, "operator-unknown", "listener")
 	for _, user := range candidates {
 		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of the operator entry", user)
 	}
-	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
+	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSStepDown, NATSProbe, NATSConsumerAge} {
 		entry := NATSService{Kind: other}
 		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
 		for _, user := range candidates {
 			require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of a %s entry", user, other)
 		}
+	}
+}
+
+// One jsread entry admits the diagnostic reader of each store account: service for the global
+// account's streams, as with no layout, and one user of its own for each other store account that
+// the step declares, which the step places in that account's reader account whatever kinds have
+// changed over. A reader of no declared store account asks for no entry.
+func TestTheJSReadEntryAdmitsOneReaderPerStoreAccount(t *testing.T) {
+	t.Parallel()
+	entry := NATSService{Kind: NATSJSRead}
+	readers := map[string]string{
+		"jsread-mailboxes": "READER_MAILBOXES", "jsread-roleleases": "READER_ROLELEASES",
+		"jsread-rolesuccession": "READER_ROLESUCCESSION", "jsread-store": "READER_STORE",
+	}
+	require.ElementsMatch(t, append(slices.Collect(maps.Keys(readers)), natscred.ServiceUser), entry.Users())
+	require.Equal(t, natscred.ServiceUser, entry.User())
+	layout, err := natslayout.Declared(natslayout.StepSession, natslayout.Inputs{})
+	require.NoError(t, err)
+	require.Len(t, layout.StoreAccounts(), len(readers)+1, "a store account without a reader")
+	for user, account := range readers {
+		require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSJSRead), User: user}, natslayout.Kinds{}), user)
+	}
+	for _, user := range append(entry.Users(), "jsread-unknown", "jsread-notifications", "operator-mailboxes", natscred.StepDownUser) {
+		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q)", user)
 	}
 }
 
