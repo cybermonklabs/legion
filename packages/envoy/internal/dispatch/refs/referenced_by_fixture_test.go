@@ -566,6 +566,10 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			       'block', a.ref_key || '#b' || b
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`,
 			[]any{firstPageBlocks, firstPageDocuments, referencedByEpoch}},
+		{"write each document's own link", `
+			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+			select 'artifact', a.id::text, 'issue', 'ACME-1', $1::timestamptz
+			from artifacts a where a.project_key = 'ACME'`, []any{referencedByEpoch}},
 		{"state the block links as tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, r.created_at, '{"kind":"user","id":"alice"}', 0
@@ -588,7 +592,7 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, block_refs, graph_tuples"); err != nil {
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	var links, tuples int
