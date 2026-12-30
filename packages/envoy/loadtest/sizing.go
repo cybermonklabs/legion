@@ -68,11 +68,11 @@ var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold 
 	"connections each opens, its boot line's count, which holds its pools and every connection outside them. Worst roll (INFRA-7287): "+
 	"each role at its autoscaler maximum N rolls with 2N + %d pods holding connections (N new, %d surge, N old in their grace period), "+
 	"and the roles' connections together are at most max_connections %d less the other databases' %d, PostgreSQL's %d reserved and the "+
-	"other Dispatch processes' %d: %d. The counts are for production only from a run of R21's: the data and R2's load at ten times, one "+
-	"peak hour, and the background work at ten times.",
+	"other Dispatch processes' %d: %d. The counts are for production only from a run of R21's: the data at ten times, the planned load of "+
+	"%d agents, one peak hour, and the background work at ten times.",
 	sizingCPUShare*100, sizingCPUShare, sizingCPUShare*100, sizingMemoryShare*100, sizingMemoryStep>>20, sizingMemoryShare*100,
 	rolesBootMessage, sizingMaxSurge, sizingMaxSurge,
-	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, instanceDispatchBudget)
+	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, instanceDispatchBudget, tenfoldLiveSessions)
 
 type sizingReadings struct {
 	Roles                  []sizingRoleReading `json:"roles"`
@@ -445,7 +445,7 @@ type sizingRun struct {
 	CopyMultiple        int               `json:"copy_multiple"`
 	CopyMultipleRule    string            `json:"copy_multiple_rule,omitempty"`
 	RateMultiple        float64           `json:"rate_multiple"`
-	TenfoldRateMultiple float64           `json:"tenfold_rate_multiple"`
+	PlannedRateMultiple float64           `json:"planned_rate_multiple,omitempty"`
 	MixHour             string            `json:"mix_hour,omitempty"`
 	BusiestHour         int               `json:"busiest_hour"`
 	Window              reportWindow      `json:"window"`
@@ -524,13 +524,13 @@ func sizingOf(in judgeInput, measures []measure) *reportSizing {
 
 const (
 	sizingDataTenfold       = "the data at ten times"
-	sizingLoadTenfold       = "R2's load at ten times"
+	sizingLoadTenfold       = "the planned load of 22,890 agents"
 	sizingPeakHour          = "one peak hour"
 	sizingBackgroundTenfold = "the background work at ten times"
 )
 
 func sizingRunOf(in judgeInput) *sizingRun {
-	r := &sizingRun{Window: in.Measured}
+	r, after := &sizingRun{Window: in.Measured}, false
 	add := func(condition string, met bool, detail string) {
 		r.Conditions = append(r.Conditions, sizingCondition{Condition: condition, Met: met, Detail: detail})
 	}
@@ -547,25 +547,41 @@ func sizingRunOf(in judgeInput) *sizingRun {
 		add(sizingLoadTenfold, false, "the run drove no saved mix")
 		add(sizingPeakHour, false, "the run drove no saved mix")
 	default:
-		r.RateMultiple, r.TenfoldRateMultiple, r.MixHour, r.BusiestHour = l.RateMultiple, l.TenfoldRateMultiple, l.MixHour, l.BusiestHour
+		r.RateMultiple, r.MixHour, r.BusiestHour = l.RateMultiple, l.MixHour, l.BusiestHour
+		agents, _, why := in.agentsPlan()
+		after = why == "" && agents.afterJudgedHour()
 		switch {
-		case l.TenfoldRateMultiple <= 0:
-			add(sizingLoadTenfold, false, fmt.Sprintf("the run's rate multiple is %g, and its record states no rate multiple of the kept mix", l.RateMultiple))
+		case why != "":
+			add(sizingLoadTenfold, false, fmt.Sprintf("the run's rate multiple is %g, and the judge has no plan for it: %s", l.RateMultiple, why))
 		default:
-			add(sizingLoadTenfold, l.RateMultiple >= l.TenfoldRateMultiple,
-				fmt.Sprintf("the run's rate multiple is %g, R2's of the kept mix %g", l.RateMultiple, l.TenfoldRateMultiple))
+			r.PlannedRateMultiple = agents.Multiple
+			share := cmp.Or(l.Share, 1)
+			add(sizingLoadTenfold, l.RateMultiple == agents.Multiple && share == 1 && agents.Target == tenfoldLiveSessions,
+				fmt.Sprintf("the run's rate multiple is %g, at a share of %g; the mix file's is %g, for %d agents", l.RateMultiple, share, agents.Multiple, agents.Target))
+		}
+		window := time.Duration(l.WindowSeconds * float64(time.Second)).Round(time.Second)
+		if after {
+			add(sizingPeakHour, false, fmt.Sprintf("%s: the window is %s of an hour chosen by %s, after the judged hour's", notPartOfThisStep, window, agents.ChosenBy))
+			break
+		}
+		if in.Schedule.atMeanRate() {
+			add(sizingPeakHour, false, fmt.Sprintf("%s: the window is %s %s", notPartOfThisStep, window, in.Schedule.MeanRate))
+			break
 		}
 		atPeak := l.MixHour == mixHourPeak || l.MixHour == fmt.Sprintf("%02d", l.BusiestHour)
 		add(sizingPeakHour, atPeak && l.WindowSeconds >= time.Hour.Seconds(),
-			fmt.Sprintf("the window is %s of -mix-hour %s, the busiest hour of the lines the replay offers %02d:00Z",
-				time.Duration(l.WindowSeconds*float64(time.Second)).Round(time.Second), cmp.Or(l.MixHour, "unnamed"), l.BusiestHour))
+			fmt.Sprintf("the window is %s of -mix-hour %s, the busiest hour of the lines the replay offers %02d:00Z", window, cmp.Or(l.MixHour, "unnamed"), l.BusiestHour))
 	}
 	switch b := in.Background.Start; b {
 	case nil:
 		add(sizingBackgroundTenfold, false, "the step holds no "+backgroundStartFile)
 	default:
 		r.BackgroundMultiple = new(b.Multiple)
-		add(sizingBackgroundTenfold, b.Multiple == 10, fmt.Sprintf("the background work's multiple is %g", b.Multiple))
+		detail := fmt.Sprintf("the background work's multiple is %g", b.Multiple)
+		if after && in.Background.Prewindow == nil {
+			detail = notPartOfThisStep + ": the phase that raises the background work comes before the judged hour's window; " + detail
+		}
+		add(sizingBackgroundTenfold, b.Multiple == 10, detail)
 	}
 	r.ForProduction = !slices.ContainsFunc(r.Conditions, func(c sizingCondition) bool { return !c.Met })
 	return r

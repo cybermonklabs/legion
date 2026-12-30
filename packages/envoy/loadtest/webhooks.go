@@ -34,6 +34,10 @@ const webhookBase = "main"
 
 const webhookInflight = 256
 
+// The listener takes a commit status from this App's webhook alone (webhook.WithStatusApp), and
+// answers 200 to one from any other without recording it.
+const webhookStatusApp = "5341305"
+
 type webhookDraw struct {
 	event, action string
 	head          prHead
@@ -170,6 +174,12 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 		}
 		return body
 	},
+	"status": func(d webhookDraw) map[string]any {
+		return map[string]any{"id": d.id(0), "sha": d.head.SHA, "name": d.head.Repo, "context": "loadgen status", "state": "success",
+			"description": "loadgen status " + strconv.FormatInt(d.seq, 10), "target_url": fmt.Sprintf("https://github.com/%s/pull/%d", d.head.Repo, d.head.Number),
+			"created_at": d.when(), "updated_at": d.when(), "repository": d.repository(), "sender": d.user(),
+			"branches": []any{map[string]any{"name": d.branch(), "commit": map[string]any{"sha": d.head.SHA}}}}
+	},
 	"pull_request": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "number": d.head.Number, "pull_request": d.pullRequest(), "repository": d.repository(), "sender": d.user()}
 	},
@@ -219,6 +229,7 @@ var webhookLeftOut = map[string]string{
 	"installation":              "an authority event ends what Dispatch's GitHub snippet cache serves for each repository of the installation it names deleted or suspended (contracts.DecodeGitHubAuthorityEvent); one made up would end the copy's installations, which the day did not",
 	"installation_repositories": "an authority event ends what Dispatch's GitHub snippet cache serves for each repository it names removed from the App (contracts.DecodeGitHubAuthorityEvent); one made up would end repositories of the copy the day kept",
 	"github_app_authorization":  "an authority event ends what Dispatch serves a person whose GitHub user id it names revoked (contracts.DecodeGitHubAuthorityEvent); the copy holds none of production's user ids",
+	"repository_ruleset":        "a ruleset event replaces what Dispatch's merge window keeps of the ruleset it names and holds against the branch rules GitHub answers (delivery.recordReadinessPolicy, windowReadinessPolicy.matches); the copy holds none of production's rulesets, and one made up would have the window hold a repository to a ruleset it never had",
 }
 
 type webhookRates struct {
@@ -421,6 +432,7 @@ type webhooksRecord struct {
 	Source        string              `json:"source"`
 	Hour          string              `json:"hour"`
 	RateMultiple  float64             `json:"rate_multiple"`
+	Share         float64             `json:"share,omitempty"`
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
 	Ended         time.Time           `json:"ended"`
@@ -500,6 +512,10 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	req.Header.Set("X-GitHub-Event", d.event)
 	req.Header.Set("X-GitHub-Delivery", d.guid())
 	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
+	if d.event == "status" {
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookStatusApp)
+	}
 	var receiptID uint64
 	if p.receipts != nil {
 		receiptID = p.receipts.begin("webhooks", "http-relay", "", d.guid(), time.Now().UTC())
@@ -656,15 +672,16 @@ func runWebhooks(args []string) error {
 	duration := fs.Duration("duration", 0, "how long the deliveries are sent (required)")
 	copies := fs.Int("phase-copies", 0, "the pre-window phase's multiple M: each delivery of the day's rate is sent M times at its offset, copy k naming replica k's head, each copy with its own ids (1 names replica 0 alone); it takes no -rate-multiple")
 	rateMultiple := fs.Float64("rate-multiple", 1, "the window's multiple: without -phase-copies the deliveries come at this many times the day's rate, each naming a head of any replica")
+	share := fs.Float64("share", 1, mixShareUsage+"; the same as the run's")
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
 	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","made_up_ids","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","share","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","made_up_ids","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
 		_, _ = fmt.Fprintln(fs.Output(), "made_up_ids counts the deliveries that carry a made-up pull request id, since the copy holds none for the head.")
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
@@ -696,6 +713,9 @@ func runWebhooks(args []string) error {
 	case *out == "":
 		return errors.New("-out is required: where the record is written")
 	}
+	if err := checkMixShare(*share); err != nil {
+		return err
+	}
 	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret}); err != nil {
 		return err
 	}
@@ -710,7 +730,22 @@ func runWebhooks(args []string) error {
 	if err := ratesOfTheMixsDay(rates, doc); err != nil {
 		return err
 	}
-	plan, err := planWebhooks(rates, *hour, *rateMultiple)
+	if err := doc.checkShare(*share); err != nil {
+		return err
+	}
+	if a := doc.Agents; a != nil {
+		if err := a.checkPhase(*copies); err != nil {
+			return err
+		}
+		if err := a.checkMultiple("-rate-multiple", *rateMultiple); err != nil {
+			return err
+		}
+		if _, err := a.resolveHour("-hour", *hour); err != nil {
+			return err
+		}
+		*hour = a.Hour.UTC().Format("15")
+	}
+	plan, err := planWebhooks(rates, *hour, *rateMultiple*(*share))
 	if err != nil {
 		return err
 	}
@@ -773,7 +808,7 @@ func runWebhooks(args []string) error {
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight, subscriptions: subscriptions,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts}, sleep: sleepUntil}
-	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple,
+	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	run.send(context.Background(), start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
@@ -793,7 +828,7 @@ func runWebhooks(args []string) error {
 		return err
 	}
 	lg := newLogger("webhooks")
-	lg.Printf("wrote %s: %d deliveries (%d copies each, rate multiple %g, hour %s), answered %v, %d dropped", *out, record.Deliveries, sends, *rateMultiple, *hour, record.Answered, record.Dropped)
+	lg.Printf("wrote %s: %d deliveries (%d copies each, rate multiple %g, share %g, hour %s), answered %v, %d dropped", *out, record.Deliveries, sends, *rateMultiple, *share, *hour, record.Answered, record.Dropped)
 	if record.Deliveries > 0 && record.Answered["200"] == 0 {
 		return fmt.Errorf("the listener answered none of %d deliveries 200 (%v): see its log", record.Deliveries, record.Answered)
 	}
