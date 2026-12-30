@@ -122,7 +122,14 @@ export function PriorityEditor({
   const levelWords =
     priority === null
       ? null
-      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+      : [
+          from === null
+            ? null
+            : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from),
+          PRIORITY_SCHEDULING.trim(),
+        ]
+          .filter((words) => words !== null)
+          .join(". ");
   const message = write.error ?? `Could not update the priority of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />

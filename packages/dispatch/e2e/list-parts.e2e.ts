@@ -269,6 +269,11 @@ function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
+function priorityControlWords(seeded: Seeded, side: Side): string {
+  const levelWords = PRIORITY_SCHEDULING.trim();
+  return side === "own" ? levelWords : `${inheritedWords(seeded)}. ${levelWords}`;
+}
+
 async function expectPriorityControl(
   scope: Locator,
   seeded: Seeded,
