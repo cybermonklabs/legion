@@ -10,7 +10,8 @@ drop trigger write_comment_dismissal_of_message on user_agent_thread_dismissed;
 drop trigger write_comment_send_key_of_message on message_send_request_keys;
 drop trigger write_comment_source_of_message on going_request_posts;
 drop trigger name_question_comment_of_message on ask_rewrites;
-create or replace function user_threads_message() returns trigger language plpgsql as $$
+create or replace function user_threads_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_root uuid := new.id;
   v_parent uuid := new.in_reply_to;

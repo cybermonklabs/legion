@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -23,7 +24,7 @@ const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry colla
 	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
 var queueWrites = []struct {
-	name, function, before, write, stored string
+	name, function, before, write, stored, bridged string
 }{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
@@ -32,8 +33,9 @@ var queueWrites = []struct {
 		write:  `update comments set body = 'See CORE-2' where id = '@c1'`,
 		stored: "forms:comment:c1 grammar:comment:c1"},
 	{name: "a message queues both", function: "refs_forms_owe()",
-		write:  `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
-		stored: "forms:message:e1 grammar:message:e1"},
+		write:   `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
+		stored:  "forms:message:e1 grammar:message:e1",
+		bridged: "forms:comment:e1 forms:message:e1 grammar:comment:e1 grammar:message:e1"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
 		stored: "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1"},
@@ -56,6 +58,12 @@ var queueWrites = []struct {
 	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
 		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
 		stored: "decisions:ask:a1"},
+}
+
+// storedByTheSet is what a write stores in a database of every migration, whose bridge makes a message's comment and
+// copies what its message owes.
+func storedByTheSet(stored, bridged string) string {
+	return cmp.Or(bridged, stored)
 }
 
 func queueSQL(statement string) string {
@@ -146,8 +154,8 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
 				queueExec(t, tx, "reset role")
-				if stored := queueRows(t, tx); stored != test.stored {
-					t.Errorf("the write stores %q, want %q", stored, test.stored)
+				if stored := queueRows(t, tx); stored != storedByTheSet(test.stored, test.bridged) {
+					t.Errorf("the write stores %q, want %q", stored, storedByTheSet(test.stored, test.bridged))
 				}
 			})
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
@@ -174,8 +182,8 @@ func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
 				stored[database] = queueRows(t, tx)
 			})
 		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
+		if now := storedByTheSet(test.stored, test.bridged); stored[earlier] != test.stored || stored[current] != now {
+			t.Errorf("%s: stored %q before the migration and %q after every one, want %q and %q", test.name, stored[earlier], stored[current], test.stored, now)
 		}
 	}
 }

@@ -20,7 +20,8 @@
 -- is its .down.sql, which puts back each earlier body.
 set local lock_timeout = '500ms';
 
-create or replace function user_threads_comment() returns trigger language plpgsql as $$
+create or replace function user_threads_comment() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.user_threads_record(
     coalesce(new.ask_id, new.reply_to, new.id),
@@ -33,7 +34,8 @@ begin
 end;
 $$;
 
-create or replace function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql as $$
+create or replace function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_root uuid := new.reply_to;
   v_parent uuid;

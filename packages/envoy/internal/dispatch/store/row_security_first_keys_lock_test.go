@@ -298,6 +298,7 @@ func TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough(t *testing.T) {
 		t.Run(map[bool]string{false: "before the fill", true: "first keys passed on at once"}[atOnce], func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedContentProjects(t, database)
 			if atOnce {
 				passFirstKeysOnAtOnce(t, database, "messages")

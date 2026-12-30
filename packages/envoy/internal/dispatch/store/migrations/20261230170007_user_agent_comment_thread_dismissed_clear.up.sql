@@ -26,7 +26,8 @@
 -- back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
-create function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql as $$
+create function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_root uuid := new.reply_to;
   v_parent uuid;
@@ -43,6 +44,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_comment_thread_dismissed_clear() from public;
 
 create trigger user_agent_comment_thread_dismissed_clear after insert on comments
   for each row

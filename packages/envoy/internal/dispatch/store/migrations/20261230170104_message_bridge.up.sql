@@ -60,6 +60,9 @@
 -- trigger writes nothing back, and while it makes a comment, so the comment's triggers owe nothing
 -- (20261230170021) and count no reply again (20261230170022).
 --
+-- Each trigger function runs as its owner: the role a request runs as may write a message and has no
+-- right on the queues and the marks that the comment's writes reach. PUBLIC may execute none.
+--
 -- A trigger on an update names the columns its function reads. The row security's propagation and
 -- its fill write a row's project keys alone, in up to every row of these tables, and such a write
 -- runs none of the bridge.
@@ -122,7 +125,8 @@ begin
 end;
 $$;
 
-create or replace function user_threads_message() returns trigger language plpgsql as $$
+create or replace function user_threads_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if new.issue_key is null then
     return null;
@@ -317,7 +321,8 @@ begin
 end;
 $$;
 
-create function write_comment_of_message() returns trigger language plpgsql as $$
+create function write_comment_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.id]);
   if tg_op = 'INSERT' then
@@ -340,10 +345,12 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_of_message() from public;
 create trigger write_comment_of_message after insert or update of body, edited_at, deleted_at, deleted_by on messages
   for each row execute function write_comment_of_message();
 
-create function write_comment_history_of_message() returns trigger language plpgsql as $$
+create function write_comment_history_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.message_id]);
   insert into public.post_body_history (comment_id, body, edited_by, edited_at)
@@ -354,10 +361,12 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_history_of_message() from public;
 create trigger write_comment_history_of_message after insert on post_body_history
   for each row when (new.message_id is not null) execute function write_comment_history_of_message();
 
-create function write_comment_person_of_message() returns trigger language plpgsql as $$
+create function write_comment_person_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.message_id]);
   insert into public.item_person_mentions (comment_id, login, writer)
@@ -366,10 +375,12 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_person_of_message() from public;
 create trigger write_comment_person_of_message after insert on item_person_mentions
   for each row when (new.message_id is not null) execute function write_comment_person_of_message();
 
-create function write_comment_attempt_of_message() returns trigger language plpgsql as $$
+create function write_comment_attempt_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_target text;
   v_saved text;
@@ -427,6 +438,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_attempt_of_message() from public;
 create trigger write_comment_attempt_of_message after insert or update of
     delivery, session_id, envelope_id, state, error, error_author, reply_id,
     claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only, withdrawn_at,
@@ -434,7 +446,8 @@ create trigger write_comment_attempt_of_message after insert or update of
   on message_deliveries
   for each row execute function write_comment_attempt_of_message();
 
-create function write_message_attempt_of_comment() returns trigger language plpgsql as $$
+create function write_message_attempt_of_comment() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_saved text;
   v_reply uuid;
@@ -468,6 +481,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_message_attempt_of_comment() from public;
 create trigger write_message_attempt_of_comment after insert or update of
     delivery, session_id, envelope_id, state, error, error_author, reply_id,
     claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only, withdrawn_at,
@@ -475,17 +489,20 @@ create trigger write_message_attempt_of_comment after insert or update of
   on comment_deliveries
   for each row execute function write_message_attempt_of_comment();
 
-create function delete_message_of_comment() returns trigger language plpgsql as $$
+create function delete_message_of_comment() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.comment_message_delete(new.id, new.deleted_at, new.deleted_by);
   return null;
 end;
 $$;
+revoke execute on function public.delete_message_of_comment() from public;
 create trigger delete_message_of_comment after update of deleted_at on comments
   for each row when (new.moved and new.deleted_at is not null and old.deleted_at is null)
   execute function delete_message_of_comment();
 
-create function write_comment_dismissal_of_message() returns trigger language plpgsql as $$
+create function write_comment_dismissal_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op = 'DELETE' then
     perform public.message_comments_make(array[old.message_id]);
@@ -506,11 +523,13 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_dismissal_of_message() from public;
 create trigger write_comment_dismissal_of_message
   after insert or update of login, message_id, dismissed_at or delete on user_agent_thread_dismissed
   for each row execute function write_comment_dismissal_of_message();
 
-create function write_comment_send_key_of_message() returns trigger language plpgsql as $$
+create function write_comment_send_key_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.message_id]);
   insert into public.comment_send_request_keys (comment_id, send_request_key)
@@ -519,11 +538,13 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_send_key_of_message() from public;
 create trigger write_comment_send_key_of_message
   after insert or update of message_id, send_request_key on message_send_request_keys
   for each row execute function write_comment_send_key_of_message();
 
-create function write_comment_source_of_message() returns trigger language plpgsql as $$
+create function write_comment_source_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.message_id]);
   insert into public.going_request_posts (request_id, comment_id)
@@ -531,15 +552,18 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.write_comment_source_of_message() from public;
 create trigger write_comment_source_of_message after insert on going_request_posts
   for each row when (new.message_id is not null) execute function write_comment_source_of_message();
 
-create function name_question_comment_of_message() returns trigger language plpgsql as $$
+create function name_question_comment_of_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform public.message_comments_make(array[new.question_message]);
   new.question_comment := (select id from public.comments where id = new.question_message);
   return new;
 end;
 $$;
+revoke execute on function public.name_question_comment_of_message() from public;
 create trigger name_question_comment_of_message before insert or update of question_message on ask_rewrites
   for each row when (new.question_message is not null) execute function name_question_comment_of_message();

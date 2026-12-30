@@ -23,7 +23,8 @@
 -- puts back each earlier body.
 set local lock_timeout = '500ms';
 
-create or replace function item_blocks_owe() returns trigger language plpgsql as $$
+create or replace function item_blocks_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
@@ -44,7 +45,8 @@ begin
 end;
 $$;
 
-create or replace function block_grammar_owe() returns trigger language plpgsql as $$
+create or replace function block_grammar_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     if new.issue_key is not null or new.artifact_id is not null then
@@ -57,7 +59,8 @@ begin
 end;
 $$;
 
-create or replace function refs_forms_owe() returns trigger language plpgsql as $$
+create or replace function refs_forms_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     if new.issue_key is not null or new.artifact_id is not null then
@@ -70,7 +73,8 @@ begin
 end;
 $$;
 
-create or replace function refs_grammar_owe() returns trigger language plpgsql as $$
+create or replace function refs_grammar_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     if new.issue_key is not null or new.artifact_id is not null then
@@ -83,7 +87,8 @@ begin
 end;
 $$;
 
-create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql as $$
+create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;

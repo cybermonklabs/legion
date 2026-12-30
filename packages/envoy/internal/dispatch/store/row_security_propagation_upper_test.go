@@ -52,6 +52,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedPropagationRequest(t, database)
 			changeRow(t, database, `create function propagation_upper_gate() returns trigger language plpgsql as $$
 				begin

@@ -123,6 +123,15 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	}
 }
 
+// messagesAlone stops what the bridge and the search do with a message, for a test of the keys of the message tables
+// themselves: some name a person or a role on no issue, of which no server makes a message and no comment can be made.
+func messagesAlone(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `alter table messages disable trigger write_comment_of_message;
+		alter table going_request_posts disable trigger write_comment_source_of_message;
+		alter table search_items disable trigger search_items_no_message`)
+}
+
 func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t)

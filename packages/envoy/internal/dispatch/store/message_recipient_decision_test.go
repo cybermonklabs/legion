@@ -90,6 +90,7 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	messagesAlone(t, database)
 	for _, row := range []struct {
 		name, target, want string
 		viewer             Viewer

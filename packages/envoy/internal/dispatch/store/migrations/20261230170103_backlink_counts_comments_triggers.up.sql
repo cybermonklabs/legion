@@ -31,7 +31,8 @@
 -- replica included (ENABLE ALWAYS), as the other relations' do. The rollback is its .down.sql.
 set local lock_timeout = '500ms';
 
-create function public.backlink_mark_comments() returns trigger language plpgsql as $$
+create function public.backlink_mark_comments() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   keys text[] := array[]::text[];
 begin
@@ -44,6 +45,7 @@ begin
   perform public.backlink_mark_pending('comment', keys);
   return null;
 end $$;
+revoke execute on function public.backlink_mark_comments() from public;
 
 create trigger backlink_mark_comments_insert after insert on public.comments
   for each row when (new.issue_key is null and new.artifact_id is null)

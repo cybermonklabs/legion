@@ -1,7 +1,8 @@
 -- The rollback an operator runs by hand: the thread-record and dismissal-clear functions of
 -- comments take back the bodies they had before 20261230170022, which record a reply and clear a
 -- dismissal under the mirroring guard too.
-create or replace function user_threads_comment() returns trigger language plpgsql as $function$
+create or replace function user_threads_comment() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   perform user_threads_record(
     coalesce(new.ask_id, new.reply_to, new.id),
@@ -13,7 +14,8 @@ begin
 end;
 $function$;
 
-create or replace function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql as $function$
+create or replace function user_agent_comment_thread_dismissed_clear() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 declare
   v_root uuid := new.reply_to;
   v_parent uuid;

@@ -4,7 +4,8 @@
 -- The last function's body holds a comment line of its own. It is sent as a string the do block
 -- executes, so a reader that blanks a body's comments (pgmigrate.Statements, which the down-file test
 -- applies statements through) leaves it whole and the function comes back byte for byte.
-create or replace function item_blocks_owe() returns trigger language plpgsql as $function$
+create or replace function item_blocks_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   if tg_argv[0] = 'comment' then
     insert into comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, now(), now())
@@ -22,7 +23,8 @@ begin
 end;
 $function$;
 
-create or replace function block_grammar_owe() returns trigger language plpgsql as $function$
+create or replace function block_grammar_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   insert into block_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -30,7 +32,8 @@ begin
 end;
 $function$;
 
-create or replace function refs_forms_owe() returns trigger language plpgsql as $function$
+create or replace function refs_forms_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   insert into refs_forms_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -38,7 +41,8 @@ begin
 end;
 $function$;
 
-create or replace function refs_grammar_owe() returns trigger language plpgsql as $function$
+create or replace function refs_grammar_owe() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   insert into refs_grammar_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
@@ -49,7 +53,8 @@ $function$;
 do $restore$
 begin
 execute $sql$
-create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql as $function$
+create or replace function refs_decisions_forms_owe_inserted_comment_block_refs() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $function$
 begin
   insert into refs_decisions_forms_owed (kind, id)
   select distinct 'comment', fresh.comment_id from fresh

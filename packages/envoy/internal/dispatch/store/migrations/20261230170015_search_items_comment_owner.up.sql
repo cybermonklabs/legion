@@ -22,7 +22,8 @@
 -- budget (internal/pgmigrate/doc.go). Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
-create function search_items_comment_owner() returns trigger language plpgsql as $$
+create function search_items_comment_owner() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if new.id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     return new;
@@ -35,6 +36,7 @@ begin
   end if;
   return new;
 end $$;
+revoke execute on function public.search_items_comment_owner() from public;
 
 create trigger search_items_comment_owner before insert or update of kind, id, project_key, issue_key, author, written_at,
     node_kind, node_id, name, text, search

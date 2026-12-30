@@ -105,6 +105,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	slices.Sort(installed)
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
+	messagesAlone(t, database)
 	seedMessageClosure(t, database, false)
 	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)

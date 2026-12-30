@@ -172,6 +172,7 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 	setSessionHistory(t, database, "")
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
 	changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker) values ('recipient', 'carol', null, null), ('writer', 'carol', 'PLACED', false)`)
+	messagesAlone(t, database)
 	root := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "person:erin", nil)
 	for _, row := range []struct {
 		name    string

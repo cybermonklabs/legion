@@ -24,7 +24,8 @@
 -- comment has no issue and no document.
 set local lock_timeout = '500ms';
 
-create or replace function search_items_queue_by_id() returns trigger language plpgsql as $$
+create or replace function search_items_queue_by_id() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_argv[0] = 'comment' then
     if tg_op = 'DELETE' then

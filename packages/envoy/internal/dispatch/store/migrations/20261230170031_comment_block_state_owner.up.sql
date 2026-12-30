@@ -18,7 +18,8 @@
 -- Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
-create function comment_block_state_owner() returns trigger language plpgsql as $$
+create function comment_block_state_owner() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if exists (select from public.comments c where c.id = new.comment_id and c.issue_key is null and c.artifact_id is null) then
     new.windows_owed_at := null;
@@ -26,6 +27,7 @@ begin
   return new;
 end;
 $$;
+revoke execute on function public.comment_block_state_owner() from public;
 
 create trigger comment_block_state_owner before insert or update of windows_owed_at on comment_block_state
   for each row when (new.windows_owed_at is not null)
