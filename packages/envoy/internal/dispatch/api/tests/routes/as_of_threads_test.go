@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -761,14 +762,14 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
-		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+		facts.ExecItems(t, database.Pool, `update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
 	}
 	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
 	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	exec(`update asks set created_at = created_at - interval '3 hours',
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
 		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
 
 	cut := takeCut()
@@ -784,7 +785,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
-	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
 	listed := func(doc any) []string {

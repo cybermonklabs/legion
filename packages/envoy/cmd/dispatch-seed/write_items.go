@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -92,7 +93,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				                  node_kind, node_address)
 				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
 				        $14, $15)
-			`, ask.ID, issueKey, artifactID, seedActor, row.question, string(optionsJSON), row.anchor, ask.State,
+			`, ask.ID, issueKey, artifactID, seedAuthor, row.question, string(optionsJSON), row.anchor, ask.State,
 				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
