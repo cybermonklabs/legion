@@ -323,8 +323,14 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
+func TestManyTwoPuts(t *testing.T) {
 	t.Parallel()
+	for i := range 200 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) { t.Parallel(); manyTwoPuts(t) })
+	}
+}
+
+func manyTwoPuts(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two saves at one ETag", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words."}, "alice")
