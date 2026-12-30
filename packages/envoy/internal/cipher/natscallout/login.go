@@ -170,7 +170,7 @@ type LoginState struct {
 }
 
 var (
-	ErrLoginPending = errors.New("the hub has not yet accepted or refused the NATS auth service")
+	ErrLoginPending = errors.New("the NATS auth service has not yet joined the hub, or the hub has not yet accepted or refused it")
 	ErrLoginRefused = errors.New("the hub refuses the NATS auth service")
 )
 

@@ -813,6 +813,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.
   The broker does not retry a transactional batch in place after a lock timeout: the failed transaction rolls back the earlier migrations in that batch too.
+  A broker's migration of a table that a sign-in at the hub reads goes as one query with its record and its commit (`pgmigrate.Locking.ExecOneQuery`), since each running copy's sign-ins wait while the server holds the table for a statement that a silent connection never sends.
+  Every migration of the login's own list goes that way, and in the broker's list each file that begins with `-- pgmigrate:one-query`; `storetest.SignInTables` names the broker's tables that need it.
+  Where a migration's connection goes silent, the broker ends it on the server and goes on over a new one, and a process does not end for that.
   Keep `standard_conforming_strings=on`, `backslash_quote=safe_encoding` and `client_encoding=UTF8` during migrations so PostgreSQL reads their text as the runner's scanner does.
   Otherwise backslashes can escape plain-string quotes, escaped E-string quotes can be refused, or another encoding can absorb a backslash into a multibyte character.
   PostgreSQL converts that UTF8 text to the database encoding and can refuse characters that encoding cannot hold.
@@ -930,6 +933,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
+  A copy that finds a change of these tables due in that database, while another copy serves, joins the hub only after the change.
+  Where no other copy serves, or two questions to the database got no answer, it joins before the change, so that the operator gets in.
 
 ## Token facts
 

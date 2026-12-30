@@ -125,8 +125,8 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 		defer cancel()
 		_ = tx.Rollback(ending)
 	}()
-	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
-		return fmt.Errorf("natshold: set the search path: %w", err)
+	if _, err := tx.Exec(ctx, store.EndSilentTransaction+`; set local search_path = pg_catalog, pg_temp`); err != nil {
+		return fmt.Errorf("natshold: limit the silence of the transaction and set its search path: %w", err)
 	}
 	if err := fn(tx); err != nil {
 		return err
