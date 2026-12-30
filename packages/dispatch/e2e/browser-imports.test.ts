@@ -19,6 +19,7 @@ import {
   type UnitConfig,
   type UnitIndex,
   type UnitIndexRequest,
+  writeGroupInputs,
   writeIndex,
   writeUnitGroup,
   writeUnitIndex,
@@ -301,6 +302,46 @@ describe("writeUnitGroup", () => {
     expect(shared).toContain(
       "web/stray.ts: packages/fixture/web/data.txt is not among its declared reads or imports"
     );
+  });
+
+  // e2e_import_closure with stack "none" walks one root set over its files alone, with no index and
+  // no sources file: it reads each file and copies it from its own path.
+  test("writes, with no index, the directory e2e_import_closure writes with stack none", () => {
+    const alone = (tests: readonly string[], out: string) => {
+      try {
+        writeGroupInputs(
+          {
+            directory: "packages/fixture",
+            stack: "none",
+            specs: tests,
+            reads: {},
+            ...UNIT,
+            files: Object.fromEntries(
+              [...Object.keys(UNIT_FILES), ...tests.map((test) => `packages/fixture/${test}`)].map(
+                (file) => [file, file]
+              )
+            ),
+            out,
+          },
+          dir
+        );
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return treeOf(join(dir, out));
+    };
+    for (const [name, tests] of Object.entries({
+      plain: ["web/a.test.ts"],
+      owner: ["web/cases/two.test.ts", "web/x.test.ts"],
+    })) {
+      const group = unitShard(dir, unwalked, tests, `out/${name}-group`);
+      expect(typeof group).toBe("object");
+      expect(alone(tests, `out/${name}-alone`)).toEqual(group);
+      expectCopiesOfSources(dir, `out/${name}-alone`);
+    }
+    const refused = unitShard(dir, unwalked, ["web/stray.test.ts"], "out/stray-group");
+    expect(refused).toContain("web/stray.ts: declare its filesystem or process inputs");
+    expect(alone(["web/stray.test.ts"], "out/stray-alone")).toBe(refused);
   });
 });
 

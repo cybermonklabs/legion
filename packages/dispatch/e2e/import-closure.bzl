@@ -33,9 +33,12 @@ directory it listed; it walks any other module itself. It checks every module's 
 its own root, against the files declared for that module in web/test-reads.bzl and its own closure,
 and copies the closure and the declared files into its directory.
 
-e2e_import_closure checks that the rig's runtime imports and declared by-path reads are in its
-input set. The original files stay at their ordinary runfiles paths so the rig can start the shell
-launcher and resolve package imports from its copied checkout.
+e2e_import_closure walks one root set alone, with no index. With stack "none", the roots are web
+unit modules and their preloads, walked as a web unit shard's group walks them, and the action
+copies the closure and the files its unit_reads list into its directory (preview_timing_stream_inputs
+uses it for one module). With stack "runtime", the action checks that the rig's runtime imports and
+declared by-path reads are in its input set. The original files stay at their ordinary runfiles
+paths so the rig can start the shell launcher and resolve package imports from its copied checkout.
 """
 
 def _reads(ctx, files):
@@ -67,14 +70,15 @@ def _walk(ctx, request, inputs, outputs, progress_message, mnemonic = "E2eImport
 def _e2e_import_closure_impl(ctx):
     files = {file.short_path: file for file in ctx.files.srcs + ctx.files.specs}
     reads = _reads(ctx, files)
-    directory = ctx.label.package
+    directory = ctx.attr.directory or ctx.label.package
     prefix = directory + "/"
     specs = []
     for file in ctx.files.specs:
         if not file.short_path.startswith(prefix):
             fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, directory))
         specs.append(file.short_path[len(prefix):])
-    out = ctx.actions.declare_file(ctx.label.name + ".validated")
+    runtime_only = ctx.attr.stack == "runtime"
+    out = ctx.actions.declare_file(ctx.label.name + ".validated") if runtime_only else ctx.actions.declare_directory(ctx.label.name)
     request = ctx.actions.declare_file(ctx.label.name + ".json")
     ctx.actions.write(request, json.encode({
         "directory": directory,
@@ -82,13 +86,20 @@ def _e2e_import_closure_impl(ctx):
         "out": out.path,
         "reads": reads,
         "specs": specs,
+        "stack": ctx.attr.stack,
+        "roots": ctx.attr.roots,
+        "workspaces": ctx.attr.workspaces,
+        "unit_reads": ctx.attr.unit_reads,
+        "dynamic_readers": ctx.attr.dynamic_readers,
     }))
     _walk(ctx, request, files.values(), [out], "Walking the imports of %{label}")
-    inputs = depset(files.values())
-    return [
-        DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
-        OutputGroupInfo(_validation = depset([out])),
-    ]
+    if runtime_only:
+        inputs = depset(files.values())
+        return [
+            DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
+            OutputGroupInfo(_validation = depset([out])),
+        ]
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
 
 _WALK_ATTRS = {
     "_bun": attr.label(
@@ -114,22 +125,37 @@ _WALK_ATTRS = {
 e2e_import_closure = rule(
     implementation = _e2e_import_closure_impl,
     attrs = _WALK_ATTRS | {
+        "directory": attr.string(
+            doc = "The directory, from the root, that holds the specs; this package's when empty.",
+        ),
         "reads": attr.label_keyed_string_dict(
             allow_files = True,
-            doc = "Each file or target a module reads by path, and the modules that read it, from the package, separated by spaces.",
+            doc = "Each file or target a module reads by path, and the modules that read it, from the directory, separated by spaces.",
         ),
+        "roots": attr.string_list(doc = "Web unit preloads, as paths from the package or workspace module specifiers."),
+        "workspaces": attr.string_dict(doc = "Unit-mode workspace package names and their directories from the root."),
+        "unit_reads": attr.string_list_dict(doc = "Unit-mode readers and their paths relative to the package. A trailing slash declares a directory."),
+        "dynamic_readers": attr.string_list(doc = "Unit-mode readers whose computed paths are accounted for in their declaration or at their caller."),
         "specs": attr.label_list(
             allow_files = [".ts", ".tsx"],
             mandatory = True,
-            doc = "The rig's runtime modules, files under the package.",
+            doc = "The roots: web unit modules, or the rig's runtime modules; files under the directory.",
         ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
             doc = "Every file an import may name: the walk reads these and the specs, and no other file.",
         ),
+        "stack": attr.string(
+            mandatory = True,
+            values = [
+                "none",
+                "runtime",
+            ],
+            doc = "Web unit mode, or runtime import validation without a copied directory.",
+        ),
     },
-    doc = "A check that the rig's runtime imports and declared by-path reads are among its files.",
+    doc = "A web unit import closure of one root set and the files it reads, copied into one directory, or a runtime import check.",
 )
 
 E2eClosureIndexInfo = provider(

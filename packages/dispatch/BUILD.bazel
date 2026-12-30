@@ -2206,6 +2206,7 @@ e2e_import_closure(
         "e2e/fake-broker.ts",
         "e2e/pg-url.ts",
     ],
+    stack = "runtime",
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 

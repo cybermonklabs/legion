@@ -562,8 +562,13 @@ export function harnessModules(e2e: string): string[] {
 
 export interface ClosureRequest {
   readonly directory: string;
+  readonly stack: "none" | "runtime";
   readonly specs: readonly string[];
   readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly roots?: readonly string[];
+  readonly workspaces?: Readonly<Record<string, string>>;
+  readonly unit_reads?: Readonly<Record<string, readonly string[]>>;
+  readonly dynamic_readers?: readonly string[];
   readonly files: Readonly<Record<string, string>>;
   readonly out: string;
 }
@@ -582,29 +587,48 @@ function closureInputs(
   return [...inputs].sort();
 }
 
-export function runtimeInputs(request: ClosureRequest, root: string, read: Read): string[] {
+// With stack "none", a web unit walk of the request's roots over its files alone, with no index: the
+// walk a shard's group closure makes when the index offers no module's imports. With stack "runtime",
+// the rig's runtime imports and the files they read by path.
+export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
   const packageDir = join(root, request.directory);
+  if (request.stack === "none") {
+    const config: UnitConfig = {
+      roots: request.roots ?? [],
+      workspaces: request.workspaces ?? {},
+      unit_reads: request.unit_reads ?? {},
+      dynamic_readers: request.dynamic_readers ?? [],
+    };
+    const view = unitView(Object.keys(request.files));
+    return unitInputs(config, request.specs, root, packageDir, read, view, new Map());
+  }
   const specs = request.specs.map((spec) => join(packageDir, spec));
   const closure = moduleClosure(specs, read, undefined, undefined, undefined, true);
   return closureInputs(closure, request.reads, root, packageDir);
 }
 
-function writeRuntimeInputs(request: ClosureRequest, root: string): void {
+export function writeGroupInputs(request: ClosureRequest, root: string): string[] {
   const sources = new Map<string, string | undefined>();
   const read: Read = (path) => {
     const name = relative(root, path);
     if (!sources.has(name)) {
-      const file = request.files[name];
+      const file = entryOf(request.files, name);
       sources.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
     }
     return sources.get(name);
   };
-  const inputs = runtimeInputs(request, root, read);
+  const inputs = groupInputs(request, root, read);
   for (const path of inputs) {
-    if (request.files[path] === undefined)
+    const file = entryOf(request.files, path);
+    if (file === undefined)
       throw new Error(`${path} is read by the closure but is no input of the action`);
+    if (request.stack === "runtime") continue;
+    const target = join(root, request.out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(root, file), target);
   }
-  writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
+  if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
+  return inputs;
 }
 
 const UNIT_MODULE = /\.(?:[cm]?[jt]sx?)$/;
@@ -1166,5 +1190,5 @@ if (import.meta.main) {
   else if ("sources" in request) {
     if (request.stack === "none") writeUnitGroup(request, process.cwd());
     else writeGroup(request, process.cwd());
-  } else writeRuntimeInputs(request, process.cwd());
+  } else writeGroupInputs(request, process.cwd());
 }

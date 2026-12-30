@@ -122,8 +122,9 @@ def _closures(rules):
     """The browser spec files of each import closure that holds any, by the closure's name.
 
     A browser spec group's closure is an e2e_group_closure. A web unit shard's closure is one too,
-    with stack none and the shard's unit tests as its specs, and e2e_import_closure is the rig's
-    runtime check; these two hold a browser spec only if one is given to them."""
+    with stack none and the shard's unit tests as its specs, and an e2e_import_closure is a web unit
+    closure of one root set or the rig's runtime check; these hold a browser spec only if one is
+    given to them."""
     closures = {}
     for name, attributes in rules.items():
         if attributes["kind"] in ["e2e_group_closure", "e2e_import_closure"]:
