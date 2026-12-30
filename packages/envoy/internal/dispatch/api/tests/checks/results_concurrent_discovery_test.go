@@ -180,12 +180,12 @@ func (g *raceGates) Hold(point racePoint, name string) *claimGate {
 }
 
 func (g *raceGates) install(served *api.ServerForTest) {
-	(*api.ServerResultsReadingThroughForTest(served)) = g.hook(raceReadingThrough)
-	(*api.ServerResultsClaimingForTest(served)) = g.hook(raceClaiming)
-	(*api.ServerResultsClaimedForTest(served)) = g.hook(raceClaimed)
+	(*api.ServerResultsReadingThroughForTest(served)) = g.Hook(raceReadingThrough)
+	(*api.ServerResultsClaimingForTest(served)) = g.Hook(raceClaiming)
+	(*api.ServerResultsClaimedForTest(served)) = g.Hook(raceClaimed)
 }
 
-func (g *raceGates) hook(point racePoint) func(ctx context.Context, repo, sha string) {
+func (g *raceGates) Hook(point racePoint) func(ctx context.Context, repo, sha string) {
 	return func(ctx context.Context, _, sha string) {
 		name, _ := ctx.Value(raceReadKey{}).(string)
 		gate := g.gates[point][name]
