@@ -1,7 +1,7 @@
 package main
 
 import (
-	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
@@ -71,17 +73,29 @@ func approveURL() string {
 	return cipherclient.WithoutTrailingSlashes(os.Getenv("AGENT_SECRETS_APPROVE_URL"))
 }
 
-func requestSessionID() string {
-	codex := os.Getenv("CODEX_THREAD_ID")
-	others := cmp.Or(os.Getenv("OMP_SESSION_ID"), os.Getenv("ENVOY_SESSION_ID"), os.Getenv("CLAUDE_CODE_SESSION_ID"))
-	if codex != "" && (others == "" || nearestHarness("codex", "claude", "omp") == "codex") {
-		return codex
-	}
-	return others
+var sessionAncestry agentsession.Ancestry = agentsession.ProcessAncestry
+
+var readSocketSession agentsession.SocketSessionReader
+
+var requestSession = newRequestSession()
+
+func newRequestSession() func() (agentsession.Detection, error) {
+	return sync.OnceValues(func() (agentsession.Detection, error) {
+		return agentsession.Resolve(context.Background(), os.LookupEnv, sessionAncestry, readSocketSession)
+	})
 }
 
-func harnessName(comm string) string {
-	return strings.TrimSuffix(strings.TrimSpace(comm), ".exe")
+func requestSessionID() string {
+	d, _ := requestSession()
+	return d.Session
+}
+
+func sessionRefused(prefix string, stderr io.Writer) bool {
+	_, err := requestSession()
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v; nothing was sent\n", prefix, err)
+	}
+	return err != nil
 }
 
 func exists(path string) bool {

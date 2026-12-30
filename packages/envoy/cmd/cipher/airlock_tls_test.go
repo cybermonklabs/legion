@@ -552,7 +552,11 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		if unset != "" {
 			words = slices.Concat([]string{"DEMO", "--", "env", "-u", unset}, command)
 		}
-		return s.runIsolated(t, binary, keyDir, "", parent, words...)
+		program, argv := binary, words
+		if slices.ContainsFunc(more, func(entry string) bool { return strings.HasPrefix(entry, "OMP_SESSION_ID=") }) {
+			program, argv = underOhMyPi(t, binary, words...)
+		}
+		return s.runIsolated(t, program, keyDir, "", parent, argv...)
 	}
 	direct := func(p *tlsAirlockStandIn) []string { return []string{tlsURLVar + "=" + p.url()} }
 	for _, c := range clients {
@@ -563,7 +567,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			}
 			t.Run("reaches the origin through the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
-				stdout, stderr, exit := run(t, append(direct(p), "OMP_SESSION_ID=fixture-omp-session"), "", c.words, keptCurlrc)
+				stdout, stderr, exit := run(t, append(direct(p), "OMP_SESSION_ID="+sessionA), "", c.words, keptCurlrc)
 				seen := p.take(t)
 				if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.auths) != 1 {
 					t.Fatalf("the TLS port was asked for %q with %d credentials (exit %d, stderr %q), want one authenticated CONNECT", seen.connects, len(seen.auths), exit, stderr)
@@ -577,7 +581,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				if len(seen.calls) != 1 || !strings.HasPrefix(seen.calls[0], "GET /") {
 					t.Errorf("the origin took the calls %q (exit %d, stderr %q), want exactly one GET", seen.calls, exit, stderr)
 				}
-				requireAirlockCaller(t, user, "fixture-omp-session")
+				requireAirlockCaller(t, user, sessionA)
 				if c.program != "git" && (exit != 0 || !strings.Contains(stdout, "reached-origin\n")) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want the origin's answer", exit, stdout, stderr)
 				}
