@@ -341,8 +341,6 @@ var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
 var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
-var ServerAskUsesForTest = (*server).AskUses
-
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = (*server).finishIssueListing

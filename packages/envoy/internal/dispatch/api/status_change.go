@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -336,9 +334,6 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
-	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
-		run.sweep()
-	}
 	changed := []core.StatusChangeEntry{}
 	if run.resumed != nil {
 		changed = append(changed, run.resumed.Changed...)
@@ -363,20 +358,6 @@ func (run *statusChangeRun) namedIssue() (model.Issue, error) {
 		}
 	}
 	return model.Issue{}, fmt.Errorf("the status change of %s ran no step of it, and its recovery point holds no entry of that step with its issue", run.key)
-}
-
-func (run *statusChangeRun) sweep() {
-	s := run.server
-	switch {
-	case run.named.Closed:
-		s.SweepClosedIssueAsks(run.outliving, run.key, run.named.Withdrawn, run.writer.Actor)
-	case run.resumed.Closes(run.key):
-		withdrawn := make([]model.Ask, 0, len(run.resumed.Withdrawn))
-		for _, id := range run.resumed.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
-		}
-		s.SweepClosedIssueAsks(run.outliving, run.key, withdrawn, run.writer.Actor)
-	}
 }
 
 func movesLeftOutLine(count int) string {
@@ -470,7 +451,7 @@ func (run *statusChangeRun) call(step core.StatusChangeStep, fence *core.IssueWr
 		Outliving:   run.outliving,
 		AdviceRoute: run.adviceRoute,
 		Step: &core.IssueWriteCallStep{
-			Named: run.key, Fence: fence, Claim: claim, SweepsLater: step.Key == run.key,
+			Named: run.key, Fence: fence, Claim: claim,
 		},
 	}
 	if step.Reparent {

@@ -12,14 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,9 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newCloseAsksFixture(t *testing.T) apitest.CloseAsksFixture {
@@ -383,20 +379,14 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords(t *testing.T) {
 	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	requireAnswered := func(when string) {
-		t.Helper()
-		for _, document := range []string{roomy, crowded} {
-			line := apitest.AskDirective(t, apitest.LiveTree(t, documentService, document), "close-decision")
-			if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-				t.Fatalf("the copy on %s reads %.300s after %s, want who answered and when, without the options chosen or the words", document, line, when)
-			}
+	settle("the copies the close left owed")
+	testserver.AwaitSettled(t, database, roomy, crowded)
+	for _, document := range []string{roomy, crowded} {
+		line := apitest.AskDirective(t, apitest.LiveTree(t, documentService, document), "close-decision")
+		if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
+			t.Fatalf("the copy on %s reads %.300s after its settlement, want who answered and when, without the options chosen or the words", document, line)
 		}
 	}
-	requireAnswered("the close's sweep")
-
-	settle("the copies the sweep left owed")
-	testserver.AwaitSettled(t, database, roomy, crowded)
-	requireAnswered("its settlement")
 }
 
 const pastedCloseDecision = ":::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -747,56 +737,4 @@ func decisionEventCount(t *testing.T, database *store.Store, issue string) int {
 		t.Fatalf("count decision events: %v", err)
 	}
 	return count
-}
-
-type countedAskStateWrites struct {
-	docs.API
-	writes atomic.Int32
-}
-
-func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
-	c.writes.Add(1)
-	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
-}
-
-func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Swept after a reopen", "Context\n")
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, issue.Key); err != nil {
-		t.Fatalf("close the issue: %v", err)
-	}
-	counted := &countedAskStateWrites{API: api.ServerDepsForTest(served).Docs}
-	api.ServerDepsForTest(served).Docs = counted
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the reopen: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		t.Fatalf("take the issue's owner lock: %v", err)
-	}
-	swept := make(chan error, 1)
-	go func() {
-		swept <- api.ServerAskUsesForTest(served).SweepClosed(ctx, asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
-	}()
-	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
-		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+
-			"under no lock", err)
-	}
-	if _, err := holder.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = $1`, issue.Key); err != nil {
-		t.Fatalf("reopen the issue: %v", err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("commit the reopen: %v", err)
-	}
-	if err := testwait.Receive(t, "the sweep's answer once the reopen committed", swept); err != nil {
-		t.Fatalf("the sweep: %v", err)
-	}
-	if writes := counted.writes.Load(); writes != 0 {
-		t.Fatalf("the sweep wrote the ask states of %s %d time(s) after a reopen committed while it waited: it "+
-			"read the issue as closed before the issue's owner lock", issue.Key, writes)
-	}
 }

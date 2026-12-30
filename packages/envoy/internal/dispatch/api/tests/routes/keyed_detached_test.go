@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -449,66 +447,5 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	if repeat.Code != http.StatusOK || apitest.Replayed(repeat) {
 		t.Fatalf("the repeat once the owner lock is free: status=%d body=%s, want the key released and the close run",
 			repeat.Code, repeat.Body.String())
-	}
-}
-
-type closeCommitHold struct {
-	docs.API
-	joins     atomic.Int32
-	committed chan struct{}
-	release   chan struct{}
-}
-
-func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context, *docs.Ledger) {
-	if h.joins.Add(1) == 2 {
-		close(h.committed)
-		<-h.release
-	}
-	return h.API.Join(ctx, tx)
-}
-
-func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
-	ctx := context.Background()
-	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
-	api.ServerDepsForTest(served).Docs = hold
-	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	testcleanup.Add(t, releaseHold)
-
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
-	}()
-	testwait.Receive(t, "the close to commit", hold.committed)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		releaseHold()
-		t.Fatalf("begin the holder's transaction: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-		releaseHold()
-		t.Fatalf("hold the issue's owner lock: %v", err)
-	}
-	releaseHold()
-	apitest.WaitForDatabaseLocks(t, holder, 1)
-	bound := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
-	fake.AwaitArmedAt(t, "the close's run bound", bound)
-	fake.Set(bound)
-	if response := testwait.Receive(t, "the close whose sweep is held on the issue's owner lock to answer at its run's bound", answered); response.Code != http.StatusOK {
-		t.Fatalf("a close whose sweep ended at its run's bound: status=%d body=%s, want the committed close's 200",
-			response.Code, response.Body.String())
-	}
-	var closed bool
-	if err := database.Pool.QueryRow(ctx,
-		`select closed_at is not null from issues where key = $1`, issue.Key).Scan(&closed); err != nil {
-		t.Fatalf("read the issue: %v", err)
-	}
-	if !closed {
-		t.Fatal("the close whose sweep ended at its bound left the issue open")
 	}
 }

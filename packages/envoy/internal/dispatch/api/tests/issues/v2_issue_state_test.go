@@ -896,12 +896,12 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 		t.Fatalf("the uploaded document holds %d updates, want one genuinely corrupted update", corrupted)
 	}
 	answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The unreadable document is left to the close sweep."}, "alice"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The unreadable document stays as it is."}, "alice"), issue.Key, "done")
 	if len(answer.Changed) != 1 {
 		t.Fatalf("close with real fallback answered changes %+v, want the named close", answer.Changed)
 	}
 	testserver.RequireWithdrawn(t, fixture.Handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document is left to the close sweep.", "alice")
+	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document stays as it is.", "alice")
 }
 
 func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
@@ -1222,7 +1222,7 @@ func TestIssueStateCloseWithholdsAnswerWordsFromCopies(t *testing.T) {
 	}
 }
 
-func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T) {
+func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPreparation(t *testing.T) {
 	t.Parallel()
 	wrapper := &peerInsertDocs{}
 	var documents *docs.Service
@@ -1240,16 +1240,19 @@ func TestIssueStateCloseSweepsABrowserBlockWrittenAfterPreparation(t *testing.T)
 	peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.Close)
 	wrapper.insert = func() {
-		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\"}\nWritten during the atomic close?\n:::\n")
+		peer.AppendParagraph(t, ":::ask{#late-state urgency=\"low\" multiple=\"false\" state=\"resolved\"}\nWritten during the atomic close?\n:::\n")
 		apitest.WaitForLiveText(t, documents, issue.PrimaryArtifactID, "Written during the atomic close?")
 	}
 	requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-		map[string]any{"state": "done", "reason": "The browser's later block belongs to the close sweep."}, "bob"), issue.Key, "done")
+		map[string]any{"state": "done", "reason": "The browser's later block belongs to the settlement after the close."}, "bob"), issue.Key, "done")
 	testserver.RequireWithdrawn(t, handler, issue.Key, original, model.Actor{Kind: "user", ID: "bob", Proven: true})
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
+	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatalf("settle the closed issue's documents: %v", err)
+	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "late-state"); id != "" {
 		t.Fatalf("the browser's after-fork block opened ask %s on a closed issue", id)

@@ -184,7 +184,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
+		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey)
 		if err != nil {
 			return repair, err
 		}
@@ -192,7 +192,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		if err != nil {
 			return repair, err
 		}
-		if _, events, err = withdrawal.Write(documentCtx, ledger); err != nil {
+		if events, err = withdrawal.Write(documentCtx, ledger); err != nil {
 			return repair, err
 		}
 		repair.Withdrawn = len(events)

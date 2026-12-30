@@ -78,10 +78,9 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 				issue.key, issue.what, after, issue.decisions, issue.version)
 		}
 	}
-	for _, line := range []string{"dispatch: sweep the ask blocks of a closed issue", "dispatch: refuse a write into a retired document"} {
-		if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
-			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
-		}
+	const line = "dispatch: refuse a write into a retired document"
+	if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
+		t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 	}
 }
 

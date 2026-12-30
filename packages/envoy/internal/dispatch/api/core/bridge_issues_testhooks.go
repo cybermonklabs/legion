@@ -92,8 +92,6 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
-var HoldClosedIssueForTest = holdClosedIssue
-
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session

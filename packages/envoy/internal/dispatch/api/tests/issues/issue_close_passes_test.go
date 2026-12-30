@@ -326,7 +326,7 @@ func (r *closeRig) judge(t *testing.T, closed bool) map[string]int {
 	}
 	r.writeStates(t, func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger) ([]model.Ask, error) {
 		if closed {
-			return api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, r.issue, nil)
+			return api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, r.issue)
 		}
 		lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(r.issue))
 		if err != nil {
@@ -474,7 +474,7 @@ func closeWithWorkOwed(t *testing.T, route closeRoute) {
 
 	t.Run("a pass over every document sees an old state", func(t *testing.T) {
 		rig.writeStates(t, func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger) ([]model.Ask, error) {
-			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, rig.issue, nil)
+			ended, err := api.ServerAskReadsForTest(testserver.UnsentAskServer()).In(tx).EndedUnchecked(ctx, rig.issue)
 			old := slices.DeleteFunc(ended, func(ask model.Ask) bool { return *ask.BlockID != elsewhereQuestion })
 			for index := range old {
 				old[index].State = asks.StateOpen
