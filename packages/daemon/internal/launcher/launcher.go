@@ -370,7 +370,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, Freezes: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -424,6 +424,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		for _, stop := range commands.queuedStops() {
 			_ = m.stop(stop)
 		}
+		m.thawOnLoss()
 	}()
 	for {
 		next := commands.next()
@@ -439,6 +440,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.stop(command)
 		case shimwire.LauncherRefreshGitHub:
 			answer = m.refreshGitHub(command)
+		case shimwire.LauncherFreeze:
+			answer = m.freeze(command)
+		case shimwire.LauncherThaw:
+			answer = m.thaw(command)
 		case shimwire.AgentSecretsEnrollment:
 			answer = m.agentSecretsEnrollment(command)
 		case shimwire.AgentSecretsToken:
@@ -739,6 +744,10 @@ type child struct {
 	unheld       bool
 	unproven     chan struct{}
 	done         chan struct{}
+	freezeMu     sync.Mutex
+	thawAt       *time.Timer
+	freezes      uint64
+	stopping     bool
 }
 
 func (c *child) sweep() error {

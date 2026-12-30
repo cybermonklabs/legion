@@ -500,6 +500,11 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	var frozen *stopFreeze
+	if recipient != nil {
+		frozen = q.freezeNoticeStop(ctx, fact)
+	}
+	defer frozen.release(ctx)
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -525,10 +530,41 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	})
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
+	frozen.settle(ctx, err)
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) freezeNoticeStop(ctx context.Context, fact intake.StopReached) *stopFreeze {
+	if q.work.freezer == nil {
+		return nil
+	}
+	issues, err := q.recordedBeneath(ctx, fact.Issue)
+	if err != nil {
+		q.work.log.Warn("stop freeze: could not read what the record holds beneath a stop notice's recipient", "issue", fact.Issue, "error", err)
+	}
+	issues = append(issues, fact.Issue)
+	var byTree []string
+	if claim.KeyOfProject(q.work.dispatchProject, fact.By) {
+		if byTree, err = q.recordedBeneath(ctx, fact.By); err != nil {
+			q.work.log.Warn("stop freeze: could not read what the record holds beneath a stopped issue", "issue", fact.By, "error", err)
+		}
+		byTree = append(byTree, fact.By)
+	}
+	return q.work.freezeForStop(ctx, fact.By, fact.BySeq, byTree, issues)
+}
+
+func (q *taskIssueQueue) freezeMoveStop(ctx context.Context, issue string, targets []string) *stopFreeze {
+	if q.work.freezer == nil {
+		return nil
+	}
+	beneath, err := q.recordedBeneath(ctx, issue)
+	if err != nil {
+		q.work.log.Warn("stop freeze: could not read what the record holds beneath a stopped issue", "issue", issue, "error", err)
+	}
+	return q.work.freezeForStop(ctx, issue, 0, nil, slices.Concat(targets, beneath, []string{issue}))
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
@@ -1399,7 +1435,14 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
+	var frozen *stopFreeze
+	if stop {
+		frozen = q.freezeMoveStop(ctx, hint.Issue, targets)
+	}
+	defer frozen.release(ctx)
+	_, err = intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...)
+	frozen.settle(ctx, err)
+	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
 				"seq", fact.Seq, "event_id", event)

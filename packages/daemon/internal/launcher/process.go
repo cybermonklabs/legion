@@ -440,16 +440,21 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	}
 	endRun := active.endRun
 	m.mu.Unlock()
+	var termed error
 	if endRun == nil {
 		m.endRoleCommands(active.generation)
-		if err := m.signalChild(active, syscall.SIGTERM); err != nil {
-			return err
-		}
+		termed = m.signalChild(active, syscall.SIGTERM)
 	} else {
 		// The end of the run also ends the program, its login and its commands. A slow disk can hold each
 		// of them up, so the kill below waits for none.
 		endRun()
 		grace = 0
+	}
+	if err := m.thawForStop(active); err != nil {
+		m.logf("launcher: generation %d of role %s: continue its frozen processes for its stop: %v", active.generation, m.role, err)
+	}
+	if termed != nil {
+		return termed
 	}
 	select {
 	case <-active.done:

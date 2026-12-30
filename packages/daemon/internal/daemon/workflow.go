@@ -118,6 +118,9 @@ type workflowRuntime struct {
 	owedWorkerEvents                                        func(context.Context)
 	idleStore                                               *store.Store
 	idleRuntime                                             issuePods
+	freezer                                                 runtime.Freezer
+	freezeClaims                                            func(context.Context, []string) ([]supervise.Claim, error)
+	freezeHolds                                             freezeHolds
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims

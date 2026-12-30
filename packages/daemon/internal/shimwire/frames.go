@@ -138,6 +138,7 @@ type LauncherHello struct {
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
+	Freezes            bool     `json:"freezes,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
@@ -1410,6 +1411,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherFreeze:
+		return decodeInto[LauncherFreeze](trimmed)
+	case TypeLauncherThaw:
+		return decodeInto[LauncherThaw](trimmed)
+	case TypeLauncherFreezeResult:
+		return decodeInto[LauncherFreezeResult](trimmed)
 	case TypeLauncherSavedReport:
 		return decodeInto[LauncherSavedReport](trimmed)
 	case TypeLauncherSavedReportAnswer:

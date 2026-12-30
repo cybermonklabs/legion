@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -43,6 +45,11 @@ func TestRuntimeSuiteControlWrongHarness(t *testing.T) {
 	runtimetest.Control(t, suiteFixture, runtimetest.WrongHarness)
 }
 
+func TestRuntimeSuiteControlUnfrozen(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.Unfrozen)
+}
+
 func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 	g := newRig(t, nil)
 	return runtimetest.Fixture{
@@ -61,6 +68,13 @@ func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
 				return g.launcherStart(spec.Claim, spec.Generation)
 			})
 			return startedHarness(t, g, spec, start)
+		},
+		CheckFrozen: func(_ context.Context, loc runtime.Locator, want bool) error {
+			frozen := g.frozenGeneration(loc.Claim)
+			if got := frozen != 0 && frozen == loc.Sandbox.Generation; got != want {
+				return fmt.Errorf("the launcher of %s holds generation %d frozen (0: none), want generation %d frozen %t", loc.Claim, frozen, loc.Sandbox.Generation, want)
+			}
+			return nil
 		},
 	}
 }
