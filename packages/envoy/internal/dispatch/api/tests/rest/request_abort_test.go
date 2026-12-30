@@ -205,7 +205,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -238,7 +238,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -332,7 +332,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})

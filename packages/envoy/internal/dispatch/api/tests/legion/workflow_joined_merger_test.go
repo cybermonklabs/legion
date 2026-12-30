@@ -268,13 +268,18 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
+			contract := testserver.NewTourContract(t)
+			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
+			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
 			selectPlan := func(version int, selectedTasks []map[string]any) model.PlanRecord {
 				t.Helper()
 				testserver.AwaitSettled(t, f.Database, planArtifact)
-				selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the joined task plan",
+				response := apitest.WantStatus(t, "select the joined task plan",
 					f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, map[string]any{
 						"source": "owner", "generation": 1, "artifact_id": planArtifact, "version": version, "tasks": selectedTasks,
-					}), http.StatusOK))
+					}), http.StatusOK)
+				contract.Hold(t, planWrite, response)
+				selected := apitest.DecodeBody[model.PlanRecord](t, response)
 				if selected.ID != planID || selected.Generation != 1 || selected.ArtifactID == nil || *selected.ArtifactID != planArtifact ||
 					selected.Version == nil || *selected.Version != version || len(selected.Tasks) != len(selectedTasks) {
 					t.Fatalf("selected plan = %+v, want ID %s, document %s version %d, and %d tasks", selected, planID, planArtifact, version, len(selectedTasks))
@@ -304,8 +309,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				confirm := func() report.Confirmation {
 					t.Helper()
-					return apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" at its exact head",
-						f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusOK))
+					response := apitest.WantStatus(t, "confirm "+task+" at its exact head",
+						f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusOK)
+					contract.Hold(t, launchConfirm, response)
+					return apitest.DecodeBody[report.Confirmation](t, response)
 				}
 				got := confirm()
 				if got.ReportWriteRoute != report.DurableWriteRoute {
