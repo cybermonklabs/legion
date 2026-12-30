@@ -27,7 +27,8 @@ const latticeRestoreNoSave = 3
 
 // LatticeSaveArgs gives vwsd the workspace name, path and pod credentials for one save.
 func LatticeSaveArgs(ws Workspace, server string) []string {
-	return append(latticeVwsdArgs("save", ws, server), "--scratch-dir", "", "--wait", "30s")
+	state := filepath.Join(stateDirOf(ws.Dir), "lattice-saves", ws.Repo.Owner(), ws.Repo.Name(), filepath.Base(ws.Dir))
+	return append(latticeVwsdArgs("save", ws, server), "--scratch-dir", "", "--state-dir", state, "--wait", "30s")
 }
 
 func latticeVwsdArgs(verb string, ws Workspace, server string, options ...string) []string {

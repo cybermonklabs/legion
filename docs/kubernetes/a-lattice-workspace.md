@@ -36,6 +36,8 @@ Any other restore failure stops provisioning and reports the error from `vwsd`.
 The launcher starts a save round every five seconds.
 A round saves each linked task working copy before the standalone issue workspace, which keeps the shared Jujutsu operation log.
 It logs each save that does not return `RECORDED`.
+Each workspace has its own checkpoint directory under `/legion/lattice-saves/<owner>/<repo>`, which `vwsd save --state-dir` reuses across save rounds on the same pod.
+The worker image must provide a `vwsd save` command that accepts this flag.
 A replacement pod recreates linked copies from the saved working-copy commits in the issue repository, or from their published branches when the issue save has no working-copy commit for them.
 A save of a linked copy alone cannot restore the shared repository.
 Changes that a completed save did not capture can still disappear with the pod's disk.
