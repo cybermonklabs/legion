@@ -29,5 +29,5 @@ type ServerLiveState struct {
 	LiveChecksAwaitingUpgrade atomic.Int64                               `json:"-" dispatch:"private"`
 	RoomReadsStarted          atomic.Int64                               `json:"-" dispatch:"private"`
 	RoomReadsAnswered         atomic.Int64                               `json:"-" dispatch:"private"`
-	TestHooks                 *TestHookFanout                            `json:"-" dispatch:"private"`
+	Hooks                     ServerHooks                                `json:"-" dispatch:"private"`
 }
