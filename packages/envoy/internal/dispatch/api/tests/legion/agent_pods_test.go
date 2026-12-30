@@ -184,35 +184,47 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 	t.Parallel()
 	const (
-		byOwnerLabel  = "fresh-pod-session"
-		foreignOwner  = "control@other.example"
-		byStoredOwner = "stored-pod-session"
+		byOwnerLabel    = "fresh-pod-session"
+		foreignOwner    = "control@other.example"
+		byStoredOwner   = "stored-pod-session"
+		withoutProject  = "projectless-pod-session"
+		inHiddenProject = "hidden-project-pod-session"
+		inSeenProject   = "seen-project-pod-session"
 	)
 	listener := agentPodTestServer(t, `[
 		{"session_id":"fresh-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"}
+		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"projectless-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"hidden-project-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"seen-project-pod-session","host":"wrong-pod","machine_label":"control-devpods"}
 	]`)
 	reader := agentPodTestReader(t, []map[string]string{
 		apitest.AgentPodBinding(byOwnerLabel, "fresh-pod", "control"),
 		apitest.AgentPodBinding(byStoredOwner, "stored-pod", "outsider"),
+		apitest.AgentPodBinding(withoutProject, "projectless-pod", "outsider"),
+		apitest.AgentPodBinding(inHiddenProject, "hidden-project-pod", "outsider"),
+		apitest.AgentPodBinding(inSeenProject, "seen-project-pod", "outsider"),
 	}, nil)
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
 		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, foreignOwner, "full", "")
 		apitest.SeedExec(t, f.Rig.Database, "record the second session's owner",
 			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, apitest.SightControl)
 	})
+	apitest.SeedExec(t, f.Rig.Database, "store a session without a project, one in HIDDEN and one in SEEN",
+		`insert into agent_sessions (id, project_key) values ($1, null), ($2, $3), ($4, $5)`,
+		withoutProject, inHiddenProject, apitest.SightHidden, inSeenProject, apitest.SightSeen)
 	check := func(t *testing.T) {
 		t.Helper()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
 				target := prefix + route
 				if route != "/agents" {
-					target += "?id=" + byOwnerLabel + "&id=" + byStoredOwner
+					target += "?id=" + strings.Join([]string{byOwnerLabel, byStoredOwner, withoutProject, inHiddenProject, inSeenProject}, "&id=")
 				}
 				for _, viewer := range []struct {
 					login string
 					want  []string
-				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, nil}, {foreignOwner, nil}} {
+				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, []string{withoutProject, inSeenProject}}, {foreignOwner, nil}} {
 					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
 					if response.Code != http.StatusOK {
 						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())

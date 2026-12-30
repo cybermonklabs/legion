@@ -203,8 +203,8 @@ func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
-	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
-	"the owner attested by the pod."
+	"matches it and there is no project evidence for the session, except a stored project that the person may see. " +
+	"A stored session owner takes precedence over the owner attested by the pod."
 
 type rosterVisibility struct {
 	seen       map[string]bool
@@ -241,10 +241,12 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	return result, nil
 }
 
-const ownedPodSessionsStatement = `select listed.id
+var ownedPodSessionsStatement = `select listed.id
 	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
+		and not exists (select from public.agent_sessions stored
+			where stored.id = listed.id and not ` + access.ProjectClause("stored.project_key", "$4") + `)
 		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
 		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
 
@@ -259,7 +261,7 @@ func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	if len(candidates) == 0 {
 		return nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
+	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
 	if err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
 	}
