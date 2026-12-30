@@ -179,11 +179,11 @@ test.each(["idle", "in a turn"] as const)(
 )
 
 test.each([
-  ["with a record is read only by the next request", "mark", []],
-  ["without one is read at once", undefined, ["row-1"]],
+  ["with a record", "mark"],
+  ["without one", undefined],
 ] as const)(
-  "after an Escape, a card %s, though its row stands in the conversation",
-  async (_, recordName, readAtOnce) => {
+  "after an Escape, a card %s is read only by the next request, though its row stands in the conversation",
+  async (_, recordName) => {
     const text = cardOf("mark")
     const f = host()
     const engine: WriterHost = {
@@ -214,7 +214,7 @@ test.each([
     writer.responded()
     writer.modelAnswered()
     await writer.turnEnded("busy", "aborted")
-    expect(read).toEqual([...readAtOnce])
+    expect(read).toEqual([])
 
     await writer.promptEnters()
     writer.turnStarted("next")

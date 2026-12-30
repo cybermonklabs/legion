@@ -539,7 +539,7 @@ test("a card for a stopped session is held out of the conversation, and a turn t
 })
 
 test.each(["names", "cannot say"] as const)(
-  "a row that Claude Code keeps across an Escape ends there and is written no second time, where it %s which rows stand",
+  "a row that Claude Code keeps across an Escape ends with the next request and is written no second time, where it %s which rows stand",
   async (says) => {
     const { appends, card, events, keepRows, person, stop, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
     const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
@@ -556,7 +556,7 @@ test.each(["names", "cannot say"] as const)(
     await person("m1", "Not that file.")
     if (says === "names") keepRows("row-1", "row-2")
     await interrupt("turn")
-    expect(ends()).toEqual(["row-1", "row-2"])
+    expect(ends()).toEqual([])
     expect(writer.unread()).toEqual(["m1"])
 
     await writer.promptEnters()
@@ -566,6 +566,7 @@ test.each(["names", "cannot say"] as const)(
     expect(appends).toHaveLength(2)
     writer.turnStarted("next")
     writer.stepRequested()
+    await settled()
     expect(writer.unread()).toEqual([])
     expect(ends()).toEqual(["row-1", "row-2"])
   },
@@ -897,6 +898,111 @@ test.each([
     expect(readRows(events)).toEqual(["p1", "p2"])
   },
 )
+
+const BUILD = { kind: "card", text: "The build is green." } as const
+
+test.each([
+  [
+    "whose turn an Escape ended during a compaction",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async (running: ReturnType<typeof rig>) => {
+      await startedPrompt(running, BUILD, "row-1")
+      running.writer.turnStarted("turn")
+      running.writer.stepBegins()
+    },
+  ],
+  [
+    "whose turn an Escape ended before a step",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async (running: ReturnType<typeof rig>) => {
+      await startedPrompt(running, BUILD, "row-1")
+      running.writer.turnStarted("turn")
+    },
+  ],
+  [
+    "that came during an answered request, where the next step only began",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async ({ write, writer }: ReturnType<typeof rig>) => {
+      writer.turnStarted("turn")
+      writer.stepBegins()()
+      await write(BUILD)
+      writer.modelAnswered()
+      writer.stepBegins()
+    },
+  ],
+  [
+    "that entered a turn whose request was refused",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async (running: ReturnType<typeof rig>) => {
+      running.writer.turnStarted("turn")
+      await startedPrompt(running, { ...BUILD, kind: "person", messageId: "m1" }, "row-1")
+      running.writer.stepBegins()()
+    },
+  ],
+  [
+    "that came after the turn's last request",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async ({ write, writer }: ReturnType<typeof rig>) => {
+      writer.turnStarted("turn")
+      writer.stepRequested()
+      await write(BUILD)
+    },
+  ],
+  [
+    "that was written again after its turn's last request",
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    async ({ keepRows, write, writer }: ReturnType<typeof rig>) => {
+      writer.turnStarted("first")
+      await write(BUILD)
+      writer.stepBegins()()
+      keepRows()
+      await writer.turnEnded("first", "aborted")
+      writer.turnStarted("turn")
+      writer.stepRequested()
+      await settled()
+      keepRows("row-2")
+    },
+  ],
+  [
+    "that Claude Code stored as the turn's only request was out already",
+    MOD_MIN_CLAUDE_VERSION,
+    async ({ write, writer }: ReturnType<typeof rig>) => {
+      writer.turnStarted("turn")
+      await write(BUILD)
+      writer.stepRequested()
+    },
+  ],
+] as const)(
+  "without a record, a message %s stands after the Escape and ends only with the next request",
+  async (_, version, before) => {
+    const running = rig(version)
+    const { appends, events, keepRows, writer } = running
+    keepRows("row-1")
+    await before(running)
+    const written = appends.length
+    await writer.turnEnded("turn", "aborted")
+    expect(readRows(events)).toEqual([])
+
+    await writer.promptEnters()
+    writer.turnStarted("next")
+    writer.stepRequested()
+    await settled()
+    expect(readRows(events)).toEqual(["row-1"])
+    expect(appends).toHaveLength(written)
+  },
+)
+
+test("without a record, a person's message that entered a turn ends at the Escape once its request was answered", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { events, keepRows, writer } = running
+  keepRows("row-1")
+  writer.turnStarted("turn")
+  await startedPrompt(running, { ...BUILD, kind: "person", messageId: "m1" }, "row-1")
+  writer.stepRequested()
+  expect(readRows(events)).toEqual([])
+  await writer.turnEnded("turn", "aborted")
+  expect(readRows(events)).toEqual(["row-1"])
+})
 
 test("a prompt whose turn ends by itself before a request stands, and the next request reads it", async () => {
   const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

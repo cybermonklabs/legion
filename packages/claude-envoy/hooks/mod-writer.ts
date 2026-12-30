@@ -87,6 +87,7 @@ interface WatchedRow {
   awaitsAnswer?: boolean
   isBelowPrompt?: boolean
   isRequested?: boolean
+  isCarried?: boolean
   isLeft?: boolean
   readonly arrival: Arrival
   readonly content: readonly ModContentBlock[]
@@ -135,6 +136,7 @@ interface StoredPrompt extends SentPrompt {
   turnId?: string
   awaitsAnswer?: boolean
   isRequested?: boolean
+  isCarried?: boolean
   readonly name?: WriteName
 }
 
@@ -685,6 +687,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
               isStored: during === undefined,
               awaitsAnswer: turn !== undefined && !isAnswered,
               isRequested: false,
+              isCarried: false,
               ...(turn === undefined ? {} : { turnId: turn }),
             })
             return answer
@@ -1049,14 +1052,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   }
 
   const keepOrHold = async (turnId: string, engine: WriterHost | undefined): Promise<void> => {
+    const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId) continue
       if (!row.isHeld) {
         const stands = await engine?.rowStands(uuid)
         if (watched.get(uuid) !== row) continue
         if (stands ?? (responded || (row.isStored && isDue(row)))) {
+          const isRead = isAnswered && row.isCarried === true && (isNoted || row.isStored)
           row.isStored = true
-          if (row.name?.isRecorded !== true && isDue(row)) {
+          if (row.name?.isRecorded !== true && isRead) {
             settleRows([row])
             continue
           }
@@ -1083,18 +1088,19 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         isStored: false,
         awaitsAnswer: prompt.awaitsAnswer === true,
         isRequested: prompt.isRequested === true,
+        isCarried: prompt.isCarried === true,
         turnId,
       })
     }
   }
 
   const settleAnswered = async (turnId: string, engine: WriterHost | undefined): Promise<void> => {
-    const isCarried = (row: WatchedRow | StoredPrompt): boolean =>
+    const hasAnswer = (row: WatchedRow | StoredPrompt): boolean =>
       row.awaitsAnswer === true && row.isRequested === true
-    settlePrompts([...storedPrompts].filter(([, prompt]) => isCarried(prompt)))
+    settlePrompts([...storedPrompts].filter(([, prompt]) => hasAnswer(prompt)))
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     for (const [uuid, row] of [...watched]) {
-      if (row.turnId !== turnId || !isCarried(row)) continue
+      if (row.turnId !== turnId || !hasAnswer(row)) continue
       const stands = isNoted ? await engine?.rowStands(uuid) : row.isStored
       if (stands !== true || watched.get(uuid) !== row) continue
       watched.delete(uuid)
@@ -1172,13 +1178,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
     stepBegins: (): (() => void) => {
-      for (const prompt of storedPrompts.values()) prompt.isRequested = true
+      const begun: (StoredPrompt | WatchedRow)[] = [...storedPrompts.values()]
       const prompts = [...storedPrompts].filter(([, prompt]) => isDue(prompt))
       const rows = [...watched].filter(([, row]) => {
         if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
-        row.isRequested = true
+        begun.push(row)
         return isDue(row)
       })
+      for (const message of begun) message.isRequested = true
       const left = rows.filter(([, row]) => row.isLeft === true)
       const asked = standingLeft(options.engine())
       const readRows = (due: readonly [string, WatchedRow][]): void => {
@@ -1188,6 +1195,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const read = (): void => {
         if (readStep !== read) return
         readStep = undefined
+        for (const message of begun) message.isCarried = true
         settlePrompts(prompts)
         readRows(rows.filter((entry) => !left.includes(entry)))
         void asked.then((standing) => readRows(left.filter(([, row]) => standing.includes(row))))

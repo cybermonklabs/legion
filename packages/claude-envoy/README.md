@@ -145,9 +145,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   "How a message reaches the model"): the prompt of a turn that an idle session starts
   (`$.prompt.submit`), a person's message that entered the running turn, or a row
   (`$.session.append`), each once a request carried it. A prompt whose row the mod does not see
-  within 2 seconds counts as carried then. A row that an Escape left standing is `done` too in a
-  session without host records, except one that came during a turn in which the model did not answer.
-  That one, and each in a session with host records, waits for the next request. Claude Code writes
+  within 2 seconds counts as carried then. A row that an Escape left standing waits for the next
+  request. Only in a session without host records is it `done` at once where a request had carried it
+  and the model had answered in that turn. Claude Code writes
   a prompt or a row to the transcript up to about 0.1 seconds after the request, so `done` also waits
   until it stands there: for a person's message in a session without host records 30 seconds at most
   (`SENT_ROW_MS`), and not at all where the mod did not see its row. A Stop that withdraws the
@@ -1238,10 +1238,11 @@ where such a message of a person has not counted yet, the mod lets go of it: wit
 person hears that the outcome is not known, and without them the message counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
-stands is delivered, in a session with host records once the next request carried it. Where the next
-prompt continues above a row, Claude Code cuts that row off only then. So the mod asks again as the
-prompt enters and as its first step begins, and holds a row that is gone by then. The mod also holds
-each other one, the prompt that started the turn included, and a card that a stopped session
+stands is not written again, and ends once the next request carried it. In a session without host
+records it ends with the Escape where a request had carried it and the model had answered. Where the
+next prompt continues above a row, Claude Code cuts that row off only then. So the mod asks again as
+the prompt enters and as its first step begins, and holds a row that is gone by then. The mod also
+holds each other one, the prompt that started the turn included, and a card that a stopped session
 refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
 next turn, or at the first request of a turn that no such prompt started. A held message that comes
 again to an idle session starts a turn itself, unless an Escape came before. Written at once, such a
