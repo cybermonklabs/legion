@@ -121,6 +121,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
+- A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
+  The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
+  An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
+  A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
+  An unsubscribe request names only topics that the session no longer follows, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
+
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   In the Claude Code and Codex plugins a controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
   The client releases no ended topic by itself, since it cannot know that nothing is owed any more: a later message can arrive while an earlier one was lost on its way and comes again, and the listener names no message below which everything has come.

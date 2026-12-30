@@ -124,6 +124,7 @@ import {
   type DispatchAnswerEnd,
   sendDispatchAnswer,
 } from "@legion/envoy-client/host/dispatch-answer";
+import { FollowedTopics } from "@legion/envoy-client/host/followed-topics";
 import {
   FOLLOW_CLOCK_ALLOWANCE_MS,
   type Follow,
@@ -227,6 +228,7 @@ import {
   EnvoyApiError,
   EnvoyUnreachedError,
   expandSubscriptionTopics,
+  formsNoLongerFollowed,
   holderStateOf,
   type Interest,
   isBusUnanswered,
@@ -5024,7 +5026,7 @@ function installDelivery(
 
   const RESUBSCRIBE_DELAY_MS = Number(process.env.ENVOY_RESUBSCRIBE_DELAY_MS ?? "") || 5_000;
 
-  const followed = new Set<string>();
+  const followed = new FollowedTopics();
   const subagentTargets = new Set<SubagentTopicTarget>();
   const directSubagents = new Map<string, DirectSubagent>();
   const attachedSubagents = new Map<string, SubagentTopicTarget>();
@@ -5111,6 +5113,7 @@ function installDelivery(
   const leaveOwnFollows = (): void => {
     const notices = new Set(later.registrationState.pluginRoleSubjects());
     for (const subject of [...followed]) {
+      followed.unask(subject);
       if (notices.has(subject)) continue;
       if (later.roleTopicFollows.has(subject)) later.roleTopicFollows.releaseOwn(subject);
       else dropFollow(subject);
@@ -5140,6 +5143,7 @@ function installDelivery(
     for (const pending of pendingFollows) {
       for (const subject of [...pending.subjects, ...pending.claimed]) {
         if (notices.has(subject) || later.roleTopicFollows.has(subject)) {
+          followed.unask(subject);
           later.roleTopicFollows.releaseOwn(subject);
         } else {
           dropFollow(subject);
@@ -5319,6 +5323,7 @@ function installDelivery(
           host: {
             sessionID: () => (vars.shuttingDown ? undefined : transcriptSessionID()),
             followedSubjects,
+            askedSubjects: () => followed.asked(),
             showFailureNotice: async (addressed, notice) => {
               const identity = failedFrames.get(notice.envelope.event_id ?? "");
               if (identity === undefined) throw new Error("the message it names is not known here");
@@ -8311,6 +8316,7 @@ function installReconcile(
       await handle.subscribe(topic);
       roleTopicFollows.claimOwn(topic);
     }
+    followed.ask(state?.asked ?? []);
     const branch = vars.activeSessionContext?.sessionManager.getBranch?.() ?? [];
     const saved = vars.relay?.delivery.snapshot();
     const record = transcriptRoleRecord(branch);
@@ -9355,6 +9361,7 @@ function installSubagentRelays(
     log: (message) => logger.info(message),
   });
   later.subagentInbox = subagentInbox;
+  const subagentFollowed = new FollowedTopics();
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !vars.shuttingDown,
@@ -9397,7 +9404,7 @@ function installSubagentRelays(
     return address ?? "";
   };
 
-  return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
+  return { isSubagent, subagentInbox, subagentTopicTarget, subagentFollowed, replyAddress };
 }
 
 type SubagentRelaysPart = ReturnType<typeof installSubagentRelays>;
@@ -10360,6 +10367,7 @@ function installEnvoyToolExecute(
     inTopicTurns,
     isSubagent,
     subagentTopicTarget,
+    subagentFollowed,
     replyAddress,
   } = scope;
   later.execute = execute;
@@ -10390,6 +10398,9 @@ function installEnvoyToolExecute(
               requested,
               saves
             );
+            for (const topic of [...added, ...refused]) subagentFollowed.delete(topic);
+            for (const topic of [...added, ...already]) subagentFollowed.add(topic);
+            subagentFollowed.ask(named);
             const warnings = warningsForNamedTopics(answer, named);
             return subscribedTopics(added, already, refused, warnings, undefined, saves);
           }
@@ -10414,6 +10425,7 @@ function installEnvoyToolExecute(
               for (const subject of subjects) pending.subjects.add(subject);
               for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
             }
+            const isNewlyAsked = followed.ask(named);
             const claimed = pending.claimed.size > 0;
             if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
             let warnings: readonly string[] = [];
@@ -10439,7 +10451,8 @@ function installEnvoyToolExecute(
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
             const kept = added.filter((topic) => !refused.includes(topic));
-            if (added.length > 0 || claimed) await saves.settle(ledgerFollowedChanged());
+            if (added.length > 0 || claimed || isNewlyAsked)
+              await saves.settle(ledgerFollowedChanged());
             return subscribedTopics(kept, already, refused, warnings, registrationError, saves);
           };
           return await inTopicTurns(requested, subscribe);
@@ -10447,21 +10460,24 @@ function installEnvoyToolExecute(
         case EnvoyToolOperation.unsubscribe: {
           if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
           const saves = new FollowSaves(signal);
+          const named = namedTopicsFor(parameters);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
               throw new Error("no parent Envoy relay was found");
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
-              topicsFor(parameters, [...subagentTopicTarget.topics.keys()]),
+              named === undefined
+                ? [...subagentTopicTarget.topics.keys()]
+                : subagentFollowed.endedBy(named),
               saves
             );
+            for (const topic of removed) subagentFollowed.delete(topic);
             return unsubscribedTopics([`Unsubscribed: ${removed.join(", ") || "(none)"}`], saves, {
               removed,
             });
           }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
-          const named = namedTopicsFor(parameters);
           const candidates = (
             named === undefined ? [...followed] : expandSubscriptionTopics(named)
           ).filter((subject) => subject !== inbox);
@@ -10474,16 +10490,21 @@ function installEnvoyToolExecute(
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
-              const kept = candidates.filter(keeps);
+              const ending =
+                named === undefined
+                  ? candidates
+                  : followed.endedBy(named).filter((subject) => subject !== inbox);
+              const kept = ending.filter(keeps);
               const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
-              const removed = candidates.filter((subject) => !keeps(subject)).filter(dropFollow);
+              for (const subject of kept) followed.unask(subject);
+              const removed = ending.filter((subject) => !keeps(subject)).filter(dropFollow);
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
               const observed = shortRegistryKeysFor(target);
               const registryOnly = namedShortRegistryRemovals(
                 named === undefined
                   ? undefined
-                  : candidates.filter((subject) => !keeps(subject) && !childTopicHeld(subject)),
+                  : ending.filter((subject) => !keeps(subject) && !childTopicHeld(subject)),
                 removed,
                 observed
               );
@@ -10499,13 +10520,14 @@ function installEnvoyToolExecute(
                     sessionID: target,
                     topics: registryRemoved,
                     exactTopics: vars.hasRelayedSubagentTopics,
+                    followed,
                     shortRegistryKeys: observed,
                     exactShortKeys,
                   });
                   if (observed !== undefined) {
                     for (const topic of vars.hasRelayedSubagentTopics
                       ? registryRemoved
-                      : expandSubscriptionTopics(registryRemoved))
+                      : formsNoLongerFollowed(registryRemoved, followed))
                       observed.delete(topic);
                     for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
                   }
@@ -10797,14 +10819,6 @@ function namedTopicsFor(parameters: Record<string, unknown>): readonly string[] 
   if (value === undefined) return undefined;
   if (!isStringArray(value)) throw new TypeError("topics must be strings");
   return value;
-}
-
-function topicsFor(
-  parameters: Record<string, unknown>,
-  fallback: readonly string[]
-): readonly string[] {
-  const named = namedTopicsFor(parameters);
-  return named === undefined ? fallback : expandSubscriptionTopics(named);
 }
 
 function subscribedTopics(

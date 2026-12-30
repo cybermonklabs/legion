@@ -249,6 +249,37 @@ test("a session goes on with its own follows after its fork ended one and began 
   expect(run.queuedRuns()).toBe(1)
 })
 
+test("a topic that a session asked for by its own name stays when it removes the wide form, also through restarts", async () => {
+  const topic = "notifications.team.deploys"
+  const wide = `${topic}.>`
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  const removal = async (named: string): Promise<unknown> =>
+    JSON.parse(await run.callTool("envoy_unsubscribe", { topics: [named] }))
+  const post = (name: string): Promise<Fate> =>
+    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `the ${name} post`, topic), subject: topic })
+  const restart = async (): Promise<void> => {
+    await run.kill()
+    await run.start(first)
+  }
+
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("kept")).toBe("queued")
+  expect(await shows(run, first)).toContain("the kept post")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  expect(await post("left")).toBe("done")
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [topic, wide], kept: [] })
+  expect(run.removals).toEqual([[wide], [topic], [topic, wide]])
+})
+
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
   const file = roleStateFile(run.state, journal.thread)
   mkdirSync(dirname(file), { recursive: true })

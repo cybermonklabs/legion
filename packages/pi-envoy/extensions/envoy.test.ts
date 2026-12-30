@@ -24659,6 +24659,44 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a topic the child asked for by its own name stays when the child removes its wildcard", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child";
+    const wildcard = `${topic}.>`;
+    const removals: (readonly string[])[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe") {
+        removals.push(JSON.parse(init?.body?.toString() ?? "{}").topics);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-asked", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const call = async (operation: string, topics: string[]) => {
+        const tool = child.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        const result = await tool.execute("", { topics }, undefined, undefined, child.context);
+        expect(result.isError).toBeFalsy();
+        return result.details.removed;
+      };
+      await call("subscribe", [topic]);
+      await call("subscribe", [wildcard]);
+      expect(await call("unsubscribe", [wildcard])).toEqual([wildcard]);
+      expect(await call("unsubscribe", [topic])).toEqual([topic]);
+      await call("subscribe", [wildcard]);
+      expect(await call("unsubscribe", [wildcard])).toEqual([topic, wildcard]);
+      expect(removals).toEqual([[wildcard], [topic], [topic, wildcard]]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a restarted parent does not adopt the child's spelling of its own topic", async () => {
     const fixture = transcriptFixture();
     const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
