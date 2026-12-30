@@ -975,25 +975,23 @@ func currentXid(t *testing.T, database *store.Store) string {
 	return xid
 }
 
-func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
+func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T, drained string) {
 	t.Helper()
 	began, first := time.Now(), ""
-	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
+	testwait.Until(t, w.side+": no transaction older than id "+drained+" and no older snapshot in its database",
 		func() (string, bool) {
-			var running bool
 			var holders []string
 			if err := w.database.Pool.QueryRow(t.Context(), `
-				select pg_snapshot_xmin(pg_current_snapshot()) <= $1::xid8,
-				       coalesce((select array_agg(format('pid %s (%s) of %s at %s', pid, coalesce(backend_type, 'type not visible'), coalesce(datname, 'no database'),
-				                                         case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid)
-				                   from pg_stat_activity
-				                  where pid <> pg_backend_pid()
-				                    and (age(backend_xid) > age($1::xid8::xid) or datname = current_database() and age(backend_xmin) > age($1::xid8::xid))), '{}')`,
-				drained).Scan(&running, &holders); err != nil {
-				t.Fatalf("%s: read the transactions older than id %s: %v", w.side, drained, err)
+				select coalesce(array_agg(format('pid %s (%s) at %s', pid, coalesce(backend_type, 'type not visible'),
+				                                 case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid), '{}')
+				  from pg_stat_activity
+				 where pid <> pg_backend_pid() and datname = current_database()
+				   and (age(backend_xid) > age($1::xid8::xid) or age(backend_xmin) > age($1::xid8::xid))`,
+				drained).Scan(&holders); err != nil {
+				t.Fatalf("%s: read the transactions of its database older than id %s: %v", w.side, drained, err)
 			}
-			reading := fmt.Sprintf("an older transaction running: %t; the backends holding one or an older snapshot: %v", running, holders)
-			done := !running && len(holders) == 0
+			reading := fmt.Sprintf("the backends of its database holding an older transaction or snapshot: %v", holders)
+			done := len(holders) == 0
 			if !done && first == "" {
 				first = reading
 			}
@@ -1001,6 +999,19 @@ func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 		})
 	if first != "" {
 		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
+	}
+	for _, statement := range []string{`vacuum search_items`, `vacuum full search_items`} {
+		if _, err := w.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %s: %v", w.side, statement, err)
+		}
+	}
+	var taken float64
+	var live int64
+	if err := w.database.Pool.QueryRow(t.Context(), `select reltuples, (select count(*) from search_items) from pg_class where oid = 'search_items'::regclass`).Scan(&taken, &live); err != nil {
+		t.Fatalf("%s: read the row versions the rewrite of search_items took: %v", w.side, err)
+	}
+	if int64(taken) != live {
+		t.Fatalf("%s: the rewrite of search_items took %.0f row versions into the table and its indexes, and %d rows are live: it kept a deleted version", w.side, taken, live)
 	}
 }
 
@@ -1044,10 +1055,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily) {
 		requireBothPaths(t, "the walk's compared searches", walk.paths)
 	}
 	walk.onBoth(t, "both sides rewrite search_items", func(t *testing.T, w *hiddenTwinWorld) {
-		w.awaitRewriteDropsDeletes(t, drained)
-		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
-			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
-		}
+		w.rewriteDropsDeletes(t, drained)
 	})
 	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
 }
