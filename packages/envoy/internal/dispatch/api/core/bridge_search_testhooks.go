@@ -508,10 +508,6 @@ func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]strin
 
 func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
-func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [searchBM25Paths]bool {
-	return v.bm25ReadNames
-}
-
 func SearchStatementsBm25ReadSeveralForTest(v *searchStatements) [searchBM25Paths]string {
 	return v.bm25ReadSeveral
 }
