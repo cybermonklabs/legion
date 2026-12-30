@@ -66,7 +66,9 @@
 //
 // # Event lines
 //
-// eventline/lines.go defines each line and its keys. These programs write them:
+// eventline/lines.go defines each line and the keys of its own. eventline/eventline.go defines the
+// keys that every line carries: event, line, program, replica, lifetime_id and lifetime_start.
+// These programs write the lines:
 //   - envoy.delivery: the listener, at each outcome of a delivery to a session or a role.
 //   - envoy.durable_ack: at each answer to the server for a message of a durable. The listener for
 //     listener-<machine> and listener-ci-repairs, Dispatch for its own durables, and the daemon for
@@ -110,12 +112,14 @@
 // # Volume
 //
 // At the rates of December 2026, a day has about 6 to 7 million lines and 1.9 million registration
-// records, about 8 GiB, which costs about $4. The lines of the durable dispatch-ci come on top:
-// about 2 million, 2 GiB and $1. Those of dispatch-ci-receipts and dispatch-ci-notifications are in
-// neither figure. The GKE logging agent keeps up with 100 KiB a second on each node. At ten times
-// the load, the cost is about $40 a day, and the listeners of one node can pass that rate, so that
-// the agent can drop lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their
-// limits.
+// records, about 8 GiB, which costs about $4. In a second, the lines are about 23 to 33
+// acknowledgements on durables, 4 to 5 outcomes of deliveries to sessions, 24 webhook deliveries
+// and 16 JetStream API errors. Cloud Logging bills about 1 KiB for each entry, at $0.50 a GiB after
+// the free 50 GiB of a month. The lines of the durable dispatch-ci come on top: about 2 million, 2
+// GiB and $1. Those of dispatch-ci-receipts and dispatch-ci-notifications are in neither figure.
+// The GKE logging agent keeps up with 100 KiB a second on each node. At ten times the load, the
+// cost is about $40 a day, and the listeners of one node can pass that rate, so that the agent can
+// drop lines. line_gaps.sql and record_gaps_tails.sql show such a loss within their limits.
 //
 // # stream: the read of the day's part of the stream
 //

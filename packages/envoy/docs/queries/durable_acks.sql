@@ -17,6 +17,8 @@
 -- An `ack` does not say that the program applied the message: a program also acknowledges a message
 -- that it does not handle and, on some durables, one that it cannot decode. A GitHub job message
 -- counts on both `delivery-events` and `delivery-jobs`.
+-- The rows of `dispatch-ci` and `dispatch-ci-receipts` are of other streams than the notification
+-- stream, so a total for the notification stream leaves them out.
 
 SET TimeZone = 'UTC';
 
