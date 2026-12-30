@@ -21,6 +21,7 @@ The socket's access line still reads `101`.
 ### A connection that closes while its statement runs
 
 The connection keeps its place in the pool until Postgres has ended the session, for up to 15 seconds more.
+On the `room-appends` pool the place is free at once.
 A statement that runs on past that is no longer counted in the pool, so the process can then hold more sessions than its connection budget allows for.
 
 ### A cancel that comes late
@@ -29,7 +30,7 @@ The rule holds for a direct connection to Postgres and for the Cloud SQL Auth Pr
 The proxy can pass a cancel on and then lose its own link to Postgres before Postgres signals the session.
 It closes the cancel's connection as after any other cancel, so Dispatch keeps the database connection.
 The cancel can then end one later statement or batch on that connection, of any request or background pass of the same process.
-That statement fails with SQLSTATE `57014`, its transaction rolls back, and [`dispatch_db_foreign_cancels_total`](/legion/dispatch/server/metrics/#dropped-statements-and-foreign-cancels) counts it.
+That statement fails with SQLSTATE `57014`, its transaction rolls back unless its `COMMIT` is already stored, and [`dispatch_db_foreign_cancels_total`](/legion/dispatch/server/metrics/#dropped-statements-and-foreign-cancels) counts it.
 Behind any other proxy, nothing is promised.
 Over TLS, Dispatch also keeps the database connection where the cancel's connection ends without a `close_notify` from Postgres.
 It cannot always tell a `close_notify` from another TLS record, so a reset after such a record can count as a close too, although a cancel's connection that is reset otherwise costs the database connection.
