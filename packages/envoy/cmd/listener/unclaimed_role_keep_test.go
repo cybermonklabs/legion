@@ -36,7 +36,7 @@ func withAuditHandoff(t *testing.T, d *listenerDeps) {
 	}
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("audit")}
+	d.handoff = &legionHandoff{private: handoffList(d), known: d.known, client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("audit")}
 	d.delivery.handoff = d.handoff
 }
 

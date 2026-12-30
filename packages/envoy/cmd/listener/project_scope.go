@@ -130,8 +130,7 @@ func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session
 	if notGone(state) && s.shows(entry) {
 		return false, nil
 	}
-	record, recorded := known.Get(sessionID)
-	scopes, held, err := stoppedScopes(known, entry, record, recorded)
+	scopes, held, err := sessionScopes(sessions, known, sessionID, entry, copiedRecord(known))
 	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
 }
 
@@ -428,6 +427,11 @@ type edgeTopicHold struct {
 	read          bool
 	checkCounters productionCheckCounters
 	scanCause     error
+}
+
+func recordHolds(known *session.KnownSessions, sessionID string, projects session.TokenProjects) bool {
+	record, recorded := known.Get(sessionID)
+	return recorded && recordScope(record).same(sessionScope{projects: projects.Named, refused: projects.Refused, token: tokenNames})
 }
 
 func unrecordedScope(r *http.Request) *store.InterestScope {

@@ -399,11 +399,24 @@ func (s *Store) deleteKeys(ctx context.Context, kv bus.KeyValue, next prepared) 
 		err := kv.DeleteWithin(callCtx, key)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("delete legion agent key %s: %w", key, err)
+			s.log.Warn("legion agent registry could not delete an index key of a replaced entry",
+				slog.String("key", key), slog.String("session_id", next.entry.SessionID), slog.String("error", err.Error()))
+			return &replacedKeyError{sessionID: next.entry.SessionID, err: err}
 		}
 	}
 	return nil
 }
+
+type replacedKeyError struct {
+	sessionID string
+	err       error
+}
+
+func (e *replacedKeyError) Error() string {
+	return "write legion agent " + e.sessionID + ": the bucket did not take the delete of an index key"
+}
+
+func (e *replacedKeyError) Unwrap() error { return e.err }
 
 func indexKeys(entry Entry, sessionID string) []string {
 	keys := []string{rolePrefix(entry.RoleToken) + sessionID}

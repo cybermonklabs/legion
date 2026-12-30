@@ -195,7 +195,8 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 
 	cfg := harness.config
 	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
+		private: listedCopy(),
+		client:  cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 		clock: heldToTheGiveUp(t),
 	}

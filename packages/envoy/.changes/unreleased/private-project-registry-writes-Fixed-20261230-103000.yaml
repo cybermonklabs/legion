@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  Only a caller that may see a private project can write an entry of one of its agents in the registry of Legion's agents, or state whether that project's Legion daemon answers; any other write is refused without a word about the agent, and a Legion daemon goes on with its next entry.
-  A message for a stopped agent of a private project goes to no other project's Legion daemon, and the project's own daemon can write its agent's entry in place of one that names another project.
+  An entry for an agent of a private project in the registry of Legion's agents can be written, Dispatch aside, only with a token that names one of the agent's projects, and an entry or an answering statement of a private project only with a token of that project; any other write is refused without a word about the agent, and a Legion daemon goes on with its next entry.
+  A message for a stopped agent of a private project, or of a private project's own event or role, goes to no other project's Legion daemon, and the project's own daemon can write its agent's entry in place of one that names another project.
+  While another project is private, a message that names no project, from a sender and for a stopped agent of which the listener holds no record, is answered as for an agent without a Legion daemon.
+  An answer about a role does not tell whether a private project's agent runs under another project's entry for that role.
   Only Dispatch's verified identity can stop or unsubscribe a session on the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`).
-  An agent whose last registration or role claim named a private project, and came while the listener could not open its records of known sessions, stays hidden from callers that may not see that project once it has stopped.
+  An agent whose last registration or role claim named a private project, and is not in the listener's records of known sessions, stays hidden from callers that may not see that project once it has stopped.
   An error of a role message whose key a message to another role already holds names neither that role nor its project.
   A stopped agent whose record does not hold its projects is woken by a notice about public projects, as one without a record is.
   A role claim whose record is written late, after a later claim of the same agent and its stop, no longer replaces the later claim's projects.

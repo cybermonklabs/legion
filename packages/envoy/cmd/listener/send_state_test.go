@@ -103,6 +103,7 @@ func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time
 		session.WithKnownSessionClock(clock),
 		session.WithKnownSessionOpenWait(untilGiveUp(t)),
 		session.WithKnownSessionServeWait(untilGiveUp(t)),
+		session.WithUnrecordedScopes(func(string) (*store.InterestScope, error) { return nil, nil }),
 	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)

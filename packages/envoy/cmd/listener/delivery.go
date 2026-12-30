@@ -188,6 +188,14 @@ type deliveryMessage struct {
 	consumerCopy    bool
 }
 
+func (m deliveryMessage) stored() bus.SessionMessage {
+	stored := bus.SessionMessage{Subject: m.subject, Data: m.data}
+	if m.msg != nil {
+		stored.Subject, stored.Header = m.msg.Subject, m.msg.Header
+	}
+	return stored
+}
+
 type durableReplyKind uint8
 
 const (

@@ -42,7 +42,8 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	}
 	stateAnswering(t, agents, "infra", true)
 	harness.config.handoff = &legionHandoff{
-		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
+		private: listedCopy(),
+		client:  harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 		clock: heldToTheGiveUp(t),
 	}

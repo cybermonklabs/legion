@@ -261,8 +261,8 @@ func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.touches = touches }
 }
 
-// UnrecordedScopes answers the scope of a session's last registration or role claim that this store
-// could not record, nil for none.
+// UnrecordedScopes answers the scope of a session's last registration or role claim that its
+// record did not hold when it came, nil for none.
 type UnrecordedScopes func(sessionID string) (*store.InterestScope, error)
 
 func WithUnrecordedScopes(scopes UnrecordedScopes) KnownSessionsOption {
@@ -636,10 +636,13 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	return row.session(), ok
 }
 
-// UnrecordedScope answers the scope that a session's record lacks (UnrecordedScopes).
+var errUnrecordedScopesUnread = errors.New("session: the known-session store was opened with no reader of the scopes it lacks (WithUnrecordedScopes)")
+
+// UnrecordedScope answers the scope that a session's record lacks (UnrecordedScopes), and an error
+// where the store was opened without WithUnrecordedScopes.
 func (s *KnownSessions) UnrecordedScope(sessionID string) (*store.InterestScope, error) {
 	if s == nil || s.unrecorded == nil {
-		return nil, nil
+		return nil, errUnrecordedScopesUnread
 	}
 	return s.unrecorded(sessionID)
 }

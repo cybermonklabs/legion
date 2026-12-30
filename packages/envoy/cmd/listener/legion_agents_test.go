@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1281,4 +1283,53 @@ func TestARegistryConflictNamesNoPrivateAgentToAnOutsider(t *testing.T) {
 			t.Errorf("the batch left the private agent's entry %+v (%v), want PRIV-7's", stored, err)
 		}
 	})
+}
+
+func TestARefusedDeleteNamesNoKeyOfTheReplacedEntry(t *testing.T) {
+	t.Parallel()
+	replaced := registryEntry(privOwner, "priv", "PRIV-7", "architect")
+	next := registryEntry(privOwner, "infra", "INFRA-31", "tester")
+	good := registryEntry("ses_registry_good", "infra", "INFRA-32", "tester")
+	keys := []string{"issue." + replaced.Issue, "role." + replaced.RoleToken}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { user: admin, password: admin },
+    { user: daemon, password: daemon, permissions: { publish: { allow: [">"], deny: [%q] } } }
+  ]
+}
+`, "$KV."+bus.LegionAgentBucket+"."+key+".>"), []string{"-js"}, false)
+			rig := newPrivateRigWith(t, privateRigOptions{url: asUser(t, uri, "admin")})
+			putLegionAgent(t, rig.agents, replaced)
+			requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA"), privOwner), http.StatusOK, "register the agent for INFRA")
+			rig.makePrivate(t, "PRIV")
+			var logs logtest.Buffer
+			agents, err := legionagents.Open(t.Context(), testnats.Connect(t, asUser(t, uri, "daemon")), legionagents.WithReplicas(1),
+				legionagents.WithReadWait(time.Second), legionagents.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+			if err != nil {
+				t.Fatalf("open the legion agent registry: %v", err)
+			}
+			rig.deps.legionAgents = newLegionAgentRegistry(agents)
+			rig.rebuildRoutes()
+			for _, write := range registryWrites(t, good, next) {
+				answer := registryDaemon(t, rig, "INFRA")(http.MethodPut, write.path, write.body)
+				requireStatus(t, answer, http.StatusServiceUnavailable, "INFRA's daemon writing "+write.form)
+				requireNoPrivateAgentNamed(t, answer, "INFRA's daemon writing "+write.form)
+				for _, text := range []string{replaced.Issue, replaced.RoleToken, "architect"} {
+					if strings.Contains(answer.Body.String(), text) {
+						t.Errorf("INFRA's daemon writing %s reads %q of the replaced entry: %s", write.form, text, answer.Body)
+					}
+				}
+				if !strings.Contains(answer.Body.String(), privOwner) {
+					t.Errorf("INFRA's daemon writing %s reads %s, want the session it wrote", write.form, answer.Body)
+				}
+			}
+			if !strings.Contains(logs.String(), key+"."+privOwner) {
+				t.Errorf("the log holds %s, want the key %s of the refused delete", logs.String(), key)
+			}
+		})
+	}
 }

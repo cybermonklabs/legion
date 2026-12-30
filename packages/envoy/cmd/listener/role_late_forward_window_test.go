@@ -35,7 +35,7 @@ func TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn(t *testing.T) {
 	}
 	wrapped := newLegionAgentRegistry(agents)
 	rig.deps.legionAgents = wrapped
-	rig.deps.handoff = &legionHandoff{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions, agents: wrapped, logger: logging.New("late-window")}
+	rig.deps.handoff = &legionHandoff{private: handoffList(rig.deps), known: rig.deps.known, client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions, agents: wrapped, logger: logging.New("late-window")}
 	rig.deps.delivery.handoff = rig.deps.handoff
 
 	_, _, first := heldLateForwardAnswer(t, rig, a, "", role, message, true)

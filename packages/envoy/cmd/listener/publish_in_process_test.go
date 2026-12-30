@@ -569,7 +569,7 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}
-	return &legionHandoff{client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
+	return &legionHandoff{private: listedCopy(), client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
 		agents: newLegionAgentRegistry(agents), logger: rig.logger}
 }
 

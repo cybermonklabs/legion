@@ -2299,7 +2299,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
 			var unrecorded *store.InterestScope
-			if knownUnavailable || d.known == nil {
+			if knownUnavailable || !recordHolds(d.known, body.SessionID, registeringProjects(r)) {
 				unrecorded = unrecordedScope(r)
 			}
 			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
@@ -3480,7 +3480,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 		}
-		recorded := err == nil && d.known != nil
+		recorded := admission.Holds(registeringProjects(r), brokerToken, keyThumbprint)
 		var unrecorded *store.InterestScope
 		if !recorded {
 			unrecorded = unrecordedScope(r)

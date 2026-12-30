@@ -215,12 +215,9 @@ func (d *listenerDeps) agentHidden(hold *privateHold, sessionID string) error {
 	if err != nil {
 		entry = session.SessionEntry{}
 	}
-	scopes := []sessionScope{entryScope(entry)}
-	if entry.MachineID == "" || !notGone(d.sessions.EntryState(entry)) {
-		record, recorded := d.known.Get(sessionID)
-		if scopes, _, err = stoppedScopes(d.known, entry, record, recorded); err != nil {
-			return hold.unjudged(sessionID)
-		}
+	scopes, _, err := sessionScopes(d.sessions, d.known, sessionID, entry, copiedRecord(d.known))
+	if err != nil {
+		return hold.unjudged(sessionID)
 	}
 	for _, scope := range scopes {
 		if hidden, err := hold.over(sessionID).hides(scope.projects); err != nil || hidden {
@@ -389,14 +386,9 @@ func recordedScopes(ctx context.Context, sessions *session.SessionRegistry, know
 	if err != nil {
 		return nil, err
 	}
-	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
-		return []sessionScope{entryScope(entry)}, nil
-	}
-	record, recorded, err := known.Read(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	scopes, _, err := stoppedScopes(known, entry, record, recorded)
+	scopes, _, err := sessionScopes(sessions, known, sessionID, entry, func(sessionID string) (session.KnownSession, bool, error) {
+		return known.Read(ctx, sessionID)
+	})
 	return scopes, err
 }
 

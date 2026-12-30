@@ -251,8 +251,8 @@ func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	return item.Interest, ok
 }
 
-// UnrecordedScope answers the scope that sessionID's row holds because the known-session store does
-// not (Interest.Unrecorded), nil for none, and an error while the copy of the rows cannot be served.
+// UnrecordedScope answers the scope that sessionID's row holds because the session's known-session
+// record did not (Interest.Unrecorded), nil for none, and an error while the copy of the rows cannot be served.
 func (r *Registry) UnrecordedScope(sessionID string) (*InterestScope, error) {
 	if err := r.Servable(); err != nil {
 		return nil, err

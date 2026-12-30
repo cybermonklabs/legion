@@ -1231,11 +1231,11 @@ func main() {
 		wakes.store = wakeStorage
 	}
 
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, known: known, private: private, agents: legionAgents, logger: logger}
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,

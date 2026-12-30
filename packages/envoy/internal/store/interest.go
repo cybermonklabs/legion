@@ -18,8 +18,8 @@ import (
 //
 // A row is the session's subscriptions for the session's life, not for one of its processes. A
 // session whose process ends keeps them: the interest reaper stops the row of a session gone past
-// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics) or a scope that the
-// known-session store did not record (Unrecorded). The session's next
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics) or a scope that its
+// known-session record did not hold when the row was written (Unrecorded). The session's next
 // registration merges into the stopped row as into any other (mergeForUpsert), so a process
 // that resumes the session follows them again without naming them. A session that unsubscribes
 // the last of them or is deregistered (Registry.Remove) keeps its row with no topics. The reaper
@@ -42,8 +42,9 @@ type Interest struct {
 }
 
 // InterestScope is the projects that the session's last registration or role claim named in its
-// token, where the known-session store could not record them. The session is judged by them beside
-// its record once it stopped. A registration that the store records clears them.
+// token, where the session's known-session record did not hold them when the row was written. The
+// session is judged by them, and by its record if it has one, once it stopped. A registration whose
+// projects the record already holds clears them.
 type InterestScope struct {
 	Projects []string `json:"projects"`
 	Refused  []string `json:"refused_projects,omitempty"`
@@ -166,7 +167,7 @@ type InterestPlan struct {
 	// for it (cmd/listener's recipientCounts).
 	LeftOut []string
 	// Unrecorded replaces the row's scope of that name where it is not nil, or where Recorded says
-	// that the known-session store holds the scope of the registration that plans.
+	// that the session's known-session record already held the scope of the registration that plans.
 	Unrecorded *InterestScope
 	Recorded   bool
 	Revision   uint64

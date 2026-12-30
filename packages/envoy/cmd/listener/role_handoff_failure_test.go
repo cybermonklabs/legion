@@ -59,7 +59,7 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 		name, project string
 		named         bool
 	}{
-		{"a session of a project the sender may not see", "PRIV", false},
+		{"a session the listener has no record of", "", false},
 		{"control: a session the sender sees", "PUB", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -67,7 +67,9 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 			rig := newPrivateRig(t)
 			entry := legionAgentEntry(stopped, "INFRA-204", "tester")
 			withLegionAgent(t, rig.deps, entry)
-			registerScoped(t, rig.deps.known, "named:"+row.project+":agent@example.com", []string{row.project}, stopped)
+			if row.project != "" {
+				registerScoped(t, rig.deps.known, "named:"+row.project+":agent@example.com", []string{row.project}, stopped)
+			}
 			rig.makePrivate(t, "PRIV")
 			var tries atomic.Int64
 			rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {

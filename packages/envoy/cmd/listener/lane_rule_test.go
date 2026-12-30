@@ -570,7 +570,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			}
 			cfg := harness.config
 			cfg.clock = heldToTheGiveUp(t)
-			cfg.handoff = &legionHandoff{client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
+			cfg.handoff = &legionHandoff{private: listedCopy(), client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 				agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs)}
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: session, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204"}, nil); err != nil {
 				t.Fatalf("record the interest row the stopped agent left: %v", err)

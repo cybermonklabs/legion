@@ -34,7 +34,7 @@ type InterestSweep struct {
 // (InterestReapAllowance); a row exactly that old is left as it is. heartbeat answers the
 // session's last heartbeat in Unix ms, or 0 where the listener knows none, and then the grace
 // counts from the row's UpdatedAt alone. A row it stops keeps the session's subscriptions
-// (keptTopics) for its next registration, and the scope that the known-session store did not record
+// (keptTopics) for its next registration, and the scope that its known-session record did not hold
 // (Interest.Unrecorded). The reaper deletes a row with neither, a row it cannot stop because the
 // bucket refuses it, a row not yet stopped whose later time is past the session's life
 // (StoppedInterestRetention plus InterestRefreshAge), and a stopped row whose own UpdatedAt is

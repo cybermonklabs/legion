@@ -454,7 +454,8 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 		cfg := harness.config
 		cfg.handoff = &legionHandoff{
-			client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
+			private: listedCopy(),
+			client:  cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 			agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 		}
 		if _, err := harness.registry.Upsert(store.Interest{SessionID: formsA, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204"}, nil); err != nil {

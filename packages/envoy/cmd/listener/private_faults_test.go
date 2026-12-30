@@ -153,10 +153,9 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	const agent = "ses_handed_priv"
+	const agent = "ses_handed_unrecorded"
 	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
 	withLegionAgent(t, rig.deps, entry)
-	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
 	rig.deps.handoff.client, rig.deps.delivery.logger = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048)), rig.harness.config.logger
 	rig.rebuildRoutes()
 	rig.makePrivate(t, "PRIV")

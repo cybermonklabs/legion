@@ -52,7 +52,7 @@ func newWakeCopiesRig(t *testing.T) *wakeCopiesRig {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	registry := newLegionAgentRegistry(agents)
-	handoff := &legionHandoff{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
+	handoff := &legionHandoff{private: handoffList(rig.deps), known: rig.deps.known, client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
 		agents: registry, logger: rig.deps.delivery.logger, clock: heldToTheGiveUp(t)}
 	rig.deps.legionAgents = registry
 	rig.deps.handoff = handoff

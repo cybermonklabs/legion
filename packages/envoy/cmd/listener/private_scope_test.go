@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +30,14 @@ import (
 )
 
 func listedCopy(projects ...string) *privateProjects {
-	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.recordRead(projects, "", copied.now())
+	copied, at := newPrivateProjects(nil, logging.New("test")), time.Now()
+	copied.now = func() time.Time { return at }
+	copied.recordRead(projects, "", at)
 	return copied
+}
+
+func handoffList(d *listenerDeps) *privateProjects {
+	return cmp.Or(d.privateProjects, listedCopy())
 }
 
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
@@ -339,7 +345,7 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known, "ses_scopes_judged", row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -348,10 +354,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known, "ses_scopes_judged", session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes(nil, "ses_scopes_judged", entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -868,7 +874,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 			rig := newPrivateRig(t)
 			agents := registry.open(t, rig)
 			rig.deps.legionAgents = agents
-			rig.deps.handoff = &legionHandoff{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions, agents: agents, logger: logging.New("test")}
+			rig.deps.handoff = &legionHandoff{private: rig.private, known: rig.deps.known, client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions, agents: agents, logger: logging.New("test")}
 			rig.deps.delivery.handoff = rig.deps.handoff
 			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the INFRA session's registration")
 			if private {

@@ -125,7 +125,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 	}
 	entry, _ := cfg.sessions.Lookup(sessionID)
 	record, recorded := cfg.known.Get(sessionID)
-	scopes, held, unread := stoppedScopes(cfg.known, entry, record, recorded)
+	scopes, held, unread := stoppedScopes(cfg.known, sessionID, entry, record, recorded)
 	switch {
 	case unread != nil:
 		scopes = []sessionScope{{token: tokenNames}}

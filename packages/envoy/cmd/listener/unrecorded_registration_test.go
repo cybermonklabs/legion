@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,9 +244,151 @@ func TestAStoppedSessionIsNotJudgedWhileItsRowCannotBeRead(t *testing.T) {
 		{"a copy that holds no row of the session (control)", rig.deps.registry, false},
 	} {
 		known := openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithUnrecordedScopes(row.registry.UnrecordedScope))
-		scopes, _, err := stoppedScopes(known, session.SessionEntry{}, record, recorded)
+		scopes, _, err := stoppedScopes(known, stopped, session.SessionEntry{}, record, recorded)
 		if errors.Is(err, session.ErrKnownSessionsUnavailable) != row.unread || (err == nil) == row.unread || row.unread && len(scopes) > 0 {
 			t.Errorf("%s: the stopped session is judged by %+v, %v; want no judgement %t", row.name, scopes, err, row.unread)
 		}
 	}
+}
+
+func tokenOfProjects(rig *privateRig, projects ...string) string {
+	token := "access-token-of-" + privOwner + "-for-" + strings.Join(projects, "-")
+	answer := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
+	answer.Projects = projects
+	rig.broker.Says(token, answer)
+	return token
+}
+
+func TestAnAgentIsHiddenByTheRegistrationsThatTheStoreDidNotRecord(t *testing.T) {
+	t.Parallel()
+	infra, priv := []string{"INFRA"}, []string{"PRIV"}
+	for _, row := range []struct {
+		name          string
+		before, after []string
+		outage        bool
+		runsOut       bool
+	}{
+		{"its first registration came during the outage, and it stopped", nil, nil, true, false},
+		{"its first registration came during the outage, and its entry ran out", nil, nil, true, true},
+		{"its registration after the outage failed at the record, and its entry ran out", infra, priv, true, true},
+		{"its registration without an outage failed at the record, and its entry ran out", infra, priv, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			known := rig.deps.known
+			register := func(projects []string) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.subscribe(t, tokenOfProjects(rig, projects...), privOwner)
+			}
+			if row.before != nil {
+				requireStatus(t, register(row.before), http.StatusOK, "the registration before the outage")
+			}
+			if row.outage {
+				rig.deps.known = &session.KnownSessions{}
+				rig.rebuildRoutes()
+				requireStatus(t, register(priv), http.StatusOK, "the registration during the outage")
+				rig.deps.known = known
+				rig.rebuildRoutes()
+			}
+			if row.after != nil {
+				known.SetRegistrationWriteFault(func(context.Context, string, []byte) error { return errors.New("the record's write ended here") })
+				if answer := register(row.after); answer.Code == http.StatusOK {
+					t.Fatalf("UNKNOWN: the registration whose record write fails answers %d, so the case tests nothing", answer.Code)
+				}
+				known.SetRegistrationWriteFault(nil)
+			}
+			if row.runsOut {
+				entries, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+				if err != nil {
+					t.Fatalf("open %s: %v", bus.SessionBucket, err)
+				}
+				if err := entries.Delete(privOwner); err != nil {
+					t.Fatalf("end the agent's entry: %v", err)
+				}
+			} else {
+				requireStatus(t, rig.callDispatch(t, http.MethodDelete, "/v1/sessions/"+privOwner, ""), http.StatusOK, "the agent's stop")
+			}
+			testwait.Eventually(t, "the agent to be gone", func() bool {
+				_, state := rig.deps.sessions.Lookup(privOwner)
+				return state == session.Gone
+			})
+			if record, recorded := known.Get(privOwner); recorded != (row.before != nil) || recorded && !slices.Equal(record.ScopeProjects(), row.before) {
+				t.Fatalf("UNKNOWN: the agent's record holds %v (%t), so the case tests nothing", record.ScopeProjects(), recorded)
+			}
+
+			outsiders := registryOutsiders(t, rig)
+			before := agentRegistryState(t, rig)
+			for name, call := range outsiders {
+				for _, path := range []string{"/v1/registry/" + privOwner + "?include=stopped", "/v1/interests/" + privOwner} {
+					if answer := call(http.MethodGet, path, ""); answer.Code != http.StatusNotFound {
+						t.Errorf("%s reads %s: %d %s, want 404", name, path, answer.Code, answer.Body)
+					}
+				}
+				for _, write := range registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), registryEntry(privOwner, "infra", "INFRA-31", "tester")) {
+					asked := name + " writing " + write.form + " for the agent"
+					requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
+					requireAgentRegistryState(t, rig, before, asked)
+				}
+			}
+			own := registryEntry(privOwner, "priv", "PRIV-7", "architect")
+			requireRegistryStores(t, registryDaemon(t, rig, "PRIV"), own, "PRIV's daemon writing the entry of its own agent")
+			misplaced := registryEntry(privOwner, "infra", "INFRA-31", "tester")
+			putMisplacedIndex(t, rig, misplaced)
+			for name, call := range outsiders {
+				for _, path := range append(legionAgentLists(misplaced), "/v1/legion/agents/sessions/"+privOwner) {
+					if answer := call(http.MethodGet, path, ""); strings.Contains(answer.Body.String(), `"session_id":"`+privOwner) {
+						t.Errorf("%s reads the agent in %s: %d %s", name, path, answer.Code, answer.Body)
+					}
+				}
+			}
+		})
+	}
+}
+
+func putMisplacedIndex(t *testing.T, rig *privateRig, entry legionagents.Entry) {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
+	}
+	for _, key := range []string{"issue." + entry.Issue + "." + entry.SessionID, "role." + entry.RoleToken + "." + entry.SessionID} {
+		if _, err := kv.Put(key, []byte(marshalled(t, entry))); err != nil {
+			t.Fatalf("store %s: %v", key, err)
+		}
+	}
+}
+
+func TestTheRowsScopeGoesOnceTheRecordHoldsTheSame(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	row := func() *store.InterestScope {
+		t.Helper()
+		scope, err := rig.deps.registry.UnrecordedScope(privOwner)
+		if err != nil {
+			t.Fatalf("read the row's scope: %v", err)
+		}
+		return scope
+	}
+	register := func(projects ...string) {
+		t.Helper()
+		requireStatus(t, rig.subscribe(t, tokenOfProjects(rig, projects...), privOwner), http.StatusOK, "a registration")
+	}
+	register("PRIV")
+	if scope := row(); scope == nil || !slices.Equal(scope.Projects, []string{"PRIV"}) {
+		t.Errorf("after the first registration the row holds %+v, want PRIV", scope)
+	}
+	claimed := rig.claimAs(t, tokenOfProjects(rig, "INFRA"), privOwner, "legion-infra-infra-31-tester")
+	requireStatus(t, claimed, http.StatusOK, "a claim with a token of INFRA")
+	if scope := row(); scope == nil || !slices.Equal(scope.Projects, []string{"INFRA"}) {
+		t.Errorf("after the claim the row holds %+v, want INFRA", scope)
+	}
+	register("INFRA")
+	if scope := row(); scope != nil {
+		t.Errorf("after a registration that the record already holds, the row holds %+v, want none", scope)
+	}
+	requireStatus(t, rig.callDispatch(t, http.MethodDelete, "/v1/sessions/"+privOwner, ""), http.StatusOK, "the agent's stop")
+	requireStatus(t, rig.callShared(t, http.MethodGet, "/v1/registry/"+privOwner+"?include=stopped", ""), http.StatusOK, "an outsider's read of an agent of INFRA")
 }

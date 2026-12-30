@@ -87,7 +87,7 @@ func TestADeliveryHandOffOnlyRemovesWhatTheDaemonsProjectMayNotSeeOfTheOriginalS
 			stateAnswering(t, agents, "infra", true)
 			cfg := harness.config
 			cfg.private, cfg.known = private, known
-			cfg.handoff = &legionHandoff{client: cfg.client, registry: cfg.registry, sessions: cfg.sessions, agents: newLegionAgentRegistry(agents), logger: cfg.logger, clock: cfg.clock}
+			cfg.handoff = &legionHandoff{private: private, known: known, client: cfg.client, registry: cfg.registry, sessions: cfg.sessions, agents: newLegionAgentRegistry(agents), logger: cfg.logger, clock: cfg.clock}
 			cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 			handler := jetStreamDeliveryHandler(cfg)
 			began, resume, finished := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
@@ -110,7 +110,7 @@ func TestADeliveryHandOffOnlyRemovesWhatTheDaemonsProjectMayNotSeeOfTheOriginalS
 				t.Fatalf("publish newer sender details before handoff: %v", err)
 			}
 			if row.missingList {
-				cfg.private = nil
+				cfg.private, cfg.handoff.private = nil, nil
 				handler = jetStreamDeliveryHandler(cfg)
 			}
 			if row.unknownList {

@@ -238,6 +238,11 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	if record, ok := known.Get("ses_any"); ok || record.SessionID != "" {
 		t.Errorf("Get on a nil store = %#v, %v, want no record", record, ok)
 	}
+	for name, store := range map[string]*KnownSessions{"a nil store": known, "a store opened without WithUnrecordedScopes": {}} {
+		if scope, err := store.UnrecordedScope("ses_any"); err == nil || scope != nil {
+			t.Errorf("UnrecordedScope on %s = %+v, %v, want an error", name, scope, err)
+		}
+	}
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})

@@ -285,6 +285,17 @@ func (p *privateProjects) anyPrivate(projects []string) (bool, error) {
 	return slices.ContainsFunc(named, func(project string) bool { return slices.Contains(private, project) }), nil
 }
 
+func (p *privateProjects) othersPrivate(project string) (bool, error) {
+	if p == nil {
+		return true, nil
+	}
+	private, readable := p.current()
+	if !readable {
+		return false, errPrivateProjectsUnknown
+	}
+	return slices.ContainsFunc(private, func(other string) bool { return other != project }), nil
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0
@@ -704,7 +715,25 @@ func (h *privateHold) unjudged(sessionID string) error {
 	return errSessionUnjudged
 }
 
-func stoppedScopes(known *session.KnownSessions, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
+func sessionScopes(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry, read func(sessionID string) (session.KnownSession, bool, error)) (scopes []sessionScope, held bool, err error) {
+	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
+		return []sessionScope{entryScope(entry)}, true, nil
+	}
+	record, recorded, err := read(sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	return stoppedScopes(known, sessionID, entry, record, recorded)
+}
+
+func copiedRecord(known *session.KnownSessions) func(sessionID string) (session.KnownSession, bool, error) {
+	return func(sessionID string) (session.KnownSession, bool, error) {
+		record, recorded := known.Get(sessionID)
+		return record, recorded, nil
+	}
+}
+
+func stoppedScopes(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
 	hasEntry := entry.MachineID != ""
 	if !recorded && knownUnread(known) {
 		return nil, false, errSessionUnjudged
@@ -720,16 +749,15 @@ func stoppedScopes(known *session.KnownSessions, entry session.SessionEntry, rec
 		return []sessionScope{entryScope(entry)}, true, nil
 	case recorded:
 		scopes = []sessionScope{recordScope(record)}
-		unrecorded, err := known.UnrecordedScope(record.SessionID)
-		if err != nil {
-			return nil, false, errSessionUnjudged
-		}
-		if unrecorded != nil {
-			scopes = append(scopes, sessionScope{projects: unrecorded.Projects, refused: unrecorded.Refused, token: tokenNames})
-		}
-		return scopes, true, nil
 	}
-	return nil, false, nil
+	unrecorded, err := known.UnrecordedScope(sessionID)
+	if err != nil {
+		return nil, false, errSessionUnjudged
+	}
+	if unrecorded != nil {
+		scopes = append(scopes, sessionScope{projects: unrecorded.Projects, refused: unrecorded.Refused, token: tokenNames})
+	}
+	return scopes, len(scopes) > 0, nil
 }
 
 func (h *privateHold) blind() bool {
@@ -809,7 +837,12 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 		return soughtSession{}, err
 	}
 	known, recorded := d.known.Get(sessionID)
-	hidden, hideErr := hold.hidesRecorded(d.known, sessionID, entry, known, recorded, false)
+	var hidden bool
+	var hideErr error
+	if hold.mayHide() {
+		scopes, _, unjudged := stoppedScopes(d.known, sessionID, entry, known, recorded)
+		hidden, hideErr = hold.hidesScopes(sessionID, scopes, unjudged)
+	}
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err
@@ -847,18 +880,9 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	return false, nil
 }
 
-func (h *privateHold) hidesRecorded(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
-	if !h.mayHide() {
-		return false, nil
-	}
-	scopes, held, err := stoppedScopes(known, entry, record, recorded)
-	switch {
-	case err != nil:
+func (h *privateHold) hidesScopes(sessionID string, scopes []sessionScope, unjudged error) (bool, error) {
+	if unjudged != nil {
 		return false, h.unjudged(sessionID)
-	case !held && !unheld:
-		return false, nil
-	case !held:
-		scopes = []sessionScope{{}}
 	}
 	return h.over(sessionID).hidesScope(scopes...)
 }
@@ -897,11 +921,14 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 }
 
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
-	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
-		return h.over(sessionID).hidesScope(entryScope(entry))
+	if !h.mayHide() {
+		return false, nil
 	}
-	record, recorded := known.Get(sessionID)
-	return h.hidesRecorded(known, sessionID, entry, record, recorded, true)
+	scopes, held, err := sessionScopes(sessions, known, sessionID, entry, copiedRecord(known))
+	if !held {
+		scopes = []sessionScope{{}}
+	}
+	return h.hidesScopes(sessionID, scopes, err)
 }
 
 func (h *privateHold) shownSessions(sessions *session.SessionRegistry, known *session.KnownSessions, ids []string) ([]string, error) {
