@@ -377,10 +377,8 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		return copySource{}, err
 	}
 	var extensions []string
-	var policies bool
 	for _, toc := range tocs {
 		extensions = append(extensions, toc.extensions...)
-		policies = policies || toc.policies
 	}
 	slices.Sort(extensions)
 	extensions = slices.Compact(extensions)
@@ -391,10 +389,8 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if len(missing) > 0 {
 		return copySource{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
 	}
-	if policies {
-		if err := makeRequestRoles(ctx, conn); err != nil {
-			return copySource{}, err
-		}
+	if err := makeRequestRoles(ctx, conn); err != nil {
+		return copySource{}, err
 	}
 	for _, part := range sortedKeys(tocs) {
 		if len(tocs[part].extensions) == 0 {
@@ -452,13 +448,11 @@ func sectionSuffix(section string) string {
 var (
 	tocExtension        = regexp.MustCompile(`^\d+; \d+ \d+ EXTENSION - (\S+)`)
 	tocExtensionComment = regexp.MustCompile(`^\d+; \d+ \d+ COMMENT - EXTENSION \S+`)
-	tocPolicy           = regexp.MustCompile(`^\d+; \d+ \d+ POLICY `)
 )
 
 type dumpTOC struct {
 	extensionList, restList string
 	extensions              []string
-	policies                bool
 }
 
 func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir string) (map[string]dumpTOC, error) {
@@ -490,7 +484,6 @@ func readDumpTOC(ctx context.Context, path, base string) (dumpTOC, error) {
 			toc.extensions = append(toc.extensions, tocExtension.FindStringSubmatch(line)[1])
 		case tocExtensionComment.MatchString(line):
 		default:
-			toc.policies = toc.policies || tocPolicy.MatchString(line)
 			restLines = append(restLines, line)
 		}
 	}
@@ -517,12 +510,13 @@ func missingExtensions(ctx context.Context, conn *pgx.Conn, names []string) ([]s
 	return missing, nil
 }
 
-// makeRequestRoles makes the roles that a Dispatch dump's row policies name, where the server
-// lacks them. Roles belong to the whole server, so a second restore into it finds them made. Only a
-// restore of a dump with a policy calls it, because it needs a login that may create roles.
+// makeRequestRoles makes the roles of Dispatch's migrations (request-roles.sql), where the server
+// lacks them. Roles belong to the whole server, so a second restore into it finds them made. Every
+// restore calls it, a dump without a policy too, because the migrations that run after the restore
+// name the roles. It needs a login that may create roles, as those migrations do.
 func makeRequestRoles(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, requestRolesSQL); err != nil {
-		return fmt.Errorf("make the roles that the dump's policies name: %w", err)
+		return fmt.Errorf("make the roles of Dispatch's migrations: %w", err)
 	}
 	return nil
 }
@@ -600,9 +594,10 @@ name each column of the masking decision as masked, while more masked columns ar
 whose SHA-256 or size differs, naming it;
 a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
 and an extension the dump creates that the target's server does not offer, naming it. It then
-creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
-the parts in the manifest's load order: pg_restore --section for a custom-format part, psql -v
-ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.
+makes the roles of Dispatch's migrations that the target's server lacks, creates the dump's
+extensions from its custom-format parts, leaving out their comments, and loads the parts in the
+manifest's load order: pg_restore --section for a custom-format part, psql -v ON_ERROR_STOP=1 for a
+.sql part, and COPY ... FROM STDIN for a .copy part.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format
 dump the manifest names by seed.dump_sha256, whose parts are file artifacts of -seed-issue, which
