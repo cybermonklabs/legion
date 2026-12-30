@@ -3,12 +3,17 @@ import pathlib
 import unittest
 
 
+def load_judge():
+    path = pathlib.Path(__file__).with_name("login-dispatch-judge.py")
+    spec = importlib.util.spec_from_file_location("follower_judge", path)
+    judge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(judge)
+    return judge
+
+
 class FollowerEvidenceTests(unittest.TestCase):
     def setUp(self):
-        path = pathlib.Path(__file__).with_name("login-dispatch-judge.py")
-        spec = importlib.util.spec_from_file_location("follower_judge", path)
-        self.judge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.judge)
+        self.judge = load_judge()
 
     def round(self, side, phase="stored", index=0, last=100, **changes):
         row = dict(kind="round", side=side, phase=phase, index=index, sessions=100,
@@ -188,6 +193,255 @@ class FollowerEvidenceTests(unittest.TestCase):
     def test_distance_cannot_omit_round_trip_measurements(self):
         rows = [row for row in self.distance() if row.get("kind") != "network"]
         self.assertFalse(self.judge.judge(rows)["passed"])
+
+
+SECOND = 10**9
+CONTACT = 1_800_000_000 * SECOND
+SERVICES = ("ahead", "behind")
+DEPENDENT = ("private", "preparing", "limited")
+INDEPENDENT = ("public", "platform")
+
+
+class OutageEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.judge = load_judge()
+
+    def evidence(self, form="full"):
+        rows = [dict(kind="configuration", case="dispatch-outage", form=form, binding="test-process",
+                     candidate="a" * 40, clocks_ns=dict(ahead=60 * SECOND, behind=-60 * SECOND)),
+                dict(kind="source", answered=0, unanswered=dict(ahead=300, behind=299),
+                     last_answer_ns=CONTACT + SECOND // 100)]
+        aged = dict.fromkeys(("stopped", "minute-1", "minute-9", "minute-10", "minute-11", "back"), 0)
+        if form == "short":
+            aged.update({"minute-1": 50, "minute-9": 560, "minute-10": 560, "minute-11": 610})
+        for name, age in (("stopped", 3), ("minute-1", 61), ("minute-9", 541), ("minute-10", 600), ("minute-11", 662)):
+            rows.append(dict(self.at(age, aged[name]), kind="moment", name=name, aged_ns=aged[name] * SECOND,
+                             away_ns=(age - 1 - aged[name]) * SECOND))
+        rows.append(dict(kind="moment", name="back", aged_ns=0, away_ns=665 * SECOND,
+                         contact_at_ns=CONTACT + 664 * SECOND, db_at_ns=CONTACT + 665 * SECOND))
+        for service in SERVICES:
+            for who in DEPENDENT + INDEPENDENT:
+                rows.append(self.login(who, service, "wave", 1))
+                rows.append(self.login(who, service, "minute-9", 542))
+                for moment, age in (("minute-1", 61), ("minute-9", 541)):
+                    rows.append(dict(self.at(age), kind="stands", who=who, service=service, opened="wave",
+                                     moment=moment, alive=True))
+            for who in DEPENDENT:
+                for opened in ("wave", "minute-9"):
+                    if form == "full" or opened == "minute-9":
+                        rows.append(dict(self.at(598), kind="ended", who=who, service=service, opened=opened,
+                                         reason="Authentication Expired"))
+                rows.append(self.login(who, service, "minute-10", 601, admitted=False, reason="access_contact_lost"))
+                rows.append(self.login(who, service, "back", 1))
+            for who in INDEPENDENT:
+                rows.append(self.login(who, service, "minute-10", 602))
+                rows.append(dict(self.at(603), kind="stands", who=who, service=service, opened="minute-9",
+                                 moment="minute-10", alive=True))
+        return rows
+
+    def at(self, age, aged=0):
+        contact = CONTACT - aged * SECOND
+        return dict(contact_at_ns=contact, db_at_ns=contact + age * SECOND)
+
+    def login(self, who, service, moment, age, admitted=True, reason=""):
+        return dict(self.at(age), kind="login", who=who, service=service, moment=moment, admitted=admitted, reason=reason)
+
+    def one(self, rows, **fields):
+        found = [row for row in rows if all(row.get(name) == value for name, value in fields.items())]
+        self.assertEqual(len(found), 1, fields)
+        return found[0]
+
+    def without(self, **fields):
+        rows = self.evidence()
+        rows.remove(self.one(rows, **fields))
+        return self.judge.judge(rows)["failures"]
+
+    def changed(self, changes, **fields):
+        rows = self.evidence()
+        self.one(rows, **fields).update(changes)
+        return self.judge.judge(rows)["failures"]
+
+    def test_a_whole_outage_qualifies(self):
+        result = self.judge.judge(self.evidence())
+        self.assertEqual(result["failures"], [])
+        self.assertTrue(result["passed"] and result["qualifying"])
+        self.assertEqual(result["not_shown"], [])
+
+    def test_the_short_form_passes_and_never_qualifies(self):
+        rows = self.evidence("short")
+        result = self.judge.judge(rows)
+        self.assertEqual(result["failures"], [])
+        self.assertTrue(result["passed"])
+        self.assertFalse(result["qualifying"])
+        self.assertEqual(result["form"], "short")
+        self.assertIn("never qualifies", " ".join(result["not_shown"]))
+        whole = self.evidence()
+        whole[0]["form"] = "short"
+        self.assertFalse(self.judge.judge(whole)["qualifying"])
+
+    def test_the_short_form_is_held_to_every_other_condition(self):
+        rows = self.evidence("short")
+        rows.remove(self.one(rows, kind="ended", who="private", service="ahead", opened="minute-9"))
+        result = self.judge.judge(rows)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["failures"], ["private at ahead from minute-9 did not end"])
+
+    def test_a_contact_that_was_moved_by_hand_is_no_whole_outage(self):
+        rows = self.evidence("short")
+        rows[0]["form"] = "full"
+        failures = self.judge.judge(rows)["failures"]
+        self.assertIn("the stored contact was moved by hand", failures)
+        self.assertIn("the source was away for less than eleven minutes", failures)
+
+    def test_an_outage_below_eleven_minutes_fails(self):
+        self.assertEqual(self.changed(dict(away_ns=660 * SECOND - 1), kind="moment", name="minute-11"),
+                         ["the source was away for less than eleven minutes"])
+
+    def test_the_configuration_names_a_form_a_commit_and_two_clocks_two_minutes_apart(self):
+        for changes, failure in (
+                (dict(form="quick"), "unknown form of the outage"),
+                (dict(candidate="a" * 39), "missing full candidate commit"),
+                (dict(binding="production"), "unknown source binding"),
+                (dict(clocks_ns=dict(ahead=60 * SECOND)), "the clocks are not two minutes apart, one ahead and one behind"),
+                (dict(clocks_ns=dict(ahead=59 * SECOND, behind=-60 * SECOND)), "the clocks are not two minutes apart, one ahead and one behind"),
+                (dict(clocks_ns=dict(ahead=120 * SECOND, behind=0)), "the clocks are not two minutes apart, one ahead and one behind")):
+            with self.subTest(failure, **changes):
+                self.assertIn(failure, self.changed(changes, kind="configuration"))
+                result = self.evidence()
+                result[0].update(changes)
+                self.assertFalse(self.judge.judge(result)["qualifying"])
+
+    def test_each_moment_is_there_once(self):
+        for name in ("stopped", "minute-1", "minute-9", "minute-10", "minute-11", "back"):
+            with self.subTest(name):
+                self.assertEqual(self.without(kind="moment", name=name), ["missing or repeated moment " + name])
+                rows = self.evidence()
+                rows.append(dict(self.one(rows, kind="moment", name=name)))
+                self.assertEqual(self.judge.judge(rows)["failures"], ["missing or repeated moment " + name])
+
+    def test_each_moment_comes_at_its_age_of_the_contact(self):
+        for name, age in (("minute-9", 539), ("minute-9", 600), ("minute-10", 599), ("minute-10", 660), ("minute-11", 659)):
+            with self.subTest(name, age=age):
+                self.assertEqual(self.changed(self.at(age), kind="moment", name=name),
+                                 [name + " came at another age of the contact"])
+
+    def test_the_alarms_condition_holds_at_minute_one(self):
+        for age in (60, 120):
+            with self.subTest(age=age):
+                self.assertEqual(self.changed(self.at(age), kind="moment", name="minute-1"),
+                                 ["the alarm's condition did not hold at minute one"])
+
+    def test_nothing_renews_the_contact_while_the_source_is_away(self):
+        for name in ("minute-1", "minute-9", "minute-10", "minute-11"):
+            with self.subTest(name):
+                row = self.one(self.evidence(), kind="moment", name=name)
+                self.assertEqual(self.changed(dict(contact_at_ns=row["contact_at_ns"] + 1, db_at_ns=row["db_at_ns"] + 1),
+                                              kind="moment", name=name),
+                                 ["the contact moved before " + name + " while the source was away"])
+
+    def test_the_source_is_away_and_both_services_go_on_asking(self):
+        self.assertEqual(self.without(kind="source"), ["missing or repeated record of the source"])
+        self.assertEqual(self.changed(dict(answered=1), kind="source"), ["the source answered while it was away"])
+        for service in SERVICES:
+            with self.subTest(service):
+                unanswered = dict(ahead=300, behind=299)
+                unanswered[service] = 0
+                self.assertEqual(self.changed(dict(unanswered=unanswered), kind="source"),
+                                 [service + " asked nothing while the source was away"])
+
+    def test_the_stored_contact_is_no_newer_than_the_sources_last_answer(self):
+        self.assertEqual(self.changed(dict(last_answer_ns=CONTACT - 1), kind="source"),
+                         ["the stored contact is newer than the source's last answer"])
+
+    def test_everybody_signs_in_at_both_services_before_the_outage_and_at_minute_nine(self):
+        for moment in ("wave", "minute-9"):
+            for who in DEPENDENT + INDEPENDENT:
+                for service in SERVICES:
+                    with self.subTest(moment, who=who, service=service):
+                        named = dict(kind="login", who=who, service=service, moment=moment)
+                        self.assertEqual(self.without(**named), [f"{who} did not sign in at {service}, {moment}"])
+                        self.assertEqual(self.changed(dict(admitted=False, reason="access_lost"), **named),
+                                         [f"{who} was refused at {service}, {moment}: access_lost"])
+
+    def test_a_refusal_beside_an_admission_fails_unless_the_database_was_late(self):
+        for reason, failures in (("access_contact_lost", ["private was refused at ahead, minute-9: access_contact_lost"]),
+                                 ("path_try_again", [])):
+            with self.subTest(reason):
+                rows = self.evidence()
+                rows.append(self.login("private", "ahead", "minute-9", 543, admitted=False, reason=reason))
+                self.assertEqual(self.judge.judge(rows)["failures"], failures)
+
+    def test_the_sign_ins_of_minute_nine_come_before_minute_ten(self):
+        for age in (539, 600):
+            with self.subTest(age=age):
+                self.assertEqual(self.changed(self.at(age), kind="login", who="private", service="ahead", moment="minute-9"),
+                                 ["private signed in at ahead at another age of the contact than minute-9"])
+
+    def test_the_wave_stands_at_minute_one_and_at_minute_nine(self):
+        for moment in ("minute-1", "minute-9"):
+            for who in DEPENDENT + INDEPENDENT:
+                for service in SERVICES:
+                    with self.subTest(moment, who=who, service=service):
+                        named = dict(kind="stands", who=who, service=service, moment=moment)
+                        failure = [f"{who} at {service} from wave did not stand at {moment}"]
+                        self.assertEqual(self.without(**named), failure)
+                        self.assertEqual(self.changed(dict(alive=False), **named), failure)
+
+    def test_whoever_depends_on_the_contact_is_off_by_minute_ten(self):
+        for who in DEPENDENT:
+            for service in SERVICES:
+                for opened in ("wave", "minute-9"):
+                    with self.subTest(who, service=service, opened=opened):
+                        named = dict(kind="ended", who=who, service=service, opened=opened)
+                        login = f"{who} at {service} from {opened}"
+                        self.assertEqual(self.without(**named), [login + " did not end"])
+                        self.assertEqual(self.changed(self.at(601), **named), [login + " outlived the contact's ten minutes"])
+                        self.assertEqual(self.changed(dict(reason="Client Closed"), **named),
+                                         [login + " ended for another reason: Client Closed"])
+
+    def test_nobody_is_off_before_the_contact_is_over(self):
+        self.assertEqual(self.changed(self.at(594), kind="ended", who="limited", service="behind", opened="minute-9"),
+                         ["limited at behind from minute-9 ended while its right stood"])
+
+    def test_whoever_depends_on_the_contact_is_refused_after_minute_ten(self):
+        for who in DEPENDENT:
+            for service in SERVICES:
+                with self.subTest(who, service=service):
+                    named = dict(kind="login", who=who, service=service, moment="minute-10")
+                    refused = [f"{who} was not refused at {service} for the lost contact"]
+                    self.assertEqual(self.without(**named), refused)
+                    self.assertEqual(self.changed(dict(reason="path_try_again"), **named), refused)
+                    self.assertEqual(self.changed(self.at(599), **named), refused)
+                    self.assertEqual(self.changed(dict(admitted=True, reason=""), **named),
+                                     [f"{who} signed in at {service} without Dispatch after minute ten"])
+
+    def test_everybody_else_stays_and_signs_in_again_after_minute_ten(self):
+        for who in INDEPENDENT:
+            for service in SERVICES:
+                with self.subTest(who, service=service):
+                    stands = dict(kind="stands", who=who, service=service, moment="minute-10")
+                    failure = [f"{who} at {service} from minute-9 did not stand at minute-10"]
+                    self.assertEqual(self.without(**stands), failure)
+                    self.assertEqual(self.changed(dict(alive=False), **stands), failure)
+                    self.assertEqual(self.changed(self.at(599), **stands), failure)
+                    again = dict(kind="login", who=who, service=service, moment="minute-10")
+                    self.assertEqual(self.without(**again), [f"{who} did not sign in at {service}, minute-10"])
+                    self.assertEqual(self.changed(dict(admitted=False, reason="access_contact_lost"), **again),
+                                     [f"{who} was refused at {service}, minute-10: access_contact_lost"])
+                    self.assertEqual(self.changed(self.at(599), **again),
+                                     [f"{who} signed in at {service} at another age of the contact than minute-10"])
+
+    def test_the_source_comes_back_and_so_do_the_ones_who_depend_on_it(self):
+        minute = self.one(self.evidence(), kind="moment", name="minute-11")
+        self.assertEqual(self.changed(dict(contact_at_ns=minute["db_at_ns"]), kind="moment", name="back"),
+                         ["the contact did not come back with the source"])
+        for who in DEPENDENT:
+            for service in SERVICES:
+                with self.subTest(who, service=service):
+                    named = dict(kind="login", who=who, service=service, moment="back")
+                    self.assertEqual(self.without(**named), [f"{who} did not sign in at {service}, back"])
+                    self.assertEqual(self.changed(dict(admitted=False, reason="access_contact_lost"), **named),
+                                     [f"{who} was refused at {service}, back: access_contact_lost"])
 
 
 if __name__ == "__main__":

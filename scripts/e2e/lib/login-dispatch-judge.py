@@ -8,12 +8,137 @@ def positive(value):
     return type(value) is int and value > 0
 
 
+SECOND = 10**9
+OUTAGE_SERVICES = ("ahead", "behind")
+OUTAGE_DEPENDENT = ("private", "preparing", "limited")
+OUTAGE_INDEPENDENT = ("public", "platform")
+OUTAGE_EVERYBODY = OUTAGE_DEPENDENT + OUTAGE_INDEPENDENT
+OUTAGE_MOMENTS = ("stopped", "minute-1", "minute-9", "minute-10", "minute-11", "back")
+OUTAGE_AGES = {"minute-9": (540, 600), "minute-10": (600, 660), "minute-11": (660, float("inf"))}
+
+
+def full_commit(value):
+    return isinstance(value, str) and len(value) == 40 and all(c in "0123456789abcdef" for c in value)
+
+
+def contact_age(row):
+    return row["db_at_ns"] - row["contact_at_ns"]
+
+
+def alarm_contact_age(moment):
+    return contact_age(moment)
+
+
+def at_age(row, moment):
+    low, high = OUTAGE_AGES[moment]
+    return low * SECOND <= contact_age(row) < high * SECOND
+
+
+def judge_outage(config, rows):
+    failures = []
+    short = config.get("form") == "short"
+    clocks = config.get("clocks_ns", {})
+
+    def picked(**fields):
+        return [row for row in rows if all(row.get(name) == value for name, value in fields.items())]
+
+    if config.get("form") not in ("full", "short"):
+        failures.append("unknown form of the outage")
+    if config.get("binding") != "test-process":
+        failures.append("unknown source binding")
+    if not full_commit(config.get("candidate")):
+        failures.append("missing full candidate commit")
+    if set(clocks) != set(OUTAGE_SERVICES) or not clocks["ahead"] > 0 > clocks["behind"] or clocks["ahead"] - clocks["behind"] != 120 * SECOND:
+        failures.append("the clocks are not two minutes apart, one ahead and one behind")
+
+    def verdict():
+        passed = not failures
+        not_shown = ["the short form moves the stored contact by hand and never qualifies",
+                     "the ends of the wave's logins, which were signed before the contact was moved"] if short else []
+        return dict(passed=passed, qualifying=passed and not short, binding=config.get("binding"), case="dispatch-outage",
+                    form=config.get("form"), failures=failures, not_shown=not_shown)
+
+    incomplete = ["missing or repeated moment " + name for name in OUTAGE_MOMENTS if len(picked(kind="moment", name=name)) != 1]
+    sources = picked(kind="source")
+    if len(sources) != 1:
+        incomplete.append("missing or repeated record of the source")
+    if incomplete:
+        failures += incomplete
+        return verdict()
+    moments = {name: picked(kind="moment", name=name)[0] for name in OUTAGE_MOMENTS}
+    source, contact = sources[0], moments["stopped"]["contact_at_ns"]
+
+    if not short and any(moment["aged_ns"] != 0 for moment in moments.values()):
+        failures.append("the stored contact was moved by hand")
+    if not short and moments["minute-11"]["away_ns"] < 660 * SECOND:
+        failures.append("the source was away for less than eleven minutes")
+    if source["answered"] != 0:
+        failures.append("the source answered while it was away")
+    for service in OUTAGE_SERVICES:
+        if not positive(source["unanswered"].get(service)):
+            failures.append(service + " asked nothing while the source was away")
+    if contact > source["last_answer_ns"]:
+        failures.append("the stored contact is newer than the source's last answer")
+    for name in OUTAGE_MOMENTS[1:-1]:
+        if moments[name]["contact_at_ns"] + moments[name]["aged_ns"] != contact:
+            failures.append("the contact moved before " + name + " while the source was away")
+    if not 60 * SECOND < alarm_contact_age(moments["minute-1"]) < 120 * SECOND:
+        failures.append("the alarm's condition did not hold at minute one")
+    for name in OUTAGE_AGES:
+        if not at_age(moments[name], name):
+            failures.append(name + " came at another age of the contact")
+    if moments["back"]["contact_at_ns"] <= moments["minute-11"]["db_at_ns"]:
+        failures.append("the contact did not come back with the source")
+
+    for moment, people in (("wave", OUTAGE_EVERYBODY), ("minute-9", OUTAGE_EVERYBODY),
+                           ("minute-10", OUTAGE_INDEPENDENT), ("back", OUTAGE_DEPENDENT)):
+        for who in people:
+            for service in OUTAGE_SERVICES:
+                tries = picked(kind="login", who=who, service=service, moment=moment)
+                refusals = [row["reason"] for row in tries if not row["admitted"] and row["reason"] != "path_try_again"]
+                admitted = [row for row in tries if row["admitted"]]
+                if refusals:
+                    failures.append(f"{who} was refused at {service}, {moment}: {refusals[0]}")
+                elif not admitted:
+                    failures.append(f"{who} did not sign in at {service}, {moment}")
+                elif moment in OUTAGE_AGES and not all(at_age(row, moment) for row in admitted):
+                    failures.append(f"{who} signed in at {service} at another age of the contact than {moment}")
+    for who in OUTAGE_DEPENDENT:
+        for service in OUTAGE_SERVICES:
+            tries = picked(kind="login", who=who, service=service, moment="minute-10")
+            if any(row["admitted"] for row in tries):
+                failures.append(f"{who} signed in at {service} without Dispatch after minute ten")
+            elif not any(row["reason"] == "access_contact_lost" and at_age(row, "minute-10") for row in tries):
+                failures.append(f"{who} was not refused at {service} for the lost contact")
+            for opened in ("minute-9",) if short else ("wave", "minute-9"):
+                login = f"{who} at {service} from {opened}"
+                ends = picked(kind="ended", who=who, service=service, opened=opened)
+                if len(ends) != 1:
+                    failures.append(login + " did not end")
+                elif ends[0]["reason"] != "Authentication Expired":
+                    failures.append(login + " ended for another reason: " + ends[0]["reason"])
+                elif contact_age(ends[0]) > 600 * SECOND:
+                    failures.append(login + " outlived the contact's ten minutes")
+                elif opened == "minute-9" and contact_age(ends[0]) < 595 * SECOND:
+                    failures.append(login + " ended while its right stood")
+    for moment, opened, people in (("minute-1", "wave", OUTAGE_EVERYBODY), ("minute-9", "wave", OUTAGE_EVERYBODY),
+                                   ("minute-10", "minute-9", OUTAGE_INDEPENDENT)):
+        for who in people:
+            for service in OUTAGE_SERVICES:
+                stands = picked(kind="stands", who=who, service=service, opened=opened, moment=moment)
+                if not any(row["alive"] is True and (moment not in OUTAGE_AGES or at_age(row, moment)) for row in stands):
+                    failures.append(f"{who} at {service} from {opened} did not stand at {moment}")
+    return verdict()
+
+
 def judge(rows):
     failures = []
     configurations = [row for row in rows if row.get("kind") == "configuration"]
     if len(configurations) != 1:
         return dict(passed=False, qualifying=False, binding="unknown", failures=["missing or repeated configuration"])
     config = configurations[0]
+    if config.get("case") == "dispatch-outage":
+        return judge_outage(config, rows)
     binding = config.get("binding", "unknown")
     mode = config.get("case")
     count, rounds = config.get("sessions"), config.get("rounds")
@@ -22,8 +147,7 @@ def judge(rows):
     if binding not in ("overlay", "production"):
         failures.append("unknown source binding")
     for name in ("candidate", "baseline"):
-        value = config.get(name, "")
-        if not isinstance(value, str) or len(value) != 40 or any(c not in "0123456789abcdef" for c in value):
+        if not full_commit(config.get(name)):
             failures.append("missing full " + name + " commit")
     databases = [row for row in rows if row.get("kind") == "database"]
     if len(databases) != 1 or any(databases[0].get(field) != "on" for field in ("fsync", "full_page_writes", "synchronous_commit")):

@@ -55,7 +55,7 @@ type followerSession struct {
 	key         *ecdsa.PrivateKey
 }
 
-type followerSource struct {
+type waveSource struct {
 	store  people.Store
 	signer accesswire.Signer
 	keys   accesswire.Keys
@@ -81,7 +81,7 @@ func followerEmit(t *testing.T, row map[string]any) {
 	}
 }
 
-func newFollowerSource(t *testing.T, databaseURL string) *followerSource {
+func newWaveSource(t *testing.T, databaseURL string) *waveSource {
 	t.Helper()
 	pool, err := pgxpool.New(t.Context(), databaseURL)
 	if err != nil {
@@ -104,13 +104,13 @@ func newFollowerSource(t *testing.T, databaseURL string) *followerSource {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &followerSource{
+	return &waveSource{
 		store:  people.Store{Pool: pool, Schema: "public", Cuts: ends.Store{Pool: pool, Schema: "public"}},
 		signer: signer, keys: keys, public: base64.StdEncoding.EncodeToString(der),
 	}
 }
 
-func (s *followerSource) apply(ctx context.Context) (time.Duration, error) {
+func (s *waveSource) apply(ctx context.Context) (time.Duration, error) {
 	s.number++
 	state := accesswire.Public
 	if s.number%2 == 0 {
@@ -143,7 +143,7 @@ type followerSide struct {
 	envs                           [][]string
 	brokers                        []*brokerProcess
 	sessions                       []followerSession
-	source                         *followerSource
+	source                         *waveSource
 	mint                           func()
 	minted                         time.Time
 }
@@ -180,7 +180,7 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 	candidate := name != "baseline"
 	if candidate {
 		s.loginURL = storetest.DatabaseURL(t)
-		s.source = newFollowerSource(t, s.loginURL)
+		s.source = newWaveSource(t, s.loginURL)
 		dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 			project: {Visibility: "public"}, "LOAD-UPDATE": {Visibility: "public"},
 		}, nil)
