@@ -1,0 +1,3 @@
+h18-undecided-forgotten	^TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery$
+h19-undecided-dropped-with-the-fault	^TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery$
+h21-recorded-delivery	^TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery$
