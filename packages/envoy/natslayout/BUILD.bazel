@@ -9,6 +9,7 @@ go_library(
         "declared.go",
         "file_entry.go",
         "graph_digest.go",
+        "heard.go",
         "layout.go",
         "prepare_conf.go",
         "step.go",
@@ -20,6 +21,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
@@ -36,6 +38,7 @@ go_test(
     srcs = [
         "file_entry_test.go",
         "graph_digest_test.go",
+        "heard_test.go",
         "launcher_conforacle_linux_test.go",
         "layout_test.go",
         "prepare_conf_test.go",
