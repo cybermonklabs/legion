@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -258,6 +262,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
 		return nil, err
 	}
+	reserved, err := copyNodesReservedAmiss(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if len(reserved) > 0 {
+		return nil, fmt.Errorf("the source holds author-only graph nodes of kinds that the server reserves for no author: %s; "+
+			"the copy's rules do not find their words in every table, so it copies nothing while one is held", strings.Join(reserved, ", "))
+	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
@@ -396,6 +408,29 @@ func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
+
+func copyNodesReservedAmiss(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `select kind, id from graph_nodes where visibility = '`+graphstore.VisibilityAuthor+`'`)
+	if err != nil {
+		return nil, fmt.Errorf("read the author-only graph nodes: %w", err)
+	}
+	counts := map[string]int{}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		var refused *graphstore.VisibilityNotAdmittedError
+		if errors.As(graphstore.CheckVisibilityAdmitted(kind, id, graphstore.VisibilityAuthor), &refused) {
+			counts[refused.Kind]++
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the author-only graph nodes: %w", err)
+	}
+	var reserved []string
+	for _, kind := range slices.Sorted(maps.Keys(counts)) {
+		reserved = append(reserved, fmt.Sprintf("%s (%d)", kind, counts[kind]))
+	}
+	return reserved, nil
+}
 
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
 	rec, err := loadOrNewCopyRecord(opts.OutDir)
