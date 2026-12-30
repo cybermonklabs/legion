@@ -429,7 +429,7 @@ func (r *EventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 }
 
 func gapAbove(horizon *Horizon, safe int64) Gap {
-	if gap := horizon.Gap(); gap != GapNone || !horizon.HeldBack(safe) {
+	if gap := horizon.Gap(); gap != GapNone || !horizon.HeldBack(safe) || safe >= 0 {
 		return gap
 	}
 	return GapHeld
