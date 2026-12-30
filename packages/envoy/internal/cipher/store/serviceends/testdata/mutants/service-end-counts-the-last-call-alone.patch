@@ -1,0 +1,14 @@
+# service-end-counts-the-last-call-alone: the count of a pod's ended enrollments is that of its last call, and not of all of them.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestTwoEndsAtOnceCountEachEnrollmentOnce
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -160,7 +160,7 @@
+ // AddEnrollments adds the enrollments that tx ended with end, once StoreEnd stored it in tx, and answers how
+ // many all calls for its pod have ended.
+ func AddEnrollments(ctx context.Context, tx pgx.Tx, end End, ended int) (total int64, err error) {
+-	if err := tx.QueryRow(ctx, `update service_ends set enrollments_ended = enrollments_ended + $3
++	if err := tx.QueryRow(ctx, `update service_ends set enrollments_ended = $3
+ 		where kind = $1 and record = $2 returning enrollments_ended`, end.Kind, end.Record, ended).Scan(&total); err != nil {
+ 		return 0, fmt.Errorf("serviceends: count the enrollments that ended with a %s: %w", end.Kind, err)
+ 	}

@@ -1,0 +1,15 @@
+# service-end-stored-beside-a-right: an end shares the lock of the rights, so it is stored while one of them is being written.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAnEndWaitsForEachRightThatIsBeingWritten/pod
+# must fail: TestAnEndWaitsForEachRightThatIsBeingWritten/account
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -136,7 +136,7 @@
+ // given up, and answers the time from which it counts. It is the first act of tx. A pod keeps its earliest end
+ // and an account its latest, each with its reason and its operator.
+ func StoreEnd(ctx context.Context, tx pgx.Tx, end End) (at time.Time, err error) {
+-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey(end.Kind, end.Record)); err != nil {
++	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, lockKey(end.Kind, end.Record)); err != nil {
+ 		return time.Time{}, fmt.Errorf("serviceends: lock the end of a %s: %w", end.Kind, err)
+ 	}
+ 	var given *time.Time
