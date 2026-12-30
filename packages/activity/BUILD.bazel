@@ -172,7 +172,6 @@ bun_test(
     for name, target in _SURFACE_TEST_TARGETS.items()
 ]
 
-# The typecheck reads every file that tsconfig.json includes, perf/ and scripts/ among them.
 bun_script_test(
     name = "typecheck",
     size = "small",
