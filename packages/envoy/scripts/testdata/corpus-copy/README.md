@@ -1,5 +1,10 @@
-The 27 files in `pgdump/` stand in for Cloud SQL's export. Each came from a disposable database on PostgreSQL 18.7, after `dispatch-migrate` and two synthetic inserts (project `ACME` and issue `ACME-1`). The issue's insert also queued one search update.
+`versions.sql` supplies the split-export rows for `corpus-copy.test.sh`.
+The test copies the version and form rows into separate gzip-compressed COPY files, then loads them through the script's `load_rows` function.
 
-For each table: `pg_dump --table=public.<t> --no-owner --no-privileges | gzip -n > <t>.sql.gz`.
+The first document has version 1 stored against version 2, version 2 stored against the missing version 4, and version 3 stored whole.
+Versions 2, 3 and 4 have equal text, so the repair can use version 3 instead.
+The form of version 3 also names version 4 but must stay unchanged because version 3 was copied whole.
+A file version has no document text.
 
-`gcs-list.json` stands in for two pages from the Cloud Storage JSON API. It lists a whole night with one extra table, and a newer partial night.
+The test adds corrupt deltas in two documents to check that the read pass fails on the first unreadable version in document UUID and version-number order.
+It also checks that a local night missing `artifact_version_forms` is refused.

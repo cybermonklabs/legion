@@ -2151,6 +2151,12 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
+After loading the rows, it repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
+This repairs a save of equal text between the separate exports of `artifact_versions` and `artifact_version_forms`.
+It then calls `artifact_version_text` once for every stored version in one server-side pass, returning no version text to the client.
+This costs one read of every version, including reconstruction and checksum checks for delta chains.
+The restore fails on the first unreadable version in document UUID and version-number order, naming both.
+The repair and read pass are included in the `load` timing.
 It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
