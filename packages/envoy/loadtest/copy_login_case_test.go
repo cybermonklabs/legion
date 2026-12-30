@@ -262,18 +262,23 @@ var loginColumns = []loginColumn{
 		values ('priority', gen_random_uuid()::text, 'priority', 'project', 'live', jsonb_build_object('title', 'Lane {n}', 'owner', {login}), now(), '{"kind":"user","id":"alice"}', 0)`},
 
 	{"comments.body, a public mention", loginPrinted, `insert into comments (issue_key, author, body) values ('OPEN-1', '{"kind":"user","id":"alice"}', 'Ask dispatch://person/' || {login} || ' first.')`},
-	{"search_records.caller_id, a public record", loginPrinted, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+	{"search_records.caller_id, a public record", loginPublic, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
 		values (gen_random_uuid(), now(), '/api/v1/search', 'user', {login}, 'web', 'lane', false, '{}', true, 1, 0, false, 'plain', '{}', '{}', '[]', 1, 'ok', '1')`},
 }
 
 const loginCaseFirstSeq = 1000
+
+// printedLoginColumns are the columns that hold a login which a public comment's text alone prints: the
+// text, and the search index that the server builds from it.
+var printedLoginColumns = []string{"comments.body", "comments.search", "search_items.search", "search_items.text", "search_term_stats.lexeme", "search_word_counts.word"}
 
 // TestNoLetterCaseOfAPrivateLoginStaysInTheCopy seeds each column that stores a login twice, for
 // two people whom an event of a private issue names too. The first is spelled in the event in
 // another case than in the column, the second in the same case. The first one's name has two words, each
 // of which a public login has too. The copy holds neither login in any
 // case, and the column and the event name one made-up login, unless the column's row is a public
-// project's or a person's own node: then the event keeps the login as it spells it.
+// project's or a person's own node: then the event keeps the login as it spells it. A public text that no
+// row lists the people of keeps the login that it prints, which proves nothing: the event names a made-up one.
 func TestNoLetterCaseOfAPrivateLoginStaysInTheCopy(t *testing.T) {
 	t.Parallel()
 	c := loginCaseCopy{t, storetest.Open(t)}
@@ -377,6 +382,12 @@ func TestNoLetterCaseOfAPrivateLoginStaysInTheCopy(t *testing.T) {
 					t.Errorf("%s holds %s, and the private event's %s reads %s, want it kept", column.column, names[n], spelled[n], masked)
 				}
 				verdicts[j] = "READABLE IN BOTH"
+			}
+			if column.kind == loginPrinted {
+				if masked == spelled[n] || !slices.Equal(held, printedLoginColumns) {
+					t.Errorf("%s: the copy holds %s in %v, want %v, and the private event's %s reads %s, want another", column.column, names[n], held, printedLoginColumns, spelled[n], masked)
+				}
+				verdicts[j] = "PRINTED ALONE"
 			}
 			if column.kind == loginPublic || column.kind == loginPrinted || verdicts[j] == "MASKED AND THE SAME" || verdicts[j] == "MASKED AS PROSE" {
 				continue
@@ -1065,28 +1076,71 @@ func (c loginCaseCopy) run(author, words string, answers ...string) string {
 	return run
 }
 
-// TestAPersonAPublicEventNamesKeepsTheirLogin names three people in the payload of public events
-// alone, in the fields that the server shows to everybody who reads the event, and a fourth in none.
+// TestAPersonAPublicEventNamesKeepsTheirLogin names people in public events alone, in the fields that the
+// server shows to everybody who reads the event: three by hand, and through the server Fawcettby, whom a
+// comment mentions, and Gunnerside, on whom a project's unowned work lands, in an event of the form without
+// thread_logins, which older events have. Two more mentions have one proof each: an older one, of Lunedale,
+// has no row, and Hawesgate does not see the project, so her comment's event lists her nowhere. Ingramdale
+// and Keldthwaite are named in the first two ways in the private project alone, and no event names Eppleworth.
 func TestAPersonAPublicEventNamesKeepsTheirLogin(t *testing.T) {
 	t.Parallel()
 	c := loginCaseCopy{t, storetest.Open(t)}
 	for _, project := range []string{"OPEN", "SHUT"} {
 		writeSmallCopySource(t, c.database, project, 1)
 	}
+	public := map[string][]string{
+		"brackenby": {"user_document_reads.login"}, "cotherstone": {"user_document_reads.login"}, "dalesworth": {"user_document_reads.login"},
+		"fawcettby":  {"item_person_mentions.login", "user_threads.login"},
+		"gunnerside": {"projects.default_assignee", "user_document_reads.login"},
+		"hawesgate":  {"item_person_mentions.login"},
+		"lunedale":   {"user_threads.login"},
+	}
+	private := []string{"eppleworth", "ingramdale", "keldthwaite"}
 	for i, named := range [][3]string{
 		{"issue.updated", "assignee", "brackenby"}, {"ask.created", "asked_of", "cotherstone"}, {"ask.updated", "asked_of_by", "dalesworth"},
 	} {
 		c.exec(`insert into events (issue_key, seq, type, actor, payload, notify)
 			values ('OPEN-1', $1, $2, '{"kind":"user","id":"alice"}', jsonb_build_object($3::text, $4::text), false)`, loginCaseFirstSeq+i, named[0], named[1], named[2]+"@example.com")
 	}
-	c.reads("brackenby", "cotherstone", "dalesworth", "eppleworth")
+	c.exec(`insert into people (email, member_kind) select name || '@example.com', case name when 'hawesgate' then 'restricted' else 'full' end
+		from unnest(array['fawcettby', 'gunnerside', 'hawesgate', 'ingramdale', 'keldthwaite', 'lunedale']) name`)
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, c.database)
+		for _, mention := range [][2]string{{"OPEN", "fawcettby"}, {"OPEN", "lunedale"}, {"OPEN", "hawesgate"}, {"SHUT", "hawesgate"}, {"SHUT", "ingramdale"}} {
+			copyTestPost(t, handler, "/api/v1/issues/"+mention[0]+"-1/comments", `{"body":"[@Keeper](dispatch://person/`+mention[1]+`@example.com) has the lane."}`)
+		}
+		for project, name := range map[string]string{"OPEN": "gunnerside", "SHUT": "keldthwaite"} {
+			copyTestSend(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", `{"assignee":"`+name+`@example.com"}`)
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	c.exec(`update events set payload = payload - 'thread_logins' where type = 'settings.project_default_assignee.updated'`)
+	c.exec(`delete from item_person_mentions where login = 'lunedale@example.com'`)
+	if got := c.read(`select coalesce(string_agg(concat_ws(' ', e.issue_key, l.login), ', ' order by e.id), '') from events e
+		cross join lateral jsonb_array_elements_text(e.payload->'thread_logins') l (login) where l.login <> 'alice'`); got != "OPEN-1 fawcettby@example.com, OPEN-1 lunedale@example.com, SHUT-1 ingramdale@example.com" {
+		t.Fatalf("the source's events list %q beside Alice, want the three people who see what mentions them", got)
+	}
+	c.reads("brackenby", "cotherstone", "dalesworth", "eppleworth", "gunnerside")
 	c.copy(1, "SHUT")
 
-	if got := c.read(`select string_agg(login, ' ' order by login) from user_document_reads where login = any(array['brackenby@example.com', 'cotherstone@example.com', 'dalesworth@example.com'])`); got != "brackenby@example.com cotherstone@example.com dalesworth@example.com" {
-		t.Errorf("the reads name %q, want the three people whom public events name", got)
+	holders := c.holders(slices.Concat(slices.Collect(maps.Keys(public)), private))
+	for name, columns := range public {
+		for _, column := range columns {
+			if !slices.Contains(holders[name], column) {
+				t.Errorf("the copy holds %s, whom public content names, in %v, not in %s", name, holders[name], column)
+			}
+		}
 	}
-	if held := c.holders([]string{"eppleworth"})["eppleworth"]; len(held) > 0 {
-		t.Errorf("the copy holds eppleworth, whom no event names, in %v", held)
+	for _, name := range private {
+		if len(holders[name]) > 0 {
+			t.Errorf("the copy holds %s, whom no public content names, in %v", name, holders[name])
+		}
+	}
+	if got := c.read(`select string_agg(concat_ws(' ', u.login = m.login, m.login like '%@example.com'), ', ') from item_person_mentions m
+		join user_threads u on u.thread_id = m.comment_id and u.login <> 'alice' where m.login <> 'fawcettby@example.com'`); got != "t t" {
+		t.Errorf("the thread and the mention of the private comment name one made-up login: %q, want once", got)
 	}
 }
 
