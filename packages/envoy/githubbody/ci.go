@@ -43,8 +43,9 @@ type OutputText string
 
 // The CI copy shapes: each holds exactly the fields Dispatch's copy intake (package cievents)
 // reads of its kind's webhook body, and is what the intake decodes. The listener stores a copy that
-// no session follows as its shape's projection (ProjectCICopy), so a field the intake does not read
-// is not stored, and a field it reads cannot be left out. Action is the copy subject's token, which
+// no session follows as its shape's projection (ProjectCICopy) where the stream has room for it, and
+// GitHub's whole body where it has not; so a projection holds no field the intake does not read,
+// and leaves out no field it reads. Action is the copy subject's token, which
 // the intake reads again when it replays a parked copy.
 
 // CheckRunEvent is a check_run delivery's copy.
@@ -219,7 +220,7 @@ type CIApp struct {
 var ErrNoCICopyShape = errors.New("no CI copy shape for the event")
 
 // ProjectCICopy is the copy the listener stores of a CI delivery of event that no session
-// follows: the fields of raw, a validated webhook body, that event's shape holds, each value as
+// follows, where the stream has room for it: the fields of raw, a validated webhook body, that event's shape holds, each value as
 // GitHub sent it, but a check run output's text cut as OutputText says. A member counts only under
 // the name its shape writes, in that letter case, as the copy subject's router reads it: a body
 // that names "state" twice in two cases would otherwise store both under one name, and a reader

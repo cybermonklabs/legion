@@ -310,9 +310,10 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	}
 }
 
-// The listener's registry view decides whether a CI copy is GitHub's whole body: a registered
-// follower of the repository's CI subjects reads a merge group's head commit, which the fields
-// Dispatch reads leave out, and a delivery nobody follows is stored as those fields.
+// A registered follower of the repository's CI subjects reads a merge group's head commit, which the
+// fields Dispatch reads leave out, and a delivery nobody follows is stored as those fields. The
+// listener's registry view decides which copy is stored first; where it misses a follower that the
+// caught-up registry names, the whole body is stored beside the fields for the follower.
 func TestARegisteredCIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 	t.Parallel()
 	const (
@@ -323,9 +324,13 @@ func TestARegisteredCIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 			`"base_sha":"7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d","base_ref":"refs/heads/main"},"repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`
 	)
 	for _, row := range []struct {
-		name, session string
-		followed      bool
-	}{{"a registered follower", "ses_ci_merge_group", true}, {"no follower", "ses_ci_merge_group_none", false}} {
+		name, session        string
+		followed, viewMissed bool
+	}{
+		{"a registered follower", "ses_ci_merge_group", true, false},
+		{"a follower the view missed", "ses_ci_merge_group_missed", true, true},
+		{"no follower", "ses_ci_merge_group_none", false, false},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			js := rig.harness.client.JS()
@@ -339,11 +344,15 @@ func TestARegisteredCIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 			}
 			registry := rig.harness.registry
 			view := ciFollowerView(registry, ghrename.Renames{})
+			listenerView := view
+			if row.viewMissed {
+				listenerView = func(string) bool { return false }
+			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) (int64, error) { return testCopyEpoch(t, js), nil }),
 				webhook.WithCISessionFollowers(func(ctx context.Context, topic string) (bool, error) { return registry.CaughtUpInterest(ctx, topic) }),
-				webhook.WithCIFollowerView(view))
+				webhook.WithCIFollowerView(listenerView))
 			self := contracts.LegacyAgentSubject(row.session)
 			if row.followed {
 				registerFollowedSession(t, rig.sessionConsumerRig, row.session, "before-webhook", self, filter)
@@ -365,23 +374,36 @@ func TestARegisteredCIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("webhook HTTP %d: %s", response.Code, response.Body.String())
 			}
-			stored, err := js.GetMsg("ENVOY_CI_COPIES", 1, natsgo.Context(t.Context()))
-			if err != nil {
-				t.Fatal(err)
+			copyAt := func(sequence uint64) string {
+				t.Helper()
+				stored, err := js.GetMsg("ENVOY_CI_COPIES", sequence, natsgo.Context(t.Context()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var copied contracts.Envelope
+				if err := json.Unmarshal(stored.Data, &copied); err != nil {
+					t.Fatal(err)
+				}
+				return copied.Payload
 			}
-			var copied contracts.Envelope
-			if err := json.Unmarshal(stored.Data, &copied); err != nil {
-				t.Fatal(err)
+			wantCopies, whole := uint64(1), uint64(1)
+			if row.viewMissed {
+				wantCopies, whole = 2, 2
+			}
+			if info, err := js.StreamInfo("ENVOY_CI_COPIES", natsgo.Context(t.Context())); err != nil || info.State.Msgs != wantCopies {
+				t.Fatalf("the copy stream holds %v copies (%v), want %d", info, err, wantCopies)
+			}
+			if !row.followed || row.viewMissed {
+				fields, err := githubbody.ProjectCICopy("merge_group", []byte(body))
+				if copied := copyAt(1); err != nil || copied != fields || bytes.Contains([]byte(copied), []byte(headSHA)) {
+					t.Fatalf("the first copy holds %s, want only the fields Dispatch reads (%v)", copied, err)
+				}
 			}
 			if !row.followed {
-				fields, err := githubbody.ProjectCICopy("merge_group", []byte(body))
-				if err != nil || copied.Payload != fields || bytes.Contains([]byte(copied.Payload), []byte(headSHA)) {
-					t.Fatalf("a copy nobody follows holds %s, want only the fields Dispatch reads (%v)", copied.Payload, err)
-				}
 				return
 			}
-			if copied.Payload != body {
-				t.Fatalf("the followed copy holds %s, want GitHub's whole body", copied.Payload)
+			if copied := copyAt(whole); copied != body {
+				t.Fatalf("the followed copy holds %s, want GitHub's whole body", copied)
 			}
 			client := startSessionStandIn(t, rig.url, row.session, answerDone)
 			rig.subscribe(t, consumerRegistration(row.session, "after-webhook", self, filter))

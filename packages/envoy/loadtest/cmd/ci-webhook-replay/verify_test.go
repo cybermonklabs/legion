@@ -149,3 +149,22 @@ func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 		}
 	}
 }
+
+// A follower's whole body stored beside the fields is a second copy of its delivery; a second copy
+// of the fields is not.
+func TestVerifyAcceptsAFollowersWholeBodyBesideTheFields(t *testing.T) {
+	c := goodRun()
+	whole := c.copies[0]
+	whole.SHA256, whole.Sequence = "sum-run-1", 20
+	c.copies = append(c.copies, whole)
+	if problems := judge(c.sent, c.copies, c.facts, c.runs); len(problems) != 0 {
+		t.Fatalf("the fields and a follower's whole body do not verify: %v", problems)
+	}
+	twice := goodRun()
+	again := twice.copies[0]
+	again.Sequence = 20
+	twice.copies = append(twice.copies, again)
+	if problems := judge(twice.sent, twice.copies, twice.facts, twice.runs); len(problems) != 1 || !strings.Contains(problems[0], "run-1") {
+		t.Errorf("two copies of the fields produced %v, want one mismatch for run-1", problems)
+	}
+}
