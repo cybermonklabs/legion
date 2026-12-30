@@ -448,6 +448,15 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   The record has to have the bytes of each program. It has them if the unit started the program, and if no part leaves its file out.
   You need `--accept plug-in` for this, and each record says for what you answer.
   A file that one of these programs opened and handed to another one while it was open counts as its own use.
+  In a record in which something is missing, nothing goes out by its programs: what was not seen can be another program.
+
+  A tool's memory may be left out where it only makes the tool faster.
+  Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
+  `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
+  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
+  If you cannot name such a file, do not use `by` for that memory.
+  You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

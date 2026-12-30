@@ -340,7 +340,13 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
             let asked = vec![got(own("part", name), &part(name))];
-            ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false, by: Vec::new() }];
+            ran.parts = vec![Part {
+                files: vec!["module".to_owned()],
+                asked,
+                start: false,
+                by: Vec::new(),
+                unless: Vec::new(),
+            }];
         }
         ran
     };
@@ -359,9 +365,10 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
 /// same part without these words hides the file.
 #[test]
 fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
-    for (start, by) in [(false, None), (true, None), (false, Some("/bin/cat"))] {
-        let by: Vec<String> = by.into_iter().map(str::to_owned).collect();
-        let counts = start || !by.is_empty();
+    let cases = [(false, None, None), (true, None, None), (false, Some("/bin/cat"), None), (false, None, Some("last"))];
+    for (start, by, unless) in cases {
+        let [by, unless] = [by, unless].map(|one| one.map(str::to_owned).into_iter().collect::<Vec<String>>());
+        let counts = start || !by.is_empty() || !unless.is_empty();
         let scratch = Scratch::new();
         scratch.write("module", "a=1\n");
         let answer = |_: Option<&str>, asked: &Question| match asked {
@@ -371,7 +378,7 @@ fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
         let run = |name: &str| {
             let mut ran = done(name, Vec::new());
             let (files, asked) = (vec!["module".to_owned()], vec![got(own("part", name), "1")]);
-            ran.parts = vec![Part { files, asked, start, by: by.clone() }];
+            ran.parts = vec![Part { files, asked, start, by: by.clone(), unless: unless.clone() }];
             ran
         };
         let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);

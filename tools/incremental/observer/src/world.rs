@@ -258,10 +258,14 @@ impl State {
         Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
     }
 
-    /// A program uses what the span itself did at a path. No question says so, and where another program did it, that has to be
-    /// known ([`World::used_by`]).
+    /// A program uses what the span itself did at a path. No question says so, but the look has to be known
+    /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
     fn use_own(&mut self, path: &[u8], who: Doer) {
-        if self.spans.tells_programs() && (who.program == UNKNOWN || !self.owned.is_only_of(path, who.program)) {
+        if !self.spans.tells_programs() {
+            return;
+        }
+        self.spans.looks_at_own(who.span, path);
+        if who.program == UNKNOWN || !self.owned.is_only_of(path, who.program) {
             self.spans.cross(who.span, path, who.program);
         }
     }
@@ -1952,6 +1956,28 @@ impl World {
         // Whoever names a path means all below it too.
         let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
+    }
+
+    /// See [`crate::Watched::looked_at`].
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit) else { return true };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        // Its directory can have another name too, by a link.
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| split(file.as_os_str().as_encoded_bytes()))
+            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+            .collect();
+        let is_one = |path: &[u8]| {
+            let (at, last) = split(path);
+            files
+                .iter()
+                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+        };
+        let path_of = |place: usize| &state.answers[place].path[..];
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
     }
 
     /// See [`crate::Watched::used_by`].
