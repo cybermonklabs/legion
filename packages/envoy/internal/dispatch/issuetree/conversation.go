@@ -231,7 +231,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
-	document.slug, document.kind, document.is_primary, coalesce(document.seen, c.anchor->>'artifact_id' is null), coalesce(document.gone, true),
+	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by),
 	responds.to_kind, responds.to_id
