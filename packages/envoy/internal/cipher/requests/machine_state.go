@@ -561,11 +561,14 @@ type Machine struct {
 	// the profile's proxy block, so this list, and not the requester list, is what says which App
 	// may leave the airlock at all.
 	GitHubAppFieldSecrets []string
-	// Groups is the broker's group reader (groups.Reader), the one the policy's sets carry
+	// Groups is the broker's group members (groups.Directory), the ones the policy's sets carry
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
-	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
-	Groups record.Directory
+	// and grants (PendingForApprover, GrantsForApprover). Every fenced operation and every
+	// airlock connection read catches it up to the store's committed revision first (CatchUp),
+	// and the airlock proxy's held values rest on its Version (PolicyVersion). Nil admits nobody
+	// to a group.
+	Groups GroupMembers
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -700,8 +703,8 @@ type enrollmentRow struct {
 	// that enrolled it. It is nil for a machine's own session, and for a pod whose login carried
 	// no person. A pod acts for this person only while the enroll service's ActingPerson still
 	// names them (unmappedPersonPod, which requester reads): while BROKER_POD_OPERATORS maps its
-	// account to that person, or, for a person's pod of a role namespace, while a read of its
-	// namespace's roster group two hours old or newer lists them. Service is the service of the
+	// account to that person, or, for a person's pod of a role namespace, while a fresh set of its
+	// namespace's roster group's members lists them. Service is the service of the
 	// launcher credential that enrolled it, nil for a person's machine. Subject is a pod's verified
 	// service account or the credential subject a machine's session recorded, nil for every other
 	// session. Issuer is the URL of the issuer whose token proved a pod's Subject
@@ -1951,8 +1954,8 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // cancels its own requests alone, so the moved session cancels the request that moved with it and
 // a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
 // requests only while it acts for that person (unmappedPersonPod): while BROKER_POD_OPERATORS
-// maps its account to them, or, for a person's pod of a role namespace, while a read of its
-// namespace's roster group two hours old or newer lists them. Otherwise the pod cancels its own
+// maps its account to them, or, for a person's pod of a role namespace, while a fresh set of its
+// namespace's roster group's members lists them. Otherwise the pod cancels its own
 // requests alone, and its person cancels none of the pod's requests.
 //
 // The audit row endPendingRequests writes names the enrollment the request hangs off, and the
@@ -2454,7 +2457,7 @@ const (
 	DeniedByVerdict JudgeDenial = iota
 	// DeniedByCheck is a final check of the judge's run, made before any model was asked. Every
 	// Deny the fenced set gives one of the request's names (policy.Set.Evaluate) but a requesters
-	// group not read in the last two hours, which leaves the request to its person, commits as
+	// group the broker holds no fresh member list of, which leaves the request to its person, commits as
 	// that set's own denial, whatever the request's other names are, ahead of the judge's
 	// withheld and administrator guards (currentPolicyAdmits) and its keys' judge tags
 	// (record.MayJudge). A session whose person Dispatch calls a restricted member is given that
@@ -2490,12 +2493,12 @@ var ErrJudgeHolds = errors.New("the model judge is deciding this request; it goe
 // ErrJudgeHoldEnded is the judge's own write refused on a request it does not hold.
 var ErrJudgeHoldEnded = errors.New("the model judge no longer holds this request")
 
-// ErrRequestersGroupUnread is a decision refused because a name's requesters tag names a Google
-// group the broker has not read in the last two hours (policy.ReasonRequesterGroupUnread): the
-// list may still name the session's person, so the request stays pending, and the same decision
-// is taken once the group is read. It is always wrapped beside record.ErrNotApprover, so a caller
-// that knows only that refusal reads it as one.
-var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google group the broker has not read in the last two hours")
+// ErrRequestersGroupUnread is a decision refused because a name's requesters tag names a group
+// the broker holds no fresh member list of (policy.ReasonRequesterGroupUnread): the list may still
+// name the session's person, so the request stays pending, and the same decision is taken once a
+// sync tells the broker the group's members. It is always wrapped beside record.ErrNotApprover, so
+// a caller that knows only that refusal reads it as one.
+var ErrRequestersGroupUnread = errors.New("who may ask for it names a group whose members no sync has told the broker in the last 15 minutes")
 
 // DenyJudged ends recordID as the model judge running as modelID refusing it: the one way a
 // request the judge holds ends other than in the judge's grant, its hand-over to its person
@@ -3440,7 +3443,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 			return err
 		}
 		if d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread {
-			return fmt.Errorf("%w: %w: %s; it stays pending until the group is read", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
+			return fmt.Errorf("%w: %w: %s; it stays pending until a sync tells the broker the group's members", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
 		}
 		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
 			return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}

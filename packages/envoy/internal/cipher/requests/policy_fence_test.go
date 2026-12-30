@@ -734,8 +734,9 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 // name a person approves every release of, whose other name is withheld but approvable, whose
 // earlier name's requesters group is unread, or whose other name lost its judge tag before the
 // write, which the scope digest the run read does not cover (record.MayJudge would refuse the
-// judge that request). A requesters group not read in the last two hours is the one Deny a fresh
-// read could prove wrong: alone, it writes nothing and leaves the request pending for its person.
+// judge that request). A requesters group the broker holds no fresh member list of is the one Deny
+// a fresh set could prove wrong: alone, it writes nothing and leaves the request pending for its
+// person.
 //
 // Controls: let currentPolicyAdmits take only the requesters list's, a restricted member's and a
 // project's denies as set's own, and the first three rows write nothing; answer every withheld

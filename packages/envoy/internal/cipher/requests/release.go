@@ -347,7 +347,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			// The value a session's release minted for its check and handed this pod's proxy:
 			// this read of the generation it is spends it, while the policy it was minted under
 			// is the live one.
-			if handed, ok := want.handed.take(g.name, checked.set.Version); ok {
+			if handed, ok := want.handed.take(g.name, checked.valuesVersion); ok {
 				read = append(read, handed)
 				continue
 			}

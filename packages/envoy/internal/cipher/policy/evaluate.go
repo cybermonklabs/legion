@@ -13,8 +13,8 @@ type Requester struct {
 	// Operator is the email of the person whose machine login the session enrolled under. For a
 	// pod it is the person a person's pod login carried, while the pod still acts for that person
 	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
-	// pod's account to them, or, for a person's pod of a role namespace, a read of its namespace's
-	// roster group two hours old or newer lists them. Empty for any other pod.
+	// pod's account to them, or, for a person's pod of a role namespace, a fresh set of its
+	// namespace's roster group's members lists them. Empty for any other pod.
 	Operator string
 	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
 	// the service BROKER_SERVICES binds the pod's verified service account to, while that service

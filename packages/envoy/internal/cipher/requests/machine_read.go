@@ -184,6 +184,11 @@ type Release struct {
 // granted, and the policy snapshot its re-checks were made against, which the reads that follow
 // mint from.
 type grantRelease struct {
+	// valuesVersion is what the release's checks read, the set's Version and the group members'
+	// Version (Machine.valuesVersion), taken before they ran: the airlock proxy holds the values
+	// the release read under it (AirlockValues, handOff), so a change of either while the checks
+	// ran makes the next call read them again.
+	valuesVersion                   string
 	enrollmentID, requestID, reason string
 	expires                         *time.Time
 	granted                         []requestedSecret
@@ -221,9 +226,10 @@ type grantRelease struct {
 // for them again. A grant a person approved still releases to a pod the setting no longer maps;
 // a person's pod of a role namespace is released nothing meanwhile, since its signed calls are
 // refused (enroll.Service.Lookup). A grant whose requesters tag no longer names the person ends
-// for good (errRequesterNotListed); one whose requesters tag names a group the broker has not
-// read in the last two hours is refused and not ended (policy.ReasonRequesterGroupUnread), and
-// releases again once a read lists the person.
+// for good (errRequesterNotListed); one whose requesters tag names a group the broker holds no
+// fresh member list of (groups.Directory: one the last set a sync told it left out, or a set older
+// than groups.StaleAfter) is refused and not ended (policy.ReasonRequesterGroupUnread), and
+// releases again once a fresh set lists the person.
 //
 // A session whose person Dispatch calls a restricted member (restrictedOperator, asked before
 // anything is re-checked) has its grant ended for good there and then, before any name is
@@ -305,6 +311,9 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 				// request.
 				if errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) {
 					return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
+				}
+				if errors.Is(err, errGroupUnread) {
+					err = fmt.Errorf("%w; %s", err, m.groupsHeld())
 				}
 				return grantRelease{}, err
 			}
@@ -445,6 +454,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 // fence that finds the head ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with
 // nothing committed.
 func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner, at string) (grantRelease, error) {
+	version := m.valuesVersion(set)
 	read, err := m.releaseFacts(ctx, set, grantID, owner)
 	if err != nil {
 		return grantRelease{}, err
@@ -458,6 +468,7 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 	if err := tx.finish(ctx, err); err != nil {
 		return grantRelease{}, err
 	}
+	checked.valuesVersion = version
 	return checked, nil
 }
 
@@ -1355,14 +1366,31 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 // asks again. A name whose requesters tag no longer lists this requester is not live either, and
 // ends the grant for good (errRequesterNotListed): that list is who may ask for the secret at
 // all, so a grant made before it dropped them must not go on releasing while they are off it. A
-// name whose requesters tag names a group not read in the last two hours is not live while it is
-// so, and the grant is not ended (policy.ReasonRequesterGroupUnread): the list may still name the
-// person, and a fresh read says so.
+// name whose requesters tag names a group the broker holds no fresh member list of is not live
+// while it is so, and the grant is not ended (policy.ReasonRequesterGroupUnread, errGroupUnread):
+// the list may still name the person, and a fresh set says so.
 // A grant the model judge decided — record.JudgeLogin reads a judge actor off its decidedBy — is
 // held to the name's judge tag instead of to that login, and to the admin tag over both: the
 // secret must not be an administrator's now, and its judge tag must still give the name a judge of
 // at least the seconds the grant was given (judgeStillDecides, which set and lifetime carry here).
 // No judge login goes through record.MayDecide, which refuses every one of them.
+// errGroupUnread is stillAllowed's pause of a name whose requesters tag names a group the broker
+// holds no fresh member list of. A release adds the age of the set the broker holds (groupsHeld),
+// so the refusal it answers, which the airlock proxy logs, says why.
+var errGroupUnread = errors.New("whose members no sync has told the broker in the last 15 minutes")
+
+// groupsHeld says how old the group members the broker holds are, for a refusal's words.
+func (m *Machine) groupsHeld() string {
+	if m.Groups == nil {
+		return "this broker holds no group members"
+	}
+	asOf := m.Groups.AsOf()
+	if asOf.IsZero() {
+		return "no sync has told this broker any group's members"
+	}
+	return fmt.Sprintf("the set of group members this broker holds was read at %s, %s ago", asOf.UTC().Format(time.RFC3339), time.Since(asOf).Round(time.Second))
+}
+
 func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, frozenDecision, decidedBy string, lifetime *int, requester policy.Requester) error {
 	d, err := set.Evaluate(name, requester)
 	if errors.Is(err, policy.ErrUnknownSecret) {
@@ -1379,8 +1407,8 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterNotListed:
 		return requesterNotListed(name)
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
-		// Paused, not ended: the list may still name this person, which a fresh read will say.
-		return fmt.Errorf("%w: %s's requesters name a group whose members were not read in the last two hours", ErrGrantNotLive, name)
+		// Paused, not ended: the list may still name this person, which a fresh set will say.
+		return fmt.Errorf("%w: %s's requesters name a group %w", ErrGrantNotLive, name, errGroupUnread)
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:
@@ -1670,7 +1698,7 @@ func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 // owner can spell that text. A person's pod records its person's owner, but it has that owner
 // only while it acts for that person (unmappedPersonPod, the test that requester reads too):
 // while BROKER_POD_OPERATORS maps its account to them, or, for a person's pod of a role
-// namespace, while a read of its namespace's roster group two hours old or newer lists them.
+// namespace, while a fresh set of its namespace's roster group's members lists them.
 // Otherwise the pod's owner is 'enrollment:<id>'. The pod then reads and cancels its own requests
 // alone, and its person reads none of them. The setting and the roster are read in Go, so the
 // owner is computed here and not in SQL.
@@ -2068,7 +2096,7 @@ func liveGrantsLookup(more string) string {
 // Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
 // candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
 // and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
-// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread)
+// requesters group the broker holds no fresh member list of pauses (policy.ReasonRequesterGroupUnread)
 // answers no reusable grant and is not ended, as Values leaves it. A session's next enrollment
 // adopts its earlier enrollment's live grants (enroll.go, adopt), so a session that moved here
 // from a broker of another BROKER_PUBLIC_URL sharing this

@@ -1,18 +1,23 @@
 package groupstest
 
 import (
+	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
+// Directory is a stand-in of groups.Directory: Set, Drop and MarkStale change what it answers at
+// once, each moving its Version as a write to the store moves the real one's revision.
 type Directory struct {
-	mu     sync.Mutex
-	groups map[string]map[string]struct{}
-	stale  map[string]bool
-	wants  [][]string
+	mu       sync.Mutex
+	groups   map[string]map[string]struct{}
+	stale    map[string]bool
+	revision int
 }
 
 func New() *Directory {
@@ -30,29 +35,35 @@ func (d *Directory) Set(group string, members ...string) {
 	}
 	d.groups[group] = set
 	delete(d.stale, group)
+	d.revision++
 }
 
 func (d *Directory) Drop(group, login string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.groups[group], canonical(login))
+	d.revision++
 }
 
 func (d *Directory) MarkStale(group string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.stale[group] = true
+	d.revision++
 }
 
-func (d *Directory) Wants() [][]string {
+// Version names what the stand-in answers now, as groups.Directory.Version does.
+func (d *Directory) Version() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([][]string, len(d.wants))
-	for i, w := range d.wants {
-		out[i] = slices.Clone(w)
-	}
-	return out
+	return "groups." + strconv.Itoa(d.revision)
 }
+
+// AsOf is zero: the stand-in keeps no time a sync read it.
+func (d *Directory) AsOf() time.Time { return time.Time{} }
+
+// CatchUp has nothing to read: the stand-in is never behind.
+func (d *Directory) CatchUp(context.Context) error { return nil }
 
 func (d *Directory) fresh(group string) bool {
 	_, known := d.groups[group]
@@ -82,10 +93,4 @@ func (d *Directory) groupsListing(login string, freshOnly bool) []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-func (d *Directory) Want(names []string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.wants = append(d.wants, slices.Clone(names))
 }

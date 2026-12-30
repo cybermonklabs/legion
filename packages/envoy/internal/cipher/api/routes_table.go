@@ -108,6 +108,12 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	// setsGroups is telling the broker who is a member of each group (PUT /v1/groups): the whole
+	// set group owners, requesters entries and roster groups are decided by. A caller that wrote
+	// itself into a group would be a member of it, so this is an approval authority over every
+	// group-owned secret, and the sync that reads the identity provider alone holds it, under a
+	// name of its own, group-sync, which holds nothing else.
+	setsGroups
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -146,7 +152,8 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // the Envoy listener, which reads a token back and relays no decision; access-review is the
 // identity a quarterly access review calls as, which reads the grant log and nothing else;
 // legion-daemond is the Legion daemons' service, which makes the App operations that read the App
-// and its installations and nothing else. The review is a name of its own rather than another of
+// and its installations and nothing else; group-sync is the sync that tells the broker each
+// group's members (PUT /v1/groups) and does nothing else. The review is a name of its own rather than another of
 // Dispatch's powers because Dispatch's server already holds approval authority over every person's
 // secrets: giving the whole audit trail to that same name would widen what one stolen token reads,
 // while the review identity decides nothing and so is safe to hand to whoever runs the review. A
@@ -155,6 +162,7 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
 	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"group-sync":     setsGroups,
 	"legion-daemond": githubAppOperations,
 	"listener":       readsTokensBack,
 }
@@ -679,8 +687,8 @@ func routes() []apiRoute {
 		// the pod logs in again with its token under a new login while BROKER_SERVICE_LOGINS names
 		// its account, or, for a person's pod of a role namespace, while the cluster still holds the
 		// pod and its namespace's roster group lists its owner. That login acts for the person only
-		// while BROKER_POD_OPERATORS still maps the account to the person, or a read of that roster
-		// group two hours old or newer lists them (enroll.Service.ActingPerson). A person Dispatch
+		// while BROKER_POD_OPERATORS still maps the account to the person, or a fresh set of that
+		// roster group's members lists them (enroll.Service.ActingPerson). A person Dispatch
 		// calls a restricted member ends their own logins alone: a service's is 404 NOT_FOUND to
 		// them, as an id no login has, and so it is to anyone while Dispatch cannot say what kind of
 		// member the person is, who still ends their own, but for a person it last answered a full
@@ -781,6 +789,18 @@ func routes() []apiRoute {
 		// period has committed before the review reads it. It is the one route readsGrantLog
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
+		// Tell the broker every group's members, the whole set at once, as a sync outside the
+		// broker read them from its identity provider: {"as_of": the RFC 3339 time the sync read
+		// them, "groups": {"<group address>": ["<member address>", …], …}}. It replaces the set
+		// the broker holds in one transaction, so a group the body leaves out is one the broker
+		// was not told from then on, which pauses the grants it decides and admits nobody to it.
+		// A set whose as_of is not after the held one is 409 GROUPS_OUTDATED and writes nothing;
+		// one more than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD. The set holds
+		// for 15 minutes after its as_of, and past that every group reads as not told. Every
+		// broker process reads the write before its next airlock call and fenced operation, and
+		// the airlock proxy reads again every grant's values it holds once the set changes.
+		// Answers {"revision", "changed"}. It is the one route setsGroups reaches.
+		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},
 		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller
 		// to, and answer GitHub's answer as it came: its status, its body, and its Content-Type,
 		// Link, Retry-After, X-RateLimit-* and X-GitHub-Request-Id, marked Cipher-Upstream:

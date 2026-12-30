@@ -131,7 +131,7 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 	if len(names) == 0 {
 		return
 	}
-	handed := &HandedValues{m: m, grantID: grantID, version: checked.set.Version, expires: expires, names: names}
+	handed := &HandedValues{m: m, grantID: grantID, version: checked.valuesVersion, expires: expires, names: names}
 	if m.AirlockPod == nil || !m.AirlockPod.HandOff(grantID, checked.expires, handed) {
 		handed.GiveBack()
 	}

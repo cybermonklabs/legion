@@ -1,4 +1,4 @@
-package groups
+package podperson
 
 import (
 	"bytes"
@@ -21,13 +21,16 @@ import (
 
 const tokenCallTimeout = 30 * time.Second
 
-const answerLimit = 1 << 20
+// ErrNoAccount is NewTokenSource's refusal when no account is named
+// (BROKER_PERSON_POD_ACCOUNT unset).
+var ErrNoAccount = errors.New("no person pod account")
 
-var ErrNoDirectoryAccount = errors.New("no directory account")
-
+// TokenOptions is the token source of the account the broker reads a person's pods' cluster as
+// (BROKER_PERSON_POD_ACCOUNT): Account is that service account's email, whose access token with
+// Scopes the broker mints at IAM Service Account Credentials' generateAccessToken
+// (IAMCredentialsURL, Google's when empty) with Default, the pod's own Google credential.
 type TokenOptions struct {
 	Account           string
-	Scopes            []string
 	IAMCredentialsURL string
 	HTTP              *http.Client
 	Default           oauth2.TokenSource
@@ -37,14 +40,14 @@ func NewTokenSource(o TokenOptions) oauth2.TokenSource {
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: tokenCallTimeout}
 	}
-	return oauth2.ReuseTokenSource(nil, directoryToken{o})
+	return oauth2.ReuseTokenSource(nil, accountToken{o})
 }
 
-type directoryToken struct{ o TokenOptions }
+type accountToken struct{ o TokenOptions }
 
-func (d directoryToken) Token() (*oauth2.Token, error) {
+func (d accountToken) Token() (*oauth2.Token, error) {
 	if d.o.Account == "" {
-		return nil, ErrNoDirectoryAccount
+		return nil, ErrNoAccount
 	}
 	own, err := d.o.Default.Token()
 	if err != nil {
@@ -52,18 +55,14 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	}
 	endpoint := cmp.Or(d.o.IAMCredentialsURL, secrets.GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(d.o.Account) + ":generateAccessToken"
-	scopes := d.o.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{Scope}
-	}
-	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: scopes, Lifetime: secrets.GoogleAccessTokenLifetime})
+	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: Scopes, Lifetime: secrets.GoogleAccessTokenLifetime})
 	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("the token mint: %w", err)
 	}
 	own.SetAuthHeader(request)
 	request.Header.Set("Content-Type", "application/json")
-	payload, err := call(d.o.HTTP, request, "the token mint for "+d.o.Account)
+	payload, err := mintCall(d.o.HTTP, request, "the token mint for "+d.o.Account)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +95,7 @@ func (e *googleRefusal) Error() string {
 
 var googleWord = regexp.MustCompile(`^[A-Za-z0-9_.]{1,64}$`)
 
-func call(client *http.Client, request *http.Request, who string) ([]byte, error) {
+func mintCall(client *http.Client, request *http.Request, who string) ([]byte, error) {
 	response, err := redirects.Refused(client).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s", who, secrets.TransportFailure(request.Context(), err))

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -58,7 +59,10 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers      []identity.CallerVerifier
+	Callers []identity.CallerVerifier
+	// Groups is the broker's group members, which PUT /v1/groups replaces
+	// (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF.
+	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service

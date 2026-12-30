@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -111,9 +112,16 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 // bring the process to the head, answers policy.ErrPolicyStale: 503 POLICY_STALE, and nothing of it
 // committed. ctx carries the operation's catch-up budget (policy.OneCatchUp), which a miss-path
 // reread inside op spends as well, so one operation runs one catch-up load in all: an operation
-// whose reread caught up refuses rather than load again.
+// whose reread caught up refuses rather than load again. Before op it brings the group members to
+// the store's committed revision (catchUpGroups), so every fenced operation, the airlock
+// connection read among them, reads a membership change from the first operation after it
+// committed, on every process.
 func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T, error)) (T, error) {
 	ctx = policy.OneCatchUp(ctx)
+	if err := m.catchUpGroups(ctx); err != nil {
+		var zero T
+		return zero, err
+	}
 	got, err := op(ctx)
 	if errors.Is(err, errRevisionBehind) {
 		if published, readErr := m.Policy.PublishesHead(ctx); readErr == nil && published {
@@ -132,6 +140,27 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 		return zero, fmt.Errorf("%w: after this process caught up, the committed policy head had moved again or held no full validation, as after a catch-up load whose List the store answered from its last result", policy.ErrPolicyStale)
 	}
 	return got, err
+}
+
+// GroupMembers is the broker's group members as the machine reads them (groups.Directory): who is
+// a member (record.Directory); CatchUp, which brings this process's snapshot to the store's
+// committed revision; Version, which names that snapshot and whether it is fresh now; and AsOf,
+// when the sync that told the broker the set read it (zero before any).
+type GroupMembers interface {
+	record.Directory
+	CatchUp(ctx context.Context) error
+	Version() string
+	AsOf() time.Time
+}
+
+// catchUpGroups brings this process's group members to the store's committed revision
+// (GroupMembers.CatchUp) before an operation reads them, so a membership change written on any
+// process holds from the next operation on this one, whether or not its notification has arrived.
+func (m *Machine) catchUpGroups(ctx context.Context) error {
+	if m.Groups == nil {
+		return nil
+	}
+	return m.Groups.CatchUp(ctx)
 }
 
 // fencedTx is a transaction whose first read took the policy head for share and held the

@@ -704,10 +704,6 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		c.publish(c.withhold(), first)
 		c.warnRedundantProxies()
 	}
-	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
-		c.loader.Groups.Want(append(names, c.loader.Rosters...))
-	}
 	return reads, first, nil
 }
 

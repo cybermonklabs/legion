@@ -76,7 +76,7 @@ func TestARefusalForAnUnreadGroupSaysToApproveOnceItIsRead(t *testing.T) {
 	}
 	r.requirePending(t, p.recordID)
 	after := pageText(t, b.Get(t, to).Body)
-	if !strings.Contains(after, "LISTED_SECRET: still pending; it was not decided: who may ask for it names a Google group the broker has not read in the last two hours. Approve it again once the group is read.") ||
+	if !strings.Contains(after, "LISTED_SECRET: still pending; it was not decided: who may ask for it names a group whose members no sync has told the broker in the last 15 minutes. Approve it again once the broker is told.") ||
 		strings.Contains(after, "no longer lets you approve it") {
 		t.Errorf("the page after the refused Approve does not say the group is unread:\n%s", after)
 	}

@@ -1011,7 +1011,7 @@ func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
 }
 
 // rolePodRosterStale reports whether enr is a person's pod of a role namespace whose roster group
-// has no read two hours old or newer, as the decision's one reading of that group answers it
+// the broker holds no fresh member list of, as the decision's one reading of that group answers it
 // (rosterRead, podperson.ErrRosterUnavailable). Such a group admits nobody, so the airlock carries
 // none of the pod's grants, but its answer says nothing about the person, so the refusal is
 // unavailable (rolePodRosterUnavailable), not a grant that is not live, and the grant stays as it
@@ -1026,7 +1026,7 @@ func (m *Machine) rolePodRosterStale(enr enrollmentRow) bool {
 // group has no fresh read (rolePodRosterStale): podperson.ErrRosterUnavailable, which the proxy
 // answers 503, naming nothing of the person.
 func rolePodRosterUnavailable() error {
-	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group has no read two hours old or newer", podperson.ErrRosterUnavailable)
+	return fmt.Errorf("%w: this grant's session is a person's pod whose roster group the broker holds no fresh member list of", podperson.ErrRosterUnavailable)
 }
 
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when
@@ -1232,7 +1232,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}
-	return values, checked.set.Version, nil
+	return values, checked.valuesVersion, nil
 }
 
 // gitHubScopesBySlot is, by slot, the installation each slot of a GitHub name's value is of
@@ -1272,4 +1272,18 @@ func gitHubScopesBySlot(gitHubValue string, scopes map[string]secrets.TokenScope
 // for the same stored value, not who may have it - reaches a pod holding values the proxy read
 // before the retag, since the proxy rereads them on no event but a name's own reread or this
 // version moving.
-func (m *Machine) PolicyVersion() string { return m.Policy.Get().Version }
+//
+// So is the group members' Version (valuesVersion): who is a member of a group is in no policy
+// version, and the release checks read it, so a write of the group members that changes them, or
+// the members going stale, makes the next call of every grant read its values again under those
+// checks, which refuse a person no group lists any more.
+func (m *Machine) PolicyVersion() string { return m.valuesVersion(m.Policy.Get()) }
+
+// valuesVersion is set's Version and, with group members, theirs (GroupMembers.Version): what a
+// release's checks read that the airlock proxy's held values rest on.
+func (m *Machine) valuesVersion(set *policy.Set) string {
+	if m.Groups == nil {
+		return set.Version
+	}
+	return set.Version + "+" + m.Groups.Version()
+}

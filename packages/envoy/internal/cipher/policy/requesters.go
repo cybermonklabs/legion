@@ -17,10 +17,11 @@ const ReasonRequesterNotListed = "requester-not-listed"
 
 // ReasonRequesterGroupUnread is the Reason of a Deny the requesters tag decided while it cannot
 // say whether the requester is on it: no entry names the session's person or the pod's service,
-// and a group entry names a group whose members the broker has not read in the last two hours, so
-// the person may be a member. A new request is refused for it until the group is read; a live
-// grant is paused, not ended (requests' stillAllowed), and releases again once a read lists the
-// person; and no approval of a pending request is recorded while it stands.
+// and a group entry names a group the broker holds no fresh member list of (groups.Directory: one
+// the last set a sync told it left out, or a set older than groups.StaleAfter), so the person may
+// be a member. A new request is refused for it until a sync tells the broker the group's members;
+// a live grant is paused, not ended (requests' stillAllowed), and releases again once a fresh set
+// lists the person; and no approval of a pending request is recorded while it stands.
 const ReasonRequesterGroupUnread = "requester-group-unread"
 
 // requesterNames is Requesters as a list of the emails, groups and service names it holds, nil

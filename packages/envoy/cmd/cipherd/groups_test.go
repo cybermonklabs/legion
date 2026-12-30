@@ -1,9 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -13,11 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -25,46 +24,29 @@ const (
 	wiredGroup    = "approvers@example.com"
 	wiredMember   = "member@example.com"
 	wiredOutsider = "outsider@example.com"
-	wiredReader   = "group-reader@example-project.iam.gserviceaccount.com"
-	readerBearer  = "reader-" + "minted"
 	podBearer     = "pod-" + "own"
 )
 
-func groupStands(t *testing.T) (iam, directory *httptest.Server) {
+// toldMembers is the broker's group members over a test database, told groups as main's
+// PUT /v1/groups tells them (groups.Directory.Replace).
+func toldMembers(t *testing.T, told map[string][]string) *groups.Directory {
 	t.Helper()
-	iam = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+wiredReader+":generateAccessToken" {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": readerBearer, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-	}))
-	t.Cleanup(iam.Close)
-	directory = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+readerBearer || r.URL.Path != "/admin/directory/v1/groups/"+wiredGroup+"/members" {
-			http.Error(w, `{"error":{"code":403,"errors":[{"reason":"forbidden"}]}}`, http.StatusForbidden)
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-		_ = json.NewEncoder(w).Encode(map[string]any{"members": []map[string]string{{"email": wiredMember, "type": "USER", "role": "MEMBER"}}})
-	}))
-	t.Cleanup(directory.Close)
-	return iam, directory
+	members := &groups.Directory{Pool: storetest.Open(t).Pool}
+	if _, err := members.Replace(t.Context(), time.Now(), told, "group-sync"); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	return members
 }
 
 func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	t.Parallel()
-	iam, directory := groupStands(t)
-	cfg := config.Config{PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
-	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
+	cfg := config.Config{PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix)}
+	members := toldMembers(t, map[string][]string{wiredGroup: {wiredMember}})
 
 	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), members, secrets.GitHubApp{}), metrics.New())
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
-	}
-	if _, fresh := reader.Membership(wiredGroup, ""); !fresh {
-		t.Fatal("the first load returned before the group read it started had ended")
 	}
 
 	set := current.Get()
@@ -77,7 +59,7 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 		}
 	}
 	approver := record.GroupPrefix + wiredGroup
-	machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, nil, nil, reader)
+	machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, nil, nil, members)
 	for _, c := range []struct {
 		login string
 		want  bool
@@ -95,49 +77,32 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	}
 }
 
-const (
-	wiredRoster       = "engineering@example.com"
-	wiredTeam         = "team@example.com"
-	wiredNestedMember = "nested@example.com"
-)
+const wiredRoster = "engineering@example.com"
 
-func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
+func TestTheRosterGroupsAdmitAsMainWiresThem(t *testing.T) {
 	t.Parallel()
-	iam, _ := groupStands(t)
-	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+readerBearer || r.URL.Path != "/admin/directory/v1/groups/"+wiredRoster+"/members" {
-			http.Error(w, `{"error":{"code":403,"errors":[{"reason":"forbidden"}]}}`, http.StatusForbidden)
-			return
-		}
-		members := []map[string]string{{"email": wiredTeam, "type": "GROUP", "role": "MEMBER"}}
-		if r.URL.Query().Get("includeDerivedMembership") == "true" {
-			members = append(members, map[string]string{"email": wiredNestedMember, "type": "USER", "role": "MEMBER"})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"members": members})
-	}))
-	t.Cleanup(directory.Close)
 	cfg := config.Config{
-		Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader,
+		Secrets:       awsSecretsConfig(t, policytest.Prefix),
 		PersonRosters: map[string]string{"engineering": wiredRoster}, PersonPodIssuer: "central", PersonPodAPI: "https://central.cluster.example",
 		PersonPodAccount: "pod-reader@example-project.iam.gserviceaccount.com", PersonDomain: "example.com",
 	}
 	cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix}
 	own := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer})
-	reader := newGroupReader(cfg, iam.URL, own)
-	persons := newPersons(cfg, iam.URL, own, reader)
+	members := toldMembers(t, map[string][]string{wiredRoster: {wiredMember}})
+	persons := newPersons(cfg, "", own, members)
 	if persons == nil {
 		t.Fatal("newPersons with a roster = nil, want the person pods' decision")
 	}
 	const account = "system:serviceaccount:engineering:agent-session"
 	local := memory.New(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), members, secrets.GitHubApp{}), metrics.New())
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
 	check := func(when string) {
 		t.Helper()
-		if !persons.Admits("central", account, wiredNestedMember) {
-			t.Errorf("%s: Admits(engineering, %s) = false, want true: engineering's roster group holds them through %s", when, wiredNestedMember, wiredTeam)
+		if !persons.Admits("central", account, wiredMember) {
+			t.Errorf("%s: Admits(engineering, %s) = false, want true: engineering's roster group lists them", when, wiredMember)
 		}
 		if persons.Admits("central", account, wiredOutsider) {
 			t.Errorf("%s: Admits(engineering, %s) = true, want false: the roster group does not list them", when, wiredOutsider)
@@ -148,7 +113,7 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 	check("after a full reload")
-	if newPersons(config.Config{}, iam.URL, own, reader) != nil {
+	if newPersons(config.Config{}, "", own, members) != nil {
 		t.Error("newPersons with no roster is not nil, want no person pods' decision")
 	}
 }

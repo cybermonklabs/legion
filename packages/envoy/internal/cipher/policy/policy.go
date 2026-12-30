@@ -973,7 +973,7 @@ type Set struct {
 	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
 	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
-	// groups is the group reader of the Current that published the set (Loader.Groups), which
+	// groups is the group members of the Current that published the set (Loader.Groups), which
 	// every decision on the set asks who is a member of a group, and nil for a set no Current
 	// published. It is in neither Version nor any digest: who is a member changes with no change
 	// of the policy's tags.

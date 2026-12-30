@@ -190,7 +190,7 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 
 // rosterUnavailable answers err 503 ROSTER_UNAVAILABLE with a Retry-After, and reports that it
 // did, where err is podperson.ErrRosterUnavailable. Mostly that is a person's pod whose namespace's
-// roster group has no read two hours old or newer, wherever that surfaces (its login and enrolment
+// roster group the broker holds no fresh member list of, wherever that surfaces (its login and enrolment
 // through writePodPersonRefusal, a proof of its login in launcherCaller and of its enrollment in
 // sessionCaller, its renewal among them, and its requests and grants): such a group admits nobody,
 // and its answer says nothing about the person, so the pod sends the call again rather than

@@ -12,7 +12,7 @@ import (
 
 func TestARosterWithNoFreshReadIsUnavailableAndAFreshRefusalIsFinal(t *testing.T) {
 	t.Parallel()
-	stale := fmt.Errorf("%w: the roster group engineering@example.com of the namespace engineering has no read two hours old or newer", podperson.ErrRosterUnavailable)
+	stale := fmt.Errorf("%w: the roster group engineering@example.com of the namespace engineering has no fresh member list", podperson.ErrRosterUnavailable)
 	dropped := fmt.Errorf("%w: the roster group engineering@example.com of the namespace engineering does not list ada@example.com", podperson.ErrNotEntitled)
 	answer := func(t *testing.T, write func(http.ResponseWriter) bool) (bool, int, string, string) {
 		t.Helper()

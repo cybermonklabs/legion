@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -165,7 +163,7 @@ func (s RosterSnapshot) Err() error {
 	case s.notRostered != "":
 		return fmt.Errorf("%w: %s: %s", ErrNotRostered, s.subject, s.notRostered)
 	case !s.Fresh:
-		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
+		return fmt.Errorf("%w: the broker holds no fresh member list of the roster group %s of the namespace %q, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
 	case !s.Listed:
 		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, s.group, s.namespace, s.person)
 	default:
@@ -336,10 +334,6 @@ func unavailable(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrClusterUnavailable, err)
-}
-
-func RosterGroups(rosters map[string]string) []string {
-	return slices.Compact(slices.Sorted(maps.Values(rosters)))
 }
 
 const rosterForm = "<namespace>=<group address>"

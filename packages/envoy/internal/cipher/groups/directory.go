@@ -1,0 +1,348 @@
+// Package groups is the broker's record of who is a member of each group: the whole set a sync
+// last told it (PUT /v1/groups, Directory.Replace), kept in the store, and the snapshot of it every
+// check on this process reads (Directory). The broker reads no identity provider itself.
+package groups
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/pglisten"
+)
+
+// StaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three of
+// the Workspace feed's five-minute loads. Past it every group reads as one the broker was not told
+// (Membership's fresh false, policy.ReasonRequesterGroupUnread), so a sync that stopped, or lost
+// a removal it never sends again, fails closed within that bound.
+const StaleAfter = 15 * time.Minute
+
+// Channel is the Postgres channel a write notifies, so every process's snapshot follows it
+// (Directory.Listen).
+const Channel = "broker_group_members"
+
+// ReplaceMessage is the line each accepted write logs, and RefusedMessage each refused one.
+const (
+	ReplaceMessage = "group members set"
+	RefusedMessage = "group members refused"
+)
+
+// ErrOutdated is Replace's refusal of a set whose as_of is not newer than the stored one: a
+// delayed or repeated write, which changes nothing.
+var ErrOutdated = errors.New("the set is not newer than the one the broker holds")
+
+// OutdatedError is ErrOutdated with the as_of the broker holds.
+type OutdatedError struct{ Held time.Time }
+
+func (e OutdatedError) Error() string {
+	return fmt.Sprintf("%v (held as of %s)", ErrOutdated, e.Held.UTC().Format(time.RFC3339Nano))
+}
+
+func (OutdatedError) Is(target error) bool { return target == ErrOutdated }
+
+// View is one revision of the set, as one read of the store found it: never changed once made.
+// AsOf is when the sync read it, zero before the first write.
+type View struct {
+	Revision int64
+	AsOf     time.Time
+	groups   map[string]map[string]struct{}
+}
+
+// Directory is the set every check of this process reads: Membership, GroupsOf and GroupsListing
+// answer from one View, which Load, CatchUp and Replace move forward and never back. Now is the
+// clock its freshness reads (time.Now when nil); Log where its lines go (slog.Default when nil).
+type Directory struct {
+	Pool *pgxpool.Pool
+	Now  func() time.Time
+	Log  *slog.Logger
+
+	view atomic.Pointer[View]
+	load sync.Mutex
+}
+
+// Replaced is what one accepted write did: the revision it left, and whether it moved it.
+type Replaced struct {
+	Revision int64
+	Changed  bool
+}
+
+func (d *Directory) now() time.Time {
+	if d.Now == nil {
+		return time.Now()
+	}
+	return d.Now()
+}
+
+func (d *Directory) log() *slog.Logger { return cmp.Or(d.Log, slog.Default()) }
+
+// View is the snapshot the next check reads.
+func (d *Directory) View() *View {
+	if v := d.view.Load(); v != nil {
+		return v
+	}
+	return &View{}
+}
+
+// fresh is whether v still says who is a member at now.
+func (v *View) fresh(now time.Time) bool {
+	return !v.AsOf.IsZero() && !now.After(v.AsOf.Add(StaleAfter))
+}
+
+// Version names the snapshot's revision and whether it is fresh now: what the airlock proxy's
+// held values rest on (requests.Machine.PolicyVersion), so a write that changes the set, or the
+// set going stale, makes the next call read its values again under the release checks.
+func (d *Directory) Version() string {
+	v := d.View()
+	if v.fresh(d.now()) {
+		return "groups." + strconv.FormatInt(v.Revision, 10)
+	}
+	return "groups." + strconv.FormatInt(v.Revision, 10) + ".stale"
+}
+
+// AsOf is when the sync that told the broker the held set read it, zero before any set.
+func (d *Directory) AsOf() time.Time { return d.View().AsOf }
+
+// Membership answers whether group lists login, and whether the broker holds a fresh list of it:
+// a group the last set left out, or a set older than StaleAfter, is not fresh.
+func (d *Directory) Membership(group, login string) (listed, fresh bool) {
+	v := d.View()
+	members, known := v.groups[record.CanonicalLogin(group)]
+	_, listed = members[record.CanonicalLogin(login)]
+	return listed && login != "", known && v.fresh(d.now())
+}
+
+// GroupsOf is every group a fresh set lists login in, sorted; none while the set is stale.
+func (d *Directory) GroupsOf(login string) []string {
+	v := d.View()
+	if !v.fresh(d.now()) {
+		return nil
+	}
+	return v.listing(login)
+}
+
+// GroupsListing is every group the held set lists login in, however old the set is, sorted.
+func (d *Directory) GroupsListing(login string) []string { return d.View().listing(login) }
+
+func (v *View) listing(login string) []string {
+	login = record.CanonicalLogin(login)
+	if login == "" {
+		return nil
+	}
+	var names []string
+	for name, members := range v.groups {
+		if _, ok := members[login]; ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Load reads the whole set from the store in one statement and makes it the snapshot, unless the
+// snapshot already holds that revision or a later one.
+func (d *Directory) Load(ctx context.Context) error {
+	rows, err := d.Pool.Query(ctx, `select h.revision, h.as_of, l.group_name, l.members
+		from group_members_head h left join group_member_lists l on true`)
+	if err != nil {
+		return fmt.Errorf("read the group members: %w", err)
+	}
+	next := &View{groups: map[string]map[string]struct{}{}}
+	for rows.Next() {
+		var asOf *time.Time
+		var name *string
+		var members []string
+		if err := rows.Scan(&next.Revision, &asOf, &name, &members); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the group members: %w", err)
+		}
+		if asOf != nil {
+			next.AsOf = *asOf
+		}
+		if name != nil {
+			next.groups[*name] = setOf(members)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the group members: %w", err)
+	}
+	d.keep(next)
+	return nil
+}
+
+// keep makes next the snapshot when it is newer than the one held: a later revision, or the same
+// revision read again as of a later time.
+func (d *Directory) keep(next *View) {
+	d.load.Lock()
+	defer d.load.Unlock()
+	held := d.View()
+	if next.Revision > held.Revision || next.Revision == held.Revision && next.AsOf.After(held.AsOf) {
+		d.view.Store(next)
+	}
+}
+
+// CatchUp reads the store's head, one row, and brings the snapshot to it: a later revision is
+// loaded whole; the same revision with a later as_of moves only the snapshot's as_of. Each check
+// that must not answer from a snapshot behind a committed write calls it first (the airlock
+// connection read and every fenced operation of requests.Machine), so a change written on another
+// process holds here from the next call, whether or not its notification has arrived.
+func (d *Directory) CatchUp(ctx context.Context) error {
+	var revision int64
+	var asOf *time.Time
+	if err := d.Pool.QueryRow(ctx, `select revision, as_of from group_members_head`).Scan(&revision, &asOf); err != nil {
+		return fmt.Errorf("read the group members' revision: %w", err)
+	}
+	held := d.View()
+	switch {
+	case revision > held.Revision:
+		return d.Load(ctx)
+	case revision == held.Revision && asOf != nil && asOf.After(held.AsOf):
+		d.keep(&View{Revision: revision, AsOf: *asOf, groups: held.groups})
+	}
+	return nil
+}
+
+// Replace makes groups, each group's whole member list as a sync read it at asOf, the broker's
+// whole set, in one transaction: a group it leaves out is one the broker was not told from then
+// on. A set whose asOf is not after the stored one is refused (OutdatedError) and writes nothing,
+// so a delayed older write never undoes a newer one. The revision moves only where the content
+// changed; every accepted write moves the stored as_of. It notifies Channel and moves this
+// process's snapshot before it answers.
+func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[string][]string, by string) (Replaced, error) {
+	set := make(map[string]map[string]struct{}, len(groups))
+	for name, members := range groups {
+		set[record.CanonicalLogin(name)] = setOf(members)
+	}
+	tx, err := d.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return Replaced{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var revision int64
+	var held *time.Time
+	if err := tx.QueryRow(ctx, `select revision, as_of from group_members_head for update`).Scan(&revision, &held); err != nil {
+		return Replaced{}, fmt.Errorf("read the group members' revision: %w", err)
+	}
+	if held != nil {
+		if !asOf.After(*held) {
+			d.log().Warn(RefusedMessage, "by", by, "as_of", asOf, "held_as_of", *held, "age", d.now().Sub(asOf).Round(time.Second).String())
+			return Replaced{}, OutdatedError{Held: *held}
+		}
+	}
+	old := map[string]map[string]struct{}{}
+	rows, err := tx.Query(ctx, `select group_name, members from group_member_lists`)
+	if err != nil {
+		return Replaced{}, err
+	}
+	for rows.Next() {
+		var name string
+		var members []string
+		if err := rows.Scan(&name, &members); err != nil {
+			rows.Close()
+			return Replaced{}, err
+		}
+		old[name] = setOf(members)
+	}
+	if err := rows.Err(); err != nil {
+		return Replaced{}, err
+	}
+	added, removed := difference(old, set)
+	members := 0
+	for _, m := range set {
+		members += len(m)
+	}
+	result := Replaced{Changed: !maps.EqualFunc(old, set, maps.Equal)}
+	if result.Changed {
+		lists := make(map[string][]string, len(set))
+		for name, members := range set {
+			lists[name] = slices.Sorted(maps.Keys(members))
+		}
+		payload, err := json.Marshal(lists)
+		if err != nil {
+			return Replaced{}, err
+		}
+		if _, err := tx.Exec(ctx, `delete from group_member_lists`); err != nil {
+			return Replaced{}, err
+		}
+		if _, err := tx.Exec(ctx, `insert into group_member_lists (group_name, members)
+			select key, array(select jsonb_array_elements_text(value)) from jsonb_each($1::jsonb)`, payload); err != nil {
+			return Replaced{}, err
+		}
+		revision++
+	}
+	if _, err := tx.Exec(ctx, `update group_members_head set revision = $1, as_of = $2, written_at = now(), written_by = $3`,
+		revision, asOf, by); err != nil {
+		return Replaced{}, err
+	}
+	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, Channel, strconv.FormatInt(revision, 10)); err != nil {
+		return Replaced{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Replaced{}, err
+	}
+	result.Revision = revision
+	d.log().Info(ReplaceMessage, "by", by, "revision", revision, "changed", result.Changed, "groups", len(set),
+		"members", members, "added", added, "removed", removed, "as_of", asOf)
+	if err := d.CatchUp(ctx); err != nil {
+		d.log().Warn("group members: the write committed and this process's snapshot did not follow it", "revision", revision, "error", err)
+	}
+	return result, nil
+}
+
+// Listen keeps the snapshot following every process's writes until ctx ends: it catches up on
+// each notification on Channel and each time its listen connection is made, so a notification
+// missed while it was away is read at the reconnect. dial opens the listen connection
+// (store.Store.Listener).
+func (d *Directory) Listen(ctx context.Context, dial func(context.Context) (*pgx.Conn, error)) {
+	catchUp := func() {
+		if err := d.CatchUp(ctx); err != nil && ctx.Err() == nil {
+			d.log().Warn("group members: a catch-up after a notification failed", "error", err)
+		}
+	}
+	(&pglisten.Listener{
+		Owner: "broker", Dial: dial, Channels: []string{Channel},
+		OnConnected: catchUp,
+		OnNotify:    func(string, string) { catchUp() },
+	}).Run(ctx)
+}
+
+func setOf(members []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(members))
+	for _, m := range members {
+		if login := record.CanonicalLogin(m); login != "" {
+			set[login] = struct{}{}
+		}
+	}
+	return set
+}
+
+// difference counts the memberships next adds to old and the ones it takes away.
+func difference(old, next map[string]map[string]struct{}) (added, removed int) {
+	for name, members := range next {
+		for m := range members {
+			if _, ok := old[name][m]; !ok {
+				added++
+			}
+		}
+	}
+	for name, members := range old {
+		for m := range members {
+			if _, ok := next[name][m]; !ok {
+				removed++
+			}
+		}
+	}
+	return added, removed
+}

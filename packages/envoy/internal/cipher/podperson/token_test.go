@@ -1,4 +1,4 @@
-package groups_test
+package podperson_test
 
 import (
 	"encoding/json"
@@ -15,13 +15,13 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
 const (
-	readerAccount = "group-reader@example-project.iam.gserviceaccount.com"
-	defaultToken  = "pod-default-token-5d2e"
-	mintedToken   = "minted-directory-token-8a41"
+	podAccount   = "pod-reader@example-project.iam.gserviceaccount.com"
+	defaultToken = "pod-default-token-5d2e"
+	mintedToken  = "minted-cluster-token-8a41"
 )
 
 var mintPath = regexp.MustCompile(`^/v1/projects/-/serviceAccounts/([^/]+):generateAccessToken$`)
@@ -32,8 +32,7 @@ type refusal struct {
 }
 
 var (
-	mintDenied               = refusal{http.StatusForbidden, `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"IAM_PERMISSION_DENIED","domain":"iam.googleapis.com","metadata":{"permission":"iam.serviceAccounts.getAccessToken"}}]}}`}
-	directoryUnauthenticated = refusal{http.StatusUnauthorized, `{"error":{"code":401,"message":"Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.","errors":[{"message":"Invalid Credentials","domain":"global","reason":"authError","location":"Authorization","locationType":"header"}],"status":"UNAUTHENTICATED"}}`}
+	mintDenied = refusal{http.StatusForbidden, `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"IAM_PERMISSION_DENIED","domain":"iam.googleapis.com","metadata":{"permission":"iam.serviceAccounts.getAccessToken"}}]}}`}
 )
 
 type mintCall struct {
@@ -92,7 +91,7 @@ func (g *iam) source(account string) oauth2.TokenSource {
 }
 
 func (g *iam) sourceWith(account string, own oauth2.TokenSource) oauth2.TokenSource {
-	return groups.NewTokenSource(groups.TokenOptions{Account: account, IAMCredentialsURL: g.server.URL, HTTP: g.server.Client(), Default: own})
+	return podperson.NewTokenSource(podperson.TokenOptions{Account: account, IAMCredentialsURL: g.server.URL, HTTP: g.server.Client(), Default: own})
 }
 
 func (g *iam) refuse(answer *refusal) {
@@ -113,9 +112,9 @@ func (noToken) Token() (*oauth2.Token, error) {
 	return nil, errors.New("google: could not find default credentials, read from " + defaultToken)
 }
 
-func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
+func TestTheTokenIsThePodAccountsWithTheClusterScopes(t *testing.T) {
 	g := newIAM(t)
-	token, err := g.source(readerAccount).Token()
+	token, err := g.source(podAccount).Token()
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}
@@ -130,26 +129,14 @@ func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 		t.Fatalf("IAM was asked %d mints, want 1", len(mints))
 	}
 	mint := mints[0]
-	if mint.method != http.MethodPost || mint.account != readerAccount {
-		t.Fatalf("IAM was asked %s for account %q, want POST generateAccessToken for %s, the reader account", mint.method, mint.account, readerAccount)
+	if mint.method != http.MethodPost || mint.account != podAccount {
+		t.Fatalf("IAM was asked %s for account %q, want POST generateAccessToken for %s, the pod account", mint.method, mint.account, podAccount)
 	}
-	if !slices.Equal(mint.scope, []string{groups.Scope}) || mint.lifetime != "3600s" {
-		t.Fatalf("the mint asked for scope %v and lifetime %q, want exactly [%s] and 3600s", mint.scope, mint.lifetime, groups.Scope)
+	if !slices.Equal(mint.scope, podperson.Scopes) || mint.lifetime != "3600s" {
+		t.Fatalf("the mint asked for scope %v and lifetime %q, want exactly %v and 3600s", mint.scope, mint.lifetime, podperson.Scopes)
 	}
 	if mint.bearer != "Bearer "+defaultToken || mint.contentType != "application/json" {
 		t.Fatalf("the mint carried Authorization %q and Content-Type %q, want the pod's own token and application/json", mint.bearer, mint.contentType)
-	}
-}
-
-func TestTheTokenCarriesTheScopesItIsGiven(t *testing.T) {
-	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
-	g := newIAM(t)
-	source := groups.NewTokenSource(groups.TokenOptions{Account: readerAccount, Scopes: scopes, IAMCredentialsURL: g.server.URL, HTTP: g.server.Client(), Default: podToken()})
-	if _, err := source.Token(); err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if mints := g.minted(); len(mints) != 1 || !slices.Equal(mints[0].scope, scopes) {
-		t.Fatalf("IAM was asked %+v, want one mint of exactly %v", mints, scopes)
 	}
 }
 
@@ -165,7 +152,7 @@ func TestTheMintedTokenIsReusedUntilItEnds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newIAM(t)
 			g.expiresIn = tc.expiresIn
-			source := g.source(readerAccount)
+			source := g.source(podAccount)
 			for range 2 {
 				if _, err := source.Token(); err != nil {
 					t.Fatalf("Token: %v", err)
@@ -188,10 +175,10 @@ func TestEachTokenRefusalNamesItsCause(t *testing.T) {
 		names   []string
 		mints   int
 	}{
-		{"no reader account", "", podToken(), func(*iam) {}, groups.ErrNoDirectoryAccount, []string{"no directory account"}, 0},
-		{"no pod credential", readerAccount, noToken{}, func(*iam) {}, nil, []string{"own Google credentials gave no token"}, 0},
-		{"a refused mint", readerAccount, podToken(), func(g *iam) { g.refuse(&mintDenied) }, nil, []string{readerAccount, "403", "IAM_PERMISSION_DENIED"}, 1},
-		{"a token with no end", readerAccount, podToken(), func(g *iam) { g.noExpiry = true }, nil, []string{"expireTime"}, 1},
+		{"no pod account", "", podToken(), func(*iam) {}, podperson.ErrNoAccount, []string{"no person pod account"}, 0},
+		{"no pod credential", podAccount, noToken{}, func(*iam) {}, nil, []string{"own Google credentials gave no token"}, 0},
+		{"a refused mint", podAccount, podToken(), func(g *iam) { g.refuse(&mintDenied) }, nil, []string{podAccount, "403", "IAM_PERMISSION_DENIED"}, 1},
+		{"a token with no end", podAccount, podToken(), func(g *iam) { g.noExpiry = true }, nil, []string{"expireTime"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newIAM(t)
