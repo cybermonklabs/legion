@@ -12,9 +12,6 @@ import (
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

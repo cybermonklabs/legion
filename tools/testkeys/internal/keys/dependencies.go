@@ -2,7 +2,6 @@ package keys
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,7 +18,10 @@ type link struct {
 	Symbol  string `json:"symbol"`
 }
 
+const linksFormat = "links/v3"
+
 type links struct {
+	Format       string   `json:"format"`
 	Links        []link   `json:"links"`
 	TypeListers  []string `json:"type_listers"`
 	ReadsOutside []string `json:"reads_outside"`
@@ -113,7 +115,7 @@ func isUnread(name string) bool {
 }
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v3", r.e.Analyser}
+	parts := []string{linksFormat, r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
@@ -136,18 +138,16 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	key := store.Key(parts...)
 	var l links
-	if b, ok := r.get(ctx, key); ok && json.Unmarshal(b, &l) == nil {
+	if r.readRecord(ctx, key, &l) && l.Format == linksFormat {
 		return l, nil
 	}
-	l = links{}
+	l = links{Format: linksFormat}
 	for _, st := range deps {
 		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
 			return links{}, err
 		}
 	}
-	if b, err := json.Marshal(l); err == nil {
-		r.put(ctx, key, b)
-	}
+	r.keepRecord(ctx, key, l)
 	return l, nil
 }
 
@@ -172,8 +172,8 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 			if !slices.Contains(pkg.CgoFiles, name) {
 				continue
 			}
-			if src, err = preamble(name, src); err != nil {
-				return err
+			if src, err = preamble(src); err != nil {
+				return fmt.Errorf("%s: %w", filepath.Base(name), err)
 			}
 		} else {
 			for _, m := range asmSymbol.FindAll(src, -1) {

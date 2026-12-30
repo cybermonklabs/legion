@@ -81,7 +81,7 @@ A map literal, `new` and `make` allocate, so each makes its package's initializa
 **Everything else is in every key of the binary:**
 
 - the go command's settings, the Go version, `GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the C compilers and `CGO_*` flags among them, without those that only name a place or say how modules are fetched; the build tags, the default `GODEBUG` and the workspace's `go`, `toolchain` and `godebug` lines;
-- where the go command builds C or C-preprocessed assembly, the path and bytes of each header it includes from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
+- where the go command builds C or C-preprocessed assembly, the headers that each file reads, by name and in order, and the bytes of each one from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
 - the path, version and checksum of each module of the binary, with its replacement, our own modules included: `runtime/debug.ReadBuildInfo` shows them to a test. The Go version fixes the standard library's code, and a version with its checksum fixes that of the module cache, so neither is read into a key. A dependency that a `replace` takes from a directory, or that is vendored, is read as our own code;
 - the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, the package of the checker that judges each test's cases (the `BUILD.bazel` and the Go files of `bazel/casecap`, without its tests), and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
 - in `ci`, the options of the `bazel test` command that can change how a test runs, and the linker options that `.bazelrc` or the command gives rules_go (`gc_linkopts`);
@@ -152,7 +152,7 @@ The command:
 ## What no key shows
 
 - the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. In `ci` they are those of the toolchain that `MODULE.bazel` pins, and `MODULE.bazel` is in every key. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
-- whether a header exists, which a dependency's `__has_include` can ask without including it;
+- what a dependency's `__has_include` changes in the compiled code without changing which files are read, such as a macro that it sets: no key holds the preprocessed text. Where the go command builds the code and the answer changes which file is read, the key moves; `ci` does not ask the compiler, so no key shows the answer there;
 - the text of a compiled Go file that a test reads with no word of it in its own package, as through a helper of another package that lists a directory, or `os.ReadDir(".")`: the keys hold its declarations as the test uses them (`source.go`). And what a test reads that Bazel does not give it, such as the environment that it takes from the machine;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
@@ -194,5 +194,17 @@ A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workf
 ## Records
 
 The store holds the summaries, the keys of each binary and the candidate passes, each under a key that starts with its kind and format.
-A candidate pass names its target, test, key, binary, commit, run, shard and attempt; it is written only when the whole shard attempt passed.
+A candidate pass names its target, test, key, binary, commit, run, shard, attempt, the run's own `GITHUB_EVENT_NAME` and `GITHUB_REF` as the runner gives them, and the tree of the commit the job tested (`git rev-parse HEAD^{tree}`); it is written only when the whole shard attempt passed.
+The tree is there because the merge bot squashes a staging group again when it lands it, so no commit on `main` is a commit a job tested, while the tree can be the same tree.
+A record that is not written again keeps the commit, the run and the tree of the run that first wrote it, so its tree is not that of the latest run that passed.
+A pass the store already holds under the same key is written again unless the run that wrote it is of this run's kind: the same event, on the same kind of ref, where every `refs/pull/<number>/merge` is one kind and every `refs/heads/automation/merge-bot/<group>` is one.
+So a second run of a pull request, and another pull request whose test has the same key, write nothing, while a merge bot's staging push writes over a pull request's record and a pull request's job writes over the staging push's.
+A record stored before the event and the ref were written names no run; it counts as unknown, no rule may trust it, and the next run of any kind writes over it, once.
+A record under a pass's key is read as a pass only where it names this format, this target, this test, this key and the `candidate` state; one that names another target, or no state, is a read that went wrong rather than a pass, so it covers nothing and the next run writes its own over it.
+The table counts both, as "Candidate passes written" and "Already stored, not written again"; their sum is every pass the run stored or found already stored, and a write that failed is in neither, since it counts under "Store calls that failed".
+`ci` reads and writes the passes twelve at a time, since each call can wait on the network.
+The event, the ref and the tree are what the writing job said: the store checks none of them.
+The tree is read from the checkout that the run keyed, whatever repository `GIT_DIR` or `GIT_WORK_TREE` names. Where it cannot be read, the passes are stored with no tree, and the table's row "Tree of the checkout the job tested" says `unknown` and why.
 Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.
+Each record of the analysis also holds its whole key and its format, and a run that finds another key or another format in one makes it again.
+A record with the right key and false content is believed, so what protects against a forged record is who may write the store, not the record.

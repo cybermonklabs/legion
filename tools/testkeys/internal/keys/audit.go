@@ -3,7 +3,6 @@ package keys
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,10 +54,13 @@ var (
 	splice   = regexp.MustCompile(`\\[ \t\v\f]*\n`)
 )
 
+const auditFormat = "c-audit/v1"
+
 type audit struct {
-	Why   string   `json:"why,omitempty"`
-	Names []string `json:"names,omitempty"`
-	Links []link   `json:"links,omitempty"`
+	Format string   `json:"format"`
+	Why    string   `json:"why,omitempty"`
+	Names  []string `json:"names,omitempty"`
+	Links  []link   `json:"links,omitempty"`
 }
 
 func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
@@ -66,16 +68,16 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	if !slices.Contains(auditedC, st.pkg.Module) {
 		return built + st.pkg.Module + " is not a version testkeys has audited", nil
 	}
-	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
+	key := store.Key(auditFormat, r.e.Analyser, st.pkg.Module)
 	var a audit
-	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil {
-		var err error
-		if a, err = auditC(st.pkg.Root); err != nil {
+	if !r.readRecord(ctx, key, &a) || a.Format != auditFormat {
+		found, err := auditC(st.pkg.Root)
+		if err != nil {
 			return "", err
 		}
-		if b, err := json.Marshal(a); err == nil {
-			r.put(ctx, key, b)
-		}
+		a = found
+		a.Format = auditFormat
+		r.keepRecord(ctx, key, a)
 	}
 	if a.Why != "" {
 		return built + "its module fails the audit: " + a.Why, nil
@@ -95,7 +97,14 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 
 func (r *run) shadow(ctx context.Context, names []string) (string, string, error) {
 	if r.repo == nil {
+		// The packages under test are in the checkout. A package of the repository's own modules
+		// is not always: a replace directive can take one from a copy outside it, such as the
+		// hooked nats-server that packages/envoy/scripts/forced-order.sh builds, where git has
+		// nothing to list.
 		root := r.e.BazelRoot
+		if root == "" && len(r.bin.Tests) > 0 {
+			root = r.bin.Tests[0].Dir
+		}
 		if root == "" {
 			for _, st := range r.states {
 				if st.pkg.Own {
@@ -166,8 +175,8 @@ func auditC(root string) (audit, error) {
 			return found, err
 		}
 		if filepath.Ext(file) == ".go" {
-			if src, err = preamble(file, src); err != nil {
-				return found, err
+			if src, err = preamble(src); err != nil {
+				return found, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 			}
 		}
 		code, includes, err := cScan(src)

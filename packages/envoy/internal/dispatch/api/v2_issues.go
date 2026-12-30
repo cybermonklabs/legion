@@ -494,9 +494,8 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[issueListV2Query](r)
@@ -522,9 +521,8 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	viewer, err := s.viewerAt(r.Context(), caller)
@@ -548,7 +546,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	login := ""
 	if filters.Pinned || filters.Unread {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -727,16 +725,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.createIssueFrom(w, r, v2Body[createIssueInput](r), nil)
 }
 
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	query := v2Query[issueReadV2Query](r)
 	var shape readShape
@@ -848,7 +840,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 }
 
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[patchIssueV2Input](r)
@@ -874,15 +866,15 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -892,16 +884,13 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) claimIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.claimIssueAs(w, r, v2Body[claimIssueInput](r))
 }
 
 func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -929,9 +918,6 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -947,9 +933,6 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -1043,9 +1026,6 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 }
 
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -1075,7 +1055,8 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1088,7 +1069,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1114,14 +1095,14 @@ func comparedNothingV2(ctx context.Context, reader *comparisonReader, check disp
 }
 
 func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
@@ -1141,7 +1122,6 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {
@@ -1155,7 +1135,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	} else {
-		project, ok = s.requireSeenIssue(w, r, key)
+		project, ok = s.seenIssueProject(w, r, key)
 	}
 	if !ok {
 		return
@@ -1173,9 +1153,6 @@ func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id stri
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireResultV2(w, r, id) {
 		return
@@ -1215,9 +1192,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
@@ -1264,7 +1238,7 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepWriteInput](r)
@@ -1339,7 +1313,7 @@ func heldText(member *string, value string) *string {
 }
 
 func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepRatingInput](r)
@@ -1361,7 +1335,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 }
 
 func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[stepExperimentInput](r)
@@ -1390,7 +1364,7 @@ func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommi
 }
 
 func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[planRecordInput](r)

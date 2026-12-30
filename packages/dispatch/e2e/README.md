@@ -64,7 +64,8 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
-Before starting Dispatch with a caller-supplied bus, provision its notification stream and private-projects bucket, or start test `natsd` with `-envoy-stream -private-projects` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
+Before starting Dispatch with a caller-supplied bus, provision its notification stream and private-projects bucket, or start test `natsd` with `-envoy-stream -clickhouse-durable -private-projects` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
+On a stream without ClickHouse's consumer, which a listener creates, a Dispatch that stops waits 5 s for it.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
@@ -272,13 +273,11 @@ deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
-SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
-exited 143 with every stack of this suite gone and that static server still serving its fixed
-port, so the
-next run holding a stubbed row was refused with
-`http://127.0.0.1:4319/index.html is already used`. It is Playwright's own leak, not this
-suite's - a run of the stubbed layer alone, which installs no signal handler here, leaks the
-same server - so `kill` that process, or use a Ctrl-C, which stops everything.
+SIGINT but not on a SIGTERM. Playwright starts that server with a pipe as its standard input,
+and the server exits when that pipe closes. A SIGTERM or a SIGKILL to the Playwright process
+closes it, even while the run's workers are still ending, and the port goes with it. A SIGKILL to
+only a wrapper around Playwright, such as `bunx`, stops neither: the run and its server go on
+until the tests end.
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
@@ -565,7 +564,9 @@ The proxy sends every `/_test/` request to both processes and answers with A's, 
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-For a local comparison, `--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
+For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
+It skips tags with absent releases, drafts and prereleases, so bare reservation tags are never comparison builds.
+It needs `gh` access to this repository and stops on any other failed release read.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
 
 ```bash
@@ -631,10 +632,10 @@ The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
-`DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with
-witnesses both ways. The tool prints the pair's verdict and builds candidate release tags from newest
-to oldest with `build-dispatch-build.sh`. Its last line is the selected build directory, or empty
-when the supplied pair already qualifies.
+`DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with witnesses both ways.
+The tool prints the pair's verdict and builds candidate public releases from newest to oldest with `build-dispatch-build.sh`.
+It stops when `gh` cannot establish whether a candidate is public.
+Its last line is the selected build directory, or empty when the supplied pair already qualifies.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -2164,8 +2165,9 @@ file shows the route and the color scheme.
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).
 The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
-(e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
-runs the same engine at the same viewport, and the origin is what tells the two apart.
+(e2e/stub/origin.ts). That server's port is not known while the configuration loads, so `stub` and
+`chromium`, the same engine at the same viewport, both name `http://127.0.0.1:0` then: their spec
+files tell the two apart, not their origin.
 Each sets `testIgnore: []` to override the top-level `testIgnore`, which excludes stub specs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
@@ -2323,13 +2325,13 @@ stubbed layer's own origin (e2e/stub/static-server.ts). The harness is the pool'
 `globalSetup` starts (e2e/harness-pool.ts).
 It is declared for a run that holds a stubbed row and for no other (e2e/stub/selection.ts
 says which runs those are and why the question has to be asked at all).
-`reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
-port safe. The port has to be fixed because Playwright polls a URL before the command it
-starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
-for a document every build serves. Refusing instead makes the collision a message:
-Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
-run off it.
+The static server binds port 0 and prints the address the operating system gave it.
+Playwright waits for that line (`wait: { stdout }`) and hands its named group,
+`DISPATCH_E2E_STUB_PORT`, to every worker, so no run polls a URL before the command it
+started exists and no run can reuse another checkout's server: two checkouts, two Bazel
+targets or two local runs on one machine each get a port of their own. That is why neither
+`reuseExistingServer` nor a reserved port is needed, and why a target that runs stubbed
+rows alone starts no loopback port keeper.
 
 `cwd`:
 Playwright runs a `webServer` command in the config's own directory, and every

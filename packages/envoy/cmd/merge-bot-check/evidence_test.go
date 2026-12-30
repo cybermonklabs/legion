@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -172,7 +173,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					_, _ = fmt.Fprint(w, `{"message":"Branch not protected","status":"404"}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
+					_, _ = fmt.Fprint(w, `{"total_count":0,"jobs":[]}`)
 				case strings.HasSuffix(r.URL.Path, "/attempts/1"), r.URL.Path == "/repos/acme/widgets/actions/runs/101":
 					_ = json.NewEncoder(w).Encode(fixture.Run)
 				default:
@@ -183,8 +184,11 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
-			if sub == "staging" {
+			switch sub {
+			case "staging":
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+			case "required-set":
+				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
@@ -202,14 +206,14 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []any{
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
 				map[string]any{"id": 10, "name": "ci-ok", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/10"},
 				map[string]any{"id": 20, "name": "test-arm64 (1)", "conclusion": "failure", "check_run_url": "https://api.github.com/check-runs/20"},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/actions/runs/1"), strings.HasSuffix(r.URL.Path, "/attempts/1"):
 			_, _ = fmt.Fprint(w, `{"id":1,"run_attempt":1}`)
 		case strings.HasSuffix(r.URL.Path, "/artifacts"):
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
+			_, _ = fmt.Fprint(w, `{"total_count":2,"artifacts":[{"id":10,"name":"bazel-failed-10"},{"id":20,"name":"bazel-failed-20"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/zip"):
 			downloaded = append(downloaded, r.URL.Path)
 			z := zip.NewWriter(w)
