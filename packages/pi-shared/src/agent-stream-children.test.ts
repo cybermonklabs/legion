@@ -216,13 +216,6 @@ describe("a subagent's transcript", () => {
     }
   });
 
-  test("a cursor of the session's own history is not a child's", () => {
-    const children = new AgentStreamChildren();
-    for (const before of ["probe", "tail.c2lnbmF0dXJl", "child", "child.", "/sessions/x.jsonl"]) {
-      expect(children.owns(before)).toBe(false);
-    }
-  });
-
   test("a page without a describer carries no tool fields, and one with a describer carries them and nothing else new", async () => {
     const plain = new AgentStreamChildren();
     const described = new AgentStreamChildren({ describeTools: () => describing });
@@ -314,5 +307,12 @@ describe("a subagent's transcript", () => {
       expect.objectContaining({ kind: "execute", view: { command: "ls", kind: "execute" } }),
     ]);
     expect(new Set(asked)).toEqual(new Set([knowing, "/sessions/parent/Wren.jsonl"]));
+  });
+
+  test("a cursor of the session's own history is not a child's", () => {
+    const children = new AgentStreamChildren();
+    for (const before of ["probe", "tail.c2lnbmF0dXJl", "child", "child.", "/sessions/x.jsonl"]) {
+      expect(children.owns(before)).toBe(false);
+    }
   });
 });
