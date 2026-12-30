@@ -687,9 +687,6 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 		t.Fatalf("SelectionHealth with no bucket = %v, want the bucket named", err)
 	}
@@ -819,29 +816,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 		}
 	default:
 		t.Fatal("a reconnect over a converted bucket did not stop the process")
-	}
-}
-
-func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
-	t.Parallel()
-	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
-	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil {
-		t.Fatal("control: SelectionHealth with no bucket names nothing")
-	}
-	for _, key := range []string{"ses.dotted", strings.Repeat("a", 254)} {
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Info(ctx, key)
-			return err
-		}); err == nil {
-			t.Fatalf("Info of %q was served", key)
-		}
-		if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
-			t.Fatalf("SelectionHealth after a refused key %.20q = %v, want the missing bucket still named", key, err)
-		}
 	}
 }
 

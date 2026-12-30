@@ -499,8 +499,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt, workflows)
 	}
-	message := landMessage(l.s, top)
-	if message == "" {
+	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
+	if landRun(l.s) == "" {
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
@@ -549,8 +549,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	return true, commit, nil
 }
 
-func landMessage(s Staging, members ...Member) string {
-	return landTrailers(landRun(s), members)
+const (
+	releaseLaneLabel   = "urgent-release"
+	releaseLaneTrailer = "Release-Lane: urgent"
+)
+
+func urgentRelease(pr mergewindow.PullRequest) bool {
+	return slices.ContainsFunc(pr.Labels, func(label string) bool { return strings.EqualFold(label, releaseLaneLabel) })
+}
+
+func landMessage(s Staging, urgent bool, members ...Member) string {
+	message := landTrailers(landRun(s), members)
+	if !urgent {
+		return message
+	}
+	if message == "" {
+		return releaseLaneTrailer
+	}
+	return message + "\n" + releaseLaneTrailer
 }
 
 func landTrailers(run string, members []Member) string {
@@ -625,7 +641,7 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	message := landMessage(l.s, unit...)
+	message := landMessage(l.s, false, unit...)
 	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
 	}

@@ -38,17 +38,22 @@
 #    slots. Each signer's job 'publish' holds a queue of its own with the same settings
 #    (release-publish-worker, release-publish-listener, release-publish-infra) for its exact-tag
 #    guard and the writes that move a shared name: npm's latest, the release pin and the Listener's
-#    latest image. The worker's publish_worker and the Listener's publish_indexes hold no queue:
-#    they move no shared name, run their own exact-tag guard before each public write, require
-#    any later read of that guard in each write after it, and come after (worker) or before
-#    (Listener) the queued job. The worker's runs even when a plugin publication failed; the
-#    Listener's queued job runs only on the digest its indexes job pushed. No other job holds a
-#    signer's queue.
-#    release.yaml's own group covers a whole run. Every push run is in one fixed group, which
-#    never cancels the running run and, without queue: max, keeps only the newest waiting one, so
-#    a run that has started always finishes. Each manual run is in a group of its own, by run id,
-#    and holds no other queue. No other workflow and no job holds that group: a job would wait for
-#    its own run. The publisher of manual builds reads archives without checking out their source.
+#    latest image. The worker's publish_worker holds release-publish-legion with the same
+#    settings, because two release runs can publish at once (see the two push groups below): its
+#    second exact-tag guard and the Legion version tag and release after it are separate steps, so
+#    without that queue a run could publish a lower version from a newer commit between them. The
+#    Listener's publish_indexes holds no queue. Both move no shared name, run their own exact-tag
+#    guard before each public write, require any later read of that guard in each write after it,
+#    and come after (worker) or before (Listener) the job 'publish'. The worker's runs even when a
+#    plugin publication failed; the Listener's job 'publish' runs only on the digest its indexes
+#    job pushed. No other job holds a signer's queue or release-publish-legion.
+#    release.yaml's own group covers a whole run. A push run whose commit message ends with the
+#    line `Release-Lane: urgent` (then nothing, LF, CR or CRLF) is in one fixed group and every
+#    other push run in a second. Neither cancels its running run and, without queue: max, each
+#    keeps only its newest waiting one, so a run that has started always finishes. Each manual
+#    run is in a group of its own, by run id, and holds no other queue. No other workflow and no
+#    job holds that group: a job would wait for its own run. The publisher of manual builds reads
+#    archives without checking out their source.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -180,8 +185,12 @@ BACKFILL_QUEUE = {
     "cancel-in-progress": False,
 }
 RELEASE_GROUP = "release-packages-"
+URGENT_TRAILER = "Release-Lane: urgent"
+URGENT_LINE_ENDS = ("", "\\n", "\\r", "\\r\\n")
 RELEASE_QUEUE = {
-    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && 'main' || github.run_id }}",
+    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && ((" + " || ".join(
+        "endsWith(github.event.head_commit.message, fromJSON('\"\\n" + URGENT_TRAILER + end + "\"'))"
+        for end in URGENT_LINE_ENDS) + ") && 'main-urgent' || 'main') || github.run_id }}",
     "cancel-in-progress": False,
 }
 # Each signer's job 'publish' holds its own queue; the signers never wait for each other or for
@@ -1152,15 +1161,19 @@ SIGNER_PREFIXES = {
     WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
+LEGION_QUEUE = "release-publish-legion"
 # A signer's job that publishes outside its queue: its name, the release families its own guard
-# reads, and its exact scopes. It writes only names its commit or version fixes, so two runs never
-# write one name with different bytes.
-UNQUEUED_SIGNERS = {
+# reads, its exact scopes, and the queue it holds, if any. It writes only names its commit or
+# version fixes, so two runs never write one name with different bytes. The worker's holds
+# LEGION_QUEUE, so no other run publishes Legion between its second guard and its release.
+SECOND_SIGNER_JOBS = {
     WORKER: ("publish_worker", ("legion-v",),
-             {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}),
+             {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}, LEGION_QUEUE),
     LISTENER: ("publish_indexes", ("legion-envoy-v",),
-               {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}),
+               {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}, None),
 }
+QUEUE_HOLDERS = {(path, "publish") for path in SIGNER_QUEUES} | {
+    (path, name) for path, (name, _, _, group) in SECOND_SIGNER_JOBS.items() if group}
 
 
 def signer_queue(path: Path) -> dict:
@@ -1208,15 +1221,17 @@ def check_signer(path: Path) -> None:
         if job.get("concurrency") != queue:
             problem(path, job.lines.get("concurrency", line), f"job 'publish' must hold {queue['group']} with cancel-in-progress: false and queue: max")
         check_guarded_writes(path, "publish", job, line, SIGNER_PREFIXES[path])
-    if path not in UNQUEUED_SIGNERS:
+    if path not in SECOND_SIGNER_JOBS:
         return
-    name, prefixes, scopes = UNQUEUED_SIGNERS[path]
+    name, prefixes, scopes, group = SECOND_SIGNER_JOBS[path]
     target = required_job(path, name, "publishes what its commit or version fixes outside the signer's queue")
     if target is None:
         return
     job, line = target
-    if "concurrency" in job:
+    if group is None and "concurrency" in job:
         problem(path, job.lines["concurrency"], f"job '{name}' must hold no queue: it writes only names its commit or version fixes")
+    if group is not None and job.get("concurrency") != {"group": group, "cancel-in-progress": False, "queue": "max"}:
+        problem(path, job.lines.get("concurrency", line), f"job '{name}' must hold {group} with cancel-in-progress: false and queue: max, so no other run publishes between its source guard and its release")
     if (job.get("permissions") != scopes or job.get("cache-mode") != "none"
             or job.get("environment") != {"name": "release", "deployment": False}):
         problem(path, line, f"job '{name}' must retain the release environment, its exact scopes and no cache")
@@ -1361,7 +1376,7 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         if doc.get("concurrency") != RELEASE_QUEUE:
-            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for every push run, which never cancels the running one and keeps only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
+            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line " + URGENT_TRAILER + ", neither of which cancels the running one and each keeping only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
@@ -1439,8 +1454,8 @@ def check_production() -> None:
                     problem(path, job.lines.get("uses", 1), f"job '{name}' must call the planning workflow only from release.yaml's local plan_and_reserve")
             if in_group(job, "release-production") and (path, name) not in PRODUCTION_RESERVERS:
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
-            if in_group(job, "release-publish-") and not (path in SIGNER_QUEUES and name == "publish"):
-                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own")
+            if in_group(job, "release-publish-") and (path, name) not in QUEUE_HOLDERS:
+                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own, and the worker's publish_worker alone holds {LEGION_QUEUE}")
             if in_group(job, RELEASE_GROUP):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold the group of release.yaml's runs, which only a whole run holds")
             for signer, names in signer_secrets.items():

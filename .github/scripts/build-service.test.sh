@@ -392,6 +392,34 @@ check "after the snapshot, publish moves both over with no private value" \
   "$(is "$(inputs "$run_dir/bazel-bep"):$(< "$run_dir/ci-build-and-test/bep.size"):$(named "$run_dir/bazel-bep")" \
     "2:$(wc -c < "$run_dir/bazel-bep/bep.json"):0")"
 
+echo "After a stopped command, neither the record that \"Build and test\" saves before its last build nor a later"
+echo "command publishes, also where the stop's own state files cannot be written:"
+for later in record build full-record full-build; do
+  run_dir=$work/held-$later
+  mkdir -p "$run_dir/ci-build-and-test"
+  if [[ $later == full-* ]]; then
+    for file in held test.exit; do ln -s "$run_dir/absent/$file" "$run_dir/ci-build-and-test/$file"; done
+  fi
+  # As in ci.yaml: the record is a child of the step's shell, and a later command runs in that shell.
+  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null \
+    FAKE_BAZEL_ARGS="$run_dir/args" BUILD_SERVICE="$secret" "${oidc[@]}" LATER="$later" \
+    TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bash -c 'source "$1"; ci_bazel_prepare 60
+      FAKE_BAZEL_EXIT=8 FAKE_BAZEL_LATE=$RUNNER_TEMP/server ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" \
+        --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || :
+      if [[ $LATER == *record ]]; then bash "$1" record github-actions example/fixture/1/1/ci || :; fi
+      if [[ $LATER == *build ]]; then ci_bazel_run build //:a --build_event_json_file="$BEP_DIR/build.json" || :; fi' \
+    step "$script_dir/ci-build-and-test.sh" > "$run_dir/run.out" 2>&1 || :
+  check "$later: the stopped command's files stay private" "$(is "$(inputs "$run_dir/build-service/raw")" 2)"
+  : > "$run_dir/server.go"
+  for _ in {1..100}; do if [[ -e $run_dir/server.done ]]; then break; fi; sleep 0.1; done
+  RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" sizes
+  record "$run_dir" "$work/bin"
+  check "$later: after the snapshot, the record step publishes them, and the event file holds the later event" "$(is "$(
+    test -e "$run_dir/server.done" && echo written):$(< "$run_dir/ci-build-and-test/bep.size"):$(grep -c before_stop "$run_dir/bazel-bep/bep.json"):$(
+    named "$run_dir/bazel-bep"):$(find "$run_dir/build-service/raw" -type f | wc -l)" \
+    "written:$(wc -c < "$run_dir/bazel-bep/bep.json"):1:0:0")"
+done
+
 echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
 run_dir=$work/late
 mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep" "$work/late"

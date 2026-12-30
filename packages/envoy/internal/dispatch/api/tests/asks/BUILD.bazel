@@ -76,6 +76,7 @@ go_test(
         "main_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
+        "personal_token_rls_test.go",
         "plan_cancellations_test.go",
         "plan_default_task_dependencies_test.go",
         "plan_defect_authority_test.go",

@@ -880,6 +880,7 @@ func routeLayerTable() []routeLayer {
 		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
+		{applies: everyRoute, wrap: (*server).withRouteOwnerRules, judge: (*server).judgeOwnerRules},
 	}
 }
 

@@ -57,8 +57,8 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // name proves nothing, and a name the map renames is read through its entry. A record that is
 // missing, not whole, or lacks a needed suite's facts reads no pass (record_undecided), and the
 // results stay read: a record gap is never read_failed at the gate, while a failed read of the
-// bucket stays read_failed. The read writes one line with the number of listings of the record's
-// keys and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head.
+// bucket stays read_failed. The read writes one line with the listings and gets that
+// cistore.ReadCount counts (ciRecordReadsCounted), where a check CI proves selected a head.
 // After the switch it takes CI only from Dispatch's record at the requested head. Evidence the
 // record cannot decide for the current activation fails the check without making the results
 // unread. A failed evidence read makes the results unread. Neither mode lists check runs at GitHub

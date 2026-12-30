@@ -17,6 +17,8 @@ import (
 
 type CapabilityCheckRequestForTest = capabilityCheckRequest
 
+var CiPassesWithinForTest = ciPassesWithin
+
 type CoveredRepositoryForTest = coveredRepository
 
 func DecodeLiveResumeForTest[T any](raw json.RawMessage) (*T, error) { return decodeLiveResume[T](raw) }
@@ -141,6 +143,8 @@ func PreparedDeliveryResolvedForTest(v *preparedDelivery) *resolvedDelivery {
 }
 
 var ReadUndeliveredEventForTest = readUndeliveredEvent
+
+var RecentCIPassesForTest = recentCIPasses
 
 var ResponderEventForTest = responderEvent
 

@@ -81,9 +81,8 @@ token the exchange mints holds
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
 it judges a person's named token for that project; for an entry that names `public`, the token
-reaches every public project and the private projects the entry lists. That list is the broker's
-grant: at this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
+reaches every public project and the private projects the entry lists. It writes there wherever a
+token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
 The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
@@ -1886,8 +1885,12 @@ The broker evaluates every name
   deployment's own check. Any other
   value of `repository_scope` refuses the value, and a `selected` token with no list and no marker
   is refused. A target of such a
-  profile names its account alone: a target that names a repository is refused
-  `400 TARGET_REPOSITORIES_REFUSED` before anybody is asked. The broker hands a stored token over
+  profile names its account alone, or exactly the repositories the profile names of that account,
+  which are the stored token's own list, so the target asks for no cut: that is how a client that
+  always names a repository, such as `agent-secrets github-session`, uses a profile of one
+  repository. A target that names fewer of those repositories, or any repository of a profile that
+  names none, is refused `400 TARGET_REPOSITORIES_REFUSED`, and one that names a repository outside
+  the profile is refused `400 TARGET_REFUSED`, both before anybody is asked. The broker hands a stored token over
   only while more than 20 minutes of its own life are left, so a caller never gets a token about
   to expire: the Legion daemon serves a cached installation token until 20 minutes before its
   expiry, and a minter that stores new tokens every ten minutes, of the hour GitHub gives a token,

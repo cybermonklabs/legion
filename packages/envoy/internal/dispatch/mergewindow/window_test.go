@@ -1860,7 +1860,8 @@ const gaveWayPrefix = "Could not judge, holds nothing: "
 // The window gives way when the last completed repository read's start time is over 15 minutes
 // old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
 // set by the first evaluator pass (pre-existing rows use the migration's time).
-// Partial reads do not renew the time. Each head it would hold gets a success whose title and
+// A repair pass's partial read renews the time only as GitHubReadBound says.
+// Each head it would hold gets a success whose title and
 // line say it could not judge and why. No hold applies meanwhile, a queued pull request's included,
 // nor the hold of a conflicting merge-queue entry of lower rank, which holds by its queue place
 // alone. A queued pull request stays queued and a merge group lands. After a fresh complete read,

@@ -2928,8 +2928,8 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
@@ -3382,7 +3382,7 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 	const sessionID = "ses_outcome_subject_line"
 	for _, row := range []struct{ name, subject, reason string }{
 		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
-		{"the session's list", bus.ListTopicPrefix + sessionID, withheldSessionList},
+		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
@@ -3390,7 +3390,7 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 			startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
 			if row.reason == withheldSessionList {
-				addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 				rig.awaitStarted(t, sessionID)
 				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
 			}
