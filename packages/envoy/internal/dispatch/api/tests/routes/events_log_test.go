@@ -407,10 +407,10 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
 		if prefix != core.NoRecordVisibility {
-			joined := `(e.type not in ` + api.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+			joined := `(e.type not in ` + core.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
-			replaced := strings.Replace(visible, api.WorkflowRecordVisibleSQLForTest, joined, 1)
+			replaced := strings.Replace(visible, core.WorkflowRecordVisibleSQL, joined, 1)
 			if replaced == visible {
 				t.Fatal("the joined query did not replace workflow record visibility")
 			}

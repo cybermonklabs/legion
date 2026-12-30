@@ -244,10 +244,6 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
-const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
-
-var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
-
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

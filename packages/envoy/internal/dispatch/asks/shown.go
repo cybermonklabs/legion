@@ -581,15 +581,11 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 			if err != nil {
 				return err
 			}
-			if viewer != nil && answer.Viewer == nil {
-				chosenBy, err := access.ArgumentViewer(viewer)
-				if err != nil {
-					return err
-				}
-				answer.Viewer = &chosenBy
-			}
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue
+			}
+			if answer.Viewer, err = access.StatementViewer(answer.Viewer, viewer); err != nil {
+				return err
 			}
 			shown.ScopeDocument = holder
 			if !c.unscoped {

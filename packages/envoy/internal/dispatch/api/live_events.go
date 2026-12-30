@@ -261,7 +261,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 		return false, err
 	}
 	var visible bool
-	err = d.server.Deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
+	err = d.server.Deps.Store.Pool.QueryRow(d.ctx, core.WorkflowRecordVisibilitySQL("$3")+`select `+core.WorkflowRecordVisibleSQL+`
 		from events e
 		where e.id = $1 and e.created_at = $2
 	`, event.ID, event.CreatedAt, credential).Scan(&visible)

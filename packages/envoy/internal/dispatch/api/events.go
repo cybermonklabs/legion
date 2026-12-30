@@ -28,15 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
-
-func workflowRecordVisibilitySQL(parameter string) string {
-	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
-}
-
-var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
-
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
@@ -201,7 +192,7 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
 // /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
 // record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
-// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
+// record follows the project of its issue (core.WorkflowRecordVisibleSQL), and an event of a direct
 // conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
 // caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
@@ -212,7 +203,7 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 			return "", "", nil, err
 		}
 		args = append(args, credential)
-		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		prefix, condition = core.WorkflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+core.WorkflowRecordVisibleSQL
 	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person

@@ -47,6 +47,19 @@ const EventLogSelect = eventColumns + `, case when e.type = '` + model.PlanRecor
 // reader's access.
 const NoRecordVisibility = `with record_visibility as (select null::jsonb as arg) `
 
+// WorkflowRecordVisibilitySQL begins a statement that holds each workflow record to the access of
+// the credential at parameter (access.CredentialArgument), by WorkflowRecordVisibleSQL.
+func WorkflowRecordVisibilitySQL(parameter string) string {
+	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
+}
+
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+
+// WorkflowRecordVisibleSQL passes an event e that is no workflow record, and a record whose issue is
+// in a project that the access of WorkflowRecordVisibilitySQL sees.
+var WorkflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+
 func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	query := r.URL.Query()
 	hasBefore := query.Has("before")
@@ -239,66 +252,9 @@ const (
 )
 
 func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+	events, planViewer, err := s.scanEventPage(ctx, kind, query, arguments...)
 	if err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	events := []model.Event{}
-	actors := [][]byte{}
-	var event model.Event
-	var actor, payload []byte
-	var scope, askScope *string
-	var quotesAsk bool
-	var planAccess []byte
-	var planViewer *model.Viewer
-	destinations := []any{
-		&event.ID,
-		&event.IssueKey,
-		&event.ArtifactID,
-		&event.Project,
-		&event.Seq,
-		&event.Type,
-		&actor,
-		&event.Notify,
-		&event.CreatedAt,
-		&payload,
-	}
-	switch kind {
-	case scopedEventRows:
-		destinations = append(destinations, &scope, &quotesAsk, &askScope)
-	case eventLogRows:
-		destinations = append(destinations, &planAccess)
-	}
-	for rows.Next() {
-		event = model.Event{}
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, err
-		}
-		event.Payload = json.RawMessage(payload)
-		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
-			event.Scope = model.ScopeNamed(scope)
-		}
-		if quotesAsk {
-			event.QuotedAskScope = model.ScopeNamed(askScope)
-		}
-		if planAccess != nil && planViewer == nil {
-			viewer, err := access.ArgumentViewer(planAccess)
-			if err != nil {
-				return nil, err
-			}
-			planViewer = &viewer
-		}
-		events = append(events, event)
-		actors = append(actors, actor)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for index, actor := range actors {
-		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err
@@ -323,6 +279,66 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 		}
 	}
 	return events, nil
+}
+
+func (s *Server) scanEventPage(ctx context.Context, kind eventRows, query string, arguments ...any) (events []model.Event, planViewer *model.Viewer, err error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	events = []model.Event{}
+	actors := [][]byte{}
+	var event model.Event
+	var actor, payload []byte
+	var scope, askScope *string
+	var quotesAsk bool
+	var planAccess []byte
+	destinations := []any{
+		&event.ID,
+		&event.IssueKey,
+		&event.ArtifactID,
+		&event.Project,
+		&event.Seq,
+		&event.Type,
+		&actor,
+		&event.Notify,
+		&event.CreatedAt,
+		&payload,
+	}
+	switch kind {
+	case scopedEventRows:
+		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	case eventLogRows:
+		destinations = append(destinations, &planAccess)
+	}
+	for rows.Next() {
+		event = model.Event{}
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, nil, err
+		}
+		event.Payload = json.RawMessage(payload)
+		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
+			event.Scope = model.ScopeNamed(scope)
+		}
+		if quotesAsk {
+			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
+		if planViewer, err = access.StatementViewer(planViewer, planAccess); err != nil {
+			return nil, nil, err
+		}
+		events = append(events, event)
+		actors = append(actors, actor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, nil, fmt.Errorf("decode event actor: %w", err)
+		}
+	}
+	return events, planViewer, nil
 }
 
 type ScopedEvent struct {

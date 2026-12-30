@@ -214,6 +214,20 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	return viewer, nil
 }
 
+// StatementViewer is the viewer of a statement that returns it with its rows, in VisibilityArgument's
+// form. A statement resolves its access once, so the first row that returns one decides: held is what
+// the rows before gave, and returned what this row gives, each nil for none.
+func StatementViewer(held *model.Viewer, returned []byte) (*model.Viewer, error) {
+	if held != nil || returned == nil {
+		return held, nil
+	}
+	viewer, err := ArgumentViewer(returned)
+	if err != nil {
+		return nil, err
+	}
+	return &viewer, nil
+}
+
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
 // is private, which reads every row as every caller did before projects could be private, whatever

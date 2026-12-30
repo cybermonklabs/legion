@@ -288,6 +288,8 @@ var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 
 var WholeDurationUnitsForTest = WholeDurationUnits
 
+const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
+
 var WriteErrorAtForTest = writeErrorAt
 
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish

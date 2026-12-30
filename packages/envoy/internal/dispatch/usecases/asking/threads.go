@@ -96,7 +96,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		err = a.completeThreads(ctx, tx, reader, c, show, shown)
 	}
 	return shown, err
 }
@@ -206,10 +206,10 @@ type Completing struct {
 	Trees bool
 }
 
-func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
+func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing, shown Shown) (err error) {
+	threads := shown.Threads
 	threads.of = threads.histories()
-	completing.At = func(int) string { return "" }
-	routed := false
+	at, routed := func(int) string { return "" }, false
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
 		places := make([]string, len(threads.Replies.All))
 		for index, id := range threads.ids {
@@ -220,15 +220,16 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Comp
 				places[number] = reply(number - span[0])
 			}
 		}
-		completing.At = func(index int) string { return places[index] }
+		at = func(index int) string { return places[index] }
 	} else if !past {
 		for _, history := range threads.of {
 			routed = routed || history.Route != nil
 		}
 	}
 	complete := func(withoutRoutes bool) error {
-		completing.Routed = routed && !withoutRoutes
-		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
+		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, Completing{
+			Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Routed: routed && !withoutRoutes, At: at, Trees: show.Trees,
+		})
 		return err
 	}
 	if tx != nil {
