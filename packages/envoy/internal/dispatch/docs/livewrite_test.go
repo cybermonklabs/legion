@@ -814,6 +814,9 @@ func TestJoinedClosePreparationDefersOnlyTheExactFailedSnapshot(t *testing.T) {
 	seedServiceText(t, service, artifactID, "Context.\n")
 	corruptStoredHistory(t, service.store, artifactID)
 	prepare := func(deferred []CloseSnapshot) error {
+		if err := service.awaitRoomRecovery(context.Background(), artifactID); err != nil {
+			t.Fatalf("wait until the failed room is cleared: %v", err)
+		}
 		tx, ledger := joinProbe(t, service)
 		err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", deferred)
 		_ = tx.Rollback(context.Background())

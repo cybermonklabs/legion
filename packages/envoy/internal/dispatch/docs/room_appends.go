@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
@@ -129,6 +130,21 @@ func (tx *countedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchR
 	return tx.Tx.SendBatch(ctx, batch)
 }
 
+func (tx *countedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx.trips++
+	return tx.Tx.Exec(ctx, sql, args...)
+}
+
+func (tx *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	tx.trips++
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+func (tx *countedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	tx.trips++
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	if flush != nil {
 		flush.service.awaitStoreDelay(ctx)
@@ -236,7 +252,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gating != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
@@ -251,15 +267,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
-	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, err
 	}
-	updates, err = cutRefusedGuards(ctx, conn, room, updates)
+	updates, err = cutRefusedGuards(ctx, tx, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
 	}
 	first = persistence.Version(head + 1)
-	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}
@@ -297,9 +313,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			flush.service.unlockState(room, state)
 		}
 	}()
-	tx.trips++
 	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
-	tag, err := conn.Exec(committing, `commit`)
+	tag, err := tx.Exec(committing, `commit`)
 	cancel()
 	if err == nil && tag.String() == "ROLLBACK" {
 		err = pgx.ErrTxCommitRollback
