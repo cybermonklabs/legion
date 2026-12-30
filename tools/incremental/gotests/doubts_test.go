@@ -767,7 +767,7 @@ func TestAFailureStaysUnderANameThatPassesLaterInASharedProcess(t *testing.T) {
 
 func TestDoubtTheseEditsAreSeen(t *testing.T) {
 	t.Parallel()
-	h := only(t, map[string]string{
+	files := map[string]string{
 		"kit/kit.go": "package kit\n\ntype Color int\n\nconst (\n\tRed Color = iota\n\tGreen\n\tBlue\n)\n\ntype Base struct{ n int }\n\ntype Box struct {\n\tBase\n\tLabel string `json:\"label\"`\n}\n\nfunc New() any { return Box{Label: \"x\"} }\n\n" +
 			"type Inner struct{ A int32 }\n\ntype Outer struct{ In Inner }\n\nvar Limit = 1\n\nvar Twice = Limit * 2\n\nvar Table = map[string]int{\"a\": 1}\n\nvar Start = \"one\"\n\nvar Ptr = &Start\n\ntype Alias = Inner\n\nfunc Zero[T any]() (z T) { return z }\n\nconst Untyped = 7\n\n" +
 			"func (b Base) Name() string { return \"base\" }\n\nfunc helper() string { return \"helper\" }\n\nvar Fn = helper\n\nfunc Done() string { return \"done\" }\n\nvar Order []string\n",
@@ -782,20 +782,13 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 			"func TestOwnSource(t *testing.T) { data, _ := os.ReadFile(\"kit/kit.go\"); t.Log(len(data)) }\n\nfunc FuzzSeeds(f *testing.F) { f.Fuzz(func(t *testing.T, n int) {}) }\n",
 		"out_test.go": "package project_test\n\nimport (\n\t_ \"embed\"\n\t\"testing\"\n)\n\n//go:embed words.txt\nvar words string\n\nfunc TestEmbedded(t *testing.T) { t.Log(words) }\n",
 		"words.txt":   "one",
-	})
-	engine, store := program(t), t.TempDir()
-	settled := func(test string) bool {
-		for range 6 {
-			if held, analysed := h.keptBy(engine, store, test); held && analysed == 0 {
-				return true
-			}
-		}
-		return false
 	}
-	for _, one := range []struct {
+	type edit struct {
 		what, test string
-		edit       func(*host)
-	}{
+		do         func(*host)
+	}
+	// The edits of one list follow each other in one project.
+	for part, edits := range map[string][]edit{"constants and types": {
 		{"iota", "TestIota", editing("kit/kit.go", "= iota\n", "= iota + 1\n")},
 		{"a promoted String method", "TestStringer", writing("kit/string.go", "package kit\n\nfunc (Base) String() string { return \"base\" }\n")},
 		{"a struct tag", "TestTag", editing("kit/kit.go", "json:\"label\"", "json:\"name\"")},
@@ -803,13 +796,15 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 		{"a field two types down", "TestSize", editing("kit/kit.go", "A int32", "A int64")},
 		{"what an alias names", "TestAlias", editing("kit/kit.go", "type Alias = Inner", "type Alias = Base")},
 		{"a variable behind a variable", "TestTwice", editing("kit/kit.go", "var Limit = 1", "var Limit = 2")},
+	}, "variables and methods": {
 		{"a variable behind a pointer", "TestPointer", editing("kit/kit.go", "var Start = \"one\"", "var Start = \"two\"")},
 		{"an entry of a map", "TestTable", editing("kit/kit.go", "{\"a\": 1}", "{\"a\": 2}")},
-		{"a type argument", "TestGeneric", editing("kit/kit.go", "A int64", "A int16")},
+		{"a type argument", "TestGeneric", editing("kit/kit.go", "A int32", "A int16")},
 		{"a promoted method that is a value", "TestMethodValue", editing("kit/kit.go", "return \"base\"", "return \"other\"")},
 		{"a method that a template names", "TestTemplate", editing("kit/kit.go", "return \"other\"", "return \"third\"")},
 		{"a function in a variable", "TestFunctionVariable", editing("kit/kit.go", "return \"helper\"", "return \"other\"")},
 		{"what a cleanup runs", "TestCleanup", editing("kit/kit.go", "return \"done\"", "return \"over\"")},
+	}, "files of the package": {
 		{"the order of start-up", "TestOrder", editing("aa/aa.go", "import \"example.com/project/kit\"", "import (\n\t_ \"example.com/project/bb\"\n\t\"example.com/project/kit\"\n)")},
 		{"a name of the language", "TestUniverse", writing("len.go", "package project\n\nfunc len(x any) int { return 99 }\n")},
 		{"a debug setting", "TestPanic", writing("debug_test.go", "//go:debug panicnil=1\n\npackage project\n")},
@@ -817,15 +812,29 @@ func TestDoubtTheseEditsAreSeen(t *testing.T) {
 		{"a first seed of a fuzz target", "FuzzSeeds", writing("testdata/fuzz/FuzzSeeds/five", "go test fuzz v1\nint(5)\n")},
 		{"another seed", "FuzzSeeds", writing("testdata/fuzz/FuzzSeeds/six", "go test fuzz v1\nint(6)\n")},
 		{"an embedded file of the external test package", "TestEmbedded", writing("words.txt", "two")},
-	} {
-		if !settled(one.test) {
-			t.Errorf("before the edit to %s %s is never kept", one.what, one.test)
-			continue
-		}
-		one.edit(h)
-		if held, _ := h.keptBy(engine, store, one.test); held {
-			t.Errorf("WRONG KEEP: %s is kept after an edit to %s", one.test, one.what)
-		}
+	}} {
+		t.Run(part, func(t *testing.T) {
+			t.Parallel()
+			h, engine, store := only(t, files), program(t), t.TempDir()
+			settled := func(test string) bool {
+				for range 6 {
+					if held, analysed := h.keptBy(engine, store, test); held && analysed == 0 {
+						return true
+					}
+				}
+				return false
+			}
+			for _, one := range edits {
+				if !settled(one.test) {
+					t.Errorf("before the edit to %s %s is never kept", one.what, one.test)
+					continue
+				}
+				one.do(h)
+				if held, _ := h.keptBy(engine, store, one.test); held {
+					t.Errorf("WRONG KEEP: %s is kept after an edit to %s", one.test, one.what)
+				}
+			}
+		})
 	}
 }
 
