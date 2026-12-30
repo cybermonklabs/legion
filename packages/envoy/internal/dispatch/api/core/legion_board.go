@@ -200,6 +200,7 @@ func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []
 }
 
 func readLegionBoardSetting(ctx context.Context, pool *store.Pool, project string) (private []string, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	err = pool.QueryRow(ctx, `
 		select array(select key from projects where visibility = 'private')
 		from legion_settings
