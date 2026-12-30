@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,9 +40,10 @@ import (
 )
 
 const (
-	acceptAgain       = time.Second
-	updateUserMessage = "user_message_chunk"
-	updateCompaction  = "compaction_update"
+	acceptAgain        = time.Second
+	rememberedMessages = 1000
+	updateUserMessage  = "user_message_chunk"
+	updateCompaction   = "compaction_update"
 )
 
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
@@ -65,7 +67,7 @@ type Hub struct {
 	program acp.InitializeResponse
 	turn    string
 	state   map[topic]standing
-	told    map[string]bool
+	told    []string
 	losing  bool
 	closed  bool
 
@@ -76,7 +78,7 @@ type Hub struct {
 func New(dir string, agent Agent, log *slog.Logger) *Hub {
 	return &Hub{
 		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
-		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing), told: make(map[string]bool),
+		lines: newLines(dir), changed: make(chan struct{}), state: make(map[topic]standing),
 	}
 }
 
@@ -134,14 +136,14 @@ func (h *Hub) TurnStarted(turn, message string) {
 
 // Message adds a message that went into the conversation, and who wrote it, which is empty when the
 // launcher does not know. The program does not send the message itself before the next start. A message
-// that goes in again, for a new try, is added once.
+// that goes in again, for a new try, is added once. The hub knows the newest 1,000 for this.
 func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.told[message] {
+	if slices.Contains(h.told, message) {
 		return
 	}
-	h.told[message] = true
+	h.told = append(h.told[max(0, len(h.told)+1-rememberedMessages):], message)
 	for _, block := range blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
 			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block, Meta: writtenBy(actor),
@@ -177,8 +179,7 @@ func (h *Hub) ProgramState(state string, since time.Time) {
 	h.say(legionacp.ProgramState{SessionUpdate: legionacp.UpdateProgramState, State: state, Since: since.UTC()})
 }
 
-// Close adds the end of the session as the last line. Each connection closes when its client has it, or
-// when the client takes nothing for a second.
+// Close adds the end of the session as the last line. Each connection closes when its client has it.
 func (h *Hub) Close(reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
