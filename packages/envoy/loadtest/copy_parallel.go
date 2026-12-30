@@ -48,6 +48,8 @@ func copyVectorTriggers() []string {
 // replica's review is its source's, and check_state_serials holds what the source owes.
 var copyOwedTriggers = []string{"check_states_owe_verification_approval"}
 
+var copyReviewPinTriggers = []string{"artifact_reviews_content_sha256_insert"}
+
 // copyWrittenVersionTriggers fill in the version a comment or an ask was written at
 // (written_version) where its insert names none, from what its document or its approval request says
 // now. A replica's is its source's, and a source that names none does not know it.
@@ -60,7 +62,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyWrittenVersionTriggers)); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })

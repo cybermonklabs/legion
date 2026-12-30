@@ -2019,6 +2019,8 @@ var copyRules = map[string]copyTableRule{
 			"mime":       {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true},
 
 			"answer.user": {Why: "the login of the person who gave the answer (model.AskAnswer), which the id rule maps as it maps an actor's id (rewriteAnswerers)"},
+
+			"content_sha256_source": {Why: "who wrote a review's content_sha256, its insert or the backfill (artifact_reviews_content_sha256_source_check)", Values: []string{"insert", "backfill"}},
 		},
 	},
 	"project_access_changes": {
