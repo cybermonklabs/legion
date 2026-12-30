@@ -742,7 +742,8 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
-On a connection that holds no transaction, send it through `ExecSessionLockWait`.
+An advisory lock whose key has a row in the registry goes through its take in `advisorystore` instead, on a transaction and on a session alike ([the registry](advisorystore/README.md)): the take lifts the default by itself.
+Send any other lock of a session, on a connection that holds no transaction, through `ExecSessionLockWait`.
 A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own.
 The exception is a statement that reads or writes only a few rows beside its lock, such as `keptHeadRead` in `internal/dispatch/delivery` or `search_upkeep_touch_slots`: it goes through a helper too.
 No lint finds a new lock wait that misses this rule, so a review has to.

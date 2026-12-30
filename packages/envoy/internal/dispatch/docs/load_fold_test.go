@@ -252,6 +252,7 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 }
 
 type waitBounds struct {
+	wait       *lockWaitBounds
 	mu         sync.Mutex
 	statements []boundedStatement
 }
@@ -305,6 +306,9 @@ func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 		statements = append(statements, queued.SQL)
 	}
 	w.record(ctx, conn, statements...)
+	if w.wait != nil {
+		return w.wait.TraceBatchStart(ctx, conn, data)
+	}
 	return ctx
 }
 
@@ -321,7 +325,6 @@ func (w *waitBounds) mark() int {
 }
 
 func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
-	lift := strings.Join(strings.Fields(store.LiftDefaultStatementTimeout), " ")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
@@ -329,7 +332,7 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 		lower := strings.ToLower(sql)
 		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
 		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
-		if bounds && sql != lift && !ended {
+		if bounds && !liftAround[sql] && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -338,6 +341,19 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 	}
 	return ""
 }
+
+var liftAround = func() map[string]bool {
+	around := map[string]bool{}
+	for _, sql := range []string{
+		store.LiftDefaultStatementTimeout,
+		store.LiftDefaultStatementTimeout + ", clock_timestamp()",
+		store.SaveStatementTimeout,
+		store.RestoreStatementTimeout,
+	} {
+		around[strings.Join(strings.Fields(sql), " ")] = true
+	}
+	return around
+}()
 
 func requireSessionTimeouts(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
