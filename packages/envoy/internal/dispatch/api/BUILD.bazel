@@ -167,7 +167,6 @@ go_library(
         "@com_github_swaggest_openapi_go//openapi31",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
-        "@org_golang_x_sync//singleflight",
     ],
 )
 
