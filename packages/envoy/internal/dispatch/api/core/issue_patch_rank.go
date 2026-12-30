@@ -30,6 +30,7 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	ctx = MarkDependencyWrites(ctx)
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -44,16 +45,11 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 		written, err := s.writeIssueWithRank(ctx, call)
 		switch {
 		case errors.Is(err, errCloseLocksContended):
-			delay := s.Clock().NewTimer(closeLockRetryDelay)
-			select {
-			case <-delay.C():
-			case <-retry.ctx.Done():
-			}
-			delay.Stop()
+			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:
-			return written, err
+			return written, s.RefuseWriteConflict(ctx, err)
 		}
 		call.CloseRead = nil
 	}
