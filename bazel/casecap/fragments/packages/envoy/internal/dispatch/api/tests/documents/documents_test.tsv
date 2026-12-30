@@ -75,7 +75,7 @@
 ["TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten"]	300
 ["TestAFileReadItsClientClosedIsLoggedAs499"]	300
 ["TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore"]	300
-["TestAFileVersionIsCachedForeverAndADocumentVersionIsNot"]	300
+["TestAFileVersionAndADocumentVersionArePrivateAndRevalidated"]	300
 ["TestAFileVersionStoredWithNoHashCarriesNoToken"]	300
 ["TestAFirstRequestCarriesNoEarlierApproval"]	300
 ["TestAForgedServerAttributeOnADecidedBlockCarriesNothing"]	300
