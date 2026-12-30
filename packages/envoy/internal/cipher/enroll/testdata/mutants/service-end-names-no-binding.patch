@@ -1,0 +1,13 @@
+# service-end-names-no-binding: the answer does not name the binding of the actor whose account has ended.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndNamesWhatGoesOnBesideIt
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -241,6 +241,6 @@
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return nil
+ 	}
+-	met.Binding = binding
++	_ = binding
+ 	return err
+ }

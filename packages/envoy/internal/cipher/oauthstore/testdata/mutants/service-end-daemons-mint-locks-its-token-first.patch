@@ -1,0 +1,15 @@
+# service-end-daemons-mint-locks-its-token-first: a daemon's mint holds its token while it waits for the end's lock.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndMeetsNoWriterHeadOn/an_account
+# must fail: TestAnEndMeetsNoWriterHeadOn/a_pod
+--- a/packages/envoy/internal/cipher/oauthstore/origin.go
++++ b/packages/envoy/internal/cipher/oauthstore/origin.go
+@@ -137,7 +137,7 @@
+ 		}
+ 		return origin, nil
+ 	}
+-	before, err := read("")
++	before, err := read(" for share of token")
+ 	if err != nil {
+ 		return err
+ 	}

@@ -1,0 +1,15 @@
+# service-end-pane-registration-at-the-databases-level: a pane's registration runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_panes_registration_by_a_pod
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_panes_registration_by_an_account
+--- a/packages/envoy/internal/cipher/oauthstore/pane_sessions.go
++++ b/packages/envoy/internal/cipher/oauthstore/pane_sessions.go
+@@ -109,7 +109,7 @@
+ 	if _, joined := TxFrom(ctx); joined {
+ 		return PaneSessionRegistration{}, errors.New("register the pane's session name: the write opens a read-committed transaction of its own, and the context already carries one")
+ 	}
+-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.pool.Begin(ctx)
+ 	if err != nil {
+ 		return PaneSessionRegistration{}, fmt.Errorf("register the pane's session name: %w", err)
+ 	}
