@@ -154,7 +154,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// A child left at done whose record already reads todo re-enters on its own authorized move back to
 	// todo, as one whose hold the custody write cleared on that move.
 	childMovesBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Done && TodoMoveClearsStop(*issue, fact)
-	untakenPark := parkNotTaken(*issue, fact)
+	untakenPark := ParkNotTaken(*issue, fact)
 	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack && !untakenPark {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
@@ -591,7 +591,11 @@ func ParkCarried(issue record.Issue, fact intake.DispatchIssue) bool {
 		fact.ParkSeq <= issue.LastDispatchSeq
 }
 
-func parkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
+// ParkNotTaken reports whether fact proves, from the issue's event log (fact.ParkSeq), a move into a
+// parked status from a status outside them that the record has not taken: one after the record's own
+// sequence, or one the record's copy of Dispatch's status shows while the issue still runs. Such a
+// fact is a stop though the record already shows its status. A verification park keeps its own rules.
+func ParkNotTaken(issue record.Issue, fact intake.DispatchIssue) bool {
 	return intake.TaskIssueParked(fact.Status) && fact.ParkSeq > 0 && !record.VerificationParked(issue) &&
 		(fact.ParkSeq > issue.LastDispatchSeq || !intake.TaskIssueParked(issue.Status))
 }
