@@ -33,6 +33,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
+import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
@@ -652,6 +653,38 @@ export default function ThreadsTab({
       open(undefined, true);
     }
   };
+  const escaping = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  useLayoutEffect(() => {
+    escaping.current = (event) => {
+      if (box === null || record === undefined || composing) return;
+      if (!(event.target instanceof Element)) return;
+      if (columns) {
+        if (event.target.closest("[data-issue-threads-pane]") === null) return;
+        const entry = list.rows.find((each) => entryRecord(each) === record);
+        const id = entry === undefined ? undefined : threadsRowId(entry.row);
+        const row =
+          id === undefined
+            ? null
+            : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+        (row ?? listOf(box))?.focus({ preventScroll: true });
+      } else if (outsideAskCard()) {
+        back();
+      } else {
+        box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.focus({ preventScroll: true });
+      }
+      event.preventDefault();
+    };
+  });
+  useEffect(() => {
+    if (box === null) return;
+    const leave = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!isEditableTarget(event.target)) escaping.current(event);
+    };
+    box.addEventListener("keydown", leave);
+    return () => box.removeEventListener("keydown", leave);
+  }, [box]);
   const place = record === undefined || !openedShown ? -1 : shownRecords.indexOf(record);
   const step = (delta: 1 | -1) => {
     const next = place < 0 ? undefined : shownRecords[place + delta];
@@ -878,7 +911,12 @@ export default function ThreadsTab({
               {pane === null ? null : (
                 <>
                   <PaneDivider onWidthChange={setListWidth} width={listWidth} />
-                  <div className="col-start-3 row-start-3 min-h-0 min-w-0">{pane}</div>
+                  <div
+                    className="col-start-3 row-start-3 min-h-0 min-w-0"
+                    data-issue-threads-pane=""
+                  >
+                    {pane}
+                  </div>
                 </>
               )}
             </div>
