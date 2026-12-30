@@ -39,6 +39,12 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/internal/dispatch/telemetry': 'server',
+            'packages/envoy/internal/dispatch/telemetry/reader': 'server',
+            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/envoy/loadtest': 'scenarios',
+            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
@@ -52,7 +58,9 @@ class MainGroupsTest(unittest.TestCase):
             'bazel/tools': 'rest',
         }
         for package, group in packages.items():
-            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
@@ -286,7 +294,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-disk-floor.py", "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -350,6 +358,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_JOB=name,
             BAZEL_SAW=str(self.saw),
+            CI_DISK_FLOOR_BYTES="0",
+            CI_DISK_FLOOR_INODES_PERCENT="0",
             BAZEL_FAILED=failed_test("//:small"),
             BAZEL_BROKEN="\n".join(
                 json.dumps(event)
