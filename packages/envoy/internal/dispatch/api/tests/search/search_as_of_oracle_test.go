@@ -203,10 +203,10 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // and three asks on it and one in another project with one ask on it (cutReadsEventlessIssue).
 // Three cases search it: no item changed after the cut, for every reader, and one in two changed,
 // for every reader and for a reader who may see few. Each is a test of its own, since both readers'
-// searches together exceed the 60 s case cap on a busy machine, over a corpus of a quarter of
-// cutScenarioCounts with every message and ask window kept: those two arms must hold more windows
-// than their limit. Each of these tests runs before the parallel tests of its shard: beside them
-// its searches get too little CPU to end within the cap on a busy machine.
+// searches together exceed the 60 s case cap on a busy machine. The corpus (cutReadsCounts) holds
+// many more message and ask windows than items: those two arms must hold more windows than their
+// limit. Each of these tests runs before the parallel tests of its shard: beside them its searches
+// get too little CPU to end within the cap on a busy machine.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 3 (cutSearchHolds) and by rule 4 (cutReadsHold), and
@@ -340,19 +340,8 @@ func holdCutCase(t *testing.T, c cutReadsCase) {
 	}
 }
 
-func cutScenarioCounts() asOfSyntheticCounts {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
-	return counts
-}
-
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	whole := cutScenarioCounts()
-	counts := whole.scaled(0.25)
-	counts.projects, counts.messageWindows, counts.askWindows = whole.projects, whole.messageWindows, whole.askWindows
-	corpus := cutReadsCorpusFilled(t, counts)
+	corpus := cutReadsCorpusFilled(t, cutReadsCounts)
 	return storetest.Filled{Key: corpus.Key + ", the cut scenario (cutScenarioFilled)",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			if err := corpus.Fill(ctx, database); err != nil {

@@ -132,7 +132,8 @@ var r3Queries = slices.Concat(r3RouteQueries, []string{
 	`http://example.com/a'b''c`,
 	`the of and`,
 	`"a-b c"`,
-	`gum or kennels`,
+	`gum`,
+	`kennels`,
 })
 
 type r3World struct {
@@ -729,3 +730,5 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
 }
+
+const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`

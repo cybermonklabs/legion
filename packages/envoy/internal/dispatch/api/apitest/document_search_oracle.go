@@ -118,7 +118,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              else left(txt.text, 4000) end) as text
   ) src on true
  order by r.score desc, r.updated_at desc, r.id
-`, legsSource, MainHeadlineColumns)
+`, legsSource, mainHeadlineColumns)
 }
 
 const mainSearchQOpener = `

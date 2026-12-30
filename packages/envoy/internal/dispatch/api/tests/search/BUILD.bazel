@@ -104,7 +104,6 @@ go_test(
         "search_named_keys_test.go",
         "search_numeric_snapshot_test.go",
         "search_opened_hits_test.go",
-        "search_oracle_test.go",
         "search_own_window_test.go",
         "search_parser_input_test.go",
         "search_pathological_test.go",

@@ -430,6 +430,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
 		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
 		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
+		{name: "/api/v2/search-results within VAULT and a project of no item", target: "/api/v2/search-results?q=" + word + "&project=VAULT&project=NONE"},
+		{name: "/api/v2/search-results within VAULT and a project of no item, keywords only", target: "/api/v2/search-results?q=" + word + "&project=VAULT&project=NONE&keywords_only=true"},
 		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
 	}
 	past := []targetCase{

@@ -36,7 +36,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 			gotAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.Database, statement.Statement, statement.Arguments, []string{"set local enable_seqscan = off"})
 			want := wantAnswer.Rows
 			if statement.Present != nil {
-				testserver.RequirePresentAnswer(t, ctx, fixture.Database, *statement.Present, gotAnswer, wantAnswer, nil, false)
+				testserver.RequirePresentAnswer(t, ctx, fixture.Database, *statement.Present, gotAnswer, wantAnswer)
 			} else if got := gotAnswer.Uncapped; !slices.Equal(got, want) {
 				t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.Name, got, want)
 			}

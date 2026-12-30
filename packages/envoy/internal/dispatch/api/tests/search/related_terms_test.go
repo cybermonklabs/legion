@@ -110,8 +110,8 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 		words = append(words, filler[index%len(filler)])
 	}
 	picked := pickTerms(t, srv, "CAP", strings.Join(words, " "), core.RelatedExclusionForTest{})
-	if len(picked.Terms) != core.RelatedTermLimitForTest {
-		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), core.RelatedTermLimitForTest)
+	if len(picked.Terms) != 25 {
+		t.Fatalf("picked %d terms %v, want 25 of the 30 rare words", len(picked.Terms), termLexemes(picked))
 	}
 }
 

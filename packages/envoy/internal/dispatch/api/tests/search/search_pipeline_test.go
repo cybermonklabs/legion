@@ -88,7 +88,7 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		EmbeddedTextVersion int
 	}{plain.BuildCommit, plain.EmbedderIdentity, plain.EmbeddedTextVersion})
 	sum := sha256.Sum256(older)
-	if want := hex.EncodeToString(sum[:])[:api.SearchPipelineVersionHexForTest]; api.SearchPipelineVersionForTest(plain) != want {
+	if want := hex.EncodeToString(sum[:])[:16]; api.SearchPipelineVersionForTest(plain) != want {
 		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", api.SearchPipelineVersionForTest(plain), want)
 	}
 }

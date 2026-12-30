@@ -1,6 +1,7 @@
 ["TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer"]	300
 ["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]	300
 ["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]	300
+["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300
 ["TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText"]	300
 ["TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans"]	300
 ["TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan"]	300

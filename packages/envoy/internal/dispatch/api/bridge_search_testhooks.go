@@ -158,10 +158,7 @@ var ServerWriteNearCopyCheckForTest = (*server).WriteNearCopyCheck
 
 var SweepSearchRecordsForTest = sweepSearchRecords
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+const SearchDegradedMetricForTest = searchDegradedMetric
 
 type SearchRecordReadForTest = searchRecordRead
 

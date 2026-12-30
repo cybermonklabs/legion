@@ -167,6 +167,38 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	}
 }
 
+func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t *testing.T) {
+	t.Parallel()
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	issue := apitest.CreateInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
+	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
+	var comments []string
+	for _, body := range bodies {
+		comments = append(comments, apitest.SearchComment(t, handler, issue.Key, "alice", body))
+	}
+	testserver.WindowOwedOwners(t, deps)
+	for index, comment := range comments {
+		apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, apitest.AngledVector(0.9, 2+index))
+	}
+	apitest.ProcessAllPending(t, database, embedder)
+	apitest.SeedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
+		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
+		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
+
+	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
+	var order []string
+	for _, result := range page {
+		order = append(order, result.ID)
+		if result.BlockID != nil {
+			t.Errorf("the comment %s names the block %s, want none: the first comment does not fit, and ends the term", result.ID, *result.BlockID)
+		}
+	}
+	if !slices.Equal(order, comments) {
+		t.Fatalf("the page answers %v, want the comments in keyword order %v", order, comments)
+	}
+}
+
 // TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
 // corpus to one order: which keyword candidates take the meaning of their own windows depends on
 // the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 15

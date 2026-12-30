@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -172,10 +173,10 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ASKW", "Chart the lagoon soundings", "The survey's first notes.")
 	kept := w.Comment(t, "The beacon tower stands on the point.")
 	changed := w.Comment(t, "The ferry leaves at dawn.")
-	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass", "Steel")
+	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep for the soundings?", "Brass", "Steel")
 	notes := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	tugboat := w.Comment(t, "The tugboat idles.")
-	windlass := w.Message(t, "The windlass turns.")
+	windlass := w.Message(t, "The windlass turns for the soundings, and the soundings wait.")
 	var tugboatWritten time.Time
 	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
 		Scan(&tugboatWritten); err != nil {
@@ -248,6 +249,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		}{
 			{"status", "triage", true, false}, {"status", "backlog", false, true},
 			{"author", "alice", true, true}, {"author", "bob", false, false},
+			{"updated_since", cut.Time().Add(-time.Hour).Format(time.RFC3339Nano), true, true},
 			{"updated_since", cut.Time().Format(time.RFC3339Nano), false, false},
 		} {
 			wholeReads = append(wholeReads, wholeRead{"the " + item.kind + " by its " + filter.name, filtered(item.word, filter.name, filter.value),
@@ -278,6 +280,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		{"ferry", "comment", changed, []string{"hovercraft", "dusk"}},
 		{"beacon", "comment", kept, nil},
 		{"sextant", "ask", ask, []string{"quadrant"}},
+		{"windlass", "message", windlass, nil},
 		{"almanac", "document", notes.ID, []string{"gazetteer"}},
 	}
 	for _, row := range found {
@@ -290,8 +293,27 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		if !strings.Contains(hit.Snippet, "<mark>") {
 			t.Errorf("the %s %s found for %q at the cut has the snippet %q, which marks no word", row.kind, row.id, row.word, hit.Snippet)
 		}
+		if hit.Owner.Title != "Chart the lagoon soundings" || hit.Owner.Status != model.IssueStatusTriage {
+			t.Errorf("the %s %s found for %q at the cut has the owner %+v, want its issue's title and status at the cut", row.kind, row.id, row.word, hit.Owner)
+		}
 		for _, later := range row.later {
 			requireNoWord(t, at, later, "the search at the cut for "+row.word)
+		}
+	}
+	for _, query := range []url.Values{apitest.Keywords("soundings"), filtered("soundings", "author", "alice")} {
+		at := w.searchAt(t, query, cut)
+		for _, item := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"message", windlass}} {
+			var want float64
+			if err := w.database.Pool.QueryRow(t.Context(), `
+				select ts_rank_cd(v.search, plainto_tsquery('english', 'soundings'), 32)::float8 / 61
+				  from public.search_text_versions v
+				 where v.kind = $1 and v.id = $2 and v.started_at <= $3
+				 order by v.event_seq desc limit 1`, item[0], item[1], cut.Time()).Scan(&want); err != nil {
+				t.Fatalf("rank the version of the %s %s at the cut: %v", item[0], item[1], err)
+			}
+			if hit := at.hit(item[0], item[1]); hit == nil || math.Abs(hit.Rank-want) > 1e-9 {
+				t.Errorf("the search at the cut for %s answers the %s %s as %+v, want it with the rank %v of its version at the cut", query.Encode(), item[0], item[1], hit, want)
+			}
 		}
 	}
 	if gone := w.searchAt(t, apitest.Keywords("ferry"), cut); gone.Total == 0 {
@@ -335,13 +357,16 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 		laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
 		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
+	if laterRope.hit("message", changed).BlockID == nil {
+		t.Errorf("at the later cut the edited message, which its words and its window find for \"rope\", names no block")
+	}
 
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
 	}
-	if at.hit("message", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
+	if hit, want := at.hit("message", unchanged), 0.4*0.9/61; hit == nil || math.Abs(hit.Rank-want) > 1e-6 {
+		t.Errorf("the meaning search at the cut answers the message the cut left alone as %+v, want it with the rank %v of its window", hit, want)
 	}
 	if at.hit("message", changed) != nil {
 		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
@@ -451,8 +476,13 @@ func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
 	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
 		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
 	}
-	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+	scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut)
+	if scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
 		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	api.ServerDetachedForTest(w.served).Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", scoped.SearchID); record.Shape != core.SearchShapeMeaningAsOfScopedForTest {
+		t.Errorf("the issue search of %s at the cut records the shape %q, want %q", project, record.Shape, core.SearchShapeMeaningAsOfScopedForTest)
 	}
 	sent := searchStatementSent(t, statements, w.handler,
 		testserver.WithAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",

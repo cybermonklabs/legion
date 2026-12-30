@@ -22,33 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func presentPageStatement(parameters core.SearchParametersForTest, meaning bool) string {
-	statements := core.SearchParametersStatementsForTest(parameters)
-	several, until := core.SearchParametersProjectScopeForTest(parameters) == core.SearchSeveralProjectsForTest, (*core.SearchParametersUntilForTest(&parameters)) != nil
-	if !meaning {
-		switch {
-		case several && until:
-			return core.SearchStatementsKeywordSeveralUntilForTest(statements)
-		case several:
-			return core.SearchStatementsKeywordSeveralForTest(statements)
-		case until:
-			return core.SearchStatementsKeywordUntilForTest(statements)
-		}
-		return core.SearchStatementsKeywordForTest(statements)
-	}
-	switch {
-	case several && until:
-		return core.SearchStatementsMeaningSeveralJoinedUntilForTest(statements)
-	case until:
-		return core.SearchStatementsMeaningJoinedUntilForTest(statements)
-	case several:
-		statement, _ := core.MeaningStatementForSeveralForTest(statements, core.SearchParametersFilteredForTest(parameters))
-		return statement
-	}
-	statement, _ := core.MeaningStatementForForTest(statements, (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
-	return statement
-}
-
 type pageStatementWrite struct {
 	mu    sync.Mutex
 	page  string
@@ -116,7 +89,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	runner := testserver.DirectServer(deps)
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	page := presentPageStatement(parameters, false)
+	page := core.SearchStatementsKeywordForTest(core.SearchParametersStatementsForTest(parameters))
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
 		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, core.SearchStatementBoundForTest)

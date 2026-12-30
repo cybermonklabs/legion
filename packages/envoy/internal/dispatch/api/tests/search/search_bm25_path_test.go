@@ -100,6 +100,8 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, for a full member", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = full }), core.SearchBM25WideForTest},
 		{"every project, of issues alone", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersKindsForTest(p)) = issues }), core.SearchBM25WideForTest},
 		{"BIG", pathSearch("BIG"), core.SearchBM25WideForTest},
+		{"MID", pathSearch("MID"), core.SearchBM25WideForTest},
+		{"SMALL", pathSearch("SMALL"), core.SearchBM25NarrowForTest},
 		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
 		{"every project, by an author", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25NarrowForTest},
 		{"every project, of an issue status", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersStatusForTest(p)) = "triage" }), core.SearchBM25NarrowForTest},

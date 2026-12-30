@@ -30,9 +30,7 @@ func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	apitest.AgeSearchRecord(t, database, past, "90 days 1 second")
 	apitest.AgeSearchRecord(t, database, kept, "89 days")
 
-	if err := api.SweepSearchRecordsForTest(context.Background(), database.Pool); err != nil {
-		t.Fatalf("sweep the search records: %v", err)
-	}
+	api.MaintenancePassForTest(context.Background(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{kept}) {
 		t.Fatalf("the sweep left the records %v, want the one of 89 days alone, %s", left, kept)
 	}

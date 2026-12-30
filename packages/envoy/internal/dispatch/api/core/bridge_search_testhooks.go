@@ -49,8 +49,6 @@ var MeaningStatementAtACutForTest = meaningStatementAtACut
 
 var MeaningStatementForForTest = meaningStatementFor
 
-var MeaningStatementForSeveralForTest = meaningStatementForSeveral
-
 type NearCopyCheckFieldsForTest struct {
 	Outcome string
 }
@@ -452,8 +450,6 @@ var SearchRowFiltersForTest = searchRowFilters
 
 var SearchRowKindsForTest = SearchRowKinds
 
-const SearchSeveralProjectsForTest = searchSeveralProjects
-
 const SearchShapeKeywordBusyForTest = searchShapeKeywordBusy
 
 const SearchShapeKeywordDegradedForTest = searchShapeKeywordDegraded
@@ -498,23 +494,7 @@ var SearchStatementsByKindsForTest = &searchStatementsByKinds
 
 type SearchStatementsForTest = searchStatements
 
-func SearchStatementsKeywordSeveralForTest(v *searchStatements) string { return v.keywordSeveral }
-
-func SearchStatementsKeywordSeveralUntilForTest(v *searchStatements) string {
-	return v.keywordSeveralUntil
-}
-
-func SearchStatementsKeywordUntilForTest(v *searchStatements) string { return v.keywordUntil }
-
 func SearchStatementsMeaningJoinedForTest(v *searchStatements) string { return v.meaningJoined }
-
-func SearchStatementsMeaningJoinedUntilForTest(v *searchStatements) string {
-	return v.meaningJoinedUntil
-}
-
-func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) string {
-	return v.meaningSeveralJoinedUntil
-}
 
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
@@ -612,8 +592,6 @@ type ServerSearchStateFieldsForTest struct {
 
 const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
-const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
-
 var WindowItemUUIDForTest = windowItemUUID
 
 var WindowItemUUIDOfForTest = windowItemUUIDOf
@@ -647,6 +625,7 @@ var (
 	DuplicateScoreQueryForTest               = duplicateScoreQuery
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
+	PresentSearchTxForTest                   = presentSearchTx
 	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates

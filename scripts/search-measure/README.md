@@ -49,7 +49,7 @@ The spec is JSON.
 Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
 Use `${env.<NAME>}` to supply non-secret settings only.
 The command leaves these placeholders for the Job:
-`{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
+`{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{main_tree}`, `{out}`,
 `{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
 
 | Field | Value |

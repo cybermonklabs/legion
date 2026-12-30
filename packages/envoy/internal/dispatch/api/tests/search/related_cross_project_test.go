@@ -399,11 +399,9 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	if suggestions.Search != core.RelatedMeaningAndKeywordsForTest || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 		t.Fatalf("suggestions = %+v, want searched by meaning and keywords, listing %s", suggestions, target)
 	}
-	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:core.SuggestionOtherProjectCountForTest]) {
-		t.Fatalf("offered %v, want the %d nearest of the four: %v", ids, core.SuggestionOtherProjectCountForTest, seeded[:core.SuggestionOtherProjectCountForTest])
+	if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, seeded[:2]) {
+		t.Fatalf("offered %v, want the two nearest of the four: %v", ids, seeded[:2])
 	}
-	t.Logf("measured: of four qualifying asks at cosine 0.90, 0.80, 0.70 and 0.60, the %d offered were the 0.90 and the 0.80",
-		core.SuggestionOtherProjectCountForTest)
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is

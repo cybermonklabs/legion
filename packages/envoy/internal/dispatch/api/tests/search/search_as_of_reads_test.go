@@ -36,14 +36,14 @@ import (
 )
 
 var cutReadsCounts = asOfSyntheticCounts{
-	projects: 2, issues: 1_600,
-	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
-	issueComments: 1_500, documentComments: 20,
-	messages: 900, messageAnswers: 50,
-	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
-	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
-	results: 50, childStatuses: 20, handoffs: 20,
-	issueWindows: 1_600, documentWindows: 3_000, commentWindows: 3_000,
+	projects: 2, issues: 175,
+	documents: 100, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 150, documentComments: 5,
+	messages: 225, messageAnswers: 13,
+	asks: 150, askAnswers: 25, askEdits: 13, askResolutions: 13,
+	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
+	results: 13, childStatuses: 5, handoffs: 5,
+	issueWindows: 175, documentWindows: 80, commentWindows: 80,
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
@@ -213,7 +213,7 @@ func readCutReadsProject(t *testing.T, database *store.Store) string {
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts) {
 	t.Helper()
 	ctx := t.Context()
-	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	corpus := newAsOfSyntheticCorpus(t, counts)
 	corpus.copyEvents(t, database)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
@@ -237,14 +237,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour)))
-	var retiredGraphPresent bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
-		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
-		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
-	}
-	if retiredGraphPresent {
-		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
-	}
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;

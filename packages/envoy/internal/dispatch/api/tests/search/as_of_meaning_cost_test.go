@@ -47,32 +47,10 @@ type asOfSyntheticCounts struct {
 	messageWindows, askWindows                            int
 }
 
-func (c *asOfSyntheticCounts) all() []*int {
-	return []*int{
-		&c.projects, &c.issues, &c.documents, &c.files, &c.images, &c.versions, &c.versionedDocuments,
-		&c.issueComments, &c.documentComments, &c.messages, &c.messageAnswers,
-		&c.asks, &c.askAnswers, &c.askEdits, &c.askResolutions,
-		&c.issueUpdates, &c.issueCloses, &c.issueClaims, &c.issueReleases, &c.results, &c.childStatuses, &c.handoffs,
-		&c.issueWindows, &c.documentWindows, &c.commentWindows, &c.messageWindows, &c.askWindows,
-	}
-}
-
 func (c asOfSyntheticCounts) Events() int {
 	return c.projects + c.issues + c.documents + c.files + c.images + c.versions + c.issueComments + c.documentComments +
 		c.messages + c.messageAnswers + c.asks + c.askAnswers + c.askEdits + c.askResolutions + c.issueUpdates +
 		c.issueCloses + c.issueClaims + c.issueReleases + c.results + c.childStatuses + c.handoffs
-}
-
-func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
-	for _, count := range c.all() {
-		*count = max(1, int(math.Round(float64(*count)*scale)))
-	}
-	c.versionedDocuments = min(c.versionedDocuments, c.documents+c.issues, c.versions)
-	c.issueWindows = min(c.issueWindows, c.issues)
-	c.issueCloses = min(c.issueCloses, c.issues)
-	c.askAnswers = min(c.askAnswers, c.asks)
-	c.askResolutions = min(c.askResolutions, c.asks-c.askAnswers)
-	return c
 }
 
 var asOfProductionLog = []struct {
