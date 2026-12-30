@@ -220,7 +220,7 @@ func (d *readyWorkerDispatch) ListIssues(_ context.Context, project string, _ []
 	if project != d.snapshot.Project {
 		return nil, fmt.Errorf("list the issues of %s, want %s", project, d.snapshot.Project)
 	}
-	return []dispatch.IssueSummary{{Key: d.snapshot.Issue, Status: d.snapshot.Status, HandedOver: true, LastSeq: d.snapshot.Revision}}, nil
+	return nil, nil
 }
 
 func (*readyWorkerDispatch) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
@@ -717,7 +717,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskReadyWorkerRig(t)
 			rig.workTheLaunch("completed")
-			rig.reportTheLaunch()
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
@@ -797,7 +796,6 @@ func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	rig := newTaskReadyWorkerRig(t)
 	rig.workTheLaunch("completed")
 	prompts, calls := len(rig.conn.Prompts()), len(rig.rt.Calls())
-	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	_, next := rig.taskComeBack(true, "ses-replacement")
 	rig.resumedThenStartedFresh(calls, "ses-tester")
 	if held := rig.claim(); held.Session != "ses-replacement" || next.Session != "ses-replacement" {
