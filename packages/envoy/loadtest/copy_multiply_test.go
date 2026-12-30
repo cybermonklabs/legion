@@ -20,14 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestCopyShiftsTimesSoAgesAreKept copies a clone whose recovery point is three days old and finds
-// every time moved forward by the time from the recovery point to the copy's start, so an issue's
-// and a comment's age at the copy's start is its age at the recovery point, in the source and in
-// its replica. So is the time of each row of the four tables with no primary key, whose replicas the
-// copy writes from its snapshot of their rows before the shift. A time the copy's own server wrote
-// after the recovery point stays (OwnTimes), and the origin of an actor beside it is scrubbed all the
-// same: a row that keeps its times can still name a private directory. No table of the schema marked
-// OwnTimes holds an actor, so the test gives two of them a column of one.
+// TestCopyShiftsTimesSoAgesAreKept checks source and replica ages through the guarded copy path.
+// Times written by the copy's server after the recovery point stay unchanged.
 func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -61,15 +55,6 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update embeddings_rate_limit set last_refill_at = $1`, embedded); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"embeddings", "embeddings_rate_limit"} {
-		if _, err := database.Pool.Exec(ctx, `alter table `+table+` add column made_by jsonb`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := database.Pool.Exec(ctx, `update `+table+` set made_by = '{"kind": "session", "id": "ses-age", "origin": {"cwd": "/home/alice/ledger"}}'`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	const scrubbed = `{"id": "ses-age", "kind": "session", "origin": {"cwd": "xxxxxxxxxxxxxxxxxx"}}`
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
 	})
@@ -78,21 +63,13 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 	shift := rec.StartedAt.Sub(recovery)
 	var refilled time.Time
-	var refiller string
-	if err := database.Pool.QueryRow(ctx, `select last_refill_at, made_by::text from embeddings_rate_limit`).Scan(&refilled, &refiller); err != nil || !refilled.Equal(embedded) {
+	if err := database.Pool.QueryRow(ctx, `select last_refill_at from embeddings_rate_limit`).Scan(&refilled); err != nil || !refilled.Equal(embedded) {
 		t.Errorf("the embedder's budget was refilled at %s (%v), want the time of the copy's own server kept, %s: one ahead of now stops every embedding until then", refilled, err, embedded)
-	}
-	if refiller != scrubbed {
-		t.Errorf("the embedder's budget, whose row keeps its own time, holds the actor %s, want its origin scrubbed: %s", refiller, scrubbed)
 	}
 	for _, key := range []string{"AGE-1", "AGE-2"} {
 		var storedAfter, embeddedAfter time.Time
-		var embedder string
-		if err := database.Pool.QueryRow(ctx, `select created_at, embedded_at, made_by::text from embeddings where kind = 'issue' and id = $1`, key).Scan(&storedAfter, &embeddedAfter, &embedder); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select created_at, embedded_at from embeddings where kind = 'issue' and id = $1`, key).Scan(&storedAfter, &embeddedAfter); err != nil {
 			t.Fatalf("read %s's vector: %v", key, err)
-		}
-		if embedder != scrubbed {
-			t.Errorf("%s's vector, whose row moved with the source's times, holds the actor %s, want its origin scrubbed: %s", key, embedder, scrubbed)
 		}
 		if !embeddedAfter.Equal(embedded) || (storedAfter.Sub(stored)-shift).Abs() > time.Millisecond {
 			t.Errorf("%s's row of an hour before the recovery point is dated %s and its vector, made on the copy, %s; want the row moved with the source's times and the vector kept at %s",
@@ -165,6 +142,59 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 	}
 	if !replicaFirst.Equal(sourceFirst) {
 		t.Errorf("session_projects' first_at of the replica is %s, its source's %s (%s apart; the shift is %s)", replicaFirst, sourceFirst, replicaFirst.Sub(sourceFirst), shift)
+	}
+}
+
+// No table marked OwnTimes currently holds an actor, so this fixture adds one after the schema guard.
+func TestOwnTimesShiftScrubsAnActorsOriginWithoutMovingItsServerTime(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"embeddings", "embeddings_rate_limit"} {
+		t.Run(table, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "ORGT", 1)
+			failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
+			if err != nil || len(failures) != 0 {
+				t.Fatalf("schema guard: %v, %v", failures, err)
+			}
+			recovery := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Microsecond)
+			written := recovery.Add(71 * time.Hour)
+			column := "embedded_at"
+			if table == "embeddings_rate_limit" {
+				column = "last_refill_at"
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table `+quoteIdent(table)+` add column made_by jsonb`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update `+quoteIdent(table)+` set made_by = '{"kind":"session","id":"ses-age","origin":{"cwd":"/home/alice/ledger"}}', `+quoteIdent(column)+` = $1`, written); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `create schema loadtest_copy; set check_function_bodies = off; `+copyFunctionsSQL+`; set check_function_bodies = on`, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatal(err)
+			}
+			progress := copyProgress{pool: database.Pool, copyID: "origin-shift"}
+			if err := progress.ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			meta, err := loadCopyTableMeta(ctx, database.Pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mp := copyMultiplier{db: database, progress: progress, meta: meta,
+				rec: &copyRecord{TimeShiftSeconds: (72 * time.Hour).Seconds(), Clone: copyClone{RecoveryPoint: recovery}}}
+			if _, err := mp.shiftTable(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+			var rows, unchanged, scrubbed int
+			if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where `+quoteIdent(column)+` = $1),
+				count(*) filter (where made_by = '{"kind":"session","id":"ses-age","origin":{"cwd":"xxxxxxxxxxxxxxxxxx"}}'::jsonb)
+				from `+quoteIdent(table), written).Scan(&rows, &unchanged, &scrubbed); err != nil {
+				t.Fatal(err)
+			}
+			if rows == 0 || unchanged != rows || scrubbed != rows {
+				t.Errorf("own-times rows=%d unchanged timestamps=%d scrubbed actors=%d", rows, unchanged, scrubbed)
+			}
+		})
 	}
 }
 

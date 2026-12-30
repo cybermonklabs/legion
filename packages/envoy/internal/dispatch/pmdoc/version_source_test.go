@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -669,6 +670,38 @@ func TestVersionSourceSpansCutAFootnoteDefinitionsLabel(t *testing.T) {
 		}
 		if !reflect.DeepEqual(text, []string{"See it[^n1].", "Note line."}) {
 			t.Errorf("text spans cut %q", text)
+		}
+	}
+}
+
+func TestVersionSourceSpansCoverFootnoteLabelsAcrossContainers(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"", " ", "  ", "   ", "\t", "> ", ">   ", "> \t", "- ", "  - ", "-\t", ">\t", "1. ", "1.\t"} {
+		for _, ending := range []string{"\n", "\r\n"} {
+			t.Run(fmt.Sprintf("%q/%q", prefix, ending), func(t *testing.T) {
+				source := strings.ReplaceAll(prefix+"[^PrivateLabelQuokka]: Note.\n", "\n", ending)
+				doc, err := parseMarkdown(storedVersionReader, LineFeeds(source), fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
+				if err != nil {
+					t.Logf("stored reader refuses: %v", err)
+					return
+				}
+				labels := FootnoteDefinitionLabels(doc)
+				if len(labels) == 0 {
+					return
+				}
+				spans, err := VersionSourceSpans(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(spans.Labels) != len(labels) {
+					t.Fatalf("reader found definitions %v but spans found %+v in %q", labels, spans.Labels, source)
+				}
+				for _, span := range spans.Labels {
+					if got := source[span.From:span.To]; got != "PrivateLabelQuokka" {
+						t.Errorf("definition label span cuts %q in %q", got, source)
+					}
+				}
+			})
 		}
 	}
 }

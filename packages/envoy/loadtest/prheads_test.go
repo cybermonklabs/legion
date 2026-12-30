@@ -577,3 +577,37 @@ func TestTheHeadSeedAcceptsSchemasBeforeReadInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestReplicaHeadsKeepTheGiveUpDecisionAtTheirOwnHead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsFixture(t, tx, 2)
+	if _, err := tx.Exec(ctx, `update pull_request_heads set ci_gave_up_sha = case when number = 101 then head_sha else repeat('f', 40) end
+		where repo = 'acme/widgets' and number in (101, 140)`); err != nil {
+		t.Fatal(err)
+	}
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 2, sample); err != nil {
+		t.Fatal(err)
+	}
+	var gaveUp, stale, absent int
+	if err := tx.QueryRow(ctx, `with placed as (`+prHeadsPlaced+`)
+		select count(*) filter (where s.number = 101 and r.ci_gave_up_sha = r.head_sha),
+			count(*) filter (where s.number = 140 and r.ci_gave_up_sha = repeat('f', 40) and r.ci_gave_up_sha <> r.head_sha),
+			count(*) filter (where s.ci_gave_up_sha is null and r.ci_gave_up_sha is null)
+		from placed s join placed r on r.repo = s.repo and r.place = s.place and r.replica where not s.replica`).Scan(&gaveUp, &stale, &absent); err != nil {
+		t.Fatal(err)
+	}
+	if gaveUp != 1 || stale != 1 || absent != 5 {
+		t.Errorf("replica give-up decisions: current=%d stale=%d absent=%d, want 1, 1, 5", gaveUp, stale, absent)
+	}
+}

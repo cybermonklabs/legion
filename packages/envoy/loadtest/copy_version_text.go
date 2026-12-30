@@ -180,7 +180,11 @@ func (m copyVersionMaps) collect(markdown string) error {
 
 var (
 	copyMarkIdentities = map[string]bool{"data-id": true, "data-by": true}
-	copyMarkKinds      = map[string]bool{"data-proof": true, "data-dispatch": true, "data-kind": true}
+	copyMarkKinds      = map[string][]string{
+		"data-proof":    {"", "comment", "suggestion"},
+		"data-dispatch": {"", "ask"},
+		"data-kind":     {"", "insert", "delete", "replace"},
+	}
 )
 
 func (m copyVersionMaps) versionWords(ctx context.Context, pool *store.Pool, documents []string) error {
@@ -448,9 +452,15 @@ func (d *copyDocumentText) version(markdown string) (string, error) {
 		edits = append(edits, copyEdit{from: label.From, to: label.To, text: image})
 	}
 	for _, mark := range spans.Marks {
+		for _, span := range mark.Other {
+			edits = append(edits, copyEdit{from: span.From, to: span.To, text: strings.Repeat(" ", span.To-span.From)})
+		}
 		for _, value := range mark.Values {
+			if kinds, known := copyMarkKinds[value.Name]; known && !slices.Contains(kinds, value.Value) {
+				return "", fmt.Errorf("mark attribute %s has an unsupported value", value.Name)
+			}
 			switch {
-			case copyMarkKinds[value.Name]:
+			case slices.Contains(copyMarkKinds[value.Name], value.Value):
 			case copyMarkIdentities[value.Name]:
 				if mapped := d.maps.reference(value.Value); mapped != value.Value {
 					edits = append(edits, copyEdit{from: value.From, to: value.To, text: mapped})
@@ -564,6 +574,11 @@ func verifyCopiedVersion(original pmdoc.VersionSpans, ids []string, copied strin
 	blocks := read.Blocks
 	if len(blocks) != len(original.Blocks) || len(read.Marks) != len(original.Marks) {
 		return fmt.Errorf("its copy reads %d blocks and %d mark tags, where it read %d and %d", len(blocks), len(read.Marks), len(original.Blocks), len(original.Marks))
+	}
+	for index, mark := range original.Marks {
+		if read.Marks[index].Type != mark.Type {
+			return fmt.Errorf("its copy changes mark tag %d from %s to %s", index, mark.Type, read.Marks[index].Type)
+		}
 	}
 	typed := 0
 	for index, block := range original.Blocks {

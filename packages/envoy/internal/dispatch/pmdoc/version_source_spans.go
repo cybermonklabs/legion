@@ -44,11 +44,14 @@ type VersionTypedSpan struct {
 	Values   []VersionValueSpan
 }
 
-// VersionMarkSpan is the opening or closing tag of a comment, suggestion or ask mark: From and To
-// bound the tag, and Values holds each attribute value of an opening tag, in byte order.
+// VersionMarkSpan bounds an opening or closing comment, suggestion or ask tag.
+// Type names the reader's mark for an opening tag, and is empty for a closing tag.
+// Values holds the attributes the reader uses. Other holds the tag's remaining non-whitespace bytes outside its opener and closer.
 type VersionMarkSpan struct {
 	From, To int
+	Type     string
 	Values   []VersionValueSpan
+	Other    []VersionTextSpan
 }
 
 // VersionValueSpan is one value of a typed block's opener or a mark's tag: From and To bound its
@@ -109,16 +112,47 @@ func VersionSourceSpans(markdown string) (VersionSpans, error) {
 				case open > 0 && strings.EqualFold(strings.TrimSpace(value), "</span>"):
 					open--
 				default:
-					if _, ok := parseAnchorMark(value); !ok {
+					parsed, ok := parseAnchorMark(value)
+					if !ok {
 						return ast.WalkSkipChildren, nil
 					}
+					mark.Type = parsed.Type
+					other := func(from, to int) {
+						for _, piece := range pieces {
+							start, end := max(from, piece.from), min(to, piece.to)
+							for start < end {
+								if strings.ContainsRune(" \t\r\n", rune(value[start])) {
+									start++
+									continue
+								}
+								stop := start + 1
+								for stop < end && !strings.ContainsRune(" \t\r\n", rune(value[stop])) {
+									stop++
+								}
+								mark.Other = append(mark.Other, VersionTextSpan{
+									From: stored(piece.at + start - piece.from), To: stored(piece.at + stop - piece.from), Typed: -1,
+								})
+								start = stop
+							}
+						}
+					}
+					next := strings.Index(value, "<span") + len("<span")
 					for _, match := range anchorAttribute.FindAllStringSubmatchIndex(value, -1) {
+						name := value[match[2]:match[3]]
+						switch name {
+						case "data-proof", "data-dispatch", "data-kind", "data-id", "data-by":
+						default:
+							continue
+						}
 						from, to, ok := pieceRange(pieces, match[4], match[5])
 						if !ok {
 							return ast.WalkSkipChildren, nil
 						}
-						mark.Values = append(mark.Values, VersionValueSpan{Name: value[match[2]:match[3]], Value: value[match[4]:match[5]], From: stored(from), To: stored(to)})
+						other(next, match[0])
+						mark.Values = append(mark.Values, VersionValueSpan{Name: name, Value: value[match[4]:match[5]], From: stored(from), To: stored(to)})
+						next = match[1]
 					}
+					other(next, strings.LastIndexByte(value, '>'))
 					open++
 				}
 				if len(pieces) == 0 {

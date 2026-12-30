@@ -246,3 +246,61 @@ func TestCopyRankingMarksTheCopyReadyUnlessItsBuildGoesOn(t *testing.T) {
 		t.Errorf("the copy's ranking with -defer-ready marked it ready at %s, want ready_at left for -mark-ready", rec.ReadyAt)
 	}
 }
+
+func TestCopyReadinessRefusesEachCensusKindMismatch(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{copyKindIssues, copyKindDocuments, copyKindDocumentVersions, copyKindComments,
+		copyKindEvents, copyKindAsks, copyKindResults, copyKindSessionTitles, copyKindSessionOwners,
+		copyKindWorkflowNodes, copyKindWorkflowTuples, copyKindMeaningVectors, "messages", "embeddings"} {
+		t.Run(kind, func(t *testing.T) {
+			out := t.TempDir()
+			record := &copyRecord{Schema: copySchema, CopyID: "short-copy", Multiple: 10,
+				Kinds: []copyKindCount{{Kind: kind, Clone: 3, Copy: 29}}}
+			if err := writeCopyRecordFile(out, record); err != nil {
+				t.Fatal(err)
+			}
+			_, err := runCopyMarkReady(copyOptions{OutDir: out, MarkReady: time.Now().UTC()}, newLogger("copy"))
+			for _, want := range []string{kind, "29", "30"} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("short copy was not refused with %q: %v", want, err)
+				}
+			}
+			after, err := readCopyRecordFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.ReadyAt != nil {
+				t.Errorf("short copy was marked ready at %s", after.ReadyAt)
+			}
+		})
+	}
+}
+
+func TestCopyRankingRefusesFailedVerdictsBeforeReadiness(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	out := t.TempDir()
+	record := &copyRecord{Schema: copySchema, CopyID: "bad-rank", Multiple: 10,
+		ProjectSpans: []copyProjectSpan{{Project: "EMPTY", Issues: 1}}}
+	record.Census.Sizes.Clone.IssueBytes.Count = 1
+	if err := writeCopyRecordFile(out, record); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("test-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := copyDatabase(t.Context(), newStoreTestCopyTarget(t, database), copyOptions{
+		Rank: true, RankSide: "copy", OutDir: out, TokenFile: token, ServerURL: "http://127.0.0.1:1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "issue_bytes") {
+		t.Errorf("ranking passed its failed size verdict: %v", err)
+	}
+	after, err := readCopyRecordFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ReadyAt != nil {
+		t.Errorf("failed ranking marked copy ready at %s", after.ReadyAt)
+	}
+}

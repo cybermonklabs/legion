@@ -305,3 +305,21 @@ func TestCopyCensusCountsTheSessionsThatWroteAnEventInTheDayBeforeTheSnapshot(t 
 		t.Errorf("the copy's live sessions are %d from %s to %s, want %d over the 24 hours before the copy's start at %s", c.Count, c.From, c.To, 3*copyTestMultiple, rec.StartedAt)
 	}
 }
+
+func TestCopyCensusIncludesMessagesAndEmbeddingRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	kinds, err := countCopyKinds(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"messages", "embeddings"} {
+		found := false
+		for _, kind := range kinds {
+			found = found || kind.Kind == want
+		}
+		if !found {
+			t.Errorf("census omits %s, so readiness cannot check its multiple", want)
+		}
+	}
+}
