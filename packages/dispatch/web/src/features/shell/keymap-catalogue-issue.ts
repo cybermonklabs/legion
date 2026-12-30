@@ -8,13 +8,13 @@ export const ISSUE_ACTIONS = {
   // (`issue-page/useHeaderKeys.ts`), Details' Edit labels (`issue-page/slots/details.tsx`), its
   // command bar rows (`issue-page/useIssuePalette.ts`) and the tab chords.
   status: {
-    label: "Open the status menu",
+    label: "Focus the status",
     keys: ["s"],
     palette: true,
     surface: "issue-both",
   },
   priority: {
-    label: "Open the priority menu",
+    label: "Focus the priority",
     keys: ["p"],
     palette: true,
     surface: "issue-both",

@@ -69,14 +69,12 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
     {
       action: "issue.status",
       effect: "moves the reader",
-      label: "Focus the status",
       run: () => headerControl(STATUS_SELECT)?.focus(),
       when: () => headerControl(STATUS_SELECT) !== null,
     },
     {
       action: "issue.priority",
       effect: "moves the reader",
-      label: "Focus the priority",
       run: () => headerControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },

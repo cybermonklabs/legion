@@ -3643,10 +3643,7 @@ function InboxBody({
       // Escape is one level out, and the selection is the outermost thing a row press made:
       // `back` takes the reader off the row first, and this clears what they marked. It is
       // offered exactly while the bar's Clear is, a pick in flight and a refusal the reader has
-      // since unticked the rows of included - the keyboard that raised them dismisses them. Not a
-      // palette row: in the palette Escape closes the palette, so the row would name a key that
-      // does something else there.
-      palette: false,
+      // since unticked the rows of included - the keyboard that raised them dismisses them.
       run: clearSelection,
       // A popover of the bar's takes Escape first: one press closes it, and dropping what the
       // reader marked at the same time would be two undos for one key. So does every step

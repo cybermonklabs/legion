@@ -216,8 +216,9 @@ export const INBOX_ACTIONS = {
     label: "Clear the selection",
     keys: [],
     fixedKeys: ["Escape"],
-    // The bar's Clear selection, a row of the command bar too (R11), which shows its Escape.
-    palette: true,
+    // The bar's Clear selection. No row of the command bar: there Escape closes the bar, so the
+    // row would name a key that does something else.
+    palette: false,
     surface: "inbox",
   },
   filter: {

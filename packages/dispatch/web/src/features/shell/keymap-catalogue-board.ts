@@ -98,7 +98,7 @@ export const BOARD_ACTIONS = {
     waiting: true,
   },
   priority: {
-    label: "Open the focused card's priority menu",
+    label: "Focus the card's priority",
     keys: ["p"],
     palette: true,
     surface: "board",

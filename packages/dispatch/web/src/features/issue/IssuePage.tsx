@@ -362,14 +362,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     {
       action: "issue.status",
       effect: "moves the reader",
-      label: "Focus the status",
       run: () => usableControl(STATUS_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(STATUS_TRIGGER_SELECTOR) !== null,
     },
     {
       action: "issue.priority",
       effect: "moves the reader",
-      label: "Focus the priority",
       run: () => usableControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
       when: () => usableControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
