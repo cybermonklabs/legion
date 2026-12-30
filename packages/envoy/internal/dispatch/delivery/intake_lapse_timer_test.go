@@ -641,7 +641,7 @@ func holdElsewhere(t *testing.T, ctx context.Context, pool *store.Pool, left tim
 
 func bindAsPreviousBuild(t *testing.T, client *envoybustest.Client) {
 	t.Helper()
-	config := deliveryConsumerConfig(tuningFor(t))
+	config := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
 		t.Fatalf("create the durable a process of the build before holds binds: %v", err)
 	}

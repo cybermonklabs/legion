@@ -42,7 +42,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
 
-	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
+	older := deliveryFallbackConfig(atFreshInbox(deliveryConsumerConfig(tuningFor(t))))
 	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestTheFallbackDurableAcknowledgesABodyCopyAndDoesNothingWithIt(t *testing.
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
 
-	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
+	older := deliveryFallbackConfig(atFreshInbox(deliveryConsumerConfig(tuningFor(t))))
 	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
 
-	kept := deliveryConsumerConfig(tuningFor(t))
+	kept := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &kept); err != nil {
 		t.Fatalf("the admin creates this build's durable: %v", err)
 	}
