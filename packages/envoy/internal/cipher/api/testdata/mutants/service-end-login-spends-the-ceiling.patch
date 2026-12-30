@@ -1,0 +1,22 @@
+# service-end-login-spends-the-ceiling: the logins of an ended pod spend the ceiling that the other pods of its account share.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/the_other_pods_keep_their_accounts_ceiling
+--- a/packages/envoy/internal/cipher/api/handlers_launcher.go
++++ b/packages/envoy/internal/cipher/api/handlers_launcher.go
+@@ -96,12 +96,12 @@
+ 	}
+ 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+ 	ended := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account))
++	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
++	if refused {
++		return
++	}
+ 	if errors.Is(ended, serviceends.ErrEnded) {
+ 		refuseJudged(w, ended)
+-		return
+-	}
+-	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
+-	if refused {
+ 		return
+ 	}
+ 	if ended != nil {
