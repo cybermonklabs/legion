@@ -5,12 +5,18 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -269,9 +275,13 @@ func TestACallIsCarriedPastAWatchReadBeforeItsBodyNamesItsSlot(t *testing.T) {
 
 // TestASlotWithdrawnBeforeTheBodyNamesItEndsTheCallWhenItDoes: a GitHub App's call whose body names
 // its account has no slot until the proxy has read that body, so a watch read that no longer finds
-// the slot of that account leaves the call. The call is checked against that reading once its body
-// names the slot, with no wait for the next read: it is ended then, once, for the slot, and nothing
-// of it reaches GitHub.
+// the slot of that account leaves the call. Once the body has come, the proxy reads the values again
+// before anything of the call leaves (valuesAfterBody), and that read no longer releases the slot
+// the body names: the call is refused then, once, for the slot, with no wait for the next watch read
+// and with no end of the call by the watch, and nothing of it reaches GitHub.
+//
+// The named revert: proxy-held-body-not-read-again, which sends the values the call started with,
+// so that only the watch's reading, which the call joined before its body came, ends it.
 func TestASlotWithdrawnBeforeTheBodyNamesItEndsTheCallWhenItDoes(t *testing.T) {
 	c := graphQLCallOf(t, graphQL(`{repository(owner:"acme",name:"a"){id}}`, `{}`))
 	call, sendLast := c.startAllButLast(t)
@@ -292,7 +302,15 @@ func TestASlotWithdrawnBeforeTheBodyNamesItEndsTheCallWhenItDoes(t *testing.T) {
 	stillOpen(t, "while its body names no slot", []*heldCall{call})
 
 	sendLast()
-	c.endedByTheWatch(t, "the call once its body named the withdrawn slot", call, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: acme}), 0)
+	const what = "the call once its body named the withdrawn slot"
+	endedWith(t, what, []*heldCall{call}, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: acme}))
+	awaitCalls(t, c.registry, 0)
+	if seen := c.r.requests(); len(seen) != 0 {
+		t.Errorf("%s: GitHub got %+v; want nothing", what, seen)
+	}
+	if cuts, refusals := c.r.logs.cuts(), c.r.logs.refusals(); len(cuts) != 0 || len(refusals) != 1 || refusals[0].fields["code"] != codeNoValue {
+		t.Errorf("%s: the proxy logged the ends %v and the refusals %v; want no end and one refusal, coded %s", what, cuts, refusals, codeNoValue)
+	}
 }
 
 // TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused: the command leaves while the store
@@ -322,5 +340,407 @@ func TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused(t *testing.T) {
 	awaitCalls(t, c.registry, 0)
 	if refusals := c.r.logs.refusals(); len(refusals) != 1 || refusals[0].fields["code"] != codeGrantNotLive {
 		t.Errorf("the proxy logged the refusals %v; want one, coded %s", refusals, codeGrantNotLive)
+	}
+}
+
+// The values the broker releases for the calls of TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+// once their bodies have come, in place of the ones it released as the calls started. The AWS key
+// differs from the first in its key id and in its secret key, so the stand-in that verifies a call
+// with this key alone verifies that both are the refreshed key's.
+const (
+	awsRefreshedKeyID       = "AKI" + "AREFRESHEDKEY0002"
+	awsRefreshedSecret      = "the-refreshed-aws-secret-access-key"
+	slackRefreshedValue     = "the-refreshed-slack-bot-value"
+	workerRefreshedValue    = "the-refreshed-worker-value"
+	azureRefreshedFederated = "the.refreshed.federated-token"
+	// credentialChangedWords is what the 503 of a call says whose values, read again after its
+	// body, are no longer of the shape it was decided on or are refused by its rules.
+	credentialChangedWords = "the credential changed while the proxy prepared the request"
+)
+
+// bufferedCall is one call that TestABufferedCallSendsOnlyTheValuesReadAfterItsBody holds open in
+// the middle of its body: the rig it is made on and the rig's fake clock, the client, the request
+// and its body, the grant the proxy reads the values of for it and the placeholder that opens that
+// grant, the values the grant releases after the body in the row that serves the call, and the
+// check of what the command and the service got in that row.
+type bufferedCall struct {
+	r                 *rig
+	fake              *clocktest.Fake
+	client            *http.Client
+	request           *http.Request
+	body              string
+	grantID, password string
+	refreshed         map[string]requests.AirlockSecret
+	served            func(t *testing.T, got heldBodyAnswer, seen []seenRequest)
+}
+
+// send sends c with the second half of its body held until the proxy has read the grant's values
+// for it, then has the grant release refreshed, moves the clock on by moved and sends the rest of
+// the body. It answers what the call got.
+func (c bufferedCall) send(t *testing.T, refreshed map[string]requests.AirlockSecret, moved time.Duration) heldBodyAnswer {
+	t.Helper()
+	reads, read := c.r.grants.valueReads(c.grantID), c.fake.Now()
+	half := len(c.body) / 2
+	finish, done := sendHeldOpen(t, c.client, c.request, c.body[:half], c.body[half:])
+	awaitValueReads(t, c.r, c.grantID, reads+1)
+	c.r.grants.setValues(c.grantID, refreshed)
+	c.fake.Set(read.Add(moved))
+	finish()
+	return testwait.Receive(t, "the held call to be answered", done)
+}
+
+// endsIn has c's grant end in after from now, a time the values the call starts with are still
+// held at, so no read of them would see the end.
+func (c bufferedCall) endsIn(after time.Duration) {
+	ends := c.fake.Now().Add(after)
+	connection := c.r.grants.connections[c.password]
+	connection.Expires = &ends
+	c.r.grants.setConnection(c.password, connection)
+}
+
+// heldRequest is a request of method to target with the headers given as name/value pairs, whose
+// body bufferedCall.send sends.
+func heldRequest(t *testing.T, method, target string, headers ...string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequest(method, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	return request
+}
+
+// refusedUnsent fails t unless got is the proxy's answer status with code, in words that hold
+// words, and the service of r was sent nothing.
+func refusedUnsent(t *testing.T, r *rig, got heldBodyAnswer, status int, code, words string) {
+	t.Helper()
+	if got.err != nil || got.status != status || got.code != code || !strings.Contains(got.body, words) {
+		t.Fatalf("the held call was answered %d %s %q (%v); want %d %s naming %q", got.status, got.code, got.body, got.err, status, code, words)
+	}
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the service was sent %+v; want nothing", seen)
+	}
+}
+
+// TestABufferedCallSendsOnlyTheValuesReadAfterItsBody: each call whose body the proxy reads before
+// anything of the call leaves is held to the values a read of its grant after that body releases,
+// for as long as the command holds the body open: an AWS call the proxy signs, a private project's
+// Slack post, a post with the Legion Slack bot token, a GitHub GraphQL call that names its account
+// or its repository's id in its body, the create of a GitHub event subscription, a GitHub call an
+// operation row checks, and an Azure token request. Each row holds the body, has the broker release
+// other values, moves the clock past the ten minutes the first values are held for, and sends the
+// rest.
+//
+// Each such call leaves with the refreshed values alone: the AWS stand-in verifies the signature
+// with the refreshed key id and secret key, the Slack and GitHub services and the token endpoint get
+// the refreshed token, and the owner lookups of a GraphQL call that names a repository by id and
+// the Slack channel lookup of a post with the Legion Slack bot token are made with it too. A grant
+// whose own end passes while the body is held refuses each call, 407 GRANT_NOT_LIVE. A read after
+// the body of another shape than the read the call was decided on - another type, another GitHub
+// value, the private project's limit gone, the Legion Slack bot token gone - refuses the call 503
+// GRANT_UNREADABLE, so the command makes it again; so do a refreshed key or token the call already
+// carries, which the rules refuse, and a refreshed AWS key that lost the session token the call was
+// prepared to carry. A refreshed AWS key with no key id refuses the call 403 NO_VALUE_RELEASED, as a
+// new call is refused. None of those refusals sends the service anything.
+//
+// The named reverts: proxy-held-body-not-read-again, which sends the values each call started with;
+// proxy-held-body-past-grant-end, which reads no end of the grant after the body;
+// proxy-held-body-type-unread, proxy-held-body-github-value-unread, proxy-held-body-limit-unread and
+// proxy-held-body-channels-only-unread, which each leave one field of the shape unread;
+// proxy-held-body-new-key-undecided, which signs with a refreshed key the rules refuse;
+// proxy-held-swap-keeps-refused-token, which swaps in the first token where the rules refuse the
+// refreshed one; proxy-held-sign-failure-forbidden, which answers a key that lost its session token
+// 403 AWS_SIGNATURE, as a request that cannot be signed; and proxy-held-body-slot-unread, which does
+// not read the slot after the body.
+func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
+	const (
+		tenMinutes = 10 * time.Minute
+		iamBody    = "Action=CreateAccessKey&UserName=someone&Version=2010-05-08"
+		statusPath = "/repos/cybermonklabs/legion/statuses/0123456789abcdef0123456789abcdef01234567"
+		statusBody = `{"state":"success","context":"legion/full-suite","target_url":"https://example.test/job","description":"passed"}`
+	)
+	// signedCall is an IAM call, which carries its action in its body, signed by the command with the
+	// placeholder key and by the proxy with the real one, on a rig whose stand-in verifies each call
+	// with the refreshed key alone. session says whether the key has a session token, and headers
+	// are further headers of the call. Its refresh is the refreshed key, with no session token.
+	signedCall := func(t *testing.T, session bool, headers ...string) bufferedCall {
+		t.Helper()
+		fake := fakeClock()
+		r := newRuledRig(t, awsRules(), Options{Clock: fake, Watch: time.Hour})
+		awsGrant(r, session)
+		r.answerWith(proxyrulestest.NewAWSStand(proxyrulestest.AWSOptions{KeyID: awsRefreshedKeyID, SecretKey: awsRefreshedSecret, Body: awsStandInAnswer}).Answer)
+		request := awsRequest(t, http.MethodPost, "https://"+boundHost+"/", iamBody, "iam", session, append([]string{"Content-Type", slackForm}, headers...)...)
+		return bufferedCall{
+			r: r, fake: fake, client: r.client(awsKeyPlaceholder), request: request, body: iamBody,
+			grantID: testGrantID, password: awsKeyPlaceholder,
+			refreshed: map[string]requests.AirlockSecret{awsName: {Slots: map[string]string{
+				requests.SlotAWSAccessKeyID: awsRefreshedKeyID, requests.SlotAWSSecretAccessKey: awsRefreshedSecret,
+			}}},
+			served: func(t *testing.T, got heldBodyAnswer, seen []seenRequest) {
+				t.Helper()
+				if got.status != http.StatusOK || got.body != awsStandInAnswer {
+					t.Fatalf("the AWS call was answered %d %s %q; want 200 %q, the stand-in's word that the refreshed key signed it", got.status, got.code, got.body, awsStandInAnswer)
+				}
+				if len(seen) != 1 || seen[0].Body != iamBody || !strings.Contains(seen[0].Header.Get("Authorization"), "Credential="+awsRefreshedKeyID+"/") {
+					t.Fatalf("the service was sent %+v; want the one call with its whole body, signed with the refreshed key id", seen)
+				}
+			},
+		}
+	}
+	// slackCall is a post to channelA on host with the token of start, a grant of password, on a rig
+	// that answers the proxy's channel lookups (answerLookups), with the further headers given. Its
+	// refresh is start with the refreshed token. The post is served once the service got lookups
+	// channel lookups and the post, each with the refreshed token.
+	slackCall := func(t *testing.T, host, password string, start requests.AirlockSecret, lookups int, headers ...string) bufferedCall {
+		t.Helper()
+		const grantID = "grant-slack"
+		fake := fakeClock()
+		r := newServedRig(t, []string{slackAPIHost, slackFileHost}, slackRules(), Options{Clock: fake, Watch: time.Hour})
+		answerLookups(r)
+		grantSlack(r, password, grantID, start)
+		refreshed := start
+		refreshed.Slots = map[string]string{requests.SlotValue: slackRefreshedValue}
+		post := postTo(channelA)
+		request := heldRequest(t, http.MethodPost, "https://"+host+slackPostPath, append([]string{"Authorization", "Bearer " + password, "Content-Type", slackJSON}, headers...)...)
+		return bufferedCall{
+			r: r, fake: fake, client: r.client(password), request: request, body: post,
+			grantID: grantID, password: password, refreshed: map[string]requests.AirlockSecret{slackName: refreshed},
+			served: func(t *testing.T, got heldBodyAnswer, seen []seenRequest) {
+				t.Helper()
+				if got.status != http.StatusOK {
+					t.Fatalf("the post was answered %d %s %q; want the service's 200", got.status, got.code, got.body)
+				}
+				posts, asked := 0, 0
+				for _, s := range seen {
+					if s.Header.Get("Authorization") != "Bearer "+slackRefreshedValue {
+						t.Fatalf("the service was sent %s %s with Authorization %q; want the refreshed token", s.Method, s.Path, s.Header.Get("Authorization"))
+					}
+					switch {
+					case s.Method == http.MethodGet && s.Path == slackLookupPath:
+						asked++
+					case s.Method == http.MethodPost && s.Path == slackPostPath && s.Body == post:
+						posts++
+					}
+				}
+				if posts != 1 || asked != lookups || len(seen) != lookups+1 {
+					t.Fatalf("the service was sent %+v; want %d channel lookup(s) and the one post", seen, lookups)
+				}
+			},
+		}
+	}
+	limited := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: []string{channelA}}
+	limitedPost := func(t *testing.T, headers ...string) bufferedCall {
+		t.Helper()
+		return slackCall(t, boundHost, limitedPlaceholder, limited, 0, headers...)
+	}
+	botPost := func(t *testing.T) bufferedCall {
+		t.Helper()
+		start := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, ChannelsOnly: true}
+		return slackCall(t, slackAPIHost, channelsOnlyPlaceholder, start, 1)
+	}
+	// gitHub is a call of body to path, carrying the placeholder of the first account's token, on a
+	// routed rig of an App installed on accounts whose stand mints a token of its own at each mint,
+	// recording event subscriptions where subscriptions says so. Its refresh mints each account's
+	// token again. It is served once the command got status, the service got seen requests, none
+	// with a token the call started with, and the last of them, the call itself, carries the
+	// refreshed token of account.
+	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
+		t.Helper()
+		fake := fakeClock()
+		grants := newFakeGrants()
+		o := Options{Clock: fake, Watch: time.Hour}
+		if subscriptions {
+			o.Grants = newSubscriptionGrants(grants)
+		}
+		stand := routedStand()
+		stand.DistinctTokens = true
+		rr := newRoutedRigWith(t, grants, o, stand, appGrant(routedApp, accounts...))
+		values, _, err := grants.AirlockValues(t.Context(), testGrantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refreshed := values[routedApp]
+		refreshed.Slots = maps.Clone(refreshed.Slots)
+		started := slices.Collect(maps.Values(refreshed.Slots))
+		for _, named := range accounts {
+			refreshed.Slots[requests.GitHubSlot(named)] = rr.stand.InstallationToken(named)
+		}
+		request := heldRequest(t, http.MethodPost, "https://"+boundHost+path, "Authorization", "token "+rr.holder(routedApp, accounts[0]), "Content-Type", "application/json")
+		return bufferedCall{
+			r: rr.rig, fake: fake, client: rr.client(rr.password), request: request, body: body,
+			grantID: testGrantID, password: rr.password, refreshed: map[string]requests.AirlockSecret{routedApp: refreshed},
+			served: func(t *testing.T, got heldBodyAnswer, sent []seenRequest) {
+				t.Helper()
+				if got.status != status {
+					t.Fatalf("the call was answered %d %s %q; want GitHub's %d", got.status, got.code, got.body, status)
+				}
+				if len(sent) != seen {
+					t.Fatalf("GitHub was sent %+v; want %d request(s)", sent, seen)
+				}
+				for _, s := range sent {
+					for _, token := range started {
+						if strings.Contains(s.Header.Get("Authorization"), token) {
+							t.Fatalf("GitHub was sent %s %s with the token the call started with; want the refreshed tokens alone", s.Method, s.Path)
+						}
+					}
+				}
+				if want := "token " + refreshed.Slots[requests.GitHubSlot(account)]; sent[len(sent)-1].Header.Get("Authorization") != want {
+					t.Fatalf("GitHub got the call with Authorization %q; want the refreshed token of %s", sent[len(sent)-1].Header.Get("Authorization"), account)
+				}
+			},
+		}
+	}
+	graphQLByAccount := func(t *testing.T) bufferedCall {
+		t.Helper()
+		return gitHub(t, false, githubGraphQLPath, graphQL(`{repository(owner:"acme",name:"a"){id}}`, `{}`), http.StatusOK, 1, "acme", "acme")
+	}
+	// statusPost is a commit status the Legion status operation row checks in its body, of a
+	// github-app name's one token.
+	statusPost := func(t *testing.T) bufferedCall {
+		t.Helper()
+		fake := fakeClock()
+		rules := testRules()
+		rules.Kinds[0].Allow = []proxyrules.Allow{
+			{Method: http.MethodPost, PathPrefix: "/repos/cybermonklabs/legion/statuses/", Operation: proxyrules.OperationLegionFullSuiteStatus},
+		}
+		r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost, Clock: fake, Watch: time.Hour})
+		start := requests.AirlockSecret{Type: "github-app", GitHubValue: "token", Slots: map[string]string{requests.SlotValue: workerValue}}
+		r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{workerName: start})
+		refreshed := start
+		refreshed.Slots = map[string]string{requests.SlotValue: workerRefreshedValue}
+		request := heldRequest(t, http.MethodPost, "https://"+boundHost+statusPath, "Authorization", "Bearer "+workerPlaceholder, "Content-Type", "application/json")
+		return bufferedCall{
+			r: r, fake: fake, client: r.client(workerPlaceholder), request: request, body: statusBody,
+			grantID: testGrantID, password: workerPlaceholder, refreshed: map[string]requests.AirlockSecret{workerName: refreshed},
+			served: func(t *testing.T, got heldBodyAnswer, seen []seenRequest) {
+				t.Helper()
+				if got.status != http.StatusOK {
+					t.Fatalf("the status was answered %d %s %q; want the service's 200", got.status, got.code, got.body)
+				}
+				if len(seen) != 1 || seen[0].Body != statusBody || seen[0].Header.Get("Authorization") != "Bearer "+workerRefreshedValue {
+					t.Fatalf("the service was sent %+v; want the one status, with the refreshed token", seen)
+				}
+			},
+		}
+	}
+	// azureTokenRequest is a token request of the azure-login name, on a rig whose token endpoint takes
+	// the refreshed federated token alone as the exchange's assertion.
+	azureTokenRequest := func(t *testing.T) bufferedCall {
+		t.Helper()
+		fake := fakeClock()
+		r, _ := newAzureRig(t, Options{Clock: fake, Watch: time.Hour})
+		r.answerWith(proxyrulestest.NewMicrosoftStand(proxyrulestest.MicrosoftOptions{
+			Tokens: []string{azureRealAccess}, IDToken: azureRealIDToken, Assertion: azureRefreshedFederated, Lifetime: azureLifetime * time.Second,
+		}).Answer)
+		refreshed := requests.AirlockSecret{
+			Type:  "azure-login",
+			Slots: map[string]string{requests.SlotAzureFederated: azureRefreshedFederated},
+			Azure: secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID},
+		}
+		request := heldRequest(t, http.MethodPost, "https://"+boundHost+azureTokenPath, "Content-Type", "application/x-www-form-urlencoded")
+		return bufferedCall{
+			r: r, fake: fake, client: r.client(azureFederatedPlaceholder), request: request, body: tokenForm(azureFederatedPlaceholder).Encode(),
+			grantID: testGrantID, password: azureFederatedPlaceholder, refreshed: map[string]requests.AirlockSecret{azureName: refreshed},
+			served: func(t *testing.T, got heldBodyAnswer, seen []seenRequest) {
+				t.Helper()
+				if got.status != http.StatusOK {
+					t.Fatalf("the token request was answered %d %s %q; want 200 and the exchange's document", got.status, got.code, got.body)
+				}
+				placeholderTokenOf(t, got.body)
+				if len(seen) != 1 || !strings.Contains(seen[0].Body, "client_assertion="+url.QueryEscape(azureRefreshedFederated)) || strings.Contains(seen[0].Body, azureRealFederated) {
+					t.Fatalf("the token endpoint was sent %+v; want the one exchange, with the refreshed federated token as its assertion", seen)
+				}
+			},
+		}
+	}
+
+	for _, path := range []struct {
+		name string
+		open func(t *testing.T) bufferedCall
+	}{
+		{"an AWS call the proxy signs", func(t *testing.T) bufferedCall { return signedCall(t, false) }},
+		{"a private project's Slack post", func(t *testing.T) bufferedCall { return limitedPost(t) }},
+		{"a post with the Legion Slack bot token", botPost},
+		{"a GitHub GraphQL call that names its account", graphQLByAccount},
+		{"a GitHub GraphQL call that names its repository by id", func(t *testing.T) bufferedCall {
+			return gitHub(t, false, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
+		}},
+		{"the create of a GitHub event subscription", func(t *testing.T) bufferedCall {
+			return gitHub(t, true, "/event-subscriptions", subscribe("https://github.com/acme/a/pull/2"), http.StatusCreated, 1, "acme", "acme")
+		}},
+		{"a GitHub call an operation row checks", statusPost},
+		{"an Azure token request", azureTokenRequest},
+	} {
+		t.Run(path.name+" carries the values read after its body", func(t *testing.T) {
+			c := path.open(t)
+			got := c.send(t, c.refreshed, tenMinutes)
+			if got.err != nil {
+				t.Fatalf("the held call got no answer: %v", got.err)
+			}
+			c.served(t, got, c.r.requests())
+		})
+		t.Run(path.name+" is refused when its grant ends while its body is held", func(t *testing.T) {
+			c := path.open(t)
+			c.endsIn(5 * time.Minute)
+			got := c.send(t, c.refreshed, 5*time.Minute)
+			refusedUnsent(t, c.r, got, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+		})
+	}
+
+	// changed fails t unless c, whose grant releases refreshed after its body, is refused 503 for
+	// the credential's change and sends the service nothing.
+	changed := func(t *testing.T, c bufferedCall, refreshed map[string]requests.AirlockSecret) {
+		t.Helper()
+		refusedUnsent(t, c.r, c.send(t, refreshed, tenMinutes), http.StatusServiceUnavailable, codeGrantUnreadable, credentialChangedWords)
+	}
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"an AWS key read after the body as a secret of another type", func(t *testing.T) {
+			c := signedCall(t, false)
+			refreshed := c.refreshed[awsName]
+			refreshed.Type = "azure-login"
+			changed(t, c, map[string]requests.AirlockSecret{awsName: refreshed})
+		}},
+		{"a GitHub App read after the body with another GitHub value", func(t *testing.T) {
+			c := graphQLByAccount(t)
+			refreshed := c.refreshed[routedApp]
+			refreshed.GitHubValue = "token"
+			changed(t, c, map[string]requests.AirlockSecret{routedApp: refreshed})
+		}},
+		{"a private project's post whose grant is no longer limited", func(t *testing.T) {
+			c := limitedPost(t)
+			refreshed := c.refreshed[slackName]
+			refreshed.Limited = false
+			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
+		}},
+		{"a post whose grant no longer serves the Legion Slack bot token", func(t *testing.T) {
+			c := botPost(t)
+			refreshed := c.refreshed[slackName]
+			refreshed.ChannelsOnly = false
+			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
+		}},
+		{"an AWS call that already carries the refreshed key id", func(t *testing.T) {
+			c := signedCall(t, false, "X-Note", awsRefreshedKeyID)
+			changed(t, c, c.refreshed)
+		}},
+		{"a private project's post that already carries the refreshed token", func(t *testing.T) {
+			c := limitedPost(t, "X-Note", slackRefreshedValue)
+			changed(t, c, c.refreshed)
+		}},
+		{"an AWS call carrying a session token whose refreshed key has none", func(t *testing.T) {
+			c := signedCall(t, true)
+			changed(t, c, c.refreshed)
+		}},
+		{"an AWS call whose refreshed key has no key id", func(t *testing.T) {
+			c := signedCall(t, false)
+			got := c.send(t, map[string]requests.AirlockSecret{awsName: {Slots: map[string]string{requests.SlotAWSSecretAccessKey: awsRefreshedSecret}}}, tenMinutes)
+			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: awsName, slot: requests.SlotAWSAccessKeyID}))
+		}},
+	} {
+		t.Run(row.name, row.run)
 	}
 }
