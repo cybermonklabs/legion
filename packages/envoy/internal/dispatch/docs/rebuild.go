@@ -253,7 +253,7 @@ func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID s
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
 	}
-	if claim.Owner() == s.processID && !s.roomBus.Connected() {
+	if claim.Owner() == s.processID && !s.roomBus.Connected() && !s.roomBus.Alone() {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
 	return claim, "", nil

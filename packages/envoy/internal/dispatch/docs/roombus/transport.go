@@ -2,6 +2,7 @@ package roombus
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -20,6 +21,8 @@ type Transport interface {
 	Connected() bool
 	ConnectionChanged() <-chan struct{}
 	MaxPayload() int64
+	// Alone reports that the deployment has no bus, so this process has no other to ask.
+	Alone() bool
 }
 
 // Subscription is what a Bus reads of an envoybus.RoomSubscription.
@@ -31,6 +34,8 @@ type Subscription interface {
 }
 
 type connected struct{ *envoybus.Rooms }
+
+func (connected) Alone() bool { return false }
 
 // Over is the transport on Envoy's bus. Its caller closes rooms, after Bus.Flush.
 func Over(rooms *envoybus.Rooms) Transport { return connected{rooms} }
@@ -74,6 +79,8 @@ func (absent) Connected() bool { return false }
 func (absent) ConnectionChanged() <-chan struct{} { return nil }
 
 func (absent) MaxPayload() int64 { return 0 }
+
+func (a absent) Alone() bool { return errors.Is(a.request, envoybus.ErrNoResponders) }
 
 type silent struct {
 	close sync.Once

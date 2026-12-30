@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,6 +46,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
 	rooms := docstest.NewSignalWire()
+	rooms.Transport = roombus.None()
 	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, Rooms: rooms, TestHooks: true}
 	if documentClock != nil {
 		if settle != 0 {

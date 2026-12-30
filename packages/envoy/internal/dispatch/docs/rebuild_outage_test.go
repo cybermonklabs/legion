@@ -123,6 +123,49 @@ func TestAStandaloneRebuildWithoutABusReplacesAnUnownedDocument(t *testing.T) {
 	}
 }
 
+func TestAServerWithoutABusRebuildsADocumentItOwns(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		rooms   roombus.Transport
+		refused bool
+	}{
+		{"no bus in the deployment", roombus.None(), false},
+		{"the deployment's bus out of reach", roombus.Unreachable(), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			deps := testServiceDeps(database)
+			deps.Rooms, deps.Settle = test.rooms, time.Hour
+			service := newSeamService(t, deps)
+			room := createDocument(t, database, "before\n")
+			ctx := testwait.Context(t)
+			seedServiceText(t, service, room, "before\n")
+			if err := service.Evict(ctx, room); err != nil {
+				t.Fatal(err)
+			}
+			takeQueryOwner(t, service, room)
+			history := historyCountOf(t, service, room)
+
+			_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
+
+			if test.refused {
+				if !errors.Is(err, ErrDocumentLive) {
+					t.Fatalf("rebuild by an owner that cannot reach the bus: %v, want ErrDocumentLive", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("rebuild by the only process of a deployment without a bus: %v", err)
+			}
+			if after := historyCountOf(t, service, room); after.rows != 1 || after.head != history.head+1 {
+				t.Fatalf("the rebuild left history %+v, want one row at head %d", after, history.head+1)
+			}
+		})
+	}
+}
+
 func TestAStandaloneRebuildWithoutABusRefusesALiveOwner(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
