@@ -255,7 +255,7 @@ jobs:
       id-token: write
       attestations: write
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
+    needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
     if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
     with:
@@ -348,6 +348,12 @@ jobs:
   envoy_archive_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  infra_check:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
