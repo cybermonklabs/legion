@@ -60,14 +60,6 @@ func podStores(t *testing.T) []topology.Store {
 	return append(topology.Declared(), marks)
 }
 
-// podLedger matches a delivery ledger key of the listener's own machine for podSession
-// (bus.ListenerLedgerPrefix), which stored allows beside the listener's own lease: relay sends the
-// session one message for each aim, 65 of them, and the listener holds at most 64 copies for the
-// session's consumer (unplaceableDeferralCap), so a copy that finds that cap reached and is not yet
-// taken asks the ledger before the listener reports the session's wake (reportConsumerCopyWake), and
-// the ledger is in the listener state bucket (dedupe.KV). Whether the consumer takes that copy first
-// is a race, so the key may be there or not; a key of another machine or session still counts as a
-// change.
 var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
 	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
 

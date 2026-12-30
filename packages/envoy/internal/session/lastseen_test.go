@@ -76,7 +76,6 @@ func awaitLastSeenRegistrationExpiry(t *testing.T, reg *SessionRegistry, session
 // what pod A answers: both read the session's `seen.` record in the last-seen bucket, though pod
 // B's cache never held the session.
 func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
-	// Read the registration's server timestamp before JetStream expires it.
 	const (
 		sessionID = "ses_lapsing"
 		ttl       = 3 * time.Second
@@ -103,7 +102,6 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 // A pod that kept an answer of its own would go on reporting the session after the bucket's
 // record was gone, and two pods would answer GET /v1/interests/ differently for one session.
 func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
-	// Read the registration's server timestamp before JetStream expires it.
 	const (
 		sessionID = "ses_outlives_record"
 		ttl       = 2 * time.Second

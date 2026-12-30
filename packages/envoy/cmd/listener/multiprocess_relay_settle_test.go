@@ -183,7 +183,6 @@ func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor
 	testwait.WithinPolling(t, mpGracefulBound, 5*time.Millisecond, a.instance+" to stop owning the session relays", func() bool {
 		return lineWith(a.Output.String(), `"msg":"session relays follow the receive-term election"`, `"relaying":false`) != ""
 	})
-	// Keep the reply out after ownership ends to exercise settling rather than an ordinary ack.
 	if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, func() bool {
 		return mpFrameInDoubt(a, m)
 	}) {

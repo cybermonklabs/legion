@@ -414,7 +414,6 @@ func TestLeaseSubscribedIsWrittenAndAGracefulReleaseCarriesUnsettled(t *testing.
 // A running lease writes subscribed at once on Subscribed rather than at its next renewal, so a
 // pod that stopped gracefully lets go of the deliver subject a renewal sooner.
 func TestLeaseSubscribedIsWrittenAtOnce(t *testing.T) {
-	// Keep the periodic renewal outside the observation window.
 	kv := leaseBucket(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
