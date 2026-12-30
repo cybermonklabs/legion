@@ -509,7 +509,8 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
   const writtenOpen = `${opensAt} (UTC)`;
   const writtenClose = "2026-03-08 07:30:00Z UTC";
   const humanWords = `Keep the schedule at ${opensAt}.`;
-  const writtenSchedule = `The window opens at ${writtenOpen} and closes at ${writtenClose}.`;
+  const shortUtc = "07:33:00Z";
+  const writtenSchedule = `The window opens at ${writtenOpen} and closes at ${writtenClose}, then checks until ${shortUtc}.`;
   const withoutZone = "The date is 2026-03-08, or 2026-03-08T06:30:00 without a time zone.";
   const url = `https://example.com/log/${opensAt}`;
   const body = [
@@ -578,13 +579,18 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
   );
 
   const readers = [
-    { local: ["3/8/2026, 1:30:00 AM", "3/8/2026, 3:30:00 AM"], timezoneId: "America/New_York" },
     {
-      local: ["3/7/2026, 10:30:00 PM", "3/7/2026, 11:30:00 PM"],
+      local: ["3/8/2026, 1:30:00 AM EST", "3/8/2026, 3:30:00 AM EDT"],
+      legacyTitle: "3/8/2026, 1:30:00 AM",
+      timezoneId: "America/New_York",
+    },
+    {
+      local: ["3/7/2026, 10:30:00 PM PST", "3/7/2026, 11:30:00 PM PST"],
+      legacyTitle: "3/7/2026, 10:30:00 PM",
       timezoneId: "America/Los_Angeles",
     },
   ] as const;
-  for (const { local, timezoneId } of readers) {
+  for (const { legacyTitle, local, timezoneId } of readers) {
     const context = await asUser(browser, "alice", { locale: "en-US", timezoneId });
     try {
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -605,7 +611,7 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       );
       const labelled = assistant.locator("time").filter({ hasText: /^Operator handoff$/u });
       await expect(labelled).toHaveAttribute("datetime", opensAt);
-      await expect(labelled).toHaveAttribute("title", local[0]);
+      await expect(labelled).toHaveAttribute("title", legacyTitle);
       await page.getByTestId("agent-tool-call").getByRole("button").click();
       const tool = page.getByTestId("agent-tool-result");
       await expect(tool).toContainText(toolWords);
@@ -618,7 +624,7 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       await expect(instants.nth(0)).toHaveAttribute("datetime", opensAt);
       await expect(instants.nth(1)).toHaveAttribute("datetime", closesAt);
       await expect(assistant.locator("time")).toHaveCount(3);
-      const localSchedule = `The window opens at ${local[0]} and closes at ${local[1]}.`;
+      const localSchedule = `The window opens at ${local[0]} and closes at ${local[1]}, then checks until ${shortUtc}.`;
       await expect(prose).toHaveText(localSchedule, { useInnerText: true });
 
       const selected = await prose.evaluate((paragraph) => {

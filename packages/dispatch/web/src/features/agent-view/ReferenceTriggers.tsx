@@ -27,9 +27,9 @@ import {
   replaceInTextareaOrNote,
   type TextareaEditor,
 } from "../conversation/textarea-edit";
-import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { dateInsertion } from "../refs/date-mention";
 import { RefKindIcon } from "../refs/kind-icons";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -408,7 +408,7 @@ export function ReferenceTriggers({
         </ComposerPrimitive.Unstable_TriggerPopover>
       ))}
       {dateRequest === undefined ? null : (
-        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
       )}
     </>
   );

@@ -100,7 +100,13 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "pick-party",
     keys: pickerKeys("parties"),
     label:
-      "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+      "At the start of a word, in any box but a Threads message box, pick an agent, a role, a person or a date",
+  },
+  {
+    enabled: true,
+    id: "edit-date",
+    keys: ["Alt+ArrowDown"],
+    label: "With the cursor inside a saved date in an editable document, reopen the date picker",
   },
   {
     enabled: true,

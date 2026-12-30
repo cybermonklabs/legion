@@ -58,6 +58,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
@@ -658,14 +659,11 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const beforeAttach = localizeAgentTimestamps
-        ? (body: ParentNode) => {
-            drawAgentTimestamps(body);
-            if (references === undefined) prepareDraftMarkdown(body);
-          }
-        : references === undefined
-          ? prepareDraftMarkdown
-          : undefined;
+      const beforeAttach = (body: ParentNode): void => {
+        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        drawDateMentions(body);
+        if (references === undefined) prepareDraftMarkdown(body);
+      };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
@@ -884,9 +882,7 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || (referenceAnchors.length === 0 && !localizeAgentTimestamps)) {
-      return;
-    }
+    if (element === null) return;
     return registerBodyReferences(element, referenceAnchors, localizeAgentTimestamps);
   }, [localizeAgentTimestamps, referenceAnchors, root]);
 

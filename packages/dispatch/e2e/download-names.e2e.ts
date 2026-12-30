@@ -19,6 +19,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { conversationTurn } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 interface UploadFile {
   buffer: Buffer;
@@ -179,42 +180,60 @@ test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({
 
 // SLOW(>=2s): the signed-in reader opens the stored message and downloads the same Markdown from Artifacts
 test("saved date links keep their day and written instant when copied or exported", async ({
-  context,
-  page,
+  browser,
 }) => {
   const day = "2026-03-08";
   const instant = "2026-03-08T03:30:00-04:00";
   const markdown = `Calendar day: [${day}](dispatch-time:${day})\n\nTimed handoff: [${instant}](dispatch-time:${instant})\n`;
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: markdown, title: "Handoff dates" });
   const message = await createMessage(issue.key, { body: markdown });
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const body = conversationTurn(page, "message", message.id).locator(".dispatch-markdown");
-  await expect(body.getByText(`Calendar day: ${day}`, { exact: true })).toBeVisible();
-  await expect(body.locator("time")).toHaveAttribute("datetime", instant);
-  await expect(body.getByRole("link")).toHaveCount(0);
+  const readers = [
+    { timezoneId: "America/Los_Angeles", time: "3/7/2026, 11:30:00 PM PST" },
+    { timezoneId: "Asia/Tokyo", time: "3/8/2026, 4:30:00 PM GMT+9" },
+  ];
+  for (const { timezoneId, time } of readers) {
+    const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    try {
+      await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const page = await reader.newPage();
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const body = conversationTurn(page, "message", message.id).locator(".dispatch-markdown");
+      await expect(body.getByText(`Calendar day: ${day}`, { exact: true })).toBeVisible();
+      await expect(body.locator("time")).toHaveAttribute("datetime", instant);
+      await expect(body.locator("time")).toHaveText(time);
+      await expect(body.getByRole("link")).toHaveCount(0);
 
-  await body.evaluate((element) => {
-    const selection = document.getSelection();
-    if (selection === null) throw new Error("Could not select the saved dates.");
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  });
-  await page.keyboard.press("ControlOrMeta+C");
-  const copy = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copy).toContain(`Calendar day: ${day}`);
-  expect(copy).toContain(`Timed handoff: ${instant}`);
-  expect(copy).not.toContain("dispatch-time:");
+      await body.evaluate((element) => {
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("Could not select the saved dates.");
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await page.keyboard.press("ControlOrMeta+C");
+      const copy = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const html = item === undefined ? "" : await (await item.getType("text/html")).text();
+        const rich = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain: await navigator.clipboard.readText(), rich: rich?.textContent };
+      });
+      expect(copy.plain).toContain(`Calendar day: ${day}`);
+      expect(copy.plain).toContain(`Timed handoff: ${instant}`);
+      expect(copy.plain).not.toContain("dispatch-time:");
+      expect(copy.rich).toBe(instant);
 
-  await openArtifactsTab(page, issue.key);
-  const saved = await saveFrom(
-    page,
-    page.getByTestId("artifact-spec").getByRole("link", { name: "Download version 1" })
-  );
-  expect(await readFile(await saved.path(), "utf8")).toBe(markdown);
+      await openArtifactsTab(page, issue.key);
+      const saved = await saveFrom(
+        page,
+        page.getByTestId("artifact-spec").getByRole("link", { name: "Download version 1" })
+      );
+      expect(await readFile(await saved.path(), "utf8")).toBe(markdown);
+    } finally {
+      await reader.close();
+    }
+  }
 });
 
 // SLOW(>=2s): a cold load of a document's page, whose live editor connects before the version

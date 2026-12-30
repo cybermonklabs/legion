@@ -21,7 +21,11 @@ import { useLayoutEffect, useState } from "react";
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
-import { type AgentTimestampMatch, readAgentTimestamps } from "./agent-timestamps";
+import {
+  type AgentTimestampMatch,
+  isTimestampProse,
+  readAgentTimestamps,
+} from "./agent-timestamps";
 import type { TextExtent } from "./code-ranges";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
@@ -544,7 +548,10 @@ function plainLines(
       ...references,
       questions,
       words,
-      timestamps: containsRawHTML ? NO_TIMESTAMPS : (timestamps ?? NO_TIMESTAMPS),
+      timestamps:
+        containsRawHTML || timestamps === undefined
+          ? NO_TIMESTAMPS
+          : timestamps.filter(({ start, end }) => isTimestampProse(words, start, end)),
     });
     words = "";
     references = { addresses: [], named: [] };
@@ -787,16 +794,22 @@ function headlineOf(
     : plainWords(document, naming, taskComments, localizeAgentTimestamps);
   const characters = Array.from(projected.words.replace(/\s+/g, " ").trim());
   const cut = characters.length > max;
-  const text = cut ? `${characters.slice(0, max).join("")}…` : characters.join("");
+  const visible = characters.slice(0, max).join("");
   const normalizedOffset = (offset: number): number =>
     projected.words.slice(0, offset).replace(/\s+/g, " ").trimStart().length;
-  const timestamps = projected.timestamps
-    .map(({ start, end, ...timestamp }) => ({
-      ...timestamp,
-      start: normalizedOffset(start),
-      end: normalizedOffset(end),
-    }))
-    .filter(({ start, end, literal }) => text.slice(start, end) === literal);
+  const normalizedTimestamps = projected.timestamps.map(({ start, end, ...timestamp }) => ({
+    ...timestamp,
+    start: normalizedOffset(start),
+    end: normalizedOffset(end),
+  }));
+  const clipped = normalizedTimestamps.find(
+    ({ start, end }) => start < visible.length && end > visible.length
+  );
+  const words = clipped === undefined ? visible : visible.slice(0, clipped.start).trimEnd();
+  const text = cut ? `${words}…` : words;
+  const timestamps = normalizedTimestamps.filter(
+    ({ start, end, literal }) => text.slice(start, end) === literal
+  );
   return {
     addresses: projected.addresses,
     named: projected.named,

@@ -39,6 +39,7 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import type { MarkdownHeadline } from "../refs/markdown-engine";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import {
   buildIssuePath,
@@ -46,7 +47,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
-import { PlainText } from "../refs/plain-text";
+import { PlainText, renderPlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
   buildReferencePath,
@@ -191,18 +192,20 @@ function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
 function NodeName({
   deleted,
   edited,
+  headline,
   href,
   name,
 }: {
   deleted: PostDeletion | null;
   edited: string | null | undefined;
+  headline?: MarkdownHeadline | undefined;
   href: string | undefined;
   name: string;
 }): ReactNode {
   const drawn =
     deleted === null ? (
       <>
-        {name}
+        {renderPlainHeadline(name, headline)}
         <EditedMark at={edited} className={`font-normal ${textMutedOnSurface}`} />
       </>
     ) : (
@@ -243,8 +246,14 @@ function ReferenceLinkRow({
           surface="artifacts-reference-name"
           tree={row.name_tree}
         >
-          {(name) => (
-            <NodeName deleted={null} edited={node.edited_at} href={href} name={name ?? ""} />
+          {(name, headline) => (
+            <NodeName
+              deleted={null}
+              edited={node.edited_at}
+              headline={headline}
+              href={href}
+              name={name ?? ""}
+            />
           )}
         </PlainText>
       )}

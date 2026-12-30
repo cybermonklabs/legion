@@ -1,6 +1,15 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  type ComponentPropsWithRef,
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { agentTimestampDisplay } from "./agent-timestamps";
@@ -176,11 +185,34 @@ function useNameLookup(seed?: SeededNames): NameLookup {
   return { known, names, onName, seed };
 }
 
+interface OwnNameReadsProps {
+  readonly issue: string | undefined;
+  readonly onName: NameReport;
+  readonly unread: string;
+}
+
+function OwnNameReads({ issue, onName, unread }: OwnNameReadsProps): ReactNode {
+  return (
+    <ReferenceHostIs host="plain">
+      <RecordIssue.Provider value={issue}>
+        {(unread === "" ? [] : unread.split("\n")).map((address) => {
+          const route = parseNodeReference(address);
+          return route === undefined ? null : (
+            <OwnNameRead address={address} key={address} onName={onName} route={route} />
+          );
+        })}
+      </RecordIssue.Provider>
+    </ReferenceHostIs>
+  );
+}
+
+export type PlainHeadlineReads = ReactElement<OwnNameReadsProps, typeof OwnNameReads>;
+
 function useOwnNameReads(
   addresses: readonly string[],
   issue: string | undefined,
   { known, onName, seed }: NameLookup
-): ReactNode {
+): PlainHeadlineReads {
   const addressKey = addresses.join("\n");
   const unread = useMemo(() => {
     const own = new Set<string>();
@@ -193,18 +225,7 @@ function useOwnNameReads(
     return [...own].join("\n");
   }, [addressKey, known, seed]);
   return useMemo(
-    () => (
-      <ReferenceHostIs host="plain">
-        <RecordIssue.Provider value={issue}>
-          {(unread === "" ? [] : unread.split("\n")).map((address) => {
-            const route = parseNodeReference(address);
-            return route === undefined ? null : (
-              <OwnNameRead address={address} key={address} onName={onName} route={route} />
-            );
-          })}
-        </RecordIssue.Provider>
-      </ReferenceHostIs>
-    ),
+    () => <OwnNameReads issue={issue} onName={onName} unread={unread} />,
     [issue, onName, unread]
   );
 }
@@ -212,14 +233,13 @@ function useOwnNameReads(
 export function useReferenceNames(
   addresses: readonly string[],
   issue: string | undefined
-): { names: ReferenceNameLookup; reads: ReactNode } {
+): { names: ReferenceNameLookup; reads: PlainHeadlineReads } {
   const lookup = useNameLookup();
   const reads = useOwnNameReads(addresses, issue, lookup);
   return { names: lookup.names, reads };
 }
 
 export interface PlainHeadlineOptions {
-  readonly agentTimestampSource?: TextSource | undefined;
   readonly firstLine?: boolean;
   readonly issue?: string | undefined;
   readonly max?: number;
@@ -233,7 +253,6 @@ export function usePlainHeadline(
   tree: DisplayTree | undefined,
   markdown: string | undefined,
   {
-    agentTimestampSource,
     firstLine = false,
     issue,
     max = Number.POSITIVE_INFINITY,
@@ -241,7 +260,7 @@ export function usePlainHeadline(
     source,
     taskComments,
   }: PlainHeadlineOptions
-): { reads: ReactNode; text: MarkdownHeadline | undefined } {
+): { reads: PlainHeadlineReads; text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   const questionMap = useQuestionMap(source, asksQuestions).answer;
@@ -266,7 +285,7 @@ export function usePlainHeadline(
     markdown,
     naming,
     firstLine,
-    isSessionMessage(agentTimestampSource)
+    isSessionMessage(source)
   );
   const holdsQuestions = text?.questions === true;
   useLayoutEffect(() => {
@@ -280,17 +299,39 @@ function registerHeadlineCopy(root: HTMLSpanElement | null): (() => void) | unde
   return root === null ? undefined : registerBodyReferences(root, [], true);
 }
 
+function* headlineTimestamps(line: string, headline: MarkdownHeadline | undefined) {
+  for (const timestamp of headline?.timestamps ?? []) {
+    if (line.slice(timestamp.start, timestamp.end) !== timestamp.literal) break;
+    yield timestamp;
+  }
+}
+
+export function plainHeadlineText(headline: MarkdownHeadline | undefined): string | undefined {
+  if (headline === undefined) return undefined;
+  const line = headline.text;
+  let text = "";
+  let previous = 0;
+  for (const timestamp of headlineTimestamps(line, headline)) {
+    text += line.slice(previous, timestamp.start) + agentTimestampDisplay(timestamp).text;
+    previous = timestamp.end;
+  }
+  return text + line.slice(previous);
+}
+
+export type RenderedPlainHeadline =
+  | string
+  | ReactElement<ComponentPropsWithRef<"span">, "span">
+  | undefined;
+
 export function renderPlainHeadline(
   line: string | undefined,
   headline: MarkdownHeadline | undefined
-): ReactNode {
-  const timestamps = headline?.timestamps;
-  if (line === undefined || timestamps === undefined) return line;
+): RenderedPlainHeadline {
+  if (line === undefined || headline?.timestamps === undefined) return line;
   const parts: ReactNode[] = [];
   let previous = 0;
-  for (const timestamp of timestamps) {
-    const { start, end, literal } = timestamp;
-    if (line.slice(start, end) !== literal) break;
+  for (const timestamp of headlineTimestamps(line, headline)) {
+    const { start, end } = timestamp;
     const { attributes, text } = agentTimestampDisplay(timestamp);
     parts.push(
       line.slice(previous, start),
@@ -320,7 +361,7 @@ export function PlainText({
   taskComments,
   tree,
 }: {
-  children: (text: string | undefined) => ReactNode;
+  children: (text: string | undefined, headline: MarkdownHeadline | undefined) => ReactNode;
   markdown: string | undefined;
   max?: number;
   names?: SeededNames;
@@ -339,7 +380,7 @@ export function PlainText({
   return (
     <>
       {reads}
-      {children(text?.text)}
+      {children(text?.text, text)}
     </>
   );
 }

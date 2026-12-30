@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import type { DisplayTree } from "../../api/types";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
-import { usePlainHeadline } from "./plain-text";
+import { plainHeadlineText, usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
@@ -140,7 +140,7 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={typeof fullTitle === "string" ? fullTitle : title?.text}
+      title={typeof fullTitle === "string" ? fullTitle : plainHeadlineText(title)}
     >
       {reads}
       {}

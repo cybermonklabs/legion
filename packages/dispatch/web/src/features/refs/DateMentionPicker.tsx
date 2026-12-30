@@ -1,8 +1,7 @@
-import { Button, Popover, PopoverPopup } from "@legion/design/ui";
+import { Button, Field, Input, Popover, PopoverPopup } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 
 import { timeTitle } from "../../components/list/age";
-import { inputClasses } from "../../theme/shell-classes";
 import { type DateMention, dateMention } from "./date-mention";
 import { instantOf } from "./time-link";
 
@@ -30,7 +29,7 @@ export function DateMentionPicker({
   const picked =
     saved !== undefined && saved.day === day && saved.time === time
       ? saved
-      : dateMention(day, time, saved?.offset);
+      : dateMention(day, time, saved);
   const instant = picked === undefined || picked.time === "" ? undefined : instantOf(picked.href);
   const close = (restore: boolean): void => {
     onClose();
@@ -70,11 +69,8 @@ export function DateMentionPicker({
             }
           }}
         >
-          <label className="grid gap-1">
-            Date
-            <input
-              aria-label="Date"
-              className={`w-full rounded-sm border px-2 py-1 ${inputClasses(false)}`}
+          <Field label="Date">
+            <Input
               onChange={(event) => {
                 setDay(event.target.value);
                 setError(undefined);
@@ -84,12 +80,9 @@ export function DateMentionPicker({
               type="date"
               value={day}
             />
-          </label>
-          <label className="grid gap-1">
-            Time
-            <input
-              aria-label="Time"
-              className={`w-full rounded-sm border px-2 py-1 ${inputClasses(false)}`}
+          </Field>
+          <Field label="Time">
+            <Input
               onChange={(event) => {
                 setTime(event.target.value);
                 setError(undefined);
@@ -97,7 +90,7 @@ export function DateMentionPicker({
               type="time"
               value={time}
             />
-          </label>
+          </Field>
           {instant === undefined ? null : (
             <output aria-label="Local time">{timeTitle(new Date(instant))}</output>
           )}

@@ -109,7 +109,7 @@ export type InputProps = Omit<
   ComponentPropsWithRef<"input">,
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style" | "type"
 > & {
-  readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "password";
+  readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "time" | "password";
   readonly mono?: boolean;
 };
 

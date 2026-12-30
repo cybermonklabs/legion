@@ -2555,7 +2555,7 @@ async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void
     selection?.selectAllChildren(time);
     return selection?.toString();
   });
-  expect(selected).toBe("3/8/2026, 1:30:00 AM");
+  expect(selected).toBe("3/8/2026, 1:30:00 AM EST");
   await page.keyboard.press("ControlOrMeta+C");
   await expect
     .poll(() =>
@@ -2604,7 +2604,7 @@ test("Threads localizes the stored session reply and keeps the human message as 
 
     const stamp = `time[datetime="${utc}"]`;
     const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
-    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
     const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
     await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
     await expect(rootBody.locator(stamp)).toHaveCount(0);
@@ -2612,8 +2612,8 @@ test("Threads localizes the stored session reply and keeps the human message as 
     await loadThreads(page, issue.key);
     const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
     const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
-    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
-    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
     await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
     await expect(humanLine.locator(stamp)).toHaveCount(0);
     await expectHeadlineCopy(sessionLine.locator(stamp), utc);
@@ -2628,8 +2628,8 @@ test("Threads localizes the stored session reply and keeps the human message as 
     const pins = pinsList(page);
     const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
     const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
-    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
-    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
     await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
     await expect(humanPin.locator(stamp)).toHaveCount(0);
     await expectHeadlineCopy(sessionPin.locator(stamp), utc);

@@ -8,8 +8,8 @@ import type {
   ReferencePickerCaret,
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { dateInsertion, savedDateMention } from "../refs/date-mention";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { isTimeAddress } from "../refs/time-link";
@@ -133,7 +133,7 @@ export function DocumentRefPicker({
     <>
       {caret === undefined || !picker.open ? null : (
         <div
-          className="fixed z-50 w-80"
+          className="fixed z-(--layer-popup) w-80"
           style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
         >
           <RefPickerList
@@ -143,7 +143,7 @@ export function DocumentRefPicker({
         </div>
       )}
       {dateRequest === undefined ? null : (
-        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
       )}
     </>
   );

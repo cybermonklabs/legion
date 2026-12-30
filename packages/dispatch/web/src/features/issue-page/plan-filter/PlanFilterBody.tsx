@@ -33,7 +33,7 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
-import { useNodeLine } from "../node-line";
+import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
@@ -494,27 +494,13 @@ function CycleLine({
   );
 }
 
-function useTaskLine(task: TreeNode): {
-  readonly marks: Readonly<Record<string, string>>;
-  readonly reads: ReactNode;
-  readonly words: ReactNode;
-} {
-  const { line, named, reads } = useNodeLine(task, { surface: "plan-task-line" });
-  return {
-    marks: line === "" ? pageChrome : authorText,
-    reads,
-    words: named,
-  };
-}
-
-/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
- *  in the chart, and the row a row that waits on it names. */
+/** A task's chart label and its name in another task's dependencies. */
 function TaskLine({ task }: { task: TreeNode }): ReactNode {
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
   return (
-    <span {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span {...(title.line === "" ? pageChrome : authorText)}>
+      {title.reads}
+      {renderNodeLineName(title, task.type)}
     </span>
   );
 }
@@ -532,21 +518,23 @@ function chipLine(
 function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
+  const marks = title.line === "" ? pageChrome : authorText;
+  const words = renderNodeLineName(title, task.type);
   return href === undefined ? (
-    <span className="min-w-0 break-words" {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span className="min-w-0 break-words" {...marks}>
+      {title.reads}
+      {words}
     </span>
   ) : (
     <Link
       className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
       {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
-      {...line.marks}
+      {...marks}
     >
-      {line.reads}
-      {line.words}
+      {title.reads}
+      {words}
     </Link>
   );
 }

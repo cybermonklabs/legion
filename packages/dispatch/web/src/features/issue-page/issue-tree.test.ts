@@ -1442,7 +1442,8 @@ test("the issue's own line reads a label after its key, and names nothing in its
 
 test("a collapsed message headline localizes UTC only for the stored session author", async () => {
   const utc = "2026-03-08T06:30:00Z";
-  const body = `The window opens at ${utc}.`;
+  const filename = `snapshot-${utc}.log`;
+  const body = `Open ${utc} with snapshot-**${utc}**.log`;
   function Headline({ author }: { author: "session" | "user" }) {
     return useNodeLine(
       {
@@ -1461,7 +1462,9 @@ test("a collapsed message headline localizes UTC only for the stored session aut
   try {
     await waitFor(() => {
       expect(session.container.querySelector("time")?.dateTime).toBe(utc);
-      expect(human.container.textContent).toBe(body);
+      expect(session.container.querySelectorAll("time")).toHaveLength(1);
+      expect(session.container.textContent).toContain(filename);
+      expect(human.container.textContent).toBe(`Open ${utc} with ${filename}`);
       expect(human.container.querySelector("time")).toBeNull();
     });
   } finally {

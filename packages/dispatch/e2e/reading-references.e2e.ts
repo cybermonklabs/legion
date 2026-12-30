@@ -83,7 +83,7 @@ test("body-reference-cards: a body of nothing but references draws each form inl
 
 // SLOW(>=2s): the reading world, two messages, and the host's Conversation drawn with the card
 test("dispatch-reference-card: a card's two lines draw every form of its target's stored references as names that link nothing", async ({
-  page,
+  browser,
 }) => {
   const world = await seedReadingWorld();
   const target = await createMessage(
@@ -91,19 +91,48 @@ test("dispatch-reference-card: a card's two lines draw every form of its target'
     { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
     referenceAgent
   );
-  const referring = await createMessage(
+  const referring = await createMessage(world.host.key, {
+    body: `dispatch://${world.host.key}/message/${target.id}`,
+  });
+  const prefix = "x".repeat(39);
+  const longTarget = await createMessage(
     world.host.key,
-    { body: `dispatch://${world.host.key}/message/${target.id}` },
+    { body: `${prefix} 2026-03-08T06:30:00Z (UTC)` },
     referenceAgent
   );
+  const longReferring = await createMessage(world.host.key, {
+    body: `dispatch://${world.host.key}/message/${longTarget.id}`,
+  });
 
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const card = conversationTurn(page, "message", referring.id)
-    .getByRole("region", { name: "References" })
-    .getByRole("link");
-  await expect(card).toHaveCount(1);
-  await expectReadsReferences(card.locator("[data-markdown-preview]"), world, "inert");
-  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+  const reader = await asUser(browser, "alice", {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    const page = await reader.newPage();
+    await page.goto(`/issues/${world.host.key}/conversation`);
+    const card = conversationTurn(page, "message", referring.id)
+      .getByRole("region", { name: "References" })
+      .getByRole("link");
+    await expect(card).toHaveCount(1);
+    const stamp = 'time[datetime="2026-03-08T06:30:00Z"]';
+    const preview = card.locator("[data-markdown-preview]");
+    await expectReadsReferences(preview, world, "inert");
+    await expect(card.locator("[data-reference-card-heading]").locator(stamp)).toHaveText(
+      "3/8/2026, 1:30:00 AM EST"
+    );
+    await expect(preview.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+
+    const longCard = conversationTurn(page, "message", longReferring.id).getByRole("region", {
+      name: "References",
+    });
+    await expect(longCard.locator("[data-reference-card-heading]")).toHaveText(`${prefix}…`);
+    await expect(longCard.locator("[data-markdown-preview]").locator(stamp)).toHaveText(
+      "3/8/2026, 1:30:00 AM EST"
+    );
+  } finally {
+    await reader.close();
+  }
 });
 
 // SLOW(>=2s): the reading world, a comment and a message, and the host's Conversation drawn
@@ -140,7 +169,7 @@ test("reference-hover-card: the hover card over a reference to a comment draws e
     );
     const stamp = messageCard.locator('time[datetime="2026-03-08T06:30:00Z"]');
     await expect(stamp).toBeVisible();
-    await expect(stamp).toHaveText("3/8/2026, 1:30:00 AM");
+    await expect(stamp).toHaveText("3/8/2026, 1:30:00 AM EST");
   } finally {
     await context.close();
   }

@@ -33,8 +33,8 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
 import { dateInsertion } from "../refs/date-mention";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
@@ -518,7 +518,7 @@ export function MentionField({
         </div>
       ) : null}
       {dateRequest === undefined ? null : (
-        <DateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
       )}
     </>
   );

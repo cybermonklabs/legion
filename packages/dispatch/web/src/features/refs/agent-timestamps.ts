@@ -1,5 +1,4 @@
-import { timeTitle } from "../../components/list/age";
-import { TIME_LINK_ATTRIBUTE } from "./time-link";
+import { TIME_LINK_ATTRIBUTE, timeInReaderZone } from "./time-link";
 
 export const AGENT_TIMESTAMP_ATTRIBUTE = "data-agent-timestamp";
 export const AGENT_TIMESTAMP_SELECTOR = `time[${AGENT_TIMESTAMP_ATTRIBUTE}]`;
@@ -20,18 +19,20 @@ export interface AgentTimestampMatch {
   readonly datetime: string;
 }
 
+export function isTimestampProse(value: string, start: number, end: number): boolean {
+  return (
+    PROSE_START.test(value.slice(Math.max(0, start - 1), start)) &&
+    PROSE_END.test(value.slice(end, end + 2))
+  );
+}
+
 export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatch> {
   if (HTML_TEXT.test(value)) return;
   for (const match of value.matchAll(UTC_LITERAL)) {
     const [literal, date, clock, zone] = match;
     const start = match.index;
     const end = start + literal.length;
-    if (
-      !PROSE_START.test(value.slice(Math.max(0, start - 1), start)) ||
-      !PROSE_END.test(value.slice(end, end + 2))
-    ) {
-      continue;
-    }
+    if (!isTimestampProse(value, start, end)) continue;
     const datetime = `${date}T${clock}${zone === " UTC" ? "Z" : zone}`;
     const at = new Date(datetime);
     const seconds = clock.length === 5 ? `${clock}:00` : clock.slice(0, 8);
@@ -45,7 +46,7 @@ export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatc
 export function agentTimestampDisplay({ datetime, literal }: AgentTimestampMatch) {
   return {
     attributes: { dateTime: datetime, [AGENT_TIMESTAMP_ATTRIBUTE]: literal },
-    text: timeTitle(new Date(datetime)),
+    text: timeInReaderZone(datetime),
   };
 }
 

@@ -6,7 +6,6 @@ import { type ReactNode, useContext, useMemo } from "react";
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
-import type { Actor } from "../../api/types";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -17,6 +16,7 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
+import { renderPlainHeadline } from "./plain-text";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
@@ -28,7 +28,6 @@ import {
   type TextReading,
   type TextReference,
   type TextSource,
-  textSourceOf,
 } from "./text-references";
 import { useTextReferences } from "./useTextReferences";
 
@@ -44,25 +43,6 @@ interface GitHubIssue {
 }
 
 const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
-
-function cardRecord(
-  route: DispatchReferenceRoute,
-  questionDocument: string | null | undefined,
-  authorKind: Actor["kind"] | undefined
-): TextSource | undefined {
-  if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return textSourceOf(route.kind, route.id, route.key, questionDocument, authorKind);
-  }
-  if (route.kind === "document" && route.item !== undefined) {
-    return {
-      document: questionDocument,
-      id: route.item.id,
-      issue: undefined,
-      kind: route.item.kind,
-    };
-  }
-  return undefined;
-}
 
 interface DispatchCard {
   readonly reference: string;
@@ -80,7 +60,7 @@ type ReferenceCard =
   | { readonly dispatch?: undefined; readonly github: GitHubReference };
 
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, cited, deleted, description, descriptionTree, edited, questionDocument } =
+  const { title, headline, source, deleted, description, descriptionTree, edited } =
     useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
 
@@ -92,9 +72,8 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
       >
         {deleted === null ? (
           <>
-            <span className={`block font-medium ${linkText}`}>
-              {}
-              {title ?? card.text}
+            <span className={`block font-medium ${linkText}`} data-reference-card-heading="">
+              {renderPlainHeadline(title, headline) ?? card.text}
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
@@ -103,7 +82,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route, questionDocument, cited?.author?.kind)}
+                source={source}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
                 wholeText={targetTextIsWhole(card.route)}

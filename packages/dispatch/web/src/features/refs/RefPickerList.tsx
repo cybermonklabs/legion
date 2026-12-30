@@ -14,7 +14,7 @@ import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
-import { PlainText } from "./plain-text";
+import { PlainText, renderPlainHeadline } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_TEXT_MAX,
@@ -175,7 +175,9 @@ export function RefRowLabel({
       taskComments={row.prose.taskComments}
       tree={row.prose.tree}
     >
-      {(line) => <span className={className}>{line ?? row.label}</span>}
+      {(line, headline) => (
+        <span className={className}>{renderPlainHeadline(line, headline) ?? row.label}</span>
+      )}
     </PlainText>
   );
 }

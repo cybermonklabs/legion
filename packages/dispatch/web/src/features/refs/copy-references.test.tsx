@@ -143,6 +143,38 @@ function markup(html: string): HTMLElement {
   return element;
 }
 
+test("a picked time shows the reader's time and both clipboard formats keep the written offset", async () => {
+  const instant = "2026-03-08T03:30:00-04:00";
+  const view = body(`Handoff [${instant}](dispatch&#45;time:${instant}).`);
+  try {
+    const time = await waitFor(() => {
+      const saved = view.container.querySelector(`time[datetime="${instant}"]`);
+      if (saved === null) throw new Error("The saved time did not render.");
+      expect(saved.textContent).not.toBe(instant);
+      return saved;
+    });
+    const copied = copy(whole(time));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe(instant);
+    expect(markup(copied.html).querySelector("time")?.textContent).toBe(instant);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a written date link with an impossible day stays as written", async () => {
+  const invalid = "2026-02-30T06:30:00Z";
+  const view = body(`Handoff [${invalid}](dispatch-time:${invalid}).`);
+  try {
+    await waitFor(() => {
+      const saved = view.container.querySelector(`time[datetime="${invalid}"]`);
+      expect(saved?.textContent).toBe(invalid);
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a bare address of a comment is copied as its address in the text, and as a link to its page drawn as its citation in the rich text", async () => {
   const view = body(`See ${COMMENT} first.`);
   try {

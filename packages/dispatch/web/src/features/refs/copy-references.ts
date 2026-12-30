@@ -4,6 +4,7 @@ import { AGENT_TIMESTAMP_ATTRIBUTE, AGENT_TIMESTAMP_SELECTOR } from "./agent-tim
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
+import { TIME_LINK_ATTRIBUTE, TIME_LINK_SELECTOR } from "./time-link";
 
 export interface CopiedReference {
   readonly address: string;
@@ -13,12 +14,21 @@ export interface CopiedReference {
 
 interface CopiedTimestamp {
   readonly element: Element;
-  readonly utc: string;
+  readonly literal: string;
 }
 
 type CopiedWord = CopiedReference | CopiedTimestamp;
 
 const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
+const TIMESTAMP_SELECTOR = `${AGENT_TIMESTAMP_SELECTOR}, ${TIME_LINK_SELECTOR}`;
+
+function writtenTimestamp(element: Element): string | undefined {
+  return (
+    element.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE) ||
+    element.getAttribute(TIME_LINK_ATTRIBUTE) ||
+    undefined
+  );
+}
 
 export function registerCopiedReferences(
   root: HTMLElement,
@@ -47,11 +57,10 @@ export function registerBodyReferences(
       element: anchor,
       reads,
     }));
-    if (agentTimestamps) {
-      for (const element of root.querySelectorAll(AGENT_TIMESTAMP_SELECTOR)) {
-        const utc = element.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
-        if (utc !== null) copied.push({ element, utc });
-      }
+    const selector = agentTimestamps ? TIMESTAMP_SELECTOR : TIME_LINK_SELECTOR;
+    for (const element of root.querySelectorAll(selector)) {
+      const literal = writtenTimestamp(element);
+      if (literal !== undefined) copied.push({ element, literal });
     }
     return copied;
   });
@@ -107,10 +116,12 @@ function copyReferences(event: ClipboardEvent): void {
   );
   const markup = document.createElement("div");
   markup.append(whole.cloneContents());
-  for (const time of markup.querySelectorAll(AGENT_TIMESTAMP_SELECTOR)) {
-    const utc = time.getAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
-    if (utc !== null && time.textContent !== "") time.textContent = utc;
+  for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {
+    const literal = writtenTimestamp(time);
+    if (literal === undefined) continue;
+    if (time.textContent !== "") time.textContent = literal;
     time.removeAttribute(AGENT_TIMESTAMP_ATTRIBUTE);
+    if (time.hasAttribute(TIME_LINK_ATTRIBUTE)) time.setAttribute(TIME_LINK_ATTRIBUTE, "");
   }
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
@@ -132,7 +143,7 @@ function plainWord(word: CopiedWord | undefined): Node | undefined {
   if (word === undefined) {
     return undefined;
   }
-  if ("utc" in word) return document.createTextNode(word.utc);
+  if ("literal" in word) return document.createTextNode(word.literal);
   const { address, element, reads } = word;
   if (reads === "name") {
     return document.createTextNode(address);

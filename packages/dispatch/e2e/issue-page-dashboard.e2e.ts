@@ -581,7 +581,7 @@ test("a thread item's link opens the thread", async ({ browser }) => {
           `[data-thread-entry="${sessionReply.id}"] .dispatch-markdown`
         );
         await expect(sessionBody).toBeVisible();
-        await expect(sessionBody).toHaveText("The window opens at 3/8/2026, 1:30:00 AM.");
+        await expect(sessionBody).toHaveText("The window opens at 3/8/2026, 1:30:00 AM EST.");
         await expect(sessionBody.locator("time")).toHaveAttribute("datetime", utc);
         const humanBody = item.locator(`[data-thread-entry="${humanReply.id}"] .dispatch-markdown`);
         await expect(humanBody).toBeVisible();
