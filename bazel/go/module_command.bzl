@@ -25,6 +25,9 @@ cd "$tmp"
 export HOME="$tmp" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/mod" GOPATH="$tmp/path" \\
   GOENV=off GOFLAGS='-mod=readonly -modcacherw' GOWORK=off GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 "$go" build -trimpath -tags "$tags" -ldflags "$ldflags" -o "$out" "$package"
 """
 

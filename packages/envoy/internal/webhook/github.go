@@ -47,7 +47,7 @@ func githubSenderField(payload map[string]any, field string) string {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
+		return fmt.Sprintf("<non-string %s: %T>", field, v)
 	}
 	return s
 }
@@ -397,6 +397,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		cachePublished := false
+		if ordinary {
+			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
+				item.EventID = id.New()
+				if _, ok := publish(item, false); !ok {
+					return
+				}
+				cachePublished = true
+			}
+		}
 		readinessPublished := false
 		if readiness {
 			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
@@ -458,7 +468,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || laneStored || (copied && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"

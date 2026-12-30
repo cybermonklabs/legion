@@ -151,8 +151,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": false},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -230,8 +230,8 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.architecture_source.updated", actor, map[string]any{"source": source, "deleted": true},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArchitectureSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ArchitectureSourceEventPayload{Source: source, Deleted: true},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -314,11 +314,11 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func projectSourceMissingError(key string) *core.ApiError {
+func projectSourceMissingError(key string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
 }
 
-func sourceNotFoundError(key, repo string) *core.ApiError {
+func sourceNotFoundError(key, repo string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 

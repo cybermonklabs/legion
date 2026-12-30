@@ -158,6 +158,12 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"githubReadBrokerProfile", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ" }},
+		{"githubReadRepository", func(a *gcp.DispatchArgs) { a.GitHubReadRepository = "example/widgets" }},
+		{"githubReadBrokerService", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerService = "example-dispatch-reader" }},
+		{"mergeWindowContentsBrokerProfile", func(a *gcp.DispatchArgs) {
+			a.MergeWindowContentsBrokerProfile = "EXAMPLE_GITHUB_FETCH"
+		}},
 		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
 		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
 		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
@@ -202,6 +208,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = pulumi.BoolRef(true) }},
 		{"natsReplicas", func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas) }},
 		{"streamMaxBytes", func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes) }},
+		{"streamsOperatorMade", func(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulumi.BoolRef(true) }},
 		{"senderMessagesPerMinute", func(a *gcp.DispatchArgs) { a.SenderMessagesPerMinute = pulumi.IntRef(60) }},
 		{"senderMessageBurst", func(a *gcp.DispatchArgs) { a.SenderMessageBurst = pulumi.IntRef(10) }},
 		{"signingKeyGenerations", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{0, 1} }},
@@ -248,6 +255,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) {
 			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
 		}},
+		{"webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef("parallel") }},
+		{"webSearchEndpoint", func(a *gcp.DispatchArgs) { a.WebSearchEndpoint = pulumi.String(webSearchEndpoint) }},
+		{"webSearchKeySecret", func(a *gcp.DispatchArgs) { a.WebSearchKeySecret = pulumi.String(webSearchKeySecret) }},
 		{"legionStateTokens", func(a *gcp.DispatchArgs) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},

@@ -203,7 +203,7 @@ export function Sidebar({
   );
   const currentLiveView = workspace?.activeSession;
   const newPage = useIssuePageChoice()[0] === "outline";
-  const currentIssue = unknownToShell(location.pathname, newPage)
+  const currentIssue = unknownToShell(location.pathname, location.search, newPage)
     ? undefined
     : parseIssuePath(location.pathname)?.key;
   const currentProject = parseProjectPath(location.pathname)?.project;

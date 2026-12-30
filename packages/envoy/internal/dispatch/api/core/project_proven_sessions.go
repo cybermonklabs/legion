@@ -16,7 +16,7 @@ func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) er
 	return nil
 }
 
-func readProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
+func ReadProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
 	if err := lockProvenSessionsShared(ctx, tx, project); err != nil {
 		return false, err
 	}

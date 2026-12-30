@@ -1,0 +1,12 @@
+{
+  "type": "issue.pull_request_attribution_changed",
+  "payload": {
+    "repo": "acme/widgets",
+    "number": 42,
+    "url": "https://github.com/acme/widgets/pull/42",
+    "from": "ACME-1",
+    "to": null,
+    "source": "none",
+    "reason": "no source names an issue of the pull request's repository"
+  }
+}

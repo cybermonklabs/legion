@@ -143,8 +143,8 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 // The test drops every index the build builds and builds them
 // one at a time in the build's own order (store.SearchIndexes), and before each build and after the
 // last a search of the present answers from the indexes built so far (requireAnswersFrom), marked
-// indexes_building until the last of the eleven it reads (store.PresentSearchIndexes) is built,
-// since the filtered count pass's indexes follow them. A search at a past time reads none of them
+// indexes_building until the last of the twelve it reads (store.PresentSearchIndexes) but
+// store.SearchAuthorIndex is built, since the filtered count pass's indexes follow them. A search at a past time reads none of them
 // and answers 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
@@ -154,7 +154,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 		dropSearchIndex(t, w.database, index.Name)
 	}
 	w.requirePastSearches(t, "with every search index missing")
-	built := map[string]bool{}
+	built := map[string]bool{store.SearchAuthorIndex: true}
 	for step := 0; ; step++ {
 		w.requireAnswersFrom(t, built, fmt.Sprintf("with the first %d of the search indexes built", step))
 		if step == len(indexes) {
@@ -175,7 +175,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	w := newSearchIndexWorld(t, "RIDXO")
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
-		built := map[string]bool{}
+		built := map[string]bool{store.SearchAuthorIndex: true}
 		for _, index := range store.SearchIndexes() {
 			if index != missing {
 				built[index.Name] = true

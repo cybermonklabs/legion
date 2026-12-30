@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -41,6 +42,7 @@ type IDRoute struct {
 	NoNotFound      bool
 	BlockNotFound   apicode.Code
 	Reason          string
+	Opaque          bool
 }
 
 func Resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
@@ -74,6 +76,7 @@ type RouteDecl struct {
 	Method      string
 	Pattern     string
 	Sight       SightClassForAPI
+	OwnerRules  []store.OwnerRule
 	Description string
 	Describe    func(*Server) string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
@@ -127,6 +130,8 @@ type RouteDecl struct {
 	RefuseKey         func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	Reread            keyedReread
 	AnswerHoldsSecret bool
+
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
 
 	StatusChangeForm    bool
 	AnswersLatency      bool
@@ -215,6 +220,10 @@ const UnsettledText = "unsettled is true when the markdown answered equals no st
 func ReplyQuoteDescription(field, code string) string {
 	return fmt.Sprintf("Beside %[1]s, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without %[1]s, an empty quote and an occurrence below 0 are each 400 %[2]s, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
 		field, code)
+}
+
+func CommentQuoteDescription() string {
+	return ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT."
 }
 
 func BlockIndexOwedDescription(what, naming string) string {
