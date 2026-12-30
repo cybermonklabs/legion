@@ -2,7 +2,7 @@
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
 When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test` on every pull request that is not a draft, as `.github/workflows/ci.yaml` lists them, since their inputs reach most of the repository.
-Without the secret, as on a pull request from a fork or from Dependabot, the job has no cache for those inputs and lists none of them; a change in `docs/site` still selects that package's small tests, and the docs workflow on `main` runs the build after the merge.
+Without the secret, as on a pull request from a fork or from Dependabot, the job has no cache for those inputs and the workflow adds none of them; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them, and the docs workflow on `main` runs the build after the merge.
 The merge bot's staging pushes do not add them.
 A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.

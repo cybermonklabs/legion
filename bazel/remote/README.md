@@ -32,8 +32,9 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-The GitHub Actions workflow builds affected targets and runs their small tests.
-When the workflow receives the secret below, on a pull request that is not a draft, it also lists `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`; without it, as on a pull request from a fork or from Dependabot, it lists none of them, since the runner has no cache for the build's inputs, and the docs workflow on `main` builds the site after the merge.
+On a pull request, the GitHub Actions workflow runs the small tests of each changed Bazel package on the head merged into its base branch; on a merge bot staging push, and in `Main cache` after a merge, the workflows build affected targets and run their small tests.
+When the workflow receives the secret below, on a pull request that is not a draft, it also lists `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+Without it, as on a pull request from a fork or from Dependabot, the workflow adds none of them, since the runner has no cache for the build's inputs, and the docs workflow on `main` builds the site after the merge; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
 With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
 The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.

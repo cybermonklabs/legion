@@ -126,9 +126,10 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` covers
-affected builds and small tests at the pull-request head, and with the build service the docs
-site's typecheck and build; it does not test the combined group.
+each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` tests the
+pull-request head merged into its base branch: the small tests that the comparison base's selector
+picks for the changed packages, and with the build service the docs site's typecheck and build.
+GitHub reports it on the head; it does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off
 mode leaves the window's policy unchanged. Both exclude the window's check, by either name,
