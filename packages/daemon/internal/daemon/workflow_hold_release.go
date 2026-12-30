@@ -16,7 +16,7 @@ const (
 )
 
 type positionReader interface {
-	DispatchPosition(ctx context.Context) (intake.DispatchConsumerPosition, error)
+	DispatchPosition(ctx context.Context, target int64) (intake.DispatchConsumerPosition, error)
 }
 
 func (w *workflowRuntime) pollHoldRelease(ctx context.Context) {
@@ -63,7 +63,8 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if heldSince.IsZero() {
 			heldSince = time.Now()
 		}
-		position, err := reader.DispatchPosition(ctx)
+		hold, target := w.admission.HoldTarget()
+		position, err := reader.DispatchPosition(ctx, target)
 		if err != nil {
 			w.log.Error("read Dispatch consumer position for a held release", "error", err)
 			continue
@@ -71,16 +72,18 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if waiting := time.Since(heldSince); waiting >= warnAfter && time.Since(warnedAt) >= warnEvery {
 			warnedAt = time.Now()
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
-				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
+				"target", target, "ack_floor", position.AckFloorStream, "covered_through", position.CoveredThrough)
 		}
-		hold, target := w.admission.Holds(), w.admission.Target()
 		if !position.Reached(target) {
 			continue
+		}
+		if position.CoveredThrough > position.AckFloorStream {
+			position.HoldVersion = hold
 		}
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.CoveredThrough, position.Idle)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

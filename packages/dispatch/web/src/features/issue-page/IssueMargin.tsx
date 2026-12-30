@@ -7,7 +7,7 @@ import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/qu
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
-import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
+import { pageAvatar, pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -70,8 +70,15 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  FILE_WORDS,
+  PROGRESS_NOUNS,
+} from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
@@ -383,16 +390,13 @@ export function IssueMarginPanel({
         {}
         <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
-            <button
-              className={pageHeaderControl}
+            <PageButton
               onClick={() => onEditingField("parent")}
               ref={parentControl}
-              type="button"
-              {...pageChrome}
               {...detailsOpener}
             >
               {issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent}
-            </button>
+            </PageButton>
           )}
           {issue.parent === null ? (
             none
@@ -575,7 +579,7 @@ export function IssueMarginPanel({
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
               onRetry={isClosed ? undefined : writes.drafts.retry}
-              refused={writes.updateIssue.isPending}
+              refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />
           ) : null}

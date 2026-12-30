@@ -148,7 +148,7 @@ export async function focusRow(page: Page, id: string): Promise<Locator> {
   return row;
 }
 
-export async function expectOpeningLanded(page: Page): Promise<void> {
+export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Promise<void> {
   await expect
     .poll(
       () =>
@@ -156,7 +156,7 @@ export async function expectOpeningLanded(page: Page): Promise<void> {
           (nodeRow) => (document.activeElement?.closest(nodeRow) ?? null) !== null,
           SELECTORS.nodeRow
         ),
-      { message: "the page opened with the focus on no row of its own", timeout: 0 }
+      { message: "the page opened with the focus on no row of its own", timeout }
     )
     .toBe(true);
 }
