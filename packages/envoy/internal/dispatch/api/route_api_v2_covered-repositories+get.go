@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
-		Sight: sightOpenOnly,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: core.CallerRule{Kind: core.CallerServiceAloneForAPI},
+		Sight: core.SightOpenOnlyForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
 			"case, once each, sorted by name. A pull request of a fork's parent that Dispatch read through the fork " +
@@ -23,10 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"403 SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no " +
 			"credential, or one whose credential does not verify, is answered as every route answers it " +
 			"(401 NO_IDENTITY for none).",
-		Handler:  s.listCoveredRepositories,
-		Resource: "covered-repositories", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listCoveredRepositories,
+		Resource: "covered-repositories", Kind: core.KindCollectionForAPI,
 		Query:    coveredRepositoriesQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[coveredRepository]{}},
-		Refusals: listRefusals(serviceCallerRefusal),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
+		Refusals: core.ListRefusals(core.ServiceCallerRefusal),
 	}
 })

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -95,12 +94,12 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // rollout or a rollback. A row without one was committed before that migration, so every row that
 // carries a sequence is newer than every row without one, which `nulls last` says. created_at is
 // the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: the code-rule analyzer
-// reviewwrite (internal/lint/reviewwrite) refuses an insert into or update of artifact_reviews
-// anywhere else in the module. Its id is the table's column, artifact_reviews.id: a bare `id` in
-// an order by names the output column ReviewColumns selects, `id::text`, which orders the same
-// and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
-// whole. Every read that orders by it selects from artifact_reviews under that name.
+// This holds only while QueueReview is the one writer of the table: an insert into or update of
+// artifact_reviews anywhere else in the module could leave a review with no sequence. Its id is
+// the table's column, artifact_reviews.id: a bare `id` in an order by names the output column
+// ReviewColumns selects, `id::text`, which orders the same and which no index holds, so
+// artifact_reviews_by_artifact_event_seq could not give the order whole. Every read that orders by
+// it selects from artifact_reviews under that name.
 const ReviewOrder = reviewbasis.ReviewOrder
 
 // ScanReview decodes one ReviewColumns row.
@@ -191,7 +190,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		}
 		return nil
 	})
-	if err := broker.QueueAppend(b, documentAskEvent(
+	if err := broker.QueueAppend(b, documentOwnerEvent(
 		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
 		model.ArtifactReviewEventPayload{
 			ArtifactID:     artifact.ID,
@@ -367,14 +366,12 @@ func changesRequestedSince(ctx context.Context, q store.Queryer, review model.Ar
 	return requested, nil
 }
 
-func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, string, error) {
+func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {
 	artifact := model.Artifact{ID: artifactID}
-	var spec *string
-	if err := q.QueryRow(ctx, `select a.name, a.issue_key, `+refs.IssueSpec(`a.issue_key`)+` from artifacts a where a.id = $1`, artifactID).
-		Scan(&artifact.Name, &artifact.IssueKey, &spec); err != nil {
-		return model.Artifact{}, "", fmt.Errorf("read the document for its review: %w", err)
+	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {
+		return model.Artifact{}, fmt.Errorf("read the document for its review: %w", err)
 	}
-	return artifact, stringOf(spec), nil
+	return artifact, nil
 }
 
 func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {

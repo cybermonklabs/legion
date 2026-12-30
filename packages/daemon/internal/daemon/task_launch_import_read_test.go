@@ -68,7 +68,7 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 		t.Fatal(err)
 	}
 	if imported {
-		recordImportedQueuedStart(t, st, queued, take.TeamRun)
+		recordImportedQueuedStart(t, st, queued, claim.RoleImplementer, take.TeamRun)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun}
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
@@ -100,13 +100,13 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 	return st, launch
 }
 
-func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token, team string) {
+func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token, role claim.Role, team string) {
 	t.Helper()
 	queuedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	legacy := fmt.Sprintf(`{"runs":[{"generation":1,"task":"build","kind":"step","place":1,"starts":1,"entry":7,"claim":%q,`+
-		`"role":"implementer","run":"open","record":{"id":%q}}],"claims":[{"token":%q,"role":"implementer","state":"queued","generation":1}],`+
-		`"deliveries":[{"claim_token":%q,"delivery_id":%q,"generation":1,"entry":7,"role":"implementer","plan_task":"build","queued_at":%q}]}`,
-		queued, custodyTestAttempt, queued, queued, bootStoreQueuedDelivery, queuedAt)
+		`"role":%q,"run":"open","record":{"id":%q}}],"claims":[{"token":%q,"role":%q,"state":"queued","generation":1}],`+
+		`"deliveries":[{"claim_token":%q,"delivery_id":%q,"generation":1,"entry":7,"role":%q,"plan_task":"build","queued_at":%q}]}`,
+		queued, role, custodyTestAttempt, queued, role, queued, bootStoreQueuedDelivery, role, queuedAt)
 	payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"build","team_run":%q,"current":true}]}`,
 		bootStoreImportID, custodyTestAttempt, team)
 	tag, err := st.Pool().Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)

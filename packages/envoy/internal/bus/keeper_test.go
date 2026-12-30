@@ -412,6 +412,11 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	watcher := testnats.Connect(t, cluster.URL())
 	t.Cleanup(watcher.Close)
 	var missingRequests atomic.Int32
+	const marker = "envoy.keeper.test.missing-bucket-marker"
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
 	for _, subject := range []string{"$JS.API.STREAM.UPDATE.KV_" + missing, "$JS.API.STREAM.CREATE.KV_" + missing} {
 		if _, err := watcher.Subscribe(subject, func(*nats.Msg) { missingRequests.Add(1) }); err != nil {
 			t.Fatalf("watch %s: %v", subject, err)
@@ -447,6 +452,18 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if read := answeredRead(t, js, "KV_"+missing); !errors.Is(read.err, nats.ErrStreamNotFound) {
 		t.Fatalf("read KV_%s = %v, want it still missing", missing, read)
 	}
+	if err := client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("send the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker the keeper's connection sent after its passes", markers)
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	done := make(chan struct{})
+	if err := watcher.Barrier(func() { close(done) }); err != nil {
+		t.Fatalf("queue the missing bucket observation barrier: %v", err)
+	}
+	testwait.Receive(t, "queued missing bucket observations to finish", done)
 	if n := missingRequests.Load(); n != 0 {
 		t.Fatalf("the keeper sent %d create or update requests for the missing bucket, want none", n)
 	}

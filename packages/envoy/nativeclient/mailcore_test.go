@@ -79,7 +79,7 @@ func (w *coreCase) starts() {
 func (w *coreCase) connects(context string) {
 	w.t.Helper()
 	w.list, w.read = nil, nil
-	w.c.connect(context, []string{"P", "Q"}, w.now)
+	w.c.connect(context, []string{"P", "Q"}, false, w.now)
 	w.pump()
 }
 
@@ -457,7 +457,7 @@ func TestMailCore_FO26_ALossKeepsTheRightsAndTheTimeOfItsAnswer(t *testing.T) {
 	}
 	w.now = at("10:07:00")
 	w.c.disconnect()
-	w.c.connect("fresh", []string{"Q"}, w.now)
+	w.c.connect("fresh", []string{"Q"}, false, w.now)
 	w.hostGives()
 	w.savesMissing(100, coverageWord{"P", at("10:00:00"), at("10:04:00")})
 }
@@ -509,13 +509,25 @@ func TestMailCore_HB2_BothHalvesTakeTheSameAnswers(t *testing.T) {
 	w.isConfirmedAt(at("10:04:00"))
 }
 
+func TestMailCore_EN3_ASaveThatSucceedsAfterTheEndLeavesTheEndAlone(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.follows(topicB)
+	w.answer(coreList(native.SessionListStatusChanged, 120))
+	w.c.ends(w.now.Add(10*time.Second), endPauseMost)
+	w.persist()
+	if w.save != nil || w.list == nil || w.list.End != "list-120" {
+		t.Fatalf("after the end the host is to save %+v and the call is %+v, want the end of list-120 alone", w.save, w.list)
+	}
+}
+
 func TestMailCore_EN3_AFailedSaveDoesNotComeAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)
 	w.follows(topicB)
 	w.answer(coreList(native.SessionListStatusChanged, 120))
 	w.cannotSave()
-	w.c.list.end(w.now.Add(10 * time.Second))
+	w.c.ends(w.now.Add(10*time.Second), endPauseMost)
 	w.hears(1)
 	if w.read != nil {
 		t.Fatalf("after the end the read %+v goes, want none", w.read)
@@ -890,5 +902,26 @@ func TestMailCore_RD4_OnlyTheMessageThatWasPutOffAndWhatStandsBehindItWait(t *te
 			w.passes(time.Nanosecond)
 			w.hasGiven(append(atOnce, nameOf(2), nameOf(3))...)
 		})
+	}
+}
+
+func TestMailCore_EN4_OnANewConnectionAStopWaitsForAReceiptThatNamesOnlyAPlace(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(3)
+	w.page(pageOf(3))
+	w.reconnects("ours")
+	w.ends(false)
+	if !w.c.isBusy() {
+		t.Fatal("the stop does not wait, and the service has not answered place 3")
+	}
+	receipts := len(w.receipts)
+	w.page(pageOf(3))
+	if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me].Seq != 3 {
+		t.Fatalf("after the page the receipts %+v go, want one that names 3", w.receipts[receipts:])
+	}
+	w.confirmReceipt()
+	if w.c.isBusy() {
+		t.Fatal("the stop still waits, and the receipt is answered")
 	}
 }

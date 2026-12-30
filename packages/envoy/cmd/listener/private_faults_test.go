@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -87,30 +88,47 @@ func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	})
 }
 
-func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
+func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	t.Parallel()
-	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject("lead-reviewer", privOwner, "attempt1"), bus.ErrStreamFull)}
-	unanswered := takeoverUnrecordedError{previous: privOwner, err: errors.New("nothing answered the record's write")}
+	const role, claimant = "lead-reviewer", "ses_fault_claimant"
+	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject(role, privOwner, "attempt1"), bus.ErrStreamFull)}
+	unanswered := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: nothing answered", bus.TakeoverSubject(role, privOwner, "attempt2"))}
+	contended := fmt.Errorf("%w: role %s", store.ErrRoleClaimContended, role)
+	inRole := " (role " + role + ")"
 	for _, row := range []struct {
-		name   string
-		err    error
-		named  bool
-		names  bool
-		prefix bool
+		name string
+		text string
+		want string
 	}{
-		{"a refused record of a hidden holder", refused, false, false, false},
-		{"an unanswered record of a hidden holder", unanswered, false, false, true},
-		{"a refused record of a holder the caller sees (control)", refused, true, true, false},
-		{"a contended claim (control)", fmt.Errorf("claim: %w", errors.New("contended")), false, false, false},
+		{"a refused takeover record", takeoverRefusalText(refused, role), errTakeoverUnrecorded.Error() + inRole},
+		{"an unanswered takeover record", takeoverRefusalText(unanswered, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
+		{"a contended claim (control)", takeoverRefusalText(contended, role), contended.Error()},
+		{"an unwritten handover record", handoverRefusalText(fmt.Errorf("%w: write %s", errHandoverUnrecorded, bus.HandoverSubject(role, privOwner, claimant)), role), errHandoverUnrecorded.Error() + inRole},
+		{"a handover whose principals could not be read", handoverRefusalText(fmt.Errorf("%w: read the principal %s last registered as", errHandoverUnjudged, privOwner), role), errHandoverUnjudged.Error() + inRole},
 	} {
-		text := takeoverRefusalText(row.err, row.named)
-		if got := strings.Contains(text, privOwner); got != row.names {
-			t.Errorf("%s: the answer %q names the holder: %t, want %t", row.name, text, got, row.names)
-		}
-		if got := strings.HasPrefix(text, busUnansweredPrefix); got != row.prefix {
-			t.Errorf("%s: the answer %q opens with the unanswered prefix: %t, want %t", row.name, text, got, row.prefix)
+		if row.text != row.want {
+			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
+}
+
+func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
+	t.Helper()
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
+	}
+	for line := range strings.Lines(logs) {
+		var record struct {
+			Role     string `json:"role"`
+			Previous string `json:"previous_session_id"`
+			Claimant string `json:"session_id"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
+			return
+		}
+	}
+	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }
 
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {
@@ -795,8 +813,12 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						t.Errorf("the terminal judgement changed the filter to %v, want %v", got, beforeFilter)
 					}
 				}
-				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
-					t.Errorf("the terminal judgement left projects %v, want [INFRA]", got)
+				wantProjects := []string{"INFRA", "PRIV"}
+				if consumer {
+					wantProjects = []string{"INFRA"}
+				}
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, wantProjects) {
+					t.Errorf("the terminal judgement left projects %v, want %v: the refused token's, or those of the claim that wrote the bare entry since", got, wantProjects)
 				}
 				wantEffects := int64(0)
 				if consumer {
@@ -874,7 +896,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			if late {
 				topics = []string{public}
 			}
-			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, topics...)
+			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA"}, topics...)
 			counted, held := heldMetrics(t, rig.sessionConsumerRig)
 			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
 			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
@@ -914,16 +936,23 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			if !late {
 				deleteRow(t, rig)
 			}
+			requireCacheMiss := func(when string) {
+				if _, err := rig.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Errorf("the session cache holds the session %s: %v", when, err)
+				}
+			}
 			var lost atomic.Bool
 			if late {
 				holdInterestCopyBy(t, rig.harness.registry, sessionID, func(int32) (natsgo.KeyValueEntry, error) {
 					if lost.CompareAndSwap(false, true) {
+						requireCacheMiss("when the record stage reads its interest row")
 						deleteRow(t, rig)
 					}
 					return nil, natsgo.ErrKeyNotFound
 				})
 			}
 			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+				requireCacheMiss("when the refusal judges its interest row")
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
 			})
@@ -1137,8 +1166,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		if got := held(); got != 0 {
 			t.Errorf("after the refusal while only a copy missed the row the listener serves %d sessions held, want 0", got)
 		}
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("after the refusal while only a copy missed the row %s's entry names %v, want [INFRA PRIV]: the leader holds the row, so nothing is narrowed", sessionID, got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal while only a copy missed the row %s's entry names %v, want the refused token's [INFRA]", sessionID, got)
 		}
 	}
 	t.Run("copy_misses_the_row_consumer", func(t *testing.T) {
@@ -1325,8 +1354,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
 			t.Errorf("the restored row's known-session topics are %v, want the refused topic removed and the public topic kept", got)
 		}
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("the restored row caused an entry narrowing to %v, want [INFRA PRIV]", got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal over the restored row the entry names %v, want the refused token's [INFRA]", got)
 		}
 		if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
 			t.Errorf("the restored row counted %d held rebuilds, want 0", got)
@@ -1469,8 +1498,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
 					t.Errorf("the repaired record names %v, want the refused topic gone and the public topic kept", got)
 				}
-				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-					t.Errorf("the successful repair narrowed projects to %v, want [INFRA PRIV]", got)
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+					t.Errorf("after the repaired refusal the entry names %v, want the refused token's [INFRA]", got)
 				}
 				if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
 					t.Errorf("the successful repair counted %d holds, want 0", got)
@@ -1488,8 +1517,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		deleteRow(t, rig)
 		rig.harness.sessionClock.Advance(session.LiveWindow + session.GoneHorizon + time.Minute)
 		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration of a gone session refused over its missing row")
-		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
-			t.Errorf("after the refusal of the gone session its entry names %v, want [INFRA PRIV]: a gone session holds nothing", got)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("after the refusal of the gone session its entry names %v, want the refused token's [INFRA]", got)
 		}
 		if got := recorded(t, rig); !slices.Equal(got, before) {
 			t.Errorf("after the refusal of the gone session its known-session record names %v, want the %v it had", got, before)
@@ -1596,54 +1625,6 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 	}
 }
 
-// A refusal over a row the bucket holds leaves the session's recorded projects as they were, as
-// main does: it removes the refused topics from the row and the consumer's filter, and the entry's
-// projects wait for the session's next admitted registration. A session registered with a token
-// naming INFRA and PRIV, whose registration with a token naming INFRA alone asks for a PRIV topic
-// and is refused, keeps [INFRA PRIV] on its entry, and a PRIV frame on its own agent subject still
-// passes another listener's relay; the refusal's line names no narrowing, and nothing is held.
-func TestARefusalOverAStoredRowLeavesTheRecordedProjects(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_refused_row_stored"
-	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
-	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
-	rig := newPrivateRig(t)
-	rig.relays.setOwned(false)
-	logs := &logtest.Buffer{}
-	rig.harness.config.logger = logging.NewWithWriter("test", logs)
-	rig.rebuildRoutes()
-	_, held := heldMetrics(t, rig.sessionConsumerRig)
-	rig.makePrivate(t, "PRIV")
-	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "INFRA", "PRIV"), sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
-	before := leaderEntry(t, rig, sessionID)
-	requireStatus(t, rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"), http.StatusForbidden,
-		"the registration of the token naming INFRA alone, asking for a PRIV topic")
-	after := leaderEntry(t, rig, sessionID)
-	if !slices.Equal(after.Projects, before.Projects) || after.CredentialAt != before.CredentialAt {
-		t.Errorf("after the refusal over the stored row %s's entry names %v (credential at %d), want %v (credential at %d) as before it", sessionID, after.Projects, after.CredentialAt, before.Projects, before.CredentialAt)
-	}
-	other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the other listener's session registry: %v", err)
-	}
-	t.Cleanup(other.StopWatch)
-	testwait.Until(t, "the other listener's cache to hold "+sessionID+"'s entry (the last read is the projects it holds)", func() ([]string, bool) {
-		entry, err := other.Get(sessionID)
-		return entry.Projects, err == nil
-	})
-	relay := &sessionRelays{sessions: other, delivery: &sessionDelivery{}, private: rig.private}
-	own := contracts.LegacyAgentSubject(sessionID)
-	if got := relay.privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: []byte(`{"topic":"` + stored + `"}`)}); got.action != framePass {
-		t.Errorf("after the refusal over the stored row the other listener's relay answers %v (%q) for a PRIV frame on the session's own agent subject, want a pass", got.action, got.reason)
-	}
-	if got := held(); got != 0 {
-		t.Errorf("after the refusal over the stored row the listener serves %d sessions held, want 0", got)
-	}
-	if strings.Contains(logs.String(), "narrowed_projects") {
-		t.Errorf("the refusal over the stored row logs a narrowing: %s", logs.String())
-	}
-}
-
 // A refusal over a missing row answers only once its narrowing of the session's entry has ended, so
 // the session's own next registration, which its client sends after the answer, lands after it: a
 // narrowing whose write the session bucket refuses (a message limit below the entry's size) answers
@@ -1673,21 +1654,9 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	if err := interests.Delete(sessionID); err != nil {
 		t.Fatalf("delete %s's interest row: %v", sessionID, err)
 	}
-	limit := func(size int32) {
-		t.Helper()
-		info, err := js.StreamInfo("KV_" + bus.SessionBucket)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		config := info.Config
-		config.MaxMsgSize = size
-		if _, err := js.UpdateStream(&config); err != nil {
-			t.Fatalf("set the session bucket's message limit to %d: %v", size, err)
-		}
-	}
-	limit(64)
+	restore := limitMessageSize(t, rig.relayRig, "KV_"+bus.SessionBucket, 64)
 	refused := rig.subscribe(t, narrow, sessionID, asking)
-	limit(-1)
+	restore()
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refusal whose narrowing the session bucket refused")
 	if !strings.Contains(refused.Body.String(), registrationRepairFailed) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
 		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), registrationRepairFailed)

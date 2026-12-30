@@ -3,7 +3,11 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "dispatchwire",
-    srcs = ["problem.go"],
+    srcs = [
+        "live_error.go",
+        "page.go",
+        "problem.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchwire",
     visibility = ["//visibility:public"],
 )

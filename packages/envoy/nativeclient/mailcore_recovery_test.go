@@ -379,11 +379,12 @@ func TestMailCore_FO31_AnAnswerWarnsOnceAlthoughAPageHadTheGap(t *testing.T) {
 				t.Fatalf("the page ends the mark or sends %+v before the save", w.receipts)
 			}
 			w.passes(5 * time.Second)
-			receipts := len(w.receipts)
+			if len(w.receipts) != 1 {
+				t.Fatalf("the receipts %+v confirm the gap again before its list is saved", w.receipts[1:])
+			}
 			w.persist()
-			w.confirmReceipt()
-			if len(w.receipts) != receipts+1 || !slices.Equal(w.receipts[receipts].Gaps, idsOf(gap)) {
-				t.Fatalf("after the save the receipts are %+v, want one more with the gap", w.receipts[receipts:])
+			if len(w.receipts) != 2 || !slices.Equal(w.receipts[1].Gaps, idsOf(gap)) {
+				t.Fatalf("after the save the receipts are %+v, want one more with the gap", w.receipts[1:])
 			}
 			w.confirmReceipt()
 			if status == native.SessionListStatusChanged {
@@ -405,7 +406,7 @@ func TestMailCore_FO31_AFirstPageWithASavedGapEndsTheMark(t *testing.T) {
 	w.recovers()
 	w.answer(coreList(native.SessionListStatusStored, 120))
 	w.persist()
-	w.page(coreGapPage(0, gap))
+	w.page(coreGapPage(1, gap))
 	if w.save == nil || !w.save.listAskIsOver {
 		t.Fatalf("the host is to save %+v, want the end of the mark", w.save)
 	}

@@ -15,7 +15,7 @@ const BUILT_DARK = fixture("built-theme-dark.css");
 test("finds the stylesheet the built index.html links", () => {
   expect(BUILT_INDEX).toContain('<link rel="icon" href="/favicon.svg"');
   expect(BUILT_INDEX).toContain('<link rel="stylesheet" href="/assets/commented-out.css">');
-  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-BsWGiEj6.css"]);
+  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-DyPTqWgp.css"]);
 });
 
 test("a stylesheet link inside a comment, after an unclosed one or inside overlapping ones links nothing", () => {
@@ -49,7 +49,7 @@ test("reads the light --color-* tokens of the minified theme layer", () => {
   expect(BUILT_LIGHT).toContain("--color-chart-outline:#fff;");
   expect([...light].filter((token) => !token.startsWith("--color-"))).toEqual([]);
   expect(BUILT_LIGHT).toContain("--font-sans:");
-  expect(light.size).toBe(254);
+  expect(light.size).toBe(284);
   expect(dark.size).toBe(0);
 });
 
@@ -59,7 +59,7 @@ test("reads the dark --color-* tokens of the minified dark-scheme block", () => 
     expect(dark).toContain(token);
   }
   expect(dark).not.toContain("--color-presence-1");
-  expect(dark.size).toBe(126);
+  expect(dark.size).toBe(128);
   expect(light.size).toBe(0);
 });
 

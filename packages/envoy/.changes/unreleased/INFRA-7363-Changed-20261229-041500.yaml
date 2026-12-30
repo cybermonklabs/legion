@@ -1,6 +1,9 @@
 kind: Changed
 body: |-
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
+  After loading the rows, it repairs delta bases moved past the newest copied whole version by a save of equal text between the two table exports.
+  Its separate `version_texts` stage checks every delta chain structurally and rebuilds text only for documents with a copied whole version beside a later delta form or a repaired base.
+  That stage fails on a broken chain or unreadable selected version, naming the document and version without returning version text, and reports how many form rows have no copied version.
 time: 2026-12-29T04:15:00Z
 custom:
   Issue: INFRA-7363

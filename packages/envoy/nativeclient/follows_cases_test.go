@@ -90,11 +90,11 @@ func TestFollows_TheHostHearsWhatAnotherProgramChanged(t *testing.T) {
 			[]string{"add a, on l1:11", "add a, on l1:12"}, []string{"taken on b: changed_elsewhere", "followed a"},
 		},
 		"an end, and the topic comes back": {
-			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host saves", "another program follows C", "the list is answered", "the list is answered", "the host saves", "the host saves"},
+			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host saves", "another program follows C", "the list is answered", "time passes", "the list is answered", "the host saves", "the host saves"},
 			[]string{"add a, on l1:11", "add a, on l1:12", "add a, on l1:13"}, []string{gone, "taken on c: changed_elsewhere", "followed a"},
 		},
 		"an end, and the topic comes back before the host has saved it": {
-			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host puts it off", "another program follows C", "the list is answered", "the list is answered", "time passes", "the host saves", "the host saves"},
+			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host puts it off", "another program follows C", "the list is answered", "time passes", "the list is answered", "the host saves", "the host saves"},
 			[]string{"add a, on l1:11", "add a, on l1:12", "add a, on l1:13"}, []string{gone, gone, "taken on c: changed_elsewhere", "followed a"},
 		},
 		"an end of what the agent has just followed": {
@@ -493,7 +493,7 @@ func TestFollows_AnotherListOnTheSameBaseIsNoReasonToHurry(t *testing.T) {
 func TestFollows_LO10_TheListsNumberFalls(t *testing.T) {
 	t.Parallel()
 	w := signsIn(t)
-	w.plays(t, "the log loses its end", "a heartbeat goes out", "the heartbeat is answered")
+	w.plays(t, "the log loses a million lists", "a heartbeat goes out", "the heartbeat is answered")
 	if want := (listNumber{"l1", 11}); w.core.first != want {
 		t.Errorf("heartbeat changed threshold to %+v, want %+v", w.core.first, want)
 	}
@@ -526,7 +526,7 @@ func TestFollows_LO11_AHeartbeatNeverReplacesTheOwnBase(t *testing.T) {
 			base, first := *w.core.base(), w.core.first
 			h := followBeat{list: listNumber{"l1", seq}, answers: w.core.answers}
 			w.core.beats(h, w.now)
-			due := w.core.next(w.now)
+			due := w.core.next(w.now, false)
 			if w.core.base() == nil || *w.core.base() != base || w.core.first != first {
 				t.Fatalf("heartbeat replaced own position or threshold: %+v, %+v", w.core.base(), w.core.first)
 			}
@@ -534,7 +534,7 @@ func TestFollows_LO11_AHeartbeatNeverReplacesTheOwnBase(t *testing.T) {
 				t.Fatalf("reconciliation = %+v, want own base without start or whole", due.list)
 			}
 			w.core.beats(h, w.now)
-			if next := w.core.next(w.now); next.list != nil || next.asksHost {
+			if next := w.core.next(w.now, false); next.list != nil || next.asksHost {
 				t.Fatalf("repeated heartbeat starts another recovery: %+v", next)
 			}
 		})
@@ -590,7 +590,7 @@ func TestFollows_FO20_SavedPositionStartsAndSurvivesNoList(t *testing.T) {
 	base := &native.SessionListBase{LogID: "earlier", ListSeq: 90211, Write: callID(91)}
 	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
 	f.connect(true, boxStart)
-	first := f.next(boxStart).list
+	first := f.next(boxStart, false).list
 	if first == nil || first.Base == nil || *first.Base != *base || !first.Start || len(first.Add) != 0 {
 		t.Fatalf("first request = %+v, want saved triple and no change", first)
 	}
@@ -606,10 +606,10 @@ func TestFollows_FO28_OnlyEqualStaysAreCompared(t *testing.T) {
 			base := &native.SessionListBase{LogID: "l1", ListSeq: 10, Write: callID(10)}
 			f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}, cameBy: pair[0]}}, nil)
 			f.connect(true, boxStart)
-			f.next(boxStart)
+			f.next(boxStart, false)
 			l := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 11, Write: callID(11)}, CameBy: pair[1]}
 			f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: l}}, boxStart)
-			n := f.next(boxStart).news
+			n := f.next(boxStart, false).news
 			if n == nil || n.list == nil || n.list.cameBy != pair[1] {
 				t.Fatalf("news lost service stay: %+v", n)
 			}
@@ -629,14 +629,14 @@ func TestFollows_FO29_AnswerGapAndMarkAreOneSave(t *testing.T) {
 			}
 			w.core.listWasAsked, w.core.recoveries, w.core.recovering = true, 1, 1
 			w.core.owes = followNeed{true, w.core.calls}
-			r := w.core.next(w.now).list
+			r := w.core.next(w.now, false).list
 			if r == nil {
 				t.Fatal("no request")
 			}
 			g := &native.SessionMailPageGap{GapID: callID(99), Kind: "lost", Session: me, Since: 17}
 			l := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 40, Write: callID(40)}, Topics: []string{topicC}}
 			w.core.answered(w.core.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: status, List: l, Gap: g}}, w.now)
-			n := w.core.next(w.now).news
+			n := w.core.next(w.now, false).news
 			if n == nil || n.list == nil || n.gap == nil || n.gap.GapID != g.GapID || !n.followsSlept || !n.listAskIsOver {
 				t.Fatalf("gap not atomic with adopted list and mark: %+v", n)
 			}
@@ -648,7 +648,7 @@ func TestFollows_FO29_AnswerGapAndMarkAreOneSave(t *testing.T) {
 				t.Fatal("the closing word goes beside a pending answer gap")
 			}
 			w.core.isPutOff(n.number, w.now)
-			again := w.core.next(w.now.Add(5 * time.Second)).news
+			again := w.core.next(w.now.Add(5*time.Second), false).news
 			if again == nil || again.number != n.number {
 				t.Fatal("retry changed answer identity")
 			}
@@ -689,7 +689,7 @@ func TestFollows_FO23_ForeignRightsRefreshBeforeOwnChange(t *testing.T) {
 	w.plays(t, "the agent follows A")
 	l := &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 50, Write: callID(50)}, Topics: []string{topicC}}
 	w.core.answered(w.core.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: l, ContextID: "theirs"}}, w.now)
-	d := w.core.next(w.now)
+	d := w.core.next(w.now, false)
 	if !d.token || d.list != nil {
 		t.Fatalf("foreign rights wrote before refresh: %+v", d)
 	}
@@ -697,7 +697,7 @@ func TestFollows_FO23_ForeignRightsRefreshBeforeOwnChange(t *testing.T) {
 		t.Fatal("foreign rights alone gated mail")
 	}
 	w.core.renewed("still different", w.now)
-	d = w.core.next(w.now)
+	d = w.core.next(w.now, false)
 	if d.token || d.list == nil || d.list.Start || len(d.list.Add)+len(d.list.Remove) != 0 {
 		t.Fatalf("restatement = %+v", d)
 	}
@@ -733,7 +733,7 @@ func TestFollows_FO30_AnswerCounterAndNewsKeepTheirAnswer(t *testing.T) {
 	f := w.core
 	start := f.answers
 	f.wishes(topicA, false, false, w.now)
-	r := f.next(w.now).list
+	r := f.next(w.now, false).list
 	number := f.call.number
 	result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 20, Write: callID(20)}, Topics: []string{topicA, topicC}}}
 	a := &native.SessionCallAnswer[native.SessionListResult]{RequestID: r.RequestID, Result: result}
@@ -746,7 +746,7 @@ func TestFollows_FO30_AnswerCounterAndNewsKeepTheirAnswer(t *testing.T) {
 		t.Fatal("duplicate answer advanced counter")
 	}
 	f.wishes(topicB, false, false, w.now)
-	d := f.next(w.now)
+	d := f.next(w.now, false)
 	r = d.list
 	if d.news == nil {
 		t.Fatal("first answer has no save")
@@ -759,27 +759,27 @@ func TestFollows_FO30_AnswerCounterAndNewsKeepTheirAnswer(t *testing.T) {
 		t.Fatal("earlier connection answer advanced counter")
 	}
 	f.connect(false, w.now)
-	f.next(w.now)
+	f.next(w.now, false)
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 21, Write: callID(21)}, Topics: []string{topicA, topicB, topicC}}}}, w.now)
-	n := f.next(w.now.Add(5 * time.Second)).news
+	n := f.next(w.now.Add(5*time.Second), false).news
 	if n == nil || n.answer != start+1 || n.list.at.ListSeq != 20 {
 		t.Fatalf("failed save changed identity or list: %+v", n)
 	}
 	f.isSaved(n.number, w.now)
-	n = f.next(w.now).news
+	n = f.next(w.now, false).news
 	if n == nil || n.answer != f.answers || n.list.at.ListSeq != 21 {
 		t.Fatalf("later answer lost its own save: %+v", n)
 	}
 	f.isSaved(n.number, w.now)
 	f.wishes(topicA, false, false, w.now)
-	f.next(w.now)
+	f.next(w.now, false)
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 3, Write: callID(3)}, Topics: []string{topicC}}}}, w.now)
 	answer := f.answers
-	if !f.next(w.now).asksHost {
+	if !f.next(w.now, false).asksHost {
 		t.Fatal("lower answer did not ask host")
 	}
 	f.hostList([]followChange{{topic: topicA, number: 90}}, true, w.now)
-	n = f.next(w.now).news
+	n = f.next(w.now, false).news
 	if n == nil || n.answer != answer {
 		t.Fatalf("callback lost its original answer: %+v", n)
 	}
@@ -789,14 +789,14 @@ func TestFollows_FO21_EachOwnAnswerComparesWithTheSavedList(t *testing.T) {
 	w := signsIn(t)
 	f := w.core
 	f.wishes(topicA, false, false, w.now)
-	f.next(w.now)
+	f.next(w.now, false)
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, Topics: []string{topicA, topicB}}}}, w.now)
-	n := f.next(w.now).news
+	n := f.next(w.now, false).news
 	if n == nil || n.takenOn[topicB] != changedElsewhere || n.takenOff[topicC] != changedElsewhere || n.takenOn[topicA] != "" {
 		t.Fatalf("own stored comparison = %+v", n)
 	}
-	if len(f.saved) != 0 {
-		t.Fatalf("external changes entered wire saved: %v", f.saved)
+	if saved := f.savedTopics(); len(saved) != 0 {
+		t.Fatalf("external changes entered wire saved: %v", saved)
 	}
 }
 
@@ -829,7 +829,7 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 			f.rights = followRights{context: "theirs"}
 			f.restated[followContexts{"ours", "theirs"}] = w.now
 			f.reconcile, f.differs = followNeed{true, f.calls}, native.SessionListBase{LogID: "l1", ListSeq: 90, Write: callID(90)}
-			if d := f.next(w.now); d.token || d.list != nil {
+			if d := f.next(w.now, false); d.token || d.list != nil {
 				t.Fatalf("same pair did not pause: %+v", d)
 			}
 			if !f.mail().reads {
@@ -841,21 +841,21 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 				f.wishes(topicA, false, false, w.now)
 				at = w.now
 			case "saved":
-				f.saved = []string{topicC}
+				f.removals[topicC] = &followRemoval{topic: topicC, reason: closedWord, isTold: true}
 				at = w.now
 			case "new pair":
 				f.rights = followRights{context: "another"}
 				at = w.now
 			}
-			d := f.next(at)
+			d := f.next(at, false)
 			if !d.token || d.list != nil || !f.mail().reads {
 				t.Fatalf("due passive/nonpassive token gated reads or vanished: %+v", d)
 			}
-			if d := f.next(at.Add(time.Hour)); d.token || d.list != nil || !f.mail().reads {
+			if d := f.next(at.Add(time.Hour), false); d.token || d.list != nil || !f.mail().reads {
 				t.Fatalf("waiting token gated reads or repeated: %+v", d)
 			}
 			f.renewed("ours", at)
-			d = f.next(at)
+			d = f.next(at, false)
 			if d.list == nil || d.list.Start || len(d.list.Add)+len(d.list.Remove)+len(d.list.Saved) != 0 || !f.mail().reads {
 				t.Fatalf("passive restatement = %+v", d)
 			}
@@ -874,16 +874,16 @@ func TestFollows_FO25_EachOutgoingObligationChecksHeldRights(t *testing.T) {
 		f.rights = followRights{context: "theirs"}
 		f.restated[followContexts{"ours", "theirs"}] = w.now
 		if saved {
-			f.saved = []string{topicC}
+			f.removals[topicC] = &followRemoval{topic: topicC, reason: closedWord, isTold: true}
 		} else {
 			f.wishes(topicA, false, false, w.now)
 		}
-		d := f.next(w.now)
+		d := f.next(w.now, false)
 		if !d.token || d.list != nil {
 			t.Fatalf("matching base wrote stale rights: %+v", d)
 		}
 		f.renewed("ours", w.now)
-		d = f.next(w.now)
+		d = f.next(w.now, false)
 		if d.list == nil || len(d.list.Add)+len(d.list.Saved) != 0 {
 			t.Fatalf("rights not separate: %+v", d)
 		}
@@ -907,11 +907,11 @@ func TestFollows_FO27_RenewalNeitherCreatesNorClearsStart(t *testing.T) {
 			}
 			f.rights = followRights{context: "theirs"}
 			base := *f.base()
-			if !f.next(w.now).token {
+			if !f.next(w.now, false).token {
 				t.Fatal("mismatch did not ask fresh token")
 			}
 			f.renewed("still different", w.now)
-			d := f.next(w.now)
+			d := f.next(w.now, false)
 			if d.list == nil || d.list.Start != (run != "running") || *d.list.Base != base || d.list.Whole != (run == "whole") || d.asksHost || d.token {
 				t.Fatalf("renewed payload = %+v", d)
 			}
@@ -927,11 +927,11 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		f.owes = followNeed{true, f.calls}
 		f.listWasAsked = true
 		f.sendsWhole([]string{topicC}, nil, w.now)
-		f.next(w.now)
+		f.next(w.now, false)
 		result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, ListID: "stable"}, Later: &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}}
 		number := f.call.number
 		f.answered(number, &native.SessionCallAnswer[native.SessionListResult]{Result: result}, w.now)
-		n := f.next(w.now).news
+		n := f.next(w.now, false).news
 		if n == nil || n.list == nil || len(n.changes) != 1 || n.changes[0].topic != topicC || n.changes[0].id == "" || n.takenOff[topicC] != "" {
 			t.Fatalf("deferred follow not atomic: %+v", n)
 		}
@@ -946,12 +946,12 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		}
 		restarted := newFollows(me, followSearchLimits(), false, followRecord{followed: *n.list}, changes)
 		restarted.connect(true, w.now)
-		r := restarted.next(w.now).list
+		r := restarted.next(w.now, false).list
 		if r == nil || len(r.Add)+len(r.Remove) != 0 {
 			t.Fatal("restart change preceded sign-in")
 		}
 		restarted.answered(restarted.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusStored, List: result.List}}, w.now)
-		r = restarted.next(w.now.Add(30 * time.Second)).list
+		r = restarted.next(w.now.Add(30*time.Second), false).list
 		if r == nil || newerEnd && !slices.Equal(r.Remove, []string{topicC}) || !newerEnd && !slices.Equal(r.Add, []string{topicC}) {
 			t.Fatalf("restart lost deferred intent %q: %+v", id, r)
 		}
@@ -976,15 +976,15 @@ func TestFollows_LO11_LowerChangedWaitsForHostAndRestoredNotice(t *testing.T) {
 			} else {
 				f.wishes(topicA, false, false, w.now)
 			}
-			f.next(w.now)
+			f.next(w.now, false)
 			result := &native.SessionListResult{Status: native.SessionListStatusChanged, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 90180, Write: callID(90180)}, ListID: "lower"}}
 			f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: result}, w.now)
-			d := f.next(w.now)
+			d := f.next(w.now, false)
 			if !d.asksHost || d.news != nil || d.list != nil || f.known.at.ListSeq != base {
 				t.Fatalf("lower adoption preceded host save: %+v", d)
 			}
 			f.hostList([]followChange{{topic: topicC, number: 500, id: "host-c"}}, true, w.now)
-			d = f.next(w.now)
+			d = f.next(w.now, false)
 			if d.news == nil || d.news.takenOn[topicC] != changedElsewhere || len(d.news.takenOff) != 0 || d.list != nil {
 				t.Fatalf("lower restored save = %+v", d)
 			}
@@ -992,7 +992,7 @@ func TestFollows_LO11_LowerChangedWaitsForHostAndRestoredNotice(t *testing.T) {
 				t.Fatal("pending save replaced durable baseline")
 			}
 			f.isSaved(d.news.number, w.now)
-			d = f.next(w.now)
+			d = f.next(w.now, false)
 			if d.list == nil || d.list.Base.ListSeq != 90180 || d.list.Start != sign || sign && len(d.list.Add) != 0 || !sign && !slices.Contains(d.list.Add, topicC) {
 				t.Fatalf("lower recovery order = %+v", d)
 			}
@@ -1008,12 +1008,12 @@ func TestFollows_LO14_WriteIdentityAndUnreadableBase(t *testing.T) {
 	if f.beats(h, w.now) {
 		t.Fatal("equal number with different write confirmed")
 	}
-	d := f.next(w.now)
+	d := f.next(w.now, false)
 	if d.list == nil || *d.list.Base != base || d.list.Start || d.list.Whole {
 		t.Fatalf("write reconciliation = %+v", d)
 	}
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1000}}, w.now)
-	if *f.base() != base || f.next(w.now).asksHost {
+	if *f.base() != base || f.next(w.now, false).asksHost {
 		t.Fatal("unreadable base adopted or started whole recovery")
 	}
 }
@@ -1022,13 +1022,13 @@ func TestFollows_LO15_StartupBaseAndRunningNewLogAreDifferent(t *testing.T) {
 	base := &native.SessionListBase{LogID: "old", ListSeq: 90, Write: callID(90)}
 	f := newFollows(me, followSearchLimits(), false, followRecord{followed: followed{at: base, topics: []string{topicC}}}, nil)
 	f.connect(true, boxStart)
-	r := f.next(boxStart).list
+	r := f.next(boxStart, false).list
 	if r == nil || r.Base == nil || *r.Base != *base || r.Whole {
 		t.Fatalf("startup did not send old proof: %+v", r)
 	}
 	w := signsIn(t)
 	w.core.beats(followBeat{list: listNumber{"new", 5}, write: callID(5), answers: w.core.answers}, w.now)
-	r = w.core.next(w.now).list
+	r = w.core.next(w.now, false).list
 	if r == nil || r.Base != nil || !r.Start || r.Whole || len(r.Add) != 0 {
 		t.Fatalf("running new-log sign-in used old proof: %+v", r)
 	}

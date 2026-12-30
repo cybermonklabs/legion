@@ -115,7 +115,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
+// (store.LockOwner), and never a row lock on projects. It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
 // group are sound only after it. The record of a removal's machine-login revocation
@@ -235,9 +235,19 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // the owner, hold what they read to it too: a stored owner who is not a full member does not act as
 // one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
+	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1 for share`)
+}
+
+// OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
+// capability check can ask it on its read-only transaction.
+func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
+	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1`)
+}
+
+func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1 for share`, login).Scan(&kind)
+	err := q.QueryRow(ctx, statement, login).Scan(&kind)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
@@ -494,6 +504,19 @@ func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
 	return private, nil
 }
 
+// Restricts answers whether anything is hidden from anyone: a project is private or a person is a
+// restricted member.
+func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
+	var restricts bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where visibility = 'private')
+			or exists (select 1 from people where member_kind = 'restricted')
+	`).Scan(&restricts); err != nil {
+		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
+	}
+	return restricts, nil
+}
+
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.
@@ -604,9 +627,10 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 }
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
-// name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
-// through the principal who no longer sees the project leaves it on every session tied to them as
-// a project it reached (accessrule.RecordReachedProjects).
+// name leaves it as it was. It appends project.access_changed in tx, whose record names the
+// principal only where the list did, so nobody is told of a loss that they did not have. Each person
+// the list admitted through the principal who no longer sees the project leaves it on every session
+// tied to them as a project it reached (accessrule.RecordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -615,7 +639,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var project bool
+	var project, listed bool
 	var admitted []string
 	if err := tx.QueryRow(ctx, `
 		with target as (
@@ -625,11 +649,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 			where project_key = $1 and principal_kind = $2 and principal = $3 and exists (select 1 from target)
 			returning 1
 		)
-		select exists (select 1 from target),
+		select exists (select 1 from target), exists (select 1 from removed),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
 				else `+admittedGroupMembersSQL("$3")+` end
-	`, key, kind, name).Scan(&project, &admitted); err != nil {
+	`, key, kind, name).Scan(&project, &listed, &admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
 	if !project {
@@ -639,7 +663,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
 	}
-	access, event, err := appendProjectChange(ctx, tx, ev, key, change, name, by)
+	var removed string
+	if listed {
+		removed = name
+	}
+	access, event, err := appendProjectChange(ctx, tx, ev, key, change, removed, by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -806,8 +834,9 @@ func NamesPerson(ctx context.Context, tx pgx.Tx, key, email string) (bool, error
 
 // appendProjectChange appends the event naming change on project key, records beside it what the
 // change named (recordProjectChanges), and reads the project's access as tx left it, which the
-// write answers. principal is the person or group a list change added or removed, the person an
-// owner change took the project from (empty when it had none), and empty for any other change.
+// write answers. principal is the person or group a list change added or took off the list, the
+// person an owner change took the project from (empty when it had none), and empty for any other
+// change.
 func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, change, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	access, err := readProjectWritten(ctx, tx, key)
 	if err != nil {
@@ -831,17 +860,14 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 // (model.ProjectAccessEventPayload), to which the broker adds the project's delivery-rank revision
 // as it stores the event.
 func projectChangeEvent(key, change, visibility string, by model.Actor) model.Event {
-	return model.Event{
-		ProjectKey: &key, Type: "project.access_changed", Actor: by.Recorded(),
-		Payload: model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility},
-	}
+	return model.ProjectAccessChanged.New(model.Event{ProjectKey: &key}, by.Recorded(),
+		model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility})
 }
 
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
 // eventIDs (project_access_changes): principal, which the change named, and the owner and visibility
 // of the event's project as tx left them. The payload names neither the principal nor the owner,
-// since every reader of the project's events reads it; a live resume, which a later slice adds, is
-// to read this record to tell whether a change in its gap moved what its caller sees, and no route
+// since every reader of the project's events reads it; LossesSince reads this record, and no route
 // serves it.
 func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, principal string) error {
 	if _, err := tx.Exec(ctx, `
@@ -1020,10 +1046,7 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 }
 
 func groupChangeEvent(name, change string, by model.Actor) model.Event {
-	return model.Event{
-		Type: "access_group.changed", Actor: by.Recorded(),
-		Payload: model.AccessGroupEventPayload{Name: name, Change: change},
-	}
+	return model.AccessGroupChanged.New(model.Event{}, by.Recorded(), model.AccessGroupEventPayload{Name: name, Change: change})
 }
 
 // DeleteGroup deletes group name and takes it off every access list that named it, so a later

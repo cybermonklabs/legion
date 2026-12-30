@@ -2,6 +2,12 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
+)
+
 go_library(
     name = "nativeclient",
     srcs = [
@@ -20,13 +26,17 @@ go_library(
         "mailbox.go",
         "mailcore.go",
         "mailjudge.go",
+        "messages.go",
         "nats.go",
         "reactions.go",
         "session.go",
         "status.go",
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
-    visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/buildversion",
@@ -53,7 +63,10 @@ HOST_WORDS = [
 ]
 
 # keep
-EVENT_ORDERS = ["TestEveryOrderOfEventsOnARole"]
+EVENT_ORDERS = [
+    "TestEveryOrderOfEventsOnARole",
+    "TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong",
+]
 
 go_test(
     name = "nativeclient_test",
@@ -80,6 +93,7 @@ go_test(
         "heartbeat_test.go",
         "holder_test.go",
         "inbox_cases_test.go",
+        "inbox_steady_test.go",
         "inbox_test.go",
         "mailbox_test.go",
         "mailcore_loop_test.go",

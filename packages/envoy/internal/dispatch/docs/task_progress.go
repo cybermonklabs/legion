@@ -41,7 +41,7 @@ const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 // the issue nothing (migration 20261222175306). It runs in the transaction that writes the
 // version, so the version, the counts and the stamp commit together or not at all; a project
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
-// issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
+// issue's owner lock already (lockArtifactOwner, RequireOpenOwner), and every writer of the row
 // takes that lock before the row, so this write waits on nothing.
 func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
@@ -182,6 +182,19 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 		},
 	})
 }
+
+// TaskProgressCause is what started a round of the task progress reconciliation's loop
+// (RunTaskProgressReconciliation).
+type TaskProgressCause string
+
+const (
+	// TaskProgressBoot is the round the loop runs as it starts.
+	TaskProgressBoot TaskProgressCause = "boot"
+	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
+	// an issue its count, a change of the registry's membership, the listener hub's signal after a
+	// LISTEN, or the retry of an issue a round could not lock or record.
+	TaskProgressOwed TaskProgressCause = "owed"
+)
 
 const taskProgressOweBatch = 1000
 
@@ -333,8 +346,14 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 	if len(snapshot) == 0 {
 		return result, nil
 	}
+	schema := pmdoc.ServedSchema()
 	s.taskProgressTest.count(ctx, result.keys)
-	written, remaining, err := s.publishTaskProgress(ctx, s.countTaskProgress(snapshot))
+	counted := s.countTaskProgress(snapshot)
+	if schemaMovedFrom(schema) != nil {
+		result.remaining = true
+		return result, nil
+	}
+	written, remaining, err := s.publishTaskProgress(ctx, counted)
 	if err != nil {
 		return result, err
 	}
