@@ -2234,13 +2234,15 @@ const ISSUE_HEADINGS = [
 const HEADING_WIDTHS = [1280, 1279, 1024, 768, 767, 700, 390];
 const LARGE_FONT_WIDTHS = [2048, 1024, 768];
 const HEADING_WINDOW_HEIGHT = 1600;
+const ANY_WIDTH: Readonly<Record<string, number>> = {};
+const KEY_ON_A_PHONE: Readonly<Record<string, number>> = { key: 88 };
 const HEADING_PHONE_WIDTH = 390;
 const TABLES_WITH_HEADINGS = [
   {
     columns: ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"],
     funnels: ["order", "title", "owner", "newest"],
     path: "/priorities",
-    phone: { columns: ["order", "title"], funnels: ["title"] },
+    phone: { columns: ["order", "title"], funnels: ["title"], widths: ANY_WIDTH },
     row: "Heading row",
     sort: "p.sort",
   },
@@ -2248,7 +2250,7 @@ const TABLES_WITH_HEADINGS = [
     columns: ISSUE_HEADINGS,
     funnels: ISSUE_HEADINGS,
     path: "/projects/CORE/issues",
-    phone: { columns: ["key", "title"], funnels: ["key", "title"] },
+    phone: { columns: ["key", "title"], funnels: ["key", "title"], widths: KEY_ON_A_PHONE },
     row: "Heading issue",
     sort: "sort",
   },
@@ -2260,10 +2262,15 @@ function headingFaults(
     readonly columns: readonly string[];
     readonly funnels: readonly string[];
     readonly touch: boolean;
+    readonly widths: Readonly<Record<string, number>>;
   }
 ): Promise<string[]> {
-  return page.evaluate(({ columns, funnels, touch }) => {
+  return page.evaluate(({ columns, funnels, touch, widths }) => {
     const faults: string[] = [];
+    for (const [column, width] of Object.entries(widths)) {
+      const drawn = document.querySelector(`th[data-column="${column}"]`)?.getBoundingClientRect();
+      if (drawn?.width !== width) faults.push(`${column}: ${drawn?.width} px wide, not ${width}`);
+    }
     const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
     const show = (control: Element) => {
       const heading = control.closest("th");
@@ -2327,10 +2334,10 @@ function headingFaults(
 for (const { font, touch, widths } of [
   { font: 16, touch: true, widths: HEADING_WIDTHS },
   { font: 16, touch: false, widths: HEADING_WIDTHS },
-  { font: 24, touch: true, widths: LARGE_FONT_WIDTHS },
+  { font: 24, touch: true, widths: [...LARGE_FONT_WIDTHS, HEADING_PHONE_WIDTH] },
   { font: 32, touch: false, widths: LARGE_FONT_WIDTHS },
 ]) {
-  // SLOW(>=2s): four page loads, each read in three or seven widths.
+  // SLOW(>=2s): four page loads, each read in three to seven widths.
   test(`${touch ? "by touch" : "with a mouse"}, with a font of ${font} px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
     browser,
   }) => {
@@ -2351,7 +2358,7 @@ for (const { font, touch, widths } of [
             await page.setViewportSize({ height: HEADING_WINDOW_HEIGHT, width });
             await nextFrames(page);
             const faults = await headingFaults(page, {
-              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels }),
+              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels, widths: ANY_WIDTH }),
               touch,
             });
             expect.soft(faults, `${path} at ${width} px, sorted by [${by.join(", ")}]`).toEqual([]);

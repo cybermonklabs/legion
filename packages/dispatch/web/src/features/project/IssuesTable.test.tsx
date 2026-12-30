@@ -4642,7 +4642,7 @@ const FITS_NARROW = {
   },
 } as const;
 
-async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: boolean }> {
+async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: string[] }> {
   stubScrollBoxWidth(width);
   table([issue("CORE-1", { advances: [{ id: "p", inherited: false }] })], "", undefined, {
     layout: FITS_NARROW,
@@ -4651,13 +4651,12 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const head = screen.getByRole("table", { name: "Priority issues table" }).querySelector("thead");
   const cells = [...(head?.querySelectorAll("th") ?? [])];
-  const title = cells.find((cell) => cell.textContent?.startsWith("Title"));
+  const name = (cell: Element) => (cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-";
   return {
-    cells: cells.map(
-      (cell) =>
-        `${(cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-"} ${cell.style.width}`
-    ),
-    stacked: title?.firstElementChild?.classList.contains("flex-col") ?? true,
+    cells: cells.map((cell) => `${name(cell)} ${cell.style.width}`),
+    stacked: cells
+      .filter((cell) => cell.firstElementChild?.classList.contains("flex-col"))
+      .map(name),
   };
 }
 
@@ -4665,7 +4664,7 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
 test("a filling layout that fits a 606 px box lays it out as a desktop's", async () => {
   expect(await narrowHeaders(606)).toEqual({
     cells: ["- 44px", "Key 96px", "Title 242px", "Project 72px", "Status 150px"],
-    stacked: false,
+    stacked: [],
   });
 });
 
@@ -4714,10 +4713,10 @@ test("a layout's pins keep Title pinned in a 606 px box, where the registry's wo
 });
 
 // If this test fails because it is brittle, delete it.
-test("the same layout in a 390 px phone's box keeps the phone's widths and stacks Title's header", async () => {
+test("the same layout in a 390 px phone's box keeps the phone's widths and stacks the headers of Key and Title", async () => {
   expect(await narrowHeaders(390)).toEqual({
     cells: ["- 44px", "Key 88px", "Title 199.5px", "Project 72px", "Status 150px"],
-    stacked: true,
+    stacked: ["Key", "Title"],
   });
 });
 

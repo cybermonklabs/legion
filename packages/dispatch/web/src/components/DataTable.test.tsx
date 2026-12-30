@@ -128,7 +128,7 @@ function Deploys({
   rowHeight,
   rows = DEPLOYS,
   size,
-  stackColumn,
+  stackColumns,
   trailingWidth,
 }: {
   columns?: ColumnDef<Deploy>[];
@@ -150,7 +150,7 @@ function Deploys({
   rowHeight?: number;
   rows?: Deploy[];
   size?: ControlSize;
-  stackColumn?: string;
+  stackColumns?: readonly string[];
   trailingWidth?: number;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -206,7 +206,7 @@ function Deploys({
         renderFilter={renderFilter}
         scrollTestId={`${layoutKey}-scroll`}
         size={size}
-        stackColumn={stackColumn}
+        stackColumns={stackColumns}
         trailingWidth={trailingWidth}
       >
         {({ group, index, measure, row }) =>
@@ -656,8 +656,8 @@ test("a header cell draws the filter its caller gives it, not one of its own", a
 });
 
 // If this test fails because it is brittle, delete it.
-test("the column the caller names stacks its controls in a box under 640 px", async () => {
-  draw(<Deploys stackColumn="service" />, 390);
+test("a column the caller names stacks its controls in a box under 640 px", async () => {
+  draw(<Deploys stackColumns={["service"]} />, 390);
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const controls = (name: RegExp) =>
