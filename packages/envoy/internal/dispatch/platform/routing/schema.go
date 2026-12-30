@@ -211,6 +211,52 @@ func SchemaName(t reflect.Type) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
+// SteppedName is the name of a refusal's schema with room for its invocation's steps.
+func SteppedName(name string) string { return name + "WithInvocationSteps" }
+
+// SteppedRefusal is a refusal of a keyed /api/v2 write with room for the steps of its invocation,
+// each a step. component returns the name of the stepped copy of a named schema, which it makes with
+// widen where the document has none yet.
+func SteppedRefusal(schema, step map[string]any, component func(name string, widen func(map[string]any) (map[string]any, error)) (string, error)) (map[string]any, error) {
+	widen := func(schema map[string]any) (map[string]any, error) { return SteppedRefusal(schema, step, component) }
+	if reference, named := schema["$ref"].(string); named {
+		stepped, err := component(strings.TrimPrefix(reference, SchemaPrefix), widen)
+		return map[string]any{"$ref": SchemaPrefix + stepped}, err
+	}
+	for _, union := range []string{"anyOf", "oneOf"} {
+		choices, held := schema[union].([]any)
+		if !held {
+			continue
+		}
+		extended := make([]any, 0, len(choices))
+		for _, choice := range choices {
+			branch, isSchema := choice.(map[string]any)
+			if !isSchema {
+				return nil, fmt.Errorf("a refusal's %s has a branch that is no schema", union)
+			}
+			stepped, err := widen(branch)
+			if err != nil {
+				return nil, err
+			}
+			extended = append(extended, stepped)
+		}
+		copied := maps.Clone(schema)
+		copied[union] = extended
+		return copied, nil
+	}
+	own, isObject := schema["properties"].(map[string]any)
+	if !isObject {
+		return nil, fmt.Errorf("a refusal of a keyed /api/v2 write is no object with room for its invocation steps: %v", schema)
+	}
+	if _, clash := own["steps"]; clash {
+		return schema, nil
+	}
+	copied, properties := maps.Clone(schema), maps.Clone(own)
+	properties["steps"] = map[string]any{"type": "array", "items": step}
+	copied["properties"] = properties
+	return copied, nil
+}
+
 // StatusResponse is the response object of one status as JSON, from its entry, the schema of
 // each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
 // answers, beside every content type its bytes are served as, with the headers its success sets.
@@ -283,7 +329,7 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	if len(entry.Headers) != 0 {
 		headers := map[string]any{}
 		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			headers[name] = map[string]any{"description": description, "style": "simple", "schema": map[string]any{"type": "string"}}
 		}
 		response["headers"] = headers
 	}
