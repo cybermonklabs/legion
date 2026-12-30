@@ -1607,7 +1607,7 @@ scratch_kept_exit() {
   trap '' USR1
   checker_tmp_remove
   if [ -n "$PREPARE_M1_PID" ]; then
-    kill "$PREPARE_M1_PID" 2>/dev/null || true
+    stop_sampler_tree "$PREPARE_M1_PID" "$BASHPID"
     wait "$PREPARE_M1_PID" 2>/dev/null || true
   fi
   if [ -n "${RUN_TAKEN:-}" ]; then

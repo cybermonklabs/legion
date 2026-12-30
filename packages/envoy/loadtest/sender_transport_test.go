@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +42,13 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "COMPLETION", Subjects: []string{"merge.writes.held"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
+	answers := make(chan *nats.Msg, 8)
+	if _, err := observer.ChanSubscribe("_INBOX.>", answers); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushTimeout(30 * time.Second); err != nil {
+		t.Fatal(err)
+	}
 	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
@@ -54,9 +63,10 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case ack := <-future.Ok():
-		if ack.Stream != "COMPLETION" || ack.Sequence != 1 {
-			t.Fatalf("the stream answered %+v", ack)
+	case answer := <-answers:
+		var ack nats.PubAck
+		if err := json.Unmarshal(answer.Data, &ack); err != nil || ack.Stream != "COMPLETION" || ack.Sequence != 1 {
+			t.Fatalf("the stream answered %q, %v", answer.Data, err)
 		}
 	case err := <-future.Err():
 		t.Fatal(err)
@@ -179,6 +189,8 @@ func TestTheTraceReadsMaskedWebSocketDataFramesAndSkipsControlFrames(t *testing.
 	}
 }
 
+// senderHeldDialer's connection holds the write of a publication until release or the write's deadline.
+// With afterWrite the server already has the publication, and started closes once the client's reader has a PING to answer, which needs the lock that the held write keeps.
 type senderHeldDialer struct {
 	hold       []byte
 	started    chan struct{}
@@ -189,21 +201,68 @@ type senderHeldDialer struct {
 	written    time.Time
 }
 
+type senderHeldConn struct {
+	senderTestConn
+	dialer *senderHeldDialer
+	limit  time.Duration
+	ping   atomic.Bool
+}
+
+func (c *senderHeldConn) SetWriteDeadline(at time.Time) error {
+	c.limit = 0
+	if !at.IsZero() {
+		c.limit = time.Until(at)
+	}
+	return c.senderTestConn.SetWriteDeadline(at)
+}
+
+// hold counts the write's deadline from started, so that a slow machine cannot end the write before the PING meets it.
+func (c *senderHeldConn) hold() error {
+	select {
+	case <-c.dialer.release:
+		return nil
+	case <-c.dialer.started:
+	}
+	var expired <-chan time.Time
+	if c.limit > 0 {
+		expired = time.After(c.limit)
+	}
+	select {
+	case <-c.dialer.release:
+		return nil
+	case <-expired:
+		return os.ErrDeadlineExceeded
+	}
+}
+
+// Read puts the PING in front of the server's answer to the held publication: the server sends its own two seconds into a connection, which meets the held write on a slow machine alone.
+func (c *senderHeldConn) Read(b []byte) (int, error) {
+	n, err := c.senderTestConn.Read(b)
+	if n > 0 && c.ping.CompareAndSwap(true, false) {
+		n = copy(b, append([]byte("PING\r\n"), b[:n]...))
+		c.dialer.once.Do(func() { close(c.dialer.started) })
+	}
+	return n, err
+}
+
 func (d *senderHeldDialer) Dial(network, address string) (net.Conn, error) {
 	conn, err := net.Dial(network, address)
 	if err != nil {
 		return nil, err
 	}
-	return senderTestConn{Conn: conn, write: func(b []byte) (int, error) {
+	held := &senderHeldConn{dialer: d}
+	held.senderTestConn = senderTestConn{Conn: conn, write: func(b []byte) (int, error) {
 		matches := bytes.Contains(b, d.hold)
 		if matches && !d.afterWrite {
 			d.once.Do(func() { close(d.started) })
-			<-d.release
+			if err := held.hold(); err != nil {
+				return 0, err
+			}
 		}
+		held.ping.Store(matches && d.afterWrite)
 		n, err := conn.Write(b)
-		if matches && d.afterWrite {
-			d.once.Do(func() { close(d.started) })
-			<-d.release
+		if err == nil && matches && d.afterWrite {
+			err = held.hold()
 		}
 		if err == nil && n == len(b) && bytes.Contains(b, []byte("PUB ")) {
 			d.mu.Lock()
@@ -211,7 +270,46 @@ func (d *senderHeldDialer) Dial(network, address string) (net.Conn, error) {
 			d.mu.Unlock()
 		}
 		return n, err
-	}}, nil
+	}}
+	return held, nil
+}
+
+// The publisher's own connection stands between the client and the transport: were the write's deadline lost there, a server that takes nothing would keep the close for ever.
+func TestThePublisherCloseEndsAtTheHeldWritesDeadline(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	js, err := testnats.Connect(t, uri).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "DEADLINE", Subjects: []string{"merge.writes.held"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
+	publish, _, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.FlusherTimeout(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePublisher()
+	defer close(held.release)
+	if _, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-held.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no PING met the held write")
+	}
+	closed := make(chan struct{})
+	go func() {
+		closePublisher()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher's close waits 30 s for a write whose deadline is 2 s")
+	}
 }
 
 func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
