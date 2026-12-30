@@ -38,6 +38,11 @@ func NewDelegationAPIRig(t *testing.T) *DelegationAPIRig {
 	return NewDelegationAPIRigOn(t, nil, TestServerOptions{})
 }
 
+func NewDelegationAPIRigServing(t *testing.T, register RegisterServer) *DelegationAPIRig {
+	t.Helper()
+	return NewDelegationAPIRigOn(t, nil, TestServerOptions{Register: register})
+}
+
 func NewDelegationAPIRigWithRoles(t *testing.T, roles *apitest.RoleRouteListener) *DelegationAPIRig {
 	t.Helper()
 	return NewDelegationAPIRigOn(t, roles, TestServerOptions{})
