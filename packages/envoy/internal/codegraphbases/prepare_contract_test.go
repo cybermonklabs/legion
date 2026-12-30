@@ -55,9 +55,14 @@ func prepareContractIdentity(timeout int) prepareContractEngine {
 
 func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepareContractEngine, sequence int64, rev prepareContractRevision, raw []byte) objectTestGenerationFixture {
 	t.Helper()
+	return seedPrepareRepositoryBase(t, fake, engine, Source{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID}, sequence, rev, raw)
+}
+
+func seedPrepareRepositoryBase(t *testing.T, fake *objectTestServer, engine prepareContractEngine, source Source, sequence int64, rev prepareContractRevision, raw []byte) objectTestGenerationFixture {
+	t.Helper()
 	generation := fmt.Sprintf("00000000-0000-4000-8000-%012d", sequence)
 	manifest, err := json.Marshal(Manifest{
-		Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree, Engine: engine.manifest, Files: rev.files,
+		Repo: source.Repo, RepositoryID: source.RepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree, Engine: engine.manifest, Files: rev.files,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +75,7 @@ func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepar
 	if err := encoder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "v1/" + objectTestRepo + "/repositories/123456789/engines/" + engine.index.Hash + "/generations/" + generation + "/"
+	prefix := fmt.Sprintf("v1/%s/repositories/%d/engines/%s/generations/%s/", source.Repo, source.RepositoryID, engine.index.Hash, generation)
 	put := func(leaf string, body []byte) ObjectRef {
 		name := prefix + leaf
 		digest := objectTestDigest(body)
@@ -79,7 +84,7 @@ func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepar
 	created := time.Unix(1_700_000_000+sequence, 0).UTC()
 	return objectTestGenerationFixture{
 		entry: Entry{
-			RepositoryID: objectTestRepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree,
+			RepositoryID: source.RepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree,
 			Created: created, PublishedAt: created.Add(time.Minute), Run: fmt.Sprintf("fixture-%d", sequence), RunSequence: sequence, Kind: "full",
 			Manifest: put("manifest.json", manifest), Database: put("codegraph.db.zst", compressed), Raw: objectTestDigest(raw),
 		},

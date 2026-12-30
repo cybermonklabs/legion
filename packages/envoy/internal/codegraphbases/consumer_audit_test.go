@@ -138,6 +138,62 @@ func TestMarksAppliesTopLevelWithdrawalWithMisCasedEntryWithdrawn(t *testing.T) 
 	}
 }
 
+func TestEngineStoreEntryOrigins(t *testing.T) {
+	engine := prepareContractIdentity(1000).index
+	root := t.TempDir()
+	engineDir := filepath.Join(root, engine.Hash)
+	if err := os.Mkdir(engineDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateMarksRead(t.Context(), engineDir, marksRead{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(engineDir)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("Go engine store entries: got %d, err=%v", len(entries), err)
+	}
+	hosts := []string{"build.lock", "rebuild.lock"}
+	for _, entry := range entries {
+		hosts = append(hosts, entry.Name())
+	}
+	t.Logf("engine store entries: %q", hosts)
+
+	fake, objects := newObjectTestStore(t)
+	consumer := Consumer{Root: root, Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+	seed := func(repo string) string {
+		fake.putJSON(SourcesObjectName, Sources{Revision: 1, Sources: []Source{
+			{Repo: repo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"},
+		}})
+		index := fmt.Sprintf("v1/%s/repositories/%d/engines/%s/index.json", repo, objectTestRepositoryID, engine.Hash)
+		fake.putJSON(index, Index{Engine: engine, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+		return index
+	}
+	for _, host := range hosts {
+		t.Run(host, func(t *testing.T) {
+			for _, spelling := range []string{host, strings.ToUpper(host)} {
+				repo := spelling + "/owner/widget"
+				if err := ValidateRepo(repo); err == nil {
+					t.Errorf("ValidateRepo accepted engine store origin %q", repo)
+				}
+				seed(repo)
+				before := len(fake.history())
+				got, err := consumer.Fetch(t.Context(), repo, engine.Hash, objectTestGeneration)
+				if requests := fake.history()[before:]; got != (Prepared{}) || err == nil || len(requests) != 0 {
+					t.Errorf("Fetch did not refuse engine store origin before bucket reads: repo=%q result=%+v err=%v newRequests=%v", repo, got, err, requests)
+				}
+			}
+		})
+	}
+	t.Run("ordinary", func(t *testing.T) {
+		const repo = "mirror.lock/owner/widget"
+		index := seed(repo)
+		got, err := consumer.Fetch(t.Context(), repo, engine.Hash, objectTestGeneration)
+		if got != (Prepared{}) || !errors.Is(err, ErrBaseMissing) || !consumerAuditReadMedia(fake, index) {
+			t.Fatalf("Fetch ordinary origin %q: result=%+v err=%v bucket reads=%v", repo, got, err, fake.history())
+		}
+	})
+}
+
 func TestFetchRefusesWithdrawalFromAnotherBucket(t *testing.T) {
 	const otherBucket = "example-bases-other"
 	useUnknownTestRegion(t)

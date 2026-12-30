@@ -52,7 +52,7 @@ func assertPrepareSharedOrigin(t *testing.T, tc sharedOriginCase) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	checkout, _ := prepareContractCheckout(t)
+	checkout, revision := prepareContractCheckout(t)
 	fake, objects := newObjectTestStore(t)
 	engine := prepareContractIdentity(1000)
 	consumer := prepareLateAbsenceConsumer(t, fake, objects, checkout, engine)
@@ -81,15 +81,17 @@ func assertPrepareSharedOrigin(t *testing.T, tc sharedOriginCase) {
 	}
 	sources := make([]Source, 0, len(listed))
 	var wantIndex string
+	var wantBase objectTestGenerationFixture
 	for i, repo := range listed {
-		id := int64(123456789 + i)
-		sources = append(sources, Source{Repo: repo, RepositoryID: id, DefaultBranch: "main"})
-		indexName := fmt.Sprintf("v1/%s/repositories/%d/engines/%s/index.json", repo, id, engine.index.Hash)
+		source := Source{Repo: repo, RepositoryID: int64(123456789 + i), DefaultBranch: "main"}
+		sources = append(sources, source)
+		base := seedPrepareRepositoryBase(t, fake, engine, source, int64(i+1), revision, []byte("shared origin fixture for "+repo))
+		indexName := fmt.Sprintf("v1/%s/repositories/%d/engines/%s/index.json", repo, source.RepositoryID, engine.index.Hash)
 		fake.putJSON(indexName, Index{
-			Engine: engine.index, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{},
+			Engine: engine.index, Entries: []Entry{base.entry}, Withdrawn: []string{}, Retired: []RetiredEntry{},
 		})
 		if repo == tc.ListedRepo {
-			wantIndex = indexName
+			wantIndex, wantBase = indexName, base
 		}
 	}
 	if !tc.Standalone && wantIndex == "" {
@@ -112,12 +114,26 @@ func assertPrepareSharedOrigin(t *testing.T, tc sharedOriginCase) {
 		}
 		return
 	}
-	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" || len(indexReads) == 0 {
-		t.Fatalf("Prepare did not reach the listed repository %q: result=%+v err=%v index reads=%v", tc.ListedRepo, result, err, indexReads)
+	store := filepath.Join(consumer.Root, engine.index.Hash)
+	generation := wantBase.entry.Generation
+	if err != nil || result.Generation != generation || result.Store != store ||
+		result.DownloadedBytes != wantBase.entry.Database.Size || len(indexReads) == 0 {
+		t.Fatalf("Prepare did not select generation %s for listed repository %q: result=%+v err=%v index reads=%v", generation, tc.ListedRepo, result, err, indexReads)
 	}
 	for _, name := range indexReads {
 		if name != wantIndex {
 			t.Fatalf("Prepare read %q, want selected source key %q", name, wantIndex)
 		}
+	}
+	repoDir := filepath.Join(store, tc.ListedRepo)
+	baseDir := filepath.Join(repoDir, "bases", generation)
+	if info, err := os.Lstat(baseDir); err != nil || !info.IsDir() {
+		t.Fatalf("Prepare did not install generation at listed path %s: %v", baseDir, err)
+	}
+	assertPrepareContractBase(t, baseDir, wantBase)
+	assertPrepareContractRegistration(t, repoDir, checkout, wantBase)
+	live, err := checkoutRegistrations(repoDir, engine.index.Hash)
+	if err != nil || !live[generation] {
+		t.Fatalf("checkout %s has no live registration for generation %s at %s: %v", checkout, generation, repoDir, err)
 	}
 }

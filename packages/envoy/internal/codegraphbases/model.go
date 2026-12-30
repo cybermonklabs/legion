@@ -235,6 +235,7 @@ func ValidateRepo(s string) error {
 	host = strings.ToLower(host)
 	if ValidEngineHash(host) || slices.Contains([]string{
 		"list", "grant-probe", "gc.lock", "shared.json", "sources.lock", pendingDeletions, engineLocksDirectory,
+		"marks-read", "marks-read.lock", "rebuild.lock", "build.lock",
 	}, host) {
 		return fmt.Errorf("reserved repository host %q", host)
 	}
