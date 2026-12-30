@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -66,6 +69,167 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
 		t.Errorf("the refused copy wrote %d progress rows or changed the source's issue count", steps)
 	}
+}
+
+// limitedCopyLogin writes a source of two issues, ROW-1 and ROW-2, and makes a login with every right
+// on public's tables. A policy hides ROW-2 from it, and row security with no policy hides each
+// comment. The DSN opens the source as that login.
+func limitedCopyLogin(t *testing.T, database *store.Store) (login, dsn string) {
+	t.Helper()
+	writeSmallCopySource(t, database, "ROW", 2)
+	if err := database.Pool.QueryRow(context.Background(), `select 'copy_limited_' || md5(current_database())`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	run := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	run(`create role ` + login + ` nologin nosuperuser nobypassrls`)
+	t.Cleanup(func() { run(`drop owned by `+login, `drop role `+login) })
+	run(`grant `+login+` to current_user with set true, inherit false`,
+		`grant usage on schema public to `+login,
+		`grant select, insert, update, delete on all tables in schema public to `+login,
+		`grant usage, select, update on all sequences in schema public to `+login,
+		`grant execute on all functions in schema public to `+login,
+		`create policy copy_hides_one on issues as restrictive for all to `+login+` using (key <> 'ROW-2')`,
+		`alter table comments enable row level security`)
+	return login, dsnWithSetting(database.Pool.Config().ConnString(), "role="+login)
+}
+
+func limitedLoginRefusal(login string) string {
+	return "refusing the login " + login + ": row security can hide rows of comments, issues from it"
+}
+
+// TestTheCopyRefusesALoginThatRowSecurityHolds counts a source as a login that row security holds. The
+// login's census counts one of the two issues and no comment and reports nothing, so the copy refuses
+// the login before it writes, and names both tables. A session with the setting that the copy opens
+// its own with fails on both tables.
+func TestTheCopyRefusesALoginThatRowSecurityHolds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if err := requireEveryRow(ctx, database.Pool); err != nil {
+		t.Fatalf("the login that owns the source is refused: %v", err)
+	}
+	login, dsn := limitedCopyLogin(t, database)
+	open := func(dsn string) *store.Store {
+		t.Helper()
+		opened, err := store.Open(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(opened.Pool.Close)
+		return opened
+	}
+	limited := open(dsn)
+
+	census, err := runCopyCensus(ctx, limited.Pool, time.Now().UTC(), time.Time{}, time.Time{}, copyTargetInfo{})
+	if err != nil {
+		t.Fatalf("the limited login's census: %v", err)
+	}
+	counted := map[string]int64{}
+	for _, kind := range census.Kinds {
+		counted[kind.Kind] = kind.Clone
+	}
+	if counted[copyKindIssues] != 1 || counted[copyKindComments] != 0 {
+		t.Fatalf("the limited login counts %d issues and %d comments, want 1 of the 2 issues and none of the 2 comments", counted[copyKindIssues], counted[copyKindComments])
+	}
+
+	_, err = copyDatabase(ctx, newStoreTestCopyTarget(t, limited), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	})
+	if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(login)) {
+		t.Errorf("the copy as the limited login answered %v, want a refusal that names the login, comments and issues", err)
+	}
+	var wrote bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.loadtest_copy_progress') is not null`).Scan(&wrote); err != nil || wrote {
+		t.Errorf("the refused copy wrote its progress table: %t (%v)", wrote, err)
+	}
+
+	strict := open(dsnWithSetting(dsn, copySessionSetting))
+	for _, table := range []string{"comments", "issues"} {
+		var n int64
+		if err := strict.Pool.QueryRow(ctx, `select count(*) from `+table).Scan(&n); err == nil || !strings.Contains(err.Error(), "row-level security policy") {
+			t.Errorf("a session of the copy reads %d rows of %s (%v), want PostgreSQL to refuse the read", n, table, err)
+		}
+	}
+}
+
+// openedCopyTarget is a test's database that a command opens by its DSN. A command gives the guard its
+// own connection, on which the guard reads row_security.
+type openedCopyTarget struct {
+	storeTestCopyTarget
+	dsn         string
+	rowSecurity *string
+}
+
+func (t openedCopyTarget) targetDSN() string           { return t.dsn }
+func (t openedCopyTarget) existingStore() *store.Store { return nil }
+
+func (t openedCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error) {
+	opened, ok := probe.(pgCopyProbe)
+	if !ok {
+		return copyTargetInfo{}, fmt.Errorf("the command probes its target with a %T, want a pgCopyProbe", probe)
+	}
+	if err := opened.pool.QueryRow(ctx, `show row_security`).Scan(t.rowSecurity); err != nil {
+		return copyTargetInfo{}, fmt.Errorf("read the command's row_security: %w", err)
+	}
+	return t.storeTestCopyTarget.guard(ctx, probe)
+}
+
+// TestEachCommandOnTheCopyOpensSessionsThatHideNoRow gives copy, copy-fills and pr-heads the DSN of a
+// login that row security holds. copy and copy-fills open it with row_security off and refuse the
+// login. pr-heads reads each issue beside its pull request, and PostgreSQL refuses that read.
+func TestEachCommandOnTheCopyOpensSessionsThatHideNoRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	login, dsn := limitedCopyLogin(t, database)
+	for _, command := range []struct {
+		name string
+		run  func(copyTarget) error
+	}{
+		{"copy", func(target copyTarget) error {
+			_, err := copyDatabase(ctx, target, copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+			return err
+		}},
+		{"copy-fills", func(target copyTarget) error {
+			opened, err := openCopyFills(ctx, target)
+			if err == nil {
+				opened.Pool.Close()
+			}
+			return err
+		}},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			var rowSecurity string
+			err := command.run(openedCopyTarget{dsn: dsn, rowSecurity: &rowSecurity})
+			if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(login)) {
+				t.Errorf("%s as the limited login answered %v, want a refusal that names the login, comments and issues", command.name, err)
+			}
+			if rowSecurity != "off" {
+				t.Errorf("a session of %s has row_security %q, want off", command.name, rowSecurity)
+			}
+		})
+	}
+	t.Run("pr-heads", func(t *testing.T) {
+		dir := t.TempDir()
+		pg, record := filepath.Join(dir, "pg-url"), filepath.Join(dir, copyRecordFile)
+		if err := os.WriteFile(pg, []byte(dsn), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIndentedJSON(record, copyRecord{Schema: copySchema, Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ROW", Issues: 2}}}); err != nil {
+			t.Fatal(err)
+		}
+		err := runPRHeads([]string{"-pg-file", pg, "-copy", record, "-out", filepath.Join(dir, "seeded-heads.json")})
+		if err == nil || !strings.Contains(err.Error(), `row-level security policy for table "issues"`) {
+			t.Errorf("pr-heads as the limited login answered %v, want PostgreSQL to refuse the read of issues", err)
+		}
+	})
 }
 
 func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
