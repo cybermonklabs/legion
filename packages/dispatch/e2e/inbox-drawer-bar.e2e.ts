@@ -6,7 +6,8 @@ import { createAsk } from "./api";
 import { control, controlRow, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, seedAsk, session } from "./inbox-drawer";
-import { seedCommentThread } from "./inbox-threads";
+import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
+import { answerTo } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { pickInboxField } from "./table-controls";
 import { expect, test } from "./test";
@@ -53,15 +54,23 @@ for (const hasTouch of [false, true]) {
       for (let index = 1; index < 12; index += 1) {
         await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
       }
-      if (unread) {
-        await seedCommentThread(issueKey, "Is the mirror nightly?", "It moved to the weekend.");
-      }
+      const threadId = unread
+        ? await seedCommentThread(issueKey, "Is the mirror nightly?", "It moved to the weekend.")
+        : null;
       const context = await asUser(browser, "alice", { hasTouch });
       try {
         const page = await context.newPage();
+        await holdReadMarks(page);
+        const readMark = threadId
+          ? answerTo(page, "PUT", `/api/v1/me/threads/${threadId}/read`)
+          : null;
         await page.setViewportSize({ height: 900, width: 640 + BESIDE_THE_BAR });
-        await page.goto("/settings");
+        await page.goto(`/issues/${issueKey}`);
         await openInboxDrawer(page);
+        if (readMark) {
+          await readMark;
+          expect(await unreadThreadRows()).toBe(1);
+        }
         await pickInboxField(page, "project", /^CORE,/, drawer(page));
         const bar = controlRow(drawer(page));
         await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();

@@ -13,7 +13,8 @@ import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import { seedCommentThread } from "./inbox-threads";
+import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
+import { answerTo } from "./keyed-writes";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -77,13 +78,21 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   for (let index = 1; index < 12; index += 1) {
     await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
   }
-  await seedCommentThread(issueKey, "Is the mirror still nightly?", "It moved to the weekend.");
+  const threadId = await seedCommentThread(
+    issueKey,
+    "Is the mirror still nightly?",
+    "It moved to the weekend."
+  );
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    await holdReadMarks(page);
+    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${threadId}/read`);
     await page.setViewportSize({ height: 900, width: 673 });
-    await page.goto("/settings");
+    await page.goto(`/issues/${issueKey}`);
     await openInboxDrawer(page);
+    await readMark;
+    expect(await unreadThreadRows()).toBe(1);
     const bar = controlRow(drawer(page));
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
     await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
