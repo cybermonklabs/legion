@@ -516,7 +516,7 @@ func openInCloseWindow(
 	})
 	switch {
 	case err != nil && atProjects && window.Err() != nil && ctx.Err() == nil:
-		return nil, errCloseBranchesOld
+		return nil, errCloseLocksContended
 	case errors.Is(err, store.ErrAcquireWait):
 		return nil, errCloseLocksContended
 	}
