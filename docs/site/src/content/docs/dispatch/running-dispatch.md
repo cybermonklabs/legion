@@ -1938,7 +1938,7 @@ with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a migration
 that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`),
 or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
-A migration with a statement that exceeds its timeout fails that run.
+A migration with a statement that exceeds its timeout fails that run, except an index build within the run's 30-second budget (below).
 A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
 whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement

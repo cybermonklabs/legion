@@ -42,8 +42,8 @@ The product leaves out four kinds of connection:
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
 
-- A connection whose session-level advisory lock the server could not release.
-  The server takes it out of its pool and closes it within 15 seconds.
+- A connection that the server takes out of its pool to close it, because it could not take or release a session-level advisory lock on it, or could not roll back a room append.
+  It closes within 15 seconds.
   Until then, the pool can open another one.
 
 - The connection of an index build that still runs when its server stops.
@@ -148,7 +148,8 @@ The wait still ends in these cases:
 - Postgres ends it, for a deadlock or at the transaction's `transaction_timeout`.
 
 The statements after the wait run under the bound that was in force before it.
-A statement that takes a lock and also does other work keeps the bound in force.
+Such a wait may also read or write a few rows, such as the row that it locks.
+A statement that takes a lock and does more work than that keeps the bound in force.
 A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
@@ -190,7 +191,7 @@ What a failure stops depends on what applied the migration:
 
 - A command that migrates before its own work, such as `envoy-dispatch backfill-files`, stops.
 
-- For an index that a server builds in the background, the server logs `dispatch: an index build failed` or, where it tries again, `dispatch: an owed index build did not finish; trying again later`, and keeps serving.
+- For an owed index that a server builds in the background, the server logs `dispatch: an index build failed` or, where it tries again, `dispatch: an owed index build did not finish; trying again later`, and keeps serving.
 
 The error of a lock timeout names the migration and the runner's bound and, when the lock watch saw them, the lock and the sessions that hold it.
 Let the holder finish or end it, then start that run again.
