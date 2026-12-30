@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsThatOneAnswerGivesFromAnotherStart
 --- a/packages/envoy/natscensus/accounts.go
 +++ b/packages/envoy/natscensus/accounts.go
-@@ -93,7 +93,7 @@
- func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
- 	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
- 	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
--		if identity := a.identity(); !identity.Equal(p.identity) {
-+		if identity := a.identity(); len(read.Accounts) == 0 && !identity.Equal(p.identity) {
+@@ -116,7 +116,7 @@
+ func (r reader) details(ctx context.Context, read ServerAccounts, accounts []string) (ServerAccounts, error) {
+ 	read.Accounts = map[string]json.RawMessage{}
+ 	err := r.eachAccount(ctx, read.Name, accounts, func(account string, a answer) error {
+-		if identity := a.identity(); !identity.Equal(read.Before) {
++		if identity := a.identity(); len(read.Accounts) == 0 && !identity.Equal(read.Before) {
  			read.After = identity
  			return nil
  		}

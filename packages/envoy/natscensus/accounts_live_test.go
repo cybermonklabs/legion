@@ -83,7 +83,8 @@ func (c *cluster) identity(name, file string) natscensus.ServerIdentity {
 // A read of accounts holds each declared server's accounts as the server reports them, one that nobody
 // declared among them, and what the server said of itself before the first of these answers and after
 // the last. A server that starts anew, takes another file, or takes one and goes back between two
-// answers is read with an After that is not its Before, and no other server is.
+// answers is read with an After that is not its Before, and no other server is. After is what the server
+// said last wherever that is not its Before.
 func TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem(t *testing.T) {
 	t.Parallel()
 	config := func(name, file string) string {
@@ -117,6 +118,7 @@ func TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem(t *testing.T) {
 		{"another file after the accounts", nil, take("second"), func() natscensus.ServerIdentity { return c.identity(second.name, "second") }},
 		{"another file and back", take("second"), take("first"), func() natscensus.ServerIdentity { return c.identity(second.name, "second") }},
 		{"a new start", func() { c.restart(t, second, "") }, nil, func() natscensus.ServerIdentity { return first(second.name) }},
+		{"a new start and then another file", func() { c.restart(t, second, "") }, take("second"), func() natscensus.ServerIdentity { return c.identity(second.name, "second") }},
 	} {
 		before := first(second.name)
 		act := func(f func()) func() {

@@ -495,7 +495,8 @@ func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
 }
 
 // Nothing is said of a hub whose file changes while its servers are read, also where each read of the
-// file gives the same bytes in memory, and where a server names the changed file in a reading that fails.
+// file gives the same bytes in memory, and where a server names the changed file in a reading that fails
+// or that the end of the caller's time cuts off.
 func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 	t.Parallel()
 	first, second := openFile(t), named(t, "another-config", openText(t))
@@ -522,6 +523,20 @@ func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 			hub, readings = failingOnceOnAnotherFile(t, first)
 			hub.File = file
 			require.Contains(t, refusal(t, testwait.Context(t), hub, false), "changed")
+
+			hub, readings = failingOnceOnAnotherFile(t, first)
+			hub.File = file
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			read := hub.Read
+			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+				defer end()
+				return read(ctx)
+			}
+			refused := refusal(t, ctx, hub, false)
+			require.Contains(t, refused, "changed")
+			require.NotContains(t, refused, `"n`)
+			require.Equal(t, 1, *readings)
 		})
 	}
 }

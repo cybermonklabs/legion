@@ -24,9 +24,10 @@ func (i ServerIdentity) Equal(other ServerIdentity) bool {
 }
 
 // ServerAccounts is every account of one server, as the server runs them, and what the server said of
-// itself around them: Before with its first answer about accounts, After with its last. Where an answer
-// between the two said anything else than Before, After is that answer's. So the accounts are those of
-// one configuration only where After is Equal to Before, and may be incomplete where it is not.
+// itself around them: Before with its first answer about accounts, After with its last. Where the last
+// says the same as Before and an answer between the two does not, After is that answer's. So the accounts
+// are those of one configuration only where After is Equal to Before, and may be incomplete where it is
+// not.
 //
 // Accounts holds, for each account that the server lists, $SYS and $G among them, the account_detail
 // of nats-server's ACCOUNTZ, whole.
@@ -43,8 +44,8 @@ type ServerAccounts struct {
 // and one about another account than the one asked for.
 //
 // Beside a refusal, and beside the end of ctx, it gives what each declared server said of itself as
-// far as the read got, without its accounts: Before is its first answer and After the last that is
-// known. It gives nothing of a server that did not answer at all, or that answered twice.
+// far as the read got, without its accounts. It leaves out a server that did not answer at all, or that
+// answered twice, so a caller finds a server there by its Name and not by its place.
 //
 // It asks three times, each time waiting out o.Wait: every server's account list, then every listed
 // account of every server at the same time, then the lists again.
@@ -67,7 +68,7 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 	r.o.seam.beforeEveryAccount()
 	var asks sync.WaitGroup
 	for i, server := range o.Servers {
-		asks.Go(func() { read[i], errs[i] = r.details(ctx, server, first[server]) })
+		asks.Go(func() { read[i], errs[i] = r.details(ctx, read[i], first[server].accounts) })
 	}
 	asks.Wait()
 	if err := refusalOf(errs); err != nil {
@@ -79,7 +80,7 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 		switch p, ok := last[read[i].Name]; {
 		case p.twice:
 			read[i] = ServerAccounts{}
-		case ok && read[i].After.Equal(read[i].Before):
+		case ok && !p.identity.Equal(read[i].Before):
 			read[i].After = p.identity
 		}
 	}
@@ -112,14 +113,14 @@ func refusalOf(errs []error) error {
 	return errors.Join(named...)
 }
 
-func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
-	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
-	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
-		if identity := a.identity(); !identity.Equal(p.identity) {
+func (r reader) details(ctx context.Context, read ServerAccounts, accounts []string) (ServerAccounts, error) {
+	read.Accounts = map[string]json.RawMessage{}
+	err := r.eachAccount(ctx, read.Name, accounts, func(account string, a answer) error {
+		if identity := a.identity(); !identity.Equal(read.Before) {
 			read.After = identity
 			return nil
 		}
-		detail, err := decodeAccountDetail(server, account, a)
+		detail, err := decodeAccountDetail(read.Name, account, a)
 		if err != nil {
 			return err
 		}

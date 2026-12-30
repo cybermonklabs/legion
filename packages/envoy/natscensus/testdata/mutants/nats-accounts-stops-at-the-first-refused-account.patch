@@ -4,11 +4,11 @@
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
 @@ -393,7 +393,7 @@
- 			quiet = cmp.Or(quiet, err)
- 		case err != nil:
- 			loud = cmp.Or(loud, err)
--		default:
-+		case loud == nil:
+ 			twice = true
+ 		}
+ 		loud = cmp.Or(loud, errs[i])
+-		if answers[i].Server.Name != "" {
++		if loud == nil && answers[i].Server.Name != "" {
  			loud = cmp.Or(loud, take(account, answers[i]))
  		}
  	}

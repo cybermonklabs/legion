@@ -11,3 +11,12 @@
  		r.files[name] = ""
  		if after != d.entry {
  			r.complete = false
+@@ -162,7 +163,7 @@
+ 			missing(name, "started anew between two of its answers")
+ 		} else if after == d.entry && before != d.entry {
+ 			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))
+-		} else if after == d.entry && !server.Before.Equal(server.After) {
++		} else if after == d.entry && server.Before.Version != server.After.Version {
+ 			missing(name, "said another thing of itself after its answers than before them")
+ 		}
+ 	}

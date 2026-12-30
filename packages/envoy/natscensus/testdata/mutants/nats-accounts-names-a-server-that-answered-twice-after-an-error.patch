@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_has_an_error_for_one_account_and_answers_twice_about_a_later_one
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -386,7 +386,7 @@
- 	twice := false
- 	for i, account := range accounts {
+@@ -390,7 +390,7 @@
+ 			continue
+ 		}
  		if _, again := errors.AsType[repeated](errs[i]); again {
 -			twice = true
 +			twice = loud == nil
  		}
- 		switch err := errs[i]; {
- 		case errors.Is(err, ErrServerSilent):
+ 		loud = cmp.Or(loud, errs[i])
+ 		if answers[i].Server.Name != "" {

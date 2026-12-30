@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-const word = `(?:(?:[^\s\pC\pZ.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
+const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
 
 var (
-	nameForm    = regexp.MustCompile(`^(?:\$G|\$SYS|[A-Za-z0-9_-]+)$`)
+	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)
 	plainForm   = regexp.MustCompile(`^` + word + `(?:\.` + word + `)*$`)
 	subjectForm = regexp.MustCompile(`^(?:(?:` + word + `|\*)\.)*(?:` + word + `|\*|>)$`)
 	targetForm  = regexp.MustCompile(`^(?:(?:` + word + `|\*|\$[0-9]+)\.)*(?:` + word + `|\*|\$[0-9]+|>)$`)

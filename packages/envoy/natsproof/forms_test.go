@@ -44,10 +44,11 @@ func withMachine(t *testing.T, text, machine string) string {
 }
 
 // Each file that the hub component renders with accounts is compared, also for a machine whose name has
-// a dot, which a subject holds as %2E, or another sign or letter that the component takes.
+// a dot or a backslash, which a subject holds as %2E and %5C, or another sign or letter that the
+// component takes.
 func TestLiveAccountsOfEachRenderedFileAreCompared(t *testing.T) {
 	t.Parallel()
-	machines := []string{"host.example.internal", "edge:1", "edge+7", "jane's-mac", "m\u00f6we"}
+	machines := []string{"host.example.internal", "edge:1", "edge+7", "jane's-mac", "m\u00f6we", `edge\1`}
 	require.NoError(t, natslayout.CheckEdgeMachines(machines))
 	require.Contains(t, natsgrant.EdgeInboxPrefix(machines[0]), "%2E")
 	for name, text := range goldensWithAccounts(t) {
@@ -201,7 +202,7 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 		"an empty word": "example..one", "no first word": ".example", "no last word": "example.", "more after the tail": "example.>.one", "a star in a word": "example.o*e",
 		"half an escape": "example.50%", "a gap": "example one", "a dollar in a word": "example.o$e", "a brace": "example.o{e", "a closing brace": "example.o}e",
 		"a quotation mark": `example.o"e`, "a backslash": `example.o\e`, "a control character": "example.o\u0085e", "a letter that nobody sees": "example.o\u200be",
-		"bytes that are no text": "example.o\xffe",
+		"bytes that are no text": "example.o\xffe", "the character that a server shows for such bytes": "example.o\ufffde", "a space that is not ASCII": "example.o\u00a0e",
 	} {
 		rows["a subject with "+name] = row{openExport, openExport + "\n" + fmt.Sprintf(`{"accounts": ["EXAMPLE_B"], "service": "%s"}`, escaped.Replace(subject)), `account "EXAMPLE_A": an export: a subject of another form`}
 	}

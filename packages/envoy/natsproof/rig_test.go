@@ -228,10 +228,13 @@ func (r *rig) readAround(ctx context.Context, act func()) ([]natscensus.ServerAc
 	}
 	act()
 	after, err := r.read(ctx)
+	if err != nil {
+		return after, err
+	}
 	for i := range after {
 		read[i].After = after[i].After
 	}
-	return read, err
+	return read, nil
 }
 
 func (r *rig) hub() natsproof.Hub {

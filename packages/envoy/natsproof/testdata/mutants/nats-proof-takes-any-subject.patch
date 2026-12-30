@@ -4,7 +4,6 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_placeholder_in_an_import
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_placeholder_before_a_mapping
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_function_in_a_mapping
-# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_mapping_to_nothing
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_half_an_escape
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
@@ -13,7 +12,7 @@
  func (o *otherForms) text(where, what string, value any, form *regexp.Regexp) string {
  	text, _ := value.(string)
 -	if !utf8.ValidString(text) || !form.MatchString(text) {
-+	if !utf8.ValidString(text) && form == nil {
++	if text == "" || !utf8.ValidString(text) && form == nil {
  		o.add(where + ": " + what)
  	}
  	return text

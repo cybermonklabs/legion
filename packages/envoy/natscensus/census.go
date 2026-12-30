@@ -385,15 +385,15 @@ func (r reader) eachAccount(ctx context.Context, server string, accounts []strin
 	var quiet, loud error
 	twice := false
 	for i, account := range accounts {
+		if errors.Is(errs[i], ErrServerSilent) {
+			quiet = cmp.Or(quiet, errs[i])
+			continue
+		}
 		if _, again := errors.AsType[repeated](errs[i]); again {
 			twice = true
 		}
-		switch err := errs[i]; {
-		case errors.Is(err, ErrServerSilent):
-			quiet = cmp.Or(quiet, err)
-		case err != nil:
-			loud = cmp.Or(loud, err)
-		default:
+		loud = cmp.Or(loud, errs[i])
+		if answers[i].Server.Name != "" {
 			loud = cmp.Or(loud, take(account, answers[i]))
 		}
 	}
@@ -409,27 +409,27 @@ func restartedAs(server, id, began string) error {
 
 func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
 	raws, err := r.ask(ctx, server, subject, body)
-	if err != nil {
-		return answer{}, err
-	}
 	answers := make([]answer, 0, len(raws))
 	for _, raw := range raws {
-		a, err := decodeAnswer(raw)
-		if err != nil {
-			return answer{}, err
+		a, malformed := decodeAnswer(raw)
+		if malformed == nil && a.Server.Name != server {
+			malformed = fmt.Errorf("%w: %q answered the %s asked of %q", ErrPartial, a.Server.Name, subject, server)
 		}
-		if a.Server.Name != server {
-			return answer{}, fmt.Errorf("%w: %q answered the %s asked of %q", ErrPartial, a.Server.Name, subject, server)
+		if malformed != nil {
+			err = cmp.Or(err, malformed)
+			continue
 		}
 		answers = append(answers, a)
 	}
-	switch len(answers) {
-	case 1:
-		return answers[0], nil
-	case 0:
-		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
+	switch {
+	case len(answers) > 1:
+		return answer{}, repeated{cmp.Or(err, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers)))}
+	case len(answers) == 1:
+		return answers[0], err
+	case err != nil:
+		return answer{}, err
 	}
-	return answer{}, repeated{fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))}
+	return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
 }
 
 func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {

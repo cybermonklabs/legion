@@ -212,6 +212,14 @@ func TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed(t *testing.T) {
 	renewed := func(own []byte) [][]byte {
 		return [][]byte{bytes.ReplaceAll(own, []byte(capturedID), []byte(anotherID))}
 	}
+	aboutEach := func(replies func(own []byte) [][]byte) answers {
+		return answers{"SYS": replies, "ALPHA": replies, "BETA": replies, globalAccount: replies}
+	}
+	type cut struct {
+		at    string
+		after int
+	}
+	const inAccounts = "the accounts"
 	failing := func(id string) func(own []byte) [][]byte {
 		return func(own []byte) [][]byte {
 			var a map[string]json.RawMessage
@@ -226,21 +234,26 @@ func TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		replies    map[string]func(own []byte) [][]byte
-		cut        bool
+		cut        cut
 		says, last string
 	}{
 		{"beside a server that nobody declared", answers{firstList: func(own []byte) [][]byte {
 			return [][]byte{own, bytes.ReplaceAll(own, []byte(`"n-1"`), []byte(`"n-9"`))}
-		}}, false, `"n-9" is no declared server`, capturedID},
-		{"beside an answer that is no server's", answers{firstList: func(own []byte) [][]byte { return [][]byte{[]byte("{"), own} }}, false, "no server's", capturedID},
-		{"that answers twice", answers{firstList: twice}, false, "answered twice", ""},
-		{"that has an error for its list", answers{firstList: failing(capturedID)}, false, "the error 500", capturedID},
-		{"that the end of the time cuts off", nil, true, context.Canceled.Error(), capturedID},
-		{"that has an error for one account and another start in a later one", answers{"ALPHA": failing(capturedID), "BETA": renewed}, false, "the error 500", anotherID},
-		{"that has an error for one account and answers twice about a later one", answers{"ALPHA": failing(capturedID), "BETA": twice}, false, "the error 500", ""},
-		{"that answers twice about an account", answers{"ALPHA": twice}, false, "2 times", ""},
-		{"that has an error at the end", answers{lastList: failing(anotherID)}, false, "the error 500", anotherID},
-		{"that answers twice at the end", answers{lastList: twice}, false, "answered twice", ""},
+		}}, cut{}, `"n-9" is no declared server`, capturedID},
+		{"beside an answer that is no server's", answers{firstList: func(own []byte) [][]byte { return [][]byte{[]byte("{"), own} }}, cut{}, "no server's", capturedID},
+		{"that answers twice", answers{firstList: twice}, cut{}, "answered twice", ""},
+		{"that has an error for its list", answers{firstList: failing(capturedID)}, cut{}, "the error 500", capturedID},
+		{"that the end of the time cuts off", nil, cut{firstList, 1}, context.Canceled.Error(), capturedID},
+		{"that the end of the time cuts off after another start", aboutEach(renewed), cut{inAccounts, 1}, context.Canceled.Error(), anotherID},
+		{"that the end of the time cuts off after two answers about an account", aboutEach(twice), cut{inAccounts, 2}, context.Canceled.Error(), ""},
+		{"that gives another start after a malformed answer about an account", answers{"ALPHA": func(own []byte) [][]byte {
+			return append([][]byte{[]byte("{")}, renewed(own)...)
+		}}, cut{}, "no server's", anotherID},
+		{"that has an error for one account and another start in a later one", answers{"ALPHA": failing(capturedID), "BETA": renewed}, cut{}, "the error 500", anotherID},
+		{"that has an error for one account and answers twice about a later one", answers{"ALPHA": failing(capturedID), "BETA": twice}, cut{}, "the error 500", ""},
+		{"that answers twice about an account", answers{"ALPHA": twice}, cut{}, "2 times", ""},
+		{"that has an error at the end", answers{lastList: failing(anotherID)}, cut{}, "the error 500", anotherID},
+		{"that answers twice at the end", answers{lastList: twice}, cut{}, "answered twice", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -262,20 +275,20 @@ func TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed(t *testing.T) {
 			})
 			require.NoError(t, err)
 			lists := 0
-			options.seam.Owed = func(server, _ string, _ int) bool {
+			options.seam.Owed = func(server, _ string, given int) bool {
 				mu.Lock()
 				defer mu.Unlock()
-				due := 5
+				due, at := 5, inAccounts
 				if server == "" {
-					due = 1 + 5*lists
+					due, at = 1+5*lists, []string{firstList, lastList}[lists]
 				}
 				if len(replied) < due || time.Since(replied[due-1]) < options.Wait {
 					return true
 				}
-				if row.cut {
+				if row.cut.at == at && given >= row.cut.after {
 					end()
 				}
-				return row.cut
+				return row.cut.at == at
 			}
 			options.seam.BeforeLastList = func() { lists++ }
 			read, err := ReadAccounts(ctx, nc, options)
