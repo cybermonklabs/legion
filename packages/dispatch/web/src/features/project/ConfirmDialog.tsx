@@ -37,7 +37,6 @@ export function ConfirmDialog({
     onClose: onCancel,
     open: true,
   });
-  // Without `m-0` a parent's `space-y-*` ends the backdrop above the screen's lower edge.
   return (
     <>
       <div

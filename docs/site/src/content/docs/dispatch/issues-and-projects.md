@@ -61,7 +61,7 @@ takes about 30 minutes, and then **Private**. Turning it off makes the project p
 - An administrator who is not on the access list keeps only the project's Access page.
 - An agent needs a token for the project. Legion works there only if the person it works for is the
   owner or on the list.
-- The own login of a developer box or a shared pod loses the project within 25 minutes.
+- A developer box or a shared pod that signs in by itself loses the project within 25 minutes.
 - Write nothing secret in the project before the page says **Private**. What was written before can
   arrive late, in a rare case at the agent of somebody who may not see the project.
 - The events of every repository that Dispatch's GitHub App may read reach all agents. Keep the App

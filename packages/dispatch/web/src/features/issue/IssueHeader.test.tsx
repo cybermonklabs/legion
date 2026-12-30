@@ -217,7 +217,6 @@ async function expectNextKeyEditsNoTitle(
   expect(patches).toHaveBeenCalledTimes(1);
 }
 
-// they type goes into no title.
 test("an issue of a project that goes private says so beside the issue's key", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
