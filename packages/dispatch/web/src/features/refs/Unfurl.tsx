@@ -118,12 +118,13 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 }
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
+  const isPull = parseGitHubAddress(href)?.kind === "pull";
   const queryKey = ["github", path] as const;
   const issue = useQuery({
     ...GITHUB,
     queryKey,
     queryFn: async (context) => {
-      const response = await readGitHubQuery(context, path, false, parseGitHubAddress(href)?.kind === "pull");
+      const response = await readGitHubQuery(context, path, false, isPull);
       const body = (await response.json()) as GitHubIssue;
       const state = body.pull_request?.merged_at ? "merged" : body.state;
       const kept = response.headers.has("Age");
@@ -134,7 +135,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
     },
     retry: false,
   });
-  useGitHubRecovery(queryKey, true);
+  useGitHubRecovery(queryKey, true, isPull);
   return (
     <ReferenceHostIs host="control">
       <a
@@ -185,7 +186,7 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
         end: span.start + span.value.length,
         github: {
           href: span.value,
-          path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
+          path: `/repos/${address.owner.toLowerCase()}/${address.name.toLowerCase()}/issues/${address.number}`,
         },
         start: span.start,
       });

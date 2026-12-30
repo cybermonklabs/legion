@@ -7,6 +7,7 @@ import {
   acceptGitHubPull,
   githubRetryAt,
   githubRecordNotice,
+  recordGitHubCheckListRead,
   takeGitHubGap,
   useGitHubRecovery,
 } from "../../api/github-recovery";
@@ -94,15 +95,18 @@ interface HeadLists {
 async function readHeadLists(
   repositoryPath: string,
   headSHA: string,
-  headers: Readonly<Record<string, string>>
+  headers: Readonly<Record<string, string>>,
+  recordStart: () => void
 ): Promise<HeadLists> {
   const answer = { sources: new Set<string>(), kept: false };
+  recordStart();
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     answer,
     headers
   );
+  recordStart();
   const workflowRuns = await readEveryPage<WorkflowRun>(
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
@@ -116,18 +120,20 @@ async function readHeadChecks(
   repositoryPath: string,
   headSHA: string,
   revalidate: boolean,
-  verifyWhole: boolean
+  verifyWhole: boolean,
+  recordStart: () => void
 ): Promise<HeadLists> {
   const head = await readHeadLists(
     repositoryPath,
     headSHA,
-    { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) }
+    { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
+    recordStart
   );
   if (!head.mixed && !head.stored) return head;
   const verified = await readHeadLists(repositoryPath, headSHA, {
     ...GITHUB_REVALIDATION_HEADERS,
     [SOURCE_HEADER]: GITHUB_SOURCE,
-  });
+  }, recordStart);
   return { ...verified, stored: head.stored && !head.mixed };
 }
 
@@ -228,7 +234,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         `repos/${address?.owner}/${address?.name}`,
         headSHA ?? "",
         revalidate,
-        knownWhole
+        knownWhole,
+        () => recordGitHubCheckListRead(client, queryKey)
       );
       const latestNotice = githubRecordNotice(client, queryKey);
       const whole = latestNotice !== undefined && latestNotice.generation !== notice?.generation
@@ -254,8 +261,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
-  useGitHubRecovery(referenceKey, address !== undefined);
-  useGitHubRecovery(checksKey, headSHA !== undefined);
+  useGitHubRecovery(referenceKey, address !== undefined, isPullRequest);
+  useGitHubRecovery(checksKey, headSHA !== undefined, true);
   const checksVerdict = checks.data?.verdict ?? (checks.isError ? "unavailable" : undefined);
 
   if (href === null) {

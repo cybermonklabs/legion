@@ -1,11 +1,12 @@
 import { expect, jest, spyOn, test } from 'bun:test';
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from '@legion/contracts/dispatch-api-constants';
-import { focusManager, QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { ApiError, api } from '../api/client';
 import { useEventFeed } from '../api/event-feed';
 import { liveSocketFor } from '../api/live-socket';
+import { oneTaskNotifications } from '../api/notify-scheduler';
 import type { LiveServerFrame } from '../api/types';
 import { GitHubLink } from '../features/issue/GitHubLink';
 import { Unfurl } from '../features/refs/Unfurl';
@@ -20,6 +21,7 @@ const C = 'c'.repeat(40);
 const REPO = 'acme/matrix';
 const NUMBER = 7;
 const URL = `https://github.com/${REPO}/pull/${NUMBER}`;
+const mixedCaseURL = `https://github.com/AcMe/MaTrIx/pull/${NUMBER}`;
 const PULL_PATH = `repos/${REPO}/pulls/${NUMBER}`;
 const UNFURL_PATH = `repos/${REPO}/issues/${NUMBER}`;
 const MINUTE = 60_000;
@@ -30,14 +32,17 @@ const baseline = process.env.DISPATCH_GITHUB_MATRIX === 'base';
 const filterNotices = !baseline && process.env.DISPATCH_GITHUB_MATRIX !== 'frozen';
 const residualMinutes = [1, 3, 6, 10, 15, 30] as const;
 type ResidualMinutes = (typeof residualMinutes)[number];
+const newsOffsets = [2_000, 10_000, 20_000, 28_000] as const;
+type NewsCase = `${'focus' | 'notice'}-news-${(typeof newsOffsets)[number]}`;
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number];
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | NewsCase;
 const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
 ] as const;
+const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -78,7 +83,7 @@ class ProxyModel {
   }
 
   body(path: string, stored = false) {
-    if (path === PULL_PATH || path === UNFURL_PATH) {
+    if (path === PULL_PATH || path.toLowerCase() === UNFURL_PATH) {
       const title = `Pull ${this.head[0].toUpperCase()} v${this.revision} ${this.state}`;
       const state = this.state === 'open' ? 'open' : 'closed';
       return path === PULL_PATH
@@ -169,7 +174,7 @@ function tally(hits: readonly Hit[]) {
     kept: hits.filter((hit) => hit.proxy === 'kept').length,
     pull: hits.filter((hit) => hit.path === PULL_PATH).length,
     lists: hits.filter((hit) => hit.path.includes('/check-runs?') || hit.path.includes('/actions/runs?')).length,
-    unfurl: hits.filter((hit) => hit.path === UNFURL_PATH).length,
+    unfurl: hits.filter((hit) => hit.path.toLowerCase() === UNFURL_PATH).length,
   };
 }
 
@@ -180,8 +185,10 @@ const cases: Timing[] = [
   'whole-with-unrecorded-failure', 'warm-whole', 'whole-then-focus', 'whole-to-incomplete', 'lost-whole',
   'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'retry-with-notice', 'remount-after-notice',
   ...roundElevenCases,
+  ...roundTwelveCases,
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
+  ...newsOffsets.flatMap((offset): NewsCase[] => [`focus-news-${offset}`, `notice-news-${offset}`]),
 ];
 
 test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
@@ -211,6 +218,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     {name === 'two-cards' && <GitHubLink link={{ kind: 'github_pr', url: URL }} />}
     {name === 'same-pull-alias' && <div data-testid="alias"><GitHubLink link={{ kind: 'github_pr', url: URL + '/?tab=checks' }} /></div>}
     {mountUnfurl(name) && <div data-testid="unfurl"><Unfurl body={URL} /></div>}
+    {name === 'case-unfurls' && <>
+      <div data-testid="unfurl"><Unfurl body={URL} /></div>
+      <div data-testid="mixed-case-unfurl"><Unfurl body={mixedCaseURL} /></div>
+    </>}
   </Feed></QueryClientProvider>;
   const view = render(cards(true));
   const inspect = (): CardObservation => ({
@@ -294,6 +305,9 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     let adjacentReads: { pull: number | undefined; checks: number | undefined } | undefined;
     let releasedCompleteness: boolean | undefined;
     let shortestGaps: { pull: number | null; checkRuns: number | null; workflowRuns: number | null } | undefined;
+    let unfurlMountCharges: number | undefined;
+    let obsoleteReads: number | undefined;
+    let newsWait: number | undefined;
     const checkPath = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
     const listReads = () => fake.hits.filter((hit) => hit.path === checkPath);
     const changeVisibility = (state: 'visible' | 'hidden') => {
@@ -380,7 +394,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         notice(A, 'merged');
         await at(12_000);
         view.rerender(cards(true));
-        await at(14_000);
+        await at(35_000);
         intermediate = inspect();
         break;
       case 'age-reopen':
@@ -396,7 +410,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         act(() => socket.open());
         ({ sub } = socket.subscribed('events'));
         deliver({ type: 'events_start', sub, since: '0', replay_complete: true });
-        await at(5_000);
+        await at(35_000);
         intermediate = inspect();
         break;
       case 'rate-limit': {
@@ -489,10 +503,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(11_900);
         fake.updatePull(A, 'open');
         act(() => window.dispatchEvent(new Event('focus')));
-        await tick(0);
+        await at(35_000);
         const pull = fake.hits.find((hit) => hit.path === PULL_PATH && hit.at >= started + 11_900);
-        if (!baseline) expect(pull?.at).toBeLessThan(started + 12_000);
-        await at(17_000);
         adjacentReads = {
           pull: pull?.at,
           checks: listReads().find((hit) => hit.at >= started + 11_900)?.at,
@@ -504,14 +516,14 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         notice(A, 'open');
         await at(28_000);
         expect(inspect().observedHead).toBe('a');
-        await at(31_000);
+        await at(61_000);
         fake.result(B, 'success');
         fake.updatePull(B, 'open');
         act(() => window.dispatchEvent(new Event('focus')));
-        await at(baseline ? 39_000 : 37_000);
+        await at(67_000);
         intermediate = inspect();
         if (!baseline) expect(intermediate.observedHead).toBe('b');
-        await at(42_000);
+        await at(72_000);
         fake.updatePull(C, 'open');
         check(C);
         break;
@@ -532,14 +544,14 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(2_000);
         fake.result(A, 'success', true);
         notice(A);
-        await at(14_000);
+        await at(32_000);
         if (!baseline) expect(held).toBe(true);
         fake.result(A, 'success');
         notice(A);
-        await at(28_000);
+        await at(44_000);
         if (!baseline) expect(inspect().checks).toBe('pending');
         hold.resolve();
-        await at(40_000);
+        await at(50_000);
         releasedCompleteness = client.getQueryData<{ whole?: boolean }>(['github-link-checks', URL, A])?.whole;
         expect(inspect().checks).toBe('success');
         fake.missingFailure = true;
@@ -559,6 +571,29 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         break;
       case 'same-pull-alias':
         break;
+      case 'case-unfurls':
+        expect(initial.unfurl).toContain('Unfurl Pull A');
+        expect(view.getByTestId('mixed-case-unfurl').textContent).toBe(initial.unfurl);
+        unfurlMountCharges = tally(fake.hits.filter((hit) => hit.path.toLowerCase() === UNFURL_PATH)).charged200;
+        break;
+      case 'obsolete-check-in-ready-batch': {
+        if (!baseline) notifyManager.setScheduler(oneTaskNotifications());
+        await at(21_000);
+        changeVisibility('hidden');
+        notice(A);
+        await at(32_000);
+        fake.fail.set(checkPath, 'rate');
+        fake.result(B, 'failure');
+        fake.updatePull(B, 'open');
+        check(B);
+        await at(33_000);
+        changeVisibility('visible');
+        act(() => window.dispatchEvent(new Event('focus')));
+        await at(70_000);
+        intermediate = inspect();
+        obsoleteReads = listReads().filter((hit) => hit.at >= started + 33_000).length;
+        break;
+      }
       case 'visible-focus':
       case 'short-focus': {
         const focusAt = name === 'short-focus' ? 2_000 : 31_000;
@@ -645,6 +680,32 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       case 'never-settles':
       case 'warm-mount':
         break;
+      default: {
+        const [trigger, , offset] = name.split('-');
+        const triggerAt = Number(offset);
+        await at(triggerAt);
+        let sawNews: () => boolean;
+        if (trigger === 'focus') {
+          fake.updatePull(A, 'open');
+          sawNews = () => inspect().link?.includes('v1') === true;
+          act(() => window.dispatchEvent(new Event('focus')));
+        } else {
+          fake.result(A, 'failure');
+          fake.invalidate(A);
+          sawNews = () => inspect().checks === 'failure';
+          if (!baseline) {
+            frames++;
+            deliver({ type: 'github_head_changed', sub, repo: REPO, number: NUMBER, head: A, whole: false });
+          }
+        }
+        expect(sawNews()).toBe(false);
+        const deadline = started + triggerAt + MINUTE;
+        await tick(0);
+        while (!sawNews() && Date.now() < deadline) await tick(100, 100);
+        expect(sawNews()).toBe(true);
+        newsWait = Date.now() - started - triggerAt;
+        break;
+      }
     }
 
     if (Date.now() < started + VISIBLE_WINDOW) await at(VISIBLE_WINDOW);
@@ -654,6 +715,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     const ten = tally(fake.hits);
     if (name === 'rapid-ci') await at(VISIBLE_WINDOW + 10_500);
     const end = inspect();
+    if (shortestGaps !== undefined) await at(60 * MINUTE + 2_000);
+    const afterBurst = shortestGaps === undefined ? undefined : { counts: tally(fake.hits), end: inspect() };
     let hour: ReturnType<typeof tally> | undefined;
     if (['never-settles', 'two-cards', 'hidden'].includes(name)) {
       await at(60 * MINUTE);
@@ -677,10 +740,21 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
     }
     expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, releasedCompleteness, adjacentReads: adjacentReads === undefined ? undefined : {
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, releasedCompleteness, adjacentReads: adjacentReads === undefined ? undefined : {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
     } }));
+    if (shortestGaps !== undefined) {
+      for (const [resource, gap] of Object.entries(shortestGaps)) {
+        expect(gap ?? -1, resource).toBeGreaterThanOrEqual(30_000);
+      }
+    }
+    if (!baseline && name === 'case-unfurls') expect(unfurlMountCharges).toBe(1);
+    if (!baseline && name === 'obsolete-check-in-ready-batch') {
+      expect(intermediate?.observedHead).toBe('b');
+      expect(obsoleteReads).toBe(0);
+      expect(intermediate?.checks).toBe('failure');
+    }
     if (name === 'busy-ci' || name === 'busy-with-durable') {
       expect({ upstreamWithinBase: ten.github <= 30, chargedWithinBase: ten.charged200 <= 16 })
         .toEqual({ upstreamWithinBase: true, chargedWithinBase: true });
@@ -689,7 +763,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (name === 'warm-mount' || name === 'visible-focus' || name === 'remount-after-notice') expect(end.state).toBe('merged');
     if (name === 'short-focus') {
       expect(end.state).toBe('merged');
-      if (!baseline) expect(intermediate?.state).toBe('merged');
+      expect(intermediate?.state).toBe('open');
     }
     if (!baseline && name === 'remount-after-notice') expect(intermediate?.state).toBe('merged');
     if (name === 'old-head-event') expect(end.observedHead).toBe('b');
@@ -720,9 +794,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(32);
     if (!baseline && name === 'hidden') expect(hour?.lists).toBe(2);
     if (name === 'tight-mixed' && !baseline) {
-      expect(adjacentReads?.pull).toBeNumber();
-      expect(adjacentReads?.checks).toBeNumber();
-      expect((adjacentReads?.checks ?? 0) - (adjacentReads?.pull ?? 0)).toBeGreaterThanOrEqual(1_000);
+      const firstPull = fake.hits.find((hit) => hit.path === PULL_PATH);
+      const firstChecks = listReads()[0];
+      expect((adjacentReads?.pull ?? 0) - (firstPull?.at ?? Infinity)).toBeGreaterThanOrEqual(30_000);
+      expect((adjacentReads?.checks ?? 0) - (firstChecks?.at ?? Infinity)).toBeGreaterThanOrEqual(30_000);
       expect(end.checks).toBe('failure');
     }
     if (name === 'same-pull-alias' && !baseline) {
@@ -739,6 +814,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     }
   } finally {
     window.clearInterval(heartbeat);
+    if (name === 'obsolete-check-in-ready-batch') notifyManager.setScheduler((notify) => notify());
     errors.mockRestore();
     view.unmount();
     liveSocketFor(client).close();

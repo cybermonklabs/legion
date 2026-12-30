@@ -46,7 +46,11 @@ Each concern goes through one module (paths under `web/src/`):
   A durable event for the current head leaves its scheduled check-list reread in place.
   After a socket gap or reopen, the page requests a reread of mounted cards because GitHub notices cannot replay.
   Equivalent pull request addresses share metadata, and their cards share check data for each head.
-  A pull request's cards and unfurls share a minimum interval between batches and one `Retry-After` deadline.
+  Unfurls whose repository names differ only in letter case share one query and one proxy cache entry.
+  The scheduler waits at least 30 seconds between refreshes of the same pull resource and merges requests that arrive while it waits.
+  Each check refresh reads the check runs and workflow runs for the current head.
+  If the head changes while a check refresh is queued, the scheduler drops that refresh.
+  A `Retry-After` deadline applies across the pull request's resources.
   A visible card conditionally rereads its check lists five minutes after the previous read completes while the head's stored CI record is incomplete.
   A complete record ends that schedule, and verifying it uses the proxy's retained ETags to ask GitHub directly.
   When a notice arrives during a check read, the newer notice determines whether the record is complete.

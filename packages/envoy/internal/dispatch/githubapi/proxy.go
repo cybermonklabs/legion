@@ -284,7 +284,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	repository := responseKey{client: client, path: name}
+	keyOwner, keyRepo := strings.ToLower(owner), strings.ToLower(repo)
+	keyName := keyOwner + "/" + keyRepo
+	repository := responseKey{client: client, path: keyName}
 	if suspended, ok := cache.knownAbsent(repository); ok {
 		appNotInstalled(w, name, suspended)
 		return
@@ -335,9 +337,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	var stales func(path string) bool
 	if read.stales != nil {
-		stales = read.stales(owner, repo, group)
+		stales = read.stales(keyOwner, keyRepo, group)
 	}
-	key := responseKey{client: client, path: target}
+	key := responseKey{client: client, path: "/repos/" + keyName + strings.TrimPrefix(target, "/repos/"+name)}
 	answer, err := cache.read(r.Context(), key, revalidate, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {

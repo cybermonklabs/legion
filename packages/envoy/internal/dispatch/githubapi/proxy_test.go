@@ -206,6 +206,28 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 	}
 }
 
+func TestProxyCachesBothSpellingsOfOneRepositoryTogether(t *testing.T) {
+	client, fake := newProxyRig(t)
+	fake.installations["acme/matrix"] = 11
+	fake.installations["AcMe/MaTrIx"] = 11
+	p := NewProxy()
+	var body string
+	for _, path := range []string{"repos/acme/matrix/issues/7", "repos/AcMe/MaTrIx/issues/7"} {
+		response := httptest.NewRecorder()
+		p.REST(response, httptest.NewRequest(http.MethodGet, Prefix+path, nil), client, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, body %s", path, response.Code, response.Body.String())
+		}
+		if body != "" && response.Body.String() != body {
+			t.Fatalf("%s: body %q, want %q", path, response.Body.String(), body)
+		}
+		body = response.Body.String()
+	}
+	if seen := fake.seen(); len(seen) != 1 {
+		t.Fatalf("GitHub saw %d reads, want one: %v", len(seen), seen)
+	}
+}
+
 func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.read = answering(`{"total_count":2,"workflow_runs":[` +

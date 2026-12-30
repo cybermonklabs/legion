@@ -3,9 +3,9 @@ import { hashKey, type Query, type QueryClient, type QueryKey, useQueryClient } 
 import { useEffect } from "react";
 import { ApiError, isFinalGitHubProxyError, retryAfterDelayMs } from "./client";
 
-const FIRST_WAIT_MS = 30_000;
+const PULL_READ_INTERVAL_MS = 30_000;
 const CHECK_INTERVAL_MS = 300_000;
-const PULL_READ_INTERVAL_MS = 1_000;
+const ISSUE_READ_INTERVAL_MS = 1_000;
 const MAX_REREADS = 6;
 const RECENT_HEAD_MS = 180_000;
 const RECENT_NOTICE_MS = 15_000;
@@ -36,6 +36,7 @@ interface GitHubAnswer {
   readonly merged?: boolean;
   readonly whole?: boolean;
   readonly retryAt?: number;
+  readonly pull_request?: object;
 }
 
 const pageNotices = new WeakMap<QueryClient, Map<string, PullNotice>>();
@@ -191,12 +192,12 @@ interface MountedRead {
   users: number;
   requested: boolean;
   attempts: number;
+  isPull: boolean;
 }
 
 interface DueRead {
   query: Query;
   read: MountedRead;
-  firstChecks: boolean;
 }
 
 const readGroups = new WeakMap<QueryClient, Map<string, GitHubReads>>();
@@ -207,20 +208,20 @@ function readGroupKey(query: Query): string {
 
 class GitHubReads {
   readonly members = new Map<Query, MountedRead>();
+  private readonly lastReadStarted = new Map<QueryKey[0], number>();
   private retryAt = 0;
   private timer: number | undefined;
-  private nextReadAt = Number.NEGATIVE_INFINITY;
-  private firstChecksFor: string | undefined;
   private readyQueued = false;
   private running = false;
 
   constructor(private readonly client: QueryClient) {}
 
   canForget(now: number): boolean {
-    return this.members.size === 0 && !this.running && this.retryAt <= now && this.nextReadAt <= now;
+    return this.members.size === 0 && !this.running && this.retryAt <= now &&
+      Array.from(this.lastReadStarted.values()).every((at) => at + PULL_READ_INTERVAL_MS <= now);
   }
 
-  mount(query: Query): () => void {
+  mount(query: Query, isPull: boolean): () => void {
     let read = this.members.get(query);
     if (read === undefined) {
       if (this.members.size === 0) {
@@ -237,10 +238,12 @@ class GitHubReads {
         users: 0,
         requested: !isFinalGitHubProxyError(query.state.error) && needsRead,
         attempts: 0,
+        isPull,
       };
       this.members.set(query, read);
       this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
     }
+    read.isPull ||= isPull;
     read.users++;
     this.schedule();
     return () => {
@@ -278,35 +281,48 @@ class GitHubReads {
     if (document.visibilityState !== "hidden") {
       for (const [query, read] of this.members) {
         if (query.queryKey[0] !== "github-link-checks" &&
-          Date.now() - query.state.dataUpdatedAt >= FIRST_WAIT_MS &&
+          Date.now() - query.state.dataUpdatedAt >= PULL_READ_INTERVAL_MS &&
           !isFinalGitHubProxyError(query.state.error)) read.requested = true;
       }
     }
     this.schedule();
   };
 
+  recordReadStart(queryKey: QueryKey): void {
+    this.lastReadStarted.set(queryKey[0], Date.now());
+  }
+
+  private readNotBefore(query: Query, read: MountedRead): number {
+    const last = this.lastReadStarted.get(query.queryKey[0]) ?? Number.NEGATIVE_INFINITY;
+    const isPull = read.isPull || Boolean((query.state.data as GitHubAnswer | undefined)?.pull_request);
+    return last + (isPull ? PULL_READ_INTERVAL_MS : ISSUE_READ_INTERVAL_MS);
+  }
+
+  private matchesCurrentHead([kind, address, head]: QueryKey): boolean {
+    return kind !== "github-link-checks" ||
+      this.client.getQueryData<GitHubAnswer>(["github-link", address])?.head?.sha === head;
+  }
+
   private schedule(atDeadline = false): void {
     window.clearTimeout(this.timer);
     this.timer = undefined;
     if (this.running || document.visibilityState === "hidden") return;
     const now = Date.now();
-    const nextRound = Math.min(this.nextReadAt, now + PULL_READ_INTERVAL_MS);
     const ready: DueRead[] = [];
     let wake = Number.POSITIVE_INFINITY;
     for (const [query, read] of this.members) {
+      if (!this.matchesCurrentHead(query.queryKey)) continue;
       const reason = recoveryReason(this.client, query);
       const last = Math.min(Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt), now);
       let at: number;
       if (read.requested) at = now;
       else if (reason === "checks") at = last + CHECK_INTERVAL_MS;
       else if (reason === "unsettled" && (read.attempts < MAX_REREADS || this.retryAt > last)) {
-        at = last + Math.min(FIRST_WAIT_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
+        at = last + Math.min(PULL_READ_INTERVAL_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
       } else continue;
-      const firstChecks = query.queryKey[0] === "github-link-checks" && this.firstChecksFor !== undefined &&
-        query.queryKey[2] === this.firstChecksFor && read.requested && last === 0;
-      const due = Math.max(at, firstChecks ? now : nextRound, this.retryAt);
+      const due = Math.max(at, this.readNotBefore(query, read), this.retryAt);
       wake = Math.min(wake, due);
-      if (due <= now) ready.push({ query, read, firstChecks });
+      if (due <= now) ready.push({ query, read });
     }
     if (wake === Number.POSITIVE_INFINITY) return;
     if (ready.length === 0) {
@@ -331,22 +347,17 @@ class GitHubReads {
   }
 
   private async read(ready: readonly DueRead[]): Promise<void> {
-    for (const { query, read, firstChecks } of ready) {
+    for (const { query, read } of ready) {
       if (document.visibilityState === "hidden" || Date.now() < this.retryAt) return;
-      if (this.members.get(query) !== read) continue;
-      if (firstChecks) this.firstChecksFor = undefined;
+      if (this.members.get(query) !== read || !this.matchesCurrentHead(query.queryKey)) continue;
+      if (Date.now() < this.readNotBefore(query, read)) continue;
       if (!read.requested) {
         overdueCheckEvents.delete(query);
         read.attempts++;
       }
       read.requested = false;
-      this.nextReadAt = Date.now() + PULL_READ_INTERVAL_MS;
-      const previousHead = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
+      this.recordReadStart(query.queryKey);
       await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
-      const head = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
-      if (query.queryKey[0] === "github-link" && head !== undefined && head !== previousHead) {
-        this.firstChecksFor = head;
-      }
       this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
     }
   }
@@ -361,7 +372,12 @@ export function refreshMountedGitHubRead(client: QueryClient, query: Query): boo
   return readGroups.get(client)?.get(readGroupKey(query))?.request(query) === true;
 }
 
-export function useGitHubRecovery(queryKey: QueryKey, enabled: boolean): void {
+export function recordGitHubCheckListRead(client: QueryClient, queryKey: QueryKey): void {
+  const key = queryPullId(queryKey);
+  if (key !== undefined) readGroups.get(client)?.get(key)?.recordReadStart(queryKey);
+}
+
+export function useGitHubRecovery(queryKey: QueryKey, enabled: boolean, isPull: boolean): void {
   const client = useQueryClient();
   const hash = hashKey(queryKey);
   useEffect(() => {
@@ -382,6 +398,6 @@ export function useGitHubRecovery(queryKey: QueryKey, enabled: boolean): void {
       group = new GitHubReads(client);
       groups.set(key, group);
     }
-    return group.mount(query);
-  }, [client, enabled, hash]);
+    return group.mount(query, isPull);
+  }, [client, enabled, hash, isPull]);
 }

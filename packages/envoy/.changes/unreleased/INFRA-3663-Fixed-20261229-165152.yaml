@@ -12,12 +12,15 @@ body: |-
   A visible card conditionally rereads its check lists every five minutes while the head's stored
   CI record is incomplete, even if the card shows success. Dispatch verifies a complete record
   against GitHub and stops those scheduled rereads. A later incomplete record notice resumes the
-  schedule, even if a check read is still in flight. Cards and unfurls for one pull request share
-  one read interval and the same Retry-After deadline. Alternate addresses share each head's check
-  data. An empty check list displays “no checks yet.”
+  schedule, even if a check read is still in flight. Reads requested within 30 seconds of a
+  recent read of the same pull resource merge into one refresh. The same Retry-After deadline
+  applies to the whole pull request. Alternate addresses share each head's check data, and
+  unfurls share a cache entry across repository name capitalization. A queued refresh for a
+  superseded head is dropped. An empty check list displays “no checks yet.”
 
   Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
-  leave even an attributed pull request's unfurl stale until a later refresh.
+  leave an unfurl stale until the card mounts, the window gains focus, a stale tab is shown,
+  or a socket gap or matching pull request event requests a refresh.
 time: 2026-12-29T16:51:52.061669511Z
 custom:
     Issue: INFRA-3663

@@ -36,6 +36,7 @@
 ["TestProxyCacheStalesAWorkflowRunsReadInFlight"]	300
 ["TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns"]	300
 ["TestProxyCacheStillChecksTheInstallation"]	300
+["TestProxyCachesBothSpellingsOfOneRepositoryTogether"]	300
 ["TestProxyContractFile"]	300
 ["TestProxyLogsAReaderThatLeftAs499WithNoWarning"]	300
 ["TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads"]	300
