@@ -9,5 +9,6 @@ depends_on:
   envoy-ci-evidence: build
   envoy-listener: build
   release-engineering: build
+  test-fixtures: build
 paths: [packages/contracts, packages/envoy/attributiontext, packages/envoy/internal/contracts, packages/envoy/internal/prtext, packages/envoy/launcherwire, packages/envoy/listenerwire/delivery_ready_generated.go, packages/envoy/listenerwire/envelope_generated.go, packages/envoy/listenerwire/legion_project_token_generated.go, packages/envoy/listenerwire/native, packages/envoy/rolecaller]
 ---

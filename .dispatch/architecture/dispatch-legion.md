@@ -2,15 +2,21 @@
 title: Legion daemon state
 parent: dispatch-server
 depends_on:
+  clock: build
   contracts: build
   daemon-api: runtime
   dispatch-delivery: build
+  dispatch-duty: build
+  dispatch-events: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build
+  dispatch-refs: build
   dispatch-store: build
+  dispatch-text: build
+  dispatch-textversions: build
   envoy: build
   envoy-eventline: build
   envoy-listener: build
