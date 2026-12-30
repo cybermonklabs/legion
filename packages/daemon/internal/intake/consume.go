@@ -146,6 +146,7 @@ type Consumers struct {
 type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
+	connection(physical string) *nats.Conn
 	watch(ctx context.Context) error
 	close()
 }
@@ -723,7 +724,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
+	return readOneByOne(ctx, consumer, c.names, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
@@ -734,20 +735,77 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
 		}
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
+	})
+}
+
+func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consumerNaming, take jetstream.MessageHandler) error {
+	physical := consumer.CachedInfo().Name
+	stopped := fmt.Errorf("durable consumer %s stopped unexpectedly", physical)
+	conn := names.connection(physical)
+	if conn == nil {
+		return stopped
 	}
-	select {
-	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
+	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(broke)
+	defer conn.RemoveStatusListener(changed)
+	var inHand sync.Mutex
+	unlessStopped := func(message jetstream.Msg) {
+		inHand.Lock()
+		defer inHand.Unlock()
+		if ctx.Err() == nil {
+			take(message)
 		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", consumer.CachedInfo().Name)
+	}
+	for {
+		silent := make(chan struct{}, 1)
+		reading, err := consumer.Consume(unlessStopped, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			if errors.Is(err, jetstream.ErrNoHeartbeat) {
+				select {
+				case silent <- struct{}{}:
+				default:
+				}
+			}
+		}))
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			reading.Stop()
+			<-reading.Closed()
+			return nil
+		case <-reading.Closed():
+			if ctx.Err() != nil {
+				return nil
+			}
+			return stopped
+		case <-broke:
+		case <-silent:
+		}
+		reading.Drain()
+		select {
+		case <-ctx.Done():
+			inHand.Lock()
+			defer inHand.Unlock()
+			return nil
+		case <-reading.Closed():
+		}
+		for forget(broke); !conn.IsConnected(); forget(broke) {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-changed:
+				if conn.IsClosed() {
+					return stopped
+				}
+			}
+		}
+	}
+}
+
+func forget(reports <-chan nats.Status) {
+	for len(reports) > 0 {
+		<-reports
 	}
 }
 

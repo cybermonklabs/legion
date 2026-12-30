@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  When the time a role declared for its wait comes, the event that reports the woken role gives the reason
+  `wait due: <id>`, where `<id>` is the wait's id. It no longer repeats what the role wrote about its wait.
+time: 2026-12-30T14:00:00Z
+custom:
+    Issue: INFRA-8526
