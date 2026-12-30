@@ -22,7 +22,7 @@ func capablePage(count string) url.Values {
 }
 
 func earlierPage(count string) url.Values {
-	query := page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
+	query := page(pmdoc.SchemaVersion(), -1)
 	if count != "" {
 		query.Set(deleteCountParameter, count)
 	}

@@ -90,7 +90,7 @@ function stripIgnoredChars(input: string): string {
   return out;
 }
 
-export function sanitizeLinkHref(href: unknown): string {
+function sanitizeLinkHref(href: unknown): string {
   if (typeof href !== "string") return "";
   const trimmed = href.trim();
   if (!trimmed) return "";

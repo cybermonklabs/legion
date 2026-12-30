@@ -37,10 +37,7 @@ func refuseGrowth(g growth) error {
 }
 
 func weighRendering(before, after string) error {
-	if err := weigh(renderingOf(before), renderingOf(after)); err != nil {
-		return &renderingRefusal{err}
-	}
-	return nil
+	return weigh(renderingOf(before), renderingOf(after))
 }
 
 type rendering struct {

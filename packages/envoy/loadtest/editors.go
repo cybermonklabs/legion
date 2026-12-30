@@ -19,7 +19,6 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -490,7 +489,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	lg.Printf("editors: %d on %d documents at %g updates/s each, schema_version %s", cfg.editors, cfg.docs, cfg.rate, schema)
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
-		url := base + "/ws/doc/" + d.artifactID + "?" + schemapage.Query()
+		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
 		login := fmt.Sprintf("person-%d", i)
 		current := new(atomic.Pointer[editorConn])
 		w.current = append(w.current, current)

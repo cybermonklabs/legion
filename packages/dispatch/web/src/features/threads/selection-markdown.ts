@@ -106,8 +106,6 @@ function destination(href: string): string {
   return /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
 }
 
-const LINKED_PICTURE = "img[data-link], [data-dispatch-picture], [data-dispatch-doc-picture]";
-
 interface Context {
   readonly prefix: string;
   readonly keepsLines: boolean;
@@ -295,27 +293,11 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
 
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
-    const linked = anchor.querySelector(LINKED_PICTURE);
-    if (reference !== null && linked === null) {
+    if (reference !== null) {
       writer.append(reference, ctx);
       return;
     }
-    const href =
-      reference ?? anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
-    if (linked !== null) {
-      const image = linked.matches("img") ? linked : linked.querySelector("img");
-      const source =
-        linked.getAttribute("data-dispatch-picture") ??
-        linked.getAttribute("data-dispatch-doc-picture") ??
-        linked.getAttribute("src") ??
-        "";
-      const alt = escapeMarkdownText(
-        image?.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
-      );
-      const picture = `![${alt}](${destination(source)})`;
-      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx);
-      return;
-    }
+    const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
     const picture = anchor.querySelector("img");
     if (picture !== null && href !== "") {
       writer.append(

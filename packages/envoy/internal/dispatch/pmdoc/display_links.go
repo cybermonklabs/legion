@@ -21,12 +21,8 @@ func (b *WriteBudget) spendDisplayLinks(root ast.Node) bool {
 				b.elements.linkBytes += own
 			}
 		case *ast.Image:
-			if !entering {
-				break
-			}
-			b.elements.linkBytes += len(link.Destination) + len(link.Title)
-			if !link.HasChildren() {
-				b.elements.linkBytes += carried
+			if entering {
+				b.elements.linkBytes += len(link.Destination) + len(link.Title)
 			}
 		default:
 			if entering && node.Type() == ast.TypeInline && !node.HasChildren() && !joinsTextBefore(node) {

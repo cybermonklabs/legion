@@ -15,7 +15,6 @@ import {
   type NamedNodeSchema,
   taskListItemSpec,
 } from "./editor/schema/headless-schemas";
-import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
 import { sublistOnMarkerLine } from "./empty-list-paragraph";
 
@@ -41,17 +40,10 @@ function upsert<Spec>(list: [string, Spec][], [name, spec]: readonly [string, Sp
   else list[at] = [name, spec];
 }
 
-function specNamed<Spec>(list: readonly (readonly [string, Spec])[], name: string): Spec {
-  const entry = list.find(([known]) => known === name);
-  if (entry === undefined) throw new Error(`no preset copy is named ${name}`);
-  return entry[1];
-}
-
 function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
   const nodes: [string, NodeSchema][] = [];
   const named: NamedNodeSchema[] = [
     ...commonmarkNodes,
-    ["image", linkedImageNodeSpec(specNamed(commonmarkNodes, "image"))],
     ...gfmNodes,
     ["frontmatter", frontmatterSpec],
     ["code_block", codeBlockSpecExt],
@@ -71,7 +63,6 @@ function proofMarks(): [string, MarkSchema][] {
   const named: NamedMarkSchema[] = [
     ...commonmarkMarks.filter(([name]) => name === "link"),
     ...commonmarkMarks,
-    ["link", linkedImageLinkSpec(specNamed(commonmarkMarks, "link"))],
     ...gfmMarks,
     ...proofMarkSpecs,
     ["dispatchAsk", dispatchAskSpec],

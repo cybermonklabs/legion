@@ -44,7 +44,7 @@ func RequireEditDropped(t *testing.T, database *store.Store, peer *SyncedPeer, r
 	for len(connection.Answers) > 0 {
 		<-connection.Answers
 	}
-	peer.Send(t, TreeChange(ParagraphAppended(t, text)))
+	peer.AppendParagraph(t, text)
 	if err := connection.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document after the edit: %v", err)
 	}
