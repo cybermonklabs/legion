@@ -691,6 +691,39 @@ test("a wrapped text button shows its whole label on more lines, beside its sibl
   expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
+test("a link button that wraps stays as wide as its longest word in a row with no room left", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const link = await page
+    .getByRole("button", { name: "Show references", exact: true })
+    .evaluate((button) => {
+      const words = button.firstChild;
+      const before = button.previousElementSibling;
+      const row = button.parentElement;
+      if (!(words instanceof Text) || before === null || row === null) {
+        throw new Error("A link button needs its words, the text before it and a row");
+      }
+      const [first, last] = [...words.data.matchAll(/\S+/gu)].map((word) => {
+        const range = document.createRange();
+        range.setStart(words, word.index);
+        range.setEnd(words, word.index + word[0].length);
+        return { lines: range.getClientRects().length, width: range.getBoundingClientRect().width };
+      });
+      return {
+        first,
+        last,
+        room: row.getBoundingClientRect().right - before.getBoundingClientRect().right,
+        width: button.getBoundingClientRect().width,
+      };
+    });
+  expect(link.room, "the row has room left").toBeLessThanOrEqual(0);
+  expect([link.first?.lines, link.last?.lines], "a word stands on more than one line").toEqual([
+    1, 1,
+  ]);
+  expect(link.width).toBeGreaterThanOrEqual((link.last?.width ?? Number.POSITIVE_INFINITY) - 0.5);
+});
+
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
   page,
 }) => {

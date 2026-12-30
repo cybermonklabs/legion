@@ -206,6 +206,14 @@ export function Page() {
           </div>
         </div>
       </Section>
+      <Section heading="Wrapped link">
+        <div className="flex w-32">
+          <span className="w-full shrink-0">No room beside</span>
+          <Button onClick={press} variant="link" wrap>
+            Show references
+          </Button>
+        </div>
+      </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">
           {ICON_ROWS.map(([row, names]) => (
