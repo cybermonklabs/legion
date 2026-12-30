@@ -42,11 +42,12 @@ On `<subject>_test`, the name filter selects tests from the whole package, not j
 The target still applies its configured exclusions and starts its own PostgreSQL.
 It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
 send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
-The capability check's tests in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
-A new test needs its empty file in the group of its test file, or it runs in `rest_test`:
-`capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
 A name filter that matches no test of the target fails rather than returning a pass.
+
+Most tests of the capability check in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
+A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+`capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
 
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
