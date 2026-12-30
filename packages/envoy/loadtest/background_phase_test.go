@@ -193,6 +193,7 @@ func (c backgroundCopy) clearTriggeredWork(t *testing.T) {
 	t.Helper()
 	c.exec(t, `delete from search_term_queue`)
 	c.exec(t, `delete from search_coverage_deltas`)
+	c.exec(t, `delete from search_upkeep_marks`)
 	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; delete from backlink_marks; commit`)
 }
 
