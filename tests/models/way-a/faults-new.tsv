@@ -86,3 +86,10 @@ new-despite-mailbox	rsNewDespiteMailboxFaultControl	green
 none-before-counts-at-zero	rsRowAndPlaceLostCaseTest	red
 none-before-counts-at-zero	rsBucketEmptiedNoGapCaseTest	red
 none-before-counts-at-zero	rsCountsAtZeroFaultControl	green
+place-without-look	rsLookFindsLossCaseTest	red
+place-without-look	rsLossDealtToldOnceCaseTest	red
+place-without-look	rsPlaceWithoutLookFaultControl	green
+place-before-look	rsNoPlaceBeforeLookCaseTest	red
+place-before-look	rsPlaceBeforeLookFaultControl	green
+sign-ends-in-silence	rsLossDealtToldOnceCaseTest	red
+sign-ends-in-silence	rsSignEndsInSilenceFaultControl	green

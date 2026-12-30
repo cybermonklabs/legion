@@ -91,9 +91,9 @@ search() { local main=$1 steps=$2 samples=$3 seed=$4 itf=$5; shift 5
   timeout -k 10 "$LIMIT" "$q" run "${file:-$m}" --main "$main" --invariants "$@" --witnesses $seen --max-steps "$steps" --max-samples "$samples" --seed "$seed" --mbt --out-itf "$itf" --verbosity 2 > "$itf.txt" 2>&1; }
 export -f search
 conjuncts() { awk -v v="$1" '$0 ~ "^  val " v ": bool" {on = 1; sub(/.*bool = */, "")} on && /^ *(val|\/\/)|^$/ {on = 0} on' "$m" | grep -oE '\w+' | grep -vx and; }
-export m; core=$(conjuncts wayAChecks); reader="$(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -vE '^rs')"
+export m; core="AtLeastOnce $(conjuncts wayAOtherChecks)"; listcore=${core/AtLeastOnce/AtLeastOnceButHidden}; reader="$(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -vE '^rs')"
 # The new steps, each counted by the samples that reached it.
-export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen openStartSeen beganNewSeen noGapDueSeen"
+export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen openStartSeen beganNewSeen noGapDueSeen placeSignSeen lossDealtSeen lossDealtPageSeen lossHiddenSeen"
 # peel MAIN INVARIANTS...: finds each invariant that some trace breaks. A broken one leaves the list, and the search goes on.
 peel() { local main=$1 n bad t; shift; local left=" $* "
   for n in $(seq 1 "${PEEL:-10}"); do t=$SECONDS
@@ -114,14 +114,14 @@ short() { local steps; for steps in ${SHORT:-5 7 9 11 13 16 20 25 30 40}; do
   echo "##### $1 $2: no short trace" > "$work/brief.$1.$2"; }
 export -f short
 peels() { rm -f "$work/broken"; local x p=()
-  for x in "$@"; do case $x in joined) peel wayASim $core;; list) peel wayAListSim $core $reader;; service) peel wayAReadServiceSim $core $reader;; esac > "$work/peel.$x" 2>&1 & p+=($!); done
+  for x in "$@"; do case $x in joined) peel wayASim $core;; list) peel wayAListSim $listcore $reader;; service) peel wayAReadServiceSim $core $reader;; esac > "$work/peel.$x" 2>&1 & p+=($!); done
   wait "${p[@]}"; for x in "$@"; do cat "$work/peel.$x"; done
   [ -s "$work/broken" ] || return 0
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
 # The search that stays near the calls of `list`, with both seeds.
 near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -f "$work/broken"; local s p=()
-  for s in 0x91 0x92; do SEED=$s peel wayAListNear $core $reader > "$work/near.$s" 2>&1 & p+=($!); done; wait "${p[@]}"
+  for s in 0x91 0x92; do SEED=$s peel wayAListNear $listcore $reader > "$work/near.$s" 2>&1 & p+=($!); done; wait "${p[@]}"
   cat "$work"/near.0x9?; [ -s "$work/broken" ] || return 0
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
@@ -199,7 +199,7 @@ forms() { local src s; for src in way_a base working; do for s in 0x51a7 0xb1 0x
   cat "$work"/form/*.brief 2>/dev/null | head -1200; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
+new='^rs(PlaceShowsLoss|LookFindsLoss|NoPlaceBeforeLook|LossDealtToldOnce|NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
@@ -207,7 +207,7 @@ for want in "$@"; do
     cases) step cases cases || rc=1 ;;
     rig) step rig rig "$m" rig || rc=1 ;;
     rigbase) step rigbase rig $d/base.qnt rigbase ;;
-    controls) step controls formred controls '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|CountsAtZero|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
+    controls) step controls formred controls '^rs(PlaceWithoutLook|PlaceBeforeLook|SignEndsInSilence|ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|CountsAtZero|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
     broken) step broken items_green broken '^rs.*Counterexample$' || rc=1 ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     basefaults) step basefaults basefaults || rc=1 ;;

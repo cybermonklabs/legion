@@ -605,7 +605,11 @@ module wayAReadService {
   run rsRecordNamesNewMailboxCaseTest =
     rsMailAfterRestore.expect(RSRoomByRightPair and rs.records.get("s1").mailboxId == 2
       and rs.records.get("s1").gaps.map(g => g.mailboxId) == Set(2))
-  run rsOldMailboxIdKeptFaultControl = rsMailAfterRestore.expect(not(RSRoomByRightPair))
+
+  run rsOldMailboxIdKeptFaultControl =
+    initProfile("readFull").then(takeBackup).then(rsRestoreMailbox).then(rsMailPublish("s1a", 1, 0, Map(), 0))
+      .then(rsTake("r1", "s1a", "mail")).then(rsSettle("r1", "s1a", "mail"))
+      .expect(not(RSRoomByRightPair) and rs.records.get("s1").mailboxId == 1)
 
 
   run rsRoomMadeBeforeRestoreCaseTest =
@@ -2262,7 +2266,7 @@ module wayAReadService {
       and ent(4).fw == 3 and ent(4).ofSeq == 3)
 
   action rsHandoverBackSameLog: bool =
-    rsHandoverTwice("listHandoverCut").then(logCut(3)).then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2"))
+    rsHandoverTwice("listHandoverCut").then(logCut(3)).then(publish("A")).then(rsPass("s1")).then(rsCopy("s2"))
       .then(wk("r1")).then(rsHandoverBack)
   run rsHandoverKeepsNumberSameLogCaseTest =
     rsHandoverBackSameLog.expect(rsListChecks and log.last == 5 and ent(5).topic == "s2" and ent(5).fw == 3
@@ -2297,6 +2301,50 @@ module wayAReadService {
   run rsCopyBeforeGapFaultControl =
     rsHandoverLost.expect(rs.copies.get("s1").logId == 2 and rs.records.get("s1").logId == 1)
   run rsHandoverNewTimeFaultControl = rsHandoverLost.expect(not(RSHandoverKeepsTime))
+
+
+
+  action rsListsPassed(profile: str): bool =
+    initProfile(profile).then(rsPass("s1")).then(rsPass("s1")).then(rsPass("s2")).then(rsPass("s2")).then(wk("r1"))
+  action rsNextForBoth(t: str): bool = publish(t).then(rsCopy("s1")).then(rsCopy("s2"))
+
+  action rsPlaceTakenAnew(profile: str): bool =
+    rsListsPassed(profile).then(rsNextForBoth("B")).then(wk("r1")).then(logCut(2)).then(publish("A"))
+  action rsNextRound(profile: str): bool = rsPlaceTakenAnew(profile).then(rsNextForBoth("B"))
+  run rsPlaceShowsLossCaseTest =
+    rsPlaceTakenAnew("listLoss").expect(AtLeastOnce and not(heldOrTold(3)) and rsPlaceLost and bkt.pseq == 3
+      and not(bkt.sign))
+  run rsLookFindsLossCaseTest =
+    rsNextRound("listLoss").then(wk("r1"))
+      .expect(AtLeastOnce and RSSignHoldsPlace and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 3)
+  run rsNoPlaceBeforeLookCaseTest = rsNextRound("listLoss").then(writeKeys("r1").fail())
+  run rsPlaceWithoutLookFaultControl =
+    rsNextRound("listLoss").then(wk("r1")).expect(not(AtLeastOnce) and not(AtLeastOnceButHidden) and bkt.pseq == 4)
+  run rsPlaceBeforeLookFaultControl =
+    rsNextRound("listLoss").then(writeKeys("r1")).then(rsLookOr("r1"))
+      .expect(not(AtLeastOnce) and not(AtLeastOnceButHidden) and not(bkt.sign) and bkt.pseq == 4)
+
+
+  action rsLossDealt: bool =
+    rsNextRound("listSign").then(wk("r1")).then(rsLossDealtWith).then(rsConfirmRecovery)
+  action rsListSeen(s: str): bool = rsListOpen("r1", s, false).then(rsListWork("r1", s))
+  action rsLossDealtRead: bool =
+    rsLossDealt.then(r1Again).then(rsCopy("s1")).then(rsCopy("s1")).then(rsCopy("s2")).then(rsCopy("s2")).then(wk("r1"))
+      .then(tick(4)).then(rsListSeen("s1")).then(rsListSeen("s2")).then(rsMail("r1", "s1a", 1))
+      .then(rsMail("r1", "s2a", 2))
+  run rsLossDealtToldOnceCaseTest =
+    rsLossDealtRead.expect(wayAChecks and rsChecks and bkt.plog == 2 and bkt.pseq == 4 and held("s1", ent(3).uid)
+      and held("s2", ent(3).uid) and rs.last.answer.status == "page"
+      and SESSIONS.forall(s => rs.records.get(s).gaps.map(rsCauses) == Set(Set(("log", 2)))))
+  run rsSignEndsInSilenceFaultControl = rsLossDealt.then(rsMail("r1", "s1a", 1)).expect(not(RSLookToldOnce))
+
+
+  action rsLossInRound: bool =
+    rsListsPassed("listLoss").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
+      .then(wk("r1")).then(rsLookAgain("r1"))
+  run rsLossHiddenInRoundCounterexample =
+    rsLossInRound.expect(not(AtLeastOnce) and AtLeastOnceButHidden and not(bkt.sign) and bkt.pseq == 4
+      and ent(3).kind == "msg" and SESSIONS.forall(s => toGet(s, ent(3).uid) and not(held(s, ent(3).uid))))
 
 
 
@@ -2346,5 +2394,5 @@ module wayAListSim {
   import wayA.* from "./way_a"
   action init = nondet p = RSLISTSEARCHED.oneOf() initProfile(p)
   action step = systemStep
-  val checks: bool = wayAChecks and rsChecks
+  val checks: bool = AtLeastOnceButHidden and wayAOtherChecks and rsChecks
 }
