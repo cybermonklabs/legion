@@ -3499,6 +3499,39 @@ mod tests {
         std::fs::remove_file(&at).unwrap();
     }
 
+    /// Where nobody tells who writes to a file, the answer that one unit got does not stand for the next one by the stamp alone.
+    #[test]
+    fn what_somebody_writes_through_a_map_after_the_answer_is_seen_though_nobody_tells() {
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        NOBODY_TELLS.set(Some(EINVAL));
+        let at = std::env::temp_dir().join(format!("observer-mapped-after-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        for (next, is_same) in [(b'b', true), (b'c', false)] {
+            std::fs::write(&at, "a").unwrap();
+            let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
+            let map = unsafe { mmap(std::ptr::null_mut(), 1, PROT_READ | PROT_WRITE, MAP_SHARED, file.as_raw_fd(), 0) };
+            assert_ne!(map, MAP_FAILED);
+            let put = |letter: u8| unsafe { map.cast::<u8>().write_volatile(letter) };
+            put(b'b');
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let world = World::new(Settings::default(), &[], String::new());
+            world.look(std::process::id().cast_signed(), path);
+            let mut state = world.state();
+            let place = state.places[path];
+            world.settle(&mut state.answers[place]);
+            let had = &state.answers[place];
+            let got = had.file.clone().unwrap();
+            assert_eq!(got, Got::Found(answer::hash(path).unwrap().0));
+            put(next);
+            let there = answer::stat(path, true);
+            let now = answer::stamp(there.as_ref().unwrap());
+            assert!(had.stamp.is_some_and(|(at, _)| at == now), "the time moved, so this shows nothing");
+            assert_eq!(is_same_file(had, &got, &there), is_same, "it held `b`, and now {:?}", char::from(next));
+            assert_eq!(unsafe { munmap(map, 1) }, 0);
+        }
+        std::fs::remove_file(&at).unwrap();
+    }
+
     /// What a unit wrote itself is no question of it, whichever of its processes wrote it, so nobody waits for the clock where it
     /// is read back at once, as an assembler reads what the compiler has just written. What a stranger wrote is waited for.
     #[test]
@@ -3637,6 +3670,62 @@ mod tests {
             assert_eq!(is_told, error.is_some(), "{what}, {error:?}: {gaps:?}");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The unit gives a file another name, and with that another stamp. Whether the file is still what the unit read can hang on when
+    /// the unit asked for it and on what a stranger did to it before that call was over.
+    #[test]
+    fn a_file_is_the_same_after_the_unit_s_own_link_unless_a_stranger_wrote_to_it() {
+        #[derive(Debug, PartialEq)]
+        enum Asks {
+            Before,
+            Beside,
+            /// With a look from before the call.
+            After,
+        }
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let me = std::process::id().cast_signed();
+        let [at, other] = ["", "-other"].map(|end| std::env::temp_dir().join(format!("observer-own-link-{me}{end}")));
+        let path = at.as_os_str().as_encoded_bytes();
+        for (asks, writes, sets_time_back, is_same) in [
+            (Asks::Before, &[][..], false, true),
+            (Asks::Before, &["zz"], true, false),
+            (Asks::Before, &["zz", "aa"], false, false),
+            (Asks::Beside, &[], false, true),
+            (Asks::After, &[], false, true),
+        ] {
+            std::fs::write(&at, "aa").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let world = World::new(Settings::default(), &[], String::new());
+            let early = (Some(world.moved.load(SeqCst)), answer::stat(path, true).unwrap());
+            if asks == Asks::Before {
+                world.look(me, path);
+            }
+            world.moves_file(&mut world.state(), me, path);
+            if asks == Asks::Beside {
+                world.look(me, path);
+            }
+            std::fs::hard_link(&at, &other).unwrap();
+            let was = std::fs::metadata(&at).unwrap().modified().unwrap();
+            writes.iter().for_each(|what| std::fs::write(&at, what).unwrap());
+            if sets_time_back {
+                std::fs::File::options().write(true).open(&at).unwrap().set_modified(was).unwrap();
+            }
+            world.has_moved(me);
+            if asks == Asks::After {
+                world.look_with(me, path, Some(early));
+            }
+            let mut state = world.state();
+            let place = state.places[path];
+            world.settle(&mut state.answers[place]);
+            let (had, there) = (&state.answers[place], answer::stat(path, true));
+            assert!(had.held.is_none(), "somebody has it open, so this shows nothing");
+            assert_ne!(answer::stamp(there.as_ref().unwrap()), answer::stamp(&early.1), "this shows nothing");
+            let what = format!("asks {asks:?}, {writes:?} written, time set back: {sets_time_back}");
+            assert_eq!(is_same_file(had, had.file.as_ref().unwrap(), &there), is_same, "{what}");
+            std::fs::remove_file(&other).unwrap();
+        }
+        std::fs::remove_file(&at).unwrap();
     }
 
     /// Two new links after each other can have one inode, one size and one time. Then what they say tells them apart.

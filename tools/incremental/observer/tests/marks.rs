@@ -851,8 +851,10 @@ fn units_that_link_the_same_file_at_the_same_time_have_no_gap() {
 /// it at the end, since the unit has given the file another stamp itself.
 #[test]
 fn a_file_that_was_another_one_before_the_unit_gave_it_another_stamp_itself_is_a_gap() {
-    for (number, own) in LEAVES_IT.iter().enumerate() {
-        let (scratch, settings) = ready(&format!("before-its-own-{number}"));
+    for (number, own, hides) in
+        LEAVES_IT.iter().enumerate().flat_map(|one| [(one.0, one.1, false), (one.0, one.1, true)])
+    {
+        let (scratch, settings) = ready(&format!("before-its-own-{number}-{hides}"));
         scratch.write("own.sh", &format!("rm -f k j; {own}"));
         std::thread::sleep(std::time::Duration::from_millis(100));
         let mut worker = start(&settings, &scratch.at);
@@ -860,15 +862,19 @@ fn a_file_that_was_another_one_before_the_unit_gave_it_another_stamp_itself_is_a
             assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
             assert_eq!(worker.ask("read a.txt"), "ok");
             if changes {
-                sh(&scratch.at, "echo z > a.txt");
+                sh(&scratch.at, "touch -r a.txt old; echo z > a.txt");
                 assert_eq!(worker.ask("read a.txt"), "ok");
-                sh(&scratch.at, "echo a > a.txt");
+                sh(&scratch.at, if hides { "echo a > a.txt; touch -r old a.txt" } else { "echo a > a.txt" });
             }
             assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
             assert_eq!(worker.ask(&format!("end {unit}")), "ok");
             let gaps = worker.watched.seen(unit, &[], &[]).gaps;
             let has_moved = gaps.iter().any(|gap| gap.starts_with("moved: a.txt: "));
-            assert_eq!((has_moved, gaps.is_empty()), (changes, !changes), "{own}: unit {unit}: {gaps:?}");
+            assert_eq!(
+                (has_moved, gaps.is_empty()),
+                (changes, !changes),
+                "{own}, hides {hides}: unit {unit}: {gaps:?}"
+            );
         }
         worker.end();
     }
