@@ -3683,11 +3683,13 @@ function installRecordRestore(
     recordsFailure = undefined
     outage.answered()
     if (vars.shuttingDown) return undefined
-    const active = createClaudeRecordRuntime({
+    const active: ClaudeRecordRuntime = createClaudeRecordRuntime({
       binding,
       records: opened.records,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      refused: (answer, askedAt) => outage.refused(answer, file, askedAt),
+      refused: (answer, askedAt) => {
+        if (vars.recorded === active) outage.refused(answer, file, askedAt)
+      },
       answered: outage.answered,
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
