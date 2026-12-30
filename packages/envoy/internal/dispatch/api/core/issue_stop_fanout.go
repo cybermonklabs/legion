@@ -90,7 +90,7 @@ func isBacklogStatus(status string) bool {
 
 // stopFanoutRecipients reads the keys in the same order before and after locking
 // so the patch can compare the lists directly.
-func stopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+func StopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
 	rows, err := tx.Query(ctx, stopFanoutWalkStatement, key)
 	if err != nil {
 		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)

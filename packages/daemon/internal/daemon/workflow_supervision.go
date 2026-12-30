@@ -136,7 +136,7 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 		return s.Store.PutClaimAndDelivery(ctx, c, d)
 	}
 	var over bool
-	err := store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
 			return err
 		}

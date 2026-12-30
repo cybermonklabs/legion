@@ -85,9 +85,6 @@ func serveDispatch(build buildOptions) {
 	startup.startEventLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
-	if startup.holdLines {
-		slog.Info(stopEndedLine)
-	}
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
@@ -108,6 +105,11 @@ func startLines(marks []eventline.Option) {
 }
 
 func (state *startupState) exit(code int) {
+	state.lines.Begin()
+	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
+		receipts.Close()
+	}
+	state.closeLogLines()
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -120,6 +122,8 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 }
 
 func runDispatch(startup *startupState) {
+	defer startup.startLogLines()()
+	defer startup.reportStopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.startAccessLines()()
@@ -145,7 +149,7 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

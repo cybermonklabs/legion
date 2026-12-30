@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -3519,7 +3520,7 @@ func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 	t.Parallel()
 	const blockID = "ask-wording"
 	options := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for review"}}
-	question := strings.Repeat("a", contracts.DispatchEventBodyMax+1-AskWordingUnits("", options))
+	question := strings.Repeat("a", contracts.DispatchEventBodyMax+1-asks.WordingUnits("", options))
 	service, artifactID := seedIndexedShipAsk(t, blockID)
 	setQuestion := func(text string) {
 		t.Helper()
@@ -5784,11 +5785,18 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+}
+
+func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
+	t.Helper()
+	owed, named, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
+	}
+	if !owed {
+		return nil
+	}
+	return named
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {

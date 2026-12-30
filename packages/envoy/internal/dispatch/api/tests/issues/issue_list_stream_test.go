@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1251,8 +1252,8 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !strings.Contains(logged.String(), "SQLSTATE 57014") {
-					t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logged.String())
+				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
 
@@ -1703,8 +1704,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !strings.Contains(logs, "SQLSTATE 57014") {
-			t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logs)
+		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
@@ -2218,7 +2219,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
-	req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	req.Header.Set(texttrees.Header, "1")
 	req.Header.Set("Accept-Encoding", "identity")
 	go func() {
 		response, err := client.Do(req)
@@ -3020,6 +3021,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.Down.Store(row.listenerDown)
+			testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
@@ -3197,7 +3199,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
-			req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			req.Header.Set(texttrees.Header, "1")
 		}
 		return req
 	}
@@ -3238,6 +3240,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
+				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
 				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()

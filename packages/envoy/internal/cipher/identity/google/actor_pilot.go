@@ -39,7 +39,7 @@ func loadConfigWithPilot(getenv func(string) string, bindings func() (ServiceBin
 			return Config{}, fmt.Errorf("%s requires valid subject, actor UID, owner and session identifiers", setting)
 		}
 	}
-	if err := exchange.CheckGrant(setting, pilot.Person, pilot.Project, exchange.JobProjects{}, pilot.Session, false); err != nil {
+	if err := exchange.CheckGrant(setting, pilot.Person, pilot.Project, exchange.JobProjects{}, exchange.FixedSessions(pilot.Session), false); err != nil {
 		return Config{}, err
 	}
 	if _, listed := c.ServicesByAccount[pilot.Account]; listed {

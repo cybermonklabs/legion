@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -35,6 +36,8 @@ import (
 )
 
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
+
+const CheckStatesGitHubCaller = "check_states"
 
 const checkStatesLeasePrefix = "check-states:"
 
@@ -63,8 +66,8 @@ type checkStatesSettler struct {
 }
 
 func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
-	held, err := cievents.Read(ctx, q, repo, head)
-	return workflowstore.ReviewCIEvidence{Known: held.Known, Runs: held.Runs, Statuses: held.Statuses}, err
+	held, err := cievents.ReadEvidence(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence(held), err
 }
 
 type refusedIssues struct {
@@ -387,6 +390,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
+	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
