@@ -43,6 +43,9 @@ type Filters struct {
 	since, until *time.Time
 }
 
+// NamesRoot reports whether the filters keep only what stands under one issue.
+func (filters Filters) NamesRoot() bool { return filters.root != "" }
+
 func Parse(r *http.Request) (Filters, error) {
 	query := r.URL.Query()
 	filters := Filters{projects: query["project"], root: query.Get("root"), token: query.Get("through_token")}
@@ -71,6 +74,9 @@ func Parse(r *http.Request) (Filters, error) {
 	}
 	return filters, nil
 }
+
+// ByPlace says whether the filters compare the project or the issue of a row.
+func (filters Filters) ByPlace() bool { return len(filters.projects) != 0 || filters.root != "" }
 
 // Columns are the expressions that name, in a row of a history, what the filters compare.
 // ActRecorded is true where the person acted through a token.
