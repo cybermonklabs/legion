@@ -245,10 +245,10 @@ test("at 390 px a short issue title that has the room stands whole in the head",
     seeded.push({ id: ask.id, title });
   }
   for (const { id, title } of seeded) {
-    const card = await openCard(page, 390, id);
-    await expect(card.locator("[data-ask-card-head] [data-card-issue-title]").first()).toHaveText(
-      title
-    );
+    await openCard(page, 390, id);
+    await expect(
+      readingView(page).locator("[data-inbox-reading-title] [data-card-issue-title]")
+    ).toHaveText(title);
   }
 });
 
@@ -272,7 +272,10 @@ for (const width of [1440, 1024]) {
         message: "the foot ends above the bar",
       })
       .toBeLessThanOrEqual(bar.top);
-    await foot.getByRole("button", { exact: true, name: "Decline" }).click();
+    await foot.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    const shot = test.info().outputPath(`foot-over-bar-${width}.png`);
+    await page.screenshot({ path: shot });
+    await test.info().attach(`foot-over-bar-${width}`, { contentType: "image/png", path: shot });
   });
 }
 
