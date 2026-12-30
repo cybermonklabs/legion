@@ -202,8 +202,10 @@ func stopActorOf(t *testing.T, pool *pgxpool.Pool, key string) string {
 // session's park holds as that session's own stop: its actor names the session, and it gains no
 // controller authority. An app's move, and a session's edit that only carries a status the session
 // did not move, are no park: the child leaves the workflow with no mark, and the grandchild and the
-// root keep their mark, standing and stop rows. The status itself is the mirror's to record
-// (recordTheStatusAMoveShows), not the engine's.
+// root keep their mark, standing and stop rows. A person's edit that only carries such a status
+// holds as it did before a session's park held, but its stop names no actor: the edit does not show
+// who made the park. The status itself is the mirror's to record (recordTheStatusAMoveShows), not
+// the engine's.
 func TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted(t *testing.T) {
 	t.Parallel()
 	moving := func(t *testing.T) (*stopRig, record.Issue) {
@@ -250,6 +252,16 @@ func TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted(t *testing.T) {
 				held(t, writer, status)
 			})
 		}
+		t.Run(status+"/holds with no actor: a person's edit that carries a park it did not make", func(t *testing.T) {
+			t.Parallel()
+			edit := statusWriter{"a person's edit", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+				return doorEvent(t, issue, "user", "a-person", "", status, "title")
+			}}
+			rig := held(t, edit, status)
+			if got := stopActorOf(t, rig.pool, stopChild); got != record.StopActorUnnamed {
+				t.Errorf("the stop of %s after a person's edit that carries a %s keeps the actor %q, want none", stopChild, status, got)
+			}
+		})
 	}
 }
 
