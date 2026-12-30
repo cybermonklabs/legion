@@ -236,11 +236,11 @@ async function prepare(fact: Fact, b: Bench): Promise<Fixture> {
       const answer = await program.list();
       expect(answer).toMatchObject({
         status: "changed",
-        list: { topics: [B], taken_off: new Map([["no_right", [A]]]) },
+        list: expect.objectContaining({ topics: [B], taken_off: new Map([["no_right", [A]]]) }),
       });
       if (!("list" in answer)) throw new Error("the removal's list was not returned");
       const saved = await program.stored({ start: false, base: answer.list, saved: [A] });
-      expect(saved.list).toMatchObject({ topics: [B], taken_off: new Map() });
+      expect(saved.list).toEqual(expect.objectContaining({ topics: [B], taken_off: new Map() }));
       expect((await program.known()).taken_off).toEqual(new Map());
     },
   };
