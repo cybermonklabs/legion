@@ -462,6 +462,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
