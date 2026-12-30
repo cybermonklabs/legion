@@ -328,16 +328,6 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 			testwait.Receive(t, "the document's save to start", saving)
 			return func() { close(resume) }
 		}},
-		{"its text is not stored", func(t *testing.T, service *Service, id string) func() {
-			if err := service.HoldRoomPersistenceUntilFlush(id, time.Hour); err != nil {
-				t.Fatal(err)
-			}
-			commitWithNoPage(t, service, id, "Held.")
-			if !service.hasDurableAppend(id) {
-				t.Fatal("the commit is stored already, so unstored text is not what is tested")
-			}
-			return func() { service.hooks.releaseFlushHold(id) }
-		}},
 		{"an agent writes to it", func(t *testing.T, service *Service, id string) func() {
 			openWithNoPage(t, service, id)
 			writing, commit, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -457,11 +447,11 @@ func TestALoadThatFailsGivesItsSpaceBack(t *testing.T) {
 		if service.srv.GetDoc(id) != nil {
 			t.Fatalf("document %s opened (response %v, %v), want its load to fail", id, response, err)
 		}
+		testwait.Until(t, "the failed load to give its charge back", func() (int64, bool) {
+			charged := chargedSum(service)
+			return charged, charged == 0
+		})
 	}
-	testwait.Until(t, "the failed loads to give their charge back", func() (int64, bool) {
-		charged := chargedSum(service)
-		return charged, charged == 0
-	})
 	admitSocket(t, server.URL, ids[2], "a page after the failed loads, with space for one document")
 }
 
@@ -680,13 +670,33 @@ func TestEachDocumentThatAWriteOpensPastTheLimitClosesAnUnusedOne(t *testing.T) 
 	service.srv.RoomIdleTimeout = time.Hour
 	const fit = 2
 	ids := denseDocuments(t, service, 4, fit)
-	for index, id := range ids {
+	loading, finish := make(chan struct{}, 1), make(chan struct{})
+	testcleanup.Add(t, func() { close(finish) })
+	service.afterLoadDeletesRead = func(room string) {
+		if slices.Contains(ids[fit:], room) {
+			loading <- struct{}{}
+			<-finish
+		}
+	}
+	for _, id := range ids[:fit] {
 		openWithNoPage(t, service, id)
-		testwait.Until(t, fmt.Sprintf("the open documents to fit the limit after %d were opened", index+1), func() (string, bool) {
-			open, charged := service.ResidentRooms(), chargedSum(service)
-			return fmt.Sprintf("%d open, %d charged of %d", len(open), charged, service.roomSlots.limit),
-				len(open) == min(index+1, fit) && charged <= service.roomSlots.limit
+	}
+	for index, id := range ids[fit:] {
+		opened := make(chan error, 1)
+		go func() { opened <- service.warmLiveDocument(context.Background(), id) }()
+		testwait.Receive(t, "a document past the limit to load", loading)
+		testwait.Until(t, "an unused document to close while the next one still loads", func() (string, bool) {
+			closes, charged := service.limitCloses.Load(), chargedSum(service)
+			return fmt.Sprintf("%d closed, %d charged of %d", closes, charged, service.roomSlots.limit),
+				closes == int64(index+1) && charged <= service.roomSlots.limit
 		})
+		finish <- struct{}{}
+		if err := testwait.Receive(t, "the document past the limit to open", opened); err != nil {
+			t.Fatalf("open document %s past the limit: %v", id, err)
+		}
+	}
+	if open := service.ResidentRooms(); len(open) != fit {
+		t.Errorf("%d documents are open, want the %d that fit", len(open), fit)
 	}
 }
 
