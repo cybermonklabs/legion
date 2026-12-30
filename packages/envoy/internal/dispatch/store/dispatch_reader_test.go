@@ -881,7 +881,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	migrateAbove(t, st, 0, readerGrantVersion)
+	applyTheFilesThrough(t, st, readerGrantVersion)
 	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
 	tx := readerTx(t, st)
 	role := readerProbeRole(t, tx)
@@ -915,6 +915,18 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	if wide := readText(t, st, readerWideGrants); wide != "" {
 		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)
 	}
+}
+
+// applyTheFilesThrough applies every shipped file through version to st's empty database, one at
+// a time in version order and at its text in this build, the files the baseline covers included:
+// a database the pre-baseline set partly migrated still runs those files, not the baseline. Each
+// file runs as the down-file ladder runs it, after the runner's per-step ledger check
+// (applyRecheckingForTemplate): a file that writes a wrong row of schema_migrations fails the test
+// at the next file, as it fails the runner, even when a later file puts the row right. The runner's
+// per-step lock and pin are not what the test's first check is about.
+func applyTheFilesThrough(t *testing.T, st *Store, version int) {
+	t.Helper()
+	applyAboveWith(t, st, shippedMigrations(t), 0, version, applyRecheckingForTemplate)
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
