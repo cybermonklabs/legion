@@ -485,11 +485,11 @@ func clientsFamilies() []string {
 				bus.LegionReportSubject("*"),
 				contracts.LegionWorkerSubject("*"),
 			)
+		case bus.PrivateLegionWakeSubjects():
 		default:
 			families = append(families, subject)
 		}
 	}
-	families = slices.DeleteFunc(families, func(family string) bool { return family == bus.PrivateLegionWakeSubjects() })
 	return append(families, native.NoticePrefix+">")
 }
 
