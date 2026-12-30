@@ -48,6 +48,7 @@ class Evidence:
     failures: set = field(default_factory=set)
     unjudged: set = field(default_factory=set)
     attempts: dict = field(default_factory=dict)
+    failure_markers: set = field(default_factory=set)
     failed_report_labels: set = field(default_factory=set)
     read: bool = False
     error: str = ''
@@ -97,10 +98,18 @@ class Evidence:
             coordinate = tuple(identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
             if any(type(n) is not int or n < 1 for n in coordinate):
                 raise ValueError('invalid test attempt coordinate')
-            k = (*target, *coordinate)
-            if k in self.attempts:
+            attempt = (*target, *coordinate)
+            if attempt in self.attempts:
+                original_label, result = self.attempts[attempt]
+                status = result.get('status')
+                if (attempt not in self.failure_markers and original_label == report_label
+                        and status in TEST_FAILURES and self.tests.get(target) == status
+                        and result.get('testActionOutput')
+                        and event['testResult'] == {'status': BUILD_STATUS, 'executionInfo': {}}):
+                    self.failure_markers.add(attempt)
+                    return
                 raise ValueError('duplicate test attempt')
-            self.attempts[k] = (report_label, event['testResult'])
+            self.attempts[attempt] = (report_label, event['testResult'])
 
 
 def read_events(path, command, exit_code, head_sha, stopped_at=None):
@@ -269,7 +278,7 @@ def hosted_report_candidates(evidence, namespaced):
                 paths[key] = tuple((folder / directory / 'test.xml').as_posix() for folder in folders)
                 continue
         target = legacy_report_directory(target, run, shard, attempt)
-        repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
+        repeated_attempt = key in evidence.failure_markers or repeated[(raw_label, run, shard, attempt)] > 1
         destinations = () if repeated_attempt else (target,)
         if repeated_attempt or try_alternates:
             destinations += (target / sha256(configuration.encode()).hexdigest(),)
@@ -650,6 +659,7 @@ def main():
     parser.add_argument('--stopped-at', type=int, metavar='BYTES',
                         help='size of the event file when the command was stopped; without it no event of a stopped command counts')
     parser.add_argument('--earlier', type=Path, help='record of the build before these tests, whose other failures this record also names')
+    parser.add_argument('--later', type=Path, help='record of a test command after these tests, whose failures this record also names')
     parser.add_argument('--head-sha', required=True, type=revision)
     parser.add_argument('--base-sha', type=revision)
     parser.add_argument('--producer', required=True)
@@ -685,6 +695,10 @@ def main():
         named = {(row['label'], row['kind']) for row in failed}
         failed[:0] = [row for row in earlier['failed_targets'] if (row['label'], row['kind']) not in named]
         first_error = earlier['first_error'] or first_error
+    if args.later:
+        later = json.loads(args.later.read_text(encoding='utf-8'))
+        failed += later['failed_targets']
+        first_error = first_error or later['first_error']
     record = {
         'version': 1,
         'producer': args.producer,
@@ -696,6 +710,9 @@ def main():
         'exit_code': args.exit_code,
         'event_file': evidence.state,
         'events_read': evidence.read,
+        # The length the stream had when the workflow took its snapshot, before its cleanup, and the
+        # bound this record counts to. A reader of the uploaded stream needs it to read the same events.
+        'stopped_at': args.stopped_at,
         'tests_judged': tests,
         'test_summaries': [dict(label=label, configuration=config or None, status=status)
                            for (label, config), status in sorted(evidence.tests.items())],

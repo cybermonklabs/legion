@@ -24,6 +24,7 @@
 //packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	120	no repair named yet
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
+//packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
 //packages/envoy/internal/dispatch/api:api_no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	300	no repair named yet
@@ -59,7 +60,6 @@
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet
-//packages/envoy/internal/dispatch/store:store_test	TestTheApplyOrderTestAgreesOnARealPairOfTheSet	1800	no repair named yet
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test	TestTheStoredTimelineFollowsEachChange	300	INFRA-7852 found-rows-2:414
