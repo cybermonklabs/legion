@@ -134,6 +134,8 @@ export const UPLOAD_BASE_UNREADABLE_REFUSAL =
 
 const UPLOAD_AGAIN_REFUSAL = "Upload the file again.";
 const PRESS_UPLOAD_AGAIN_REFUSAL = "Press Upload again.";
+const ANOTHER_UPLOAD_NOTE =
+  "Uploading the file again is a new upload, which Dispatch may store a second time.";
 
 const NO_REASON_TEXT = "Dispatch gave no reason.";
 
@@ -142,7 +144,7 @@ function namesTheVersionThatStands(error: ApiError): boolean {
   return typeof current === "object" && current !== null && "document" in current;
 }
 
-export function uploadErrorMessage(error: unknown, uploadAgain = UPLOAD_AGAIN_REFUSAL): string {
+function uploadErrorMessage(error: unknown, uploadAgain = UPLOAD_AGAIN_REFUSAL): string {
   if (error instanceof UploadBaseUnreadableError) {
     const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
     return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
@@ -164,8 +166,27 @@ export function uploadErrorMessage(error: unknown, uploadAgain = UPLOAD_AGAIN_RE
 
 const UPLOAD_METHOD = "POST";
 
-function unconfirmedEnding(error: Error | null): Error | undefined {
-  return error !== null && endedWithoutVerdict(error) ? error : undefined;
+export function uploadFailureNote(
+  error: Error | null,
+  words: {
+    readonly decided?: string;
+    readonly doubted?: { readonly again: string } | { readonly anew: string };
+    readonly name?: string;
+  } = {}
+): string {
+  const { decided, doubted, name } = words;
+  if (error === null || !endedWithoutVerdict(error)) {
+    const reason = uploadErrorMessage(error, decided);
+    return name ? `${name}: ${reason}` : reason;
+  }
+  const { made, what } = STOPPED_UPLOAD_WORDS;
+  return stoppedWriteNote(
+    name ? `${what} of ${name}` : what,
+    made,
+    doubted !== undefined && "anew" in doubted
+      ? doubted
+      : { ...doubted, method: UPLOAD_METHOD, stopped: error }
+  );
 }
 
 const REPLACING_UPLOAD_NOTE =
@@ -180,20 +201,27 @@ export function ReplacingUploadNote(): ReactNode {
   );
 }
 
+function artifactListKey(owner: ArtifactOwner): readonly string[] {
+  if ("issue" in owner) return ["artifacts", owner.issue];
+  if ("project" in owner) return ["project", owner.project, "artifacts"];
+  return ["agent-artifacts", owner.session];
+}
+
 export function refreshOwnerArtifacts(
   queryClient: QueryClient,
   owner: ArtifactOwner
 ): Promise<void> {
-  if ("issue" in owner) {
-    return Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["artifacts", owner.issue] }),
-      queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
-    ]).then(() => undefined);
-  }
-  if ("project" in owner) {
-    return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
-  }
-  return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
+  const list = queryClient.invalidateQueries({ queryKey: artifactListKey(owner) });
+  if (!("issue" in owner)) return list;
+  return Promise.all([
+    list,
+    queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+  ]).then(() => undefined);
+}
+
+function readListAfterDoubt(queryClient: QueryClient, owner: ArtifactOwner, error: Error): void {
+  if (!endedWithoutVerdict(error)) return;
+  void queryClient.invalidateQueries({ exact: true, queryKey: artifactListKey(owner) });
 }
 
 export function uploadedFileText(
@@ -276,9 +304,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
     },
-    onError: (error, { owner }) => {
-      if (endedWithoutVerdict(error)) void refreshOwnerArtifacts(queryClient, owner);
-    },
+    onError: (error, { owner }) => readListAfterDoubt(queryClient, owner, error),
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
       retryGuard.release();
@@ -368,7 +394,6 @@ export function DraftUploadStatus<Draft>({
   showRefusal?: boolean;
   upload: DraftUpload<Draft>;
 }): ReactNode {
-  const unconfirmed = unconfirmedEnding(upload.error);
   return (
     <>
       {upload.pending > 0 ? (
@@ -379,14 +404,7 @@ export function DraftUploadStatus<Draft>({
       {showRefusal && upload.isError ? (
         <div className="wrap-anywhere">
           <QueryError
-            message={
-              unconfirmed === undefined
-                ? uploadErrorMessage(upload.error)
-                : stoppedWriteNote(STOPPED_UPLOAD_WORDS.what, STOPPED_UPLOAD_WORDS.made, {
-                    method: UPLOAD_METHOD,
-                    stopped: unconfirmed,
-                  })
-            }
+            message={uploadFailureNote(upload.error)}
             onRetry={offerRetry ? upload.retry : undefined}
             retrying={upload.isPending}
           />
@@ -413,7 +431,6 @@ export interface ArtifactUpload {
   confirm(): void;
   dropTarget: ArtifactDropTarget;
   error: Error | null;
-  errorPassed: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   isError: boolean;
   isPending: boolean;
@@ -483,9 +500,7 @@ export function useArtifactUpload(
       setStaged((current) => ({ ...current, pressed: false }));
       pressGuard.release();
     },
-    onError: (error) => {
-      if (endedWithoutVerdict(error)) void refreshOwnerArtifacts(queryClient, owner);
-    },
+    onError: (error) => readListAfterDoubt(queryClient, owner, error),
     onMutate: pressOfWrite,
     onSuccess: async (result, { file }, press) => {
       void refreshOwnerArtifacts(queryClient, owner);
@@ -499,6 +514,10 @@ export function useArtifactUpload(
       );
     },
   });
+  const passed =
+    pendingFile !== null &&
+    pendingFile !== upload.variables?.file &&
+    upload.error === staged.passedError;
   const held =
     pendingFile === null
       ? undefined
@@ -566,9 +585,8 @@ export function useArtifactUpload(
       },
     },
     error: upload.error,
-    errorPassed: upload.error !== null && upload.error === staged.passedError,
     fileInputRef,
-    isError: upload.isError,
+    isError: upload.isError && !passed,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined
@@ -696,27 +714,14 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
     );
   }
   if (upload.isError) {
-    if (upload.pendingFile !== null && !staged && upload.errorPassed) return null;
-    const name = staged ? undefined : upload.refusedFile?.name;
-    const unconfirmed = unconfirmedEnding(upload.error);
-    const stopped =
-      unconfirmed === undefined
-        ? undefined
-        : stoppedWriteNote(
-            name ? `the upload of ${name}` : "the upload",
-            "stored",
-            staged
-              ? { again: "Upload", method: UPLOAD_METHOD, stopped: unconfirmed }
-              : {
-                  anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
-                }
-          );
     return (
       <p className={`w-full wrap-anywhere text-sm ${dangerText}`} role="alert">
-        {stopped ??
-          (staged
-            ? uploadErrorMessage(upload.error, PRESS_UPLOAD_AGAIN_REFUSAL)
-            : `${name ? `${name}: ` : ""}${uploadErrorMessage(upload.error)}`)}
+        {uploadFailureNote(
+          upload.error,
+          staged
+            ? { decided: PRESS_UPLOAD_AGAIN_REFUSAL, doubted: { again: "Upload" } }
+            : { doubted: { anew: ANOTHER_UPLOAD_NOTE }, name: upload.refusedFile?.name }
+        )}
       </p>
     );
   }

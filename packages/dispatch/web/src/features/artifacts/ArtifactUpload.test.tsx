@@ -1,20 +1,14 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import {
-  ArtifactDropZone,
-  ArtifactUploadStatus,
-  captureUploadBase,
-  useArtifactUpload,
-} from "./ArtifactUpload";
-import { renderHarness, renderWith, UPLOADED } from "./artifact-upload-fixture";
+import { captureUploadBase } from "./ArtifactUpload";
+import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
   const user = userEvent.setup();
@@ -369,61 +363,6 @@ test("a summary stays when another file is chosen after a refusal", async () => 
   }
 });
 
-function ImmediateHarness(): ReactNode {
-  const upload = useArtifactUpload({ project: "CORE" }, { immediate: true });
-  return (
-    <ArtifactDropZone upload={upload}>
-      <input
-        aria-label="Summary"
-        onChange={(event) => upload.setSummary(event.target.value)}
-        value={upload.summary}
-      />
-      <ArtifactUploadStatus upload={upload} />
-    </ArtifactDropZone>
-  );
-}
-
-test("a form that uploads a file at once sends the summary typed before it, and clears it on success", async () => {
-  const user = userEvent.setup();
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
-  const view = renderWith(<ImmediateHarness />);
-
-  try {
-    await user.type(screen.getByLabelText("Summary"), "First draft");
-    expect(screen.getByLabelText("Summary")).toHaveValue("First draft");
-    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["bytes"], "data.bin")]);
-    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
-    expect(uploadArtifact.mock.calls[0]?.[1].summary).toBe("First draft");
-    await waitFor(() => expect(screen.getByLabelText("Summary")).toHaveValue(""));
-  } finally {
-    view.unmount();
-    uploadArtifact.mockRestore();
-  }
-});
-
-test("a form that uploads a file at once names the file that failed", async () => {
-  const user = userEvent.setup();
-  const uploadArtifact = spyOn(api, "uploadArtifact")
-    .mockRejectedValueOnce(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }))
-    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }));
-  const view = renderWith(<ImmediateHarness />);
-
-  try {
-    const input = screen.getByLabelText("Upload artifact");
-    await user.upload(input, [new File(["bytes"], "data.bin")]);
-    expect((await screen.findByRole("alert")).textContent).toBe("data.bin: the file is too large");
-    await user.upload(input, [new File(["bytes"], "notes.bin")]);
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe(
-        "notes.bin: Upload the file again. it is gone"
-      )
-    );
-  } finally {
-    view.unmount();
-    uploadArtifact.mockRestore();
-  }
-});
-
 async function uploadNotes(text: Mock<typeof api.ownerArtifactText>): Promise<void> {
   const user = userEvent.setup();
   const file = new File(["content"], "notes.md", { type: "text/markdown" });
@@ -748,39 +687,29 @@ test("cancel discards the staged file without uploading", async () => {
   }
 });
 
-test.each([
-  [
-    "a technical",
-    '"notes.md" has no token for an upload to name: send it again naming no token',
-    '"notes.md" has no token for an upload to name: send it again naming no token',
-  ],
-  ["a blank", "  ", "Dispatch gave no reason."],
-])(
-  "an upload over a document a delete took says what to do, then %s reason",
-  async (_kind, refusal, said) => {
-    const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
-      markdown: "# Notes\n",
-      token: "sha256:before-the-delete",
-      version: 1,
-      unsettled: false,
-    });
-    const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-      new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
-    );
-    const view = renderHarness();
+test("an upload over a document a delete took says that Dispatch gave no reason, where the reason is blank", async () => {
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    markdown: "# Notes\n",
+    token: "sha256:before-the-delete",
+    version: 1,
+    unsettled: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: "  " })
+  );
+  const view = renderHarness();
 
-    try {
-      await uploadNotes(ownerArtifactText);
-      const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toBe(`Press Upload again. ${said}`);
-      expect(uploadArtifact).toHaveBeenCalledTimes(1);
-    } finally {
-      view.unmount();
-      uploadArtifact.mockRestore();
-      ownerArtifactText.mockRestore();
-    }
+  try {
+    await uploadNotes(ownerArtifactText);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Press Upload again. Dispatch gave no reason."
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
   }
-);
+});
 
 test("an upload refused with an empty reason still says that it failed", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(

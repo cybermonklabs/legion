@@ -855,9 +855,8 @@ test("an upload refused before its key was read, after a lost answer, says it ma
       "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
         "retries it. With a Retry, it can be stored twice."
     );
-    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toContainEqual([
-      "artifacts",
-      "CORE-1",
+    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
+      { exact: true, queryKey: ["artifacts", "CORE-1"] },
     ]);
 
     await user.click(screen.getByRole("button", { name: "Upload" }));
@@ -888,6 +887,7 @@ test("a draft's upload refused before its key was read, after a lost answer, say
     }
   );
   const view = renderWith(<DraftHarness />);
+  const invalidate = spyOn(view.queryClient, "invalidateQueries");
   const doubt =
     "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice.";
   const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
@@ -900,6 +900,9 @@ test("a draft's upload refused before its key was read, after a lost answer, say
     await untilAttempted(uploadArtifact, 2);
     await tick(0);
     expect(said()).toBe(doubt);
+    expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
+      { exact: true, queryKey: ["artifacts", "CORE-1"] },
+    ]);
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await untilAttempted(uploadArtifact, 3);
@@ -907,6 +910,7 @@ test("a draft's upload refused before its key was read, after a lost answer, say
     expect(said()).toBe(doubt);
   } finally {
     view.unmount();
+    invalidate.mockRestore();
     uploadArtifact.mockRestore();
     realClock();
   }
