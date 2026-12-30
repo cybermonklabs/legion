@@ -118,7 +118,7 @@ func TestTheCopyOfARestoredDumpRecordsItsSourceItsBuildStartAndItsReadyTimeOnce(
 		t.Errorf("a copy of the restored dump given another build start answered %v, want a refusal naming -build-start", err)
 	}
 	out := t.TempDir()
-	opts := copyOptions{CopyID: "fresh", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, OutDir: out}
+	opts := copyOptions{CopyID: "fresh", Multiple: 2, PrivateProjects: []string{}, PublicProjects: publicProjectsFile(t, time.Now(), "RST"), SkipMigrate: true, OutDir: out}
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, restored), opts)
 	if err != nil {
 		t.Fatalf("copyDatabase 30 hours after the snapshot of a dump restored at 24 hours: %v", err)

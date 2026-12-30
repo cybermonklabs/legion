@@ -1,0 +1,224 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// openProductionCopy is a dump of production in which PRVA was private at the recovery point.
+func openProductionCopy(t *testing.T) (scrubRulesCopy, copyOptions) {
+	t.Helper()
+	c := openScrubRulesCopy(t)
+	c.exec(`update projects set visibility = 'private' where key = 'PRVA'`)
+	c.exec(`insert into session_titles (session_id, title, titled_at) values ('titled', 'A titled session of the production copy', now())`)
+	conn, err := c.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	now := time.Now().UTC()
+	if err := writeRestoreSource(t.Context(), conn.Conn(), copySource{Kind: copySourceDump, SnapshotTime: now.Add(-time.Minute), BuildStartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	return c, copyOptions{CopyID: "production", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true}
+}
+
+// TestACopyOfProductionServesPublicProjectsAlone takes a copy at its first start, stopped between two
+// tables of its scrub, and finished, and lets PRVB turn private in production. Each command that
+// goes on with the copy refuses, before it writes a row, and names no project; so it does with no
+// file, and with a project's key in -private-projects. With PRVB public still, each goes on: neither
+// a project that production made since nor the one that the scrub replaced stops it, not even once
+// every project of the copy is public, as a window needs.
+func TestACopyOfProductionServesPublicProjectsAlone(t *testing.T) {
+	t.Parallel()
+	const multiply, rank, check = "the multiply", "-make-rank-copy", "-check-complete"
+	for _, state := range []struct {
+		name  string
+		modes []string
+		reach func(scrubRulesCopy, copyOptions)
+	}{
+		{"at its first start", []string{multiply, rank}, func(scrubRulesCopy, copyOptions) {}},
+		{"stopped between two tables", []string{multiply, rank}, func(c scrubRulesCopy, opts copyOptions) { c.stopAt("issues", opts) }},
+		{"finished", []string{multiply, check, rank}, func(c scrubRulesCopy, opts copyOptions) {
+			if err := c.run(opts); err != nil {
+				c.Fatal(err)
+			}
+			c.exec(`update projects set visibility = 'public'`)
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			c, opts := openProductionCopy(t)
+			opts.PublicProjects = publicProjectsFile(t, time.Now(), "LATER", "OPEN", "PRVB")
+			state.reach(c, opts)
+			in := func(mode string) copyOptions {
+				o := opts
+				o.CheckComplete, o.MakeRankCopy = mode == check, mode == rank
+				return o
+			}
+			before := c.dump()
+			for _, mode := range state.modes {
+				closed, none, keyed := in(mode), in(mode), in(mode)
+				closed.PublicProjects = publicProjectsFile(t, time.Now(), "LATER", "OPEN")
+				none.PublicProjects = ""
+				keyed.PrivateProjects = []string{"PRVB"}
+				for says, refused := range map[string]copyOptions{
+					": 1; delete this copy":             closed,
+					"-public-projects FILE is required": none,
+					"-private-projects":                 keyed,
+				} {
+					err := c.run(refused)
+					if err == nil || !strings.Contains(err.Error(), says) {
+						t.Errorf("%s ended with %v, want a refusal that says %q", mode, err, says)
+						continue
+					}
+					if says == "-private-projects" && !strings.Contains(err.Error(), "delete this copy") {
+						t.Errorf("%s ended with %v, want it to say that the copy is to be deleted", mode, err)
+					}
+					if strings.Contains(err.Error(), "PRV") {
+						t.Errorf("%s names a private project: %v", mode, err)
+					}
+				}
+			}
+			if c.dump() != before {
+				t.Error("a refused command wrote the database")
+			}
+			for _, mode := range state.modes {
+				err := c.run(in(mode))
+				if mode == rank && err != nil && strings.Contains(err.Error(), "the ranking copy is made on a server a DSN names") {
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s with every project of the copy public in production ended with %v", mode, err)
+				}
+			}
+		})
+	}
+}
+
+// TestADatabaseOutsideThePodIsProductionsData holds a database that no restore loaded to the same
+// file: what filled it is not known.
+func TestADatabaseOutsideThePodIsProductionsData(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if err := requirePublicProjects(t.Context(), database, cloudSQLCopyTarget{}, copyOptions{}, time.Now()); err == nil || !strings.Contains(err.Error(), "-public-projects FILE is required") {
+		t.Errorf("a database outside the pod with no file answered %v, want the file required", err)
+	}
+	if err := requirePublicProjects(t.Context(), database, newStoreTestCopyTarget(t, database), copyOptions{}, time.Now()); err != nil {
+		t.Errorf("a made-up seed with no file answered %v, want it taken", err)
+	}
+}
+
+// TestThePublicProjectsAreReadAsProductionShowsThem gives what public-projects.sql prints to the
+// reader. A login that sees no project gives a file that vouches for nothing.
+func TestThePublicProjectsAreReadAsProductionShowsThem(t *testing.T) {
+	t.Parallel()
+	c, _ := openProductionCopy(t)
+	sql, err := os.ReadFile("public-projects.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() (publicProjects, error) {
+		t.Helper()
+		conn, err := c.database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		results, err := conn.Conn().PgConn().Exec(t.Context(), string(sql)).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var printed []byte
+		for _, result := range results {
+			for _, row := range result.Rows {
+				printed = append(printed, row[0]...)
+			}
+		}
+		path := filepath.Join(t.TempDir(), "public-projects.json")
+		if err := os.WriteFile(path, printed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return readPublicProjects(path, time.Now())
+	}
+	if r, err := read(); err != nil || !slices.Equal(r.Keys, []string{"OPEN", "PRVB"}) || time.Since(r.ReadAt) > time.Minute {
+		t.Errorf("the answer reads as %+v, %v, want OPEN and PRVB, read now", r, err)
+	}
+	c.exec(`update projects set visibility = 'private'`)
+	if r, err := read(); err == nil || !strings.Contains(err.Error(), "names no project") {
+		t.Errorf("the answer with no public project reads as %+v, %v, want it refused", r, err)
+	}
+}
+
+func TestThePublicProjectsFileHoldsForOneDay(t *testing.T) {
+	t.Parallel()
+	readAt := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		text, says string
+		after      time.Duration
+	}{
+		"at once":            {},
+		"after 24 hours":     {after: 24 * time.Hour},
+		"past 24 hours":      {after: 24*time.Hour + time.Second, says: "not within the 24 hours before 2026-12-30T06:00:01Z"},
+		"before its reading": {after: -time.Second, says: "not within the 24 hours before"},
+		"empty":              {text: " ", says: "alone"},
+		"cut off":            {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"`, says: "alone"},
+		"no time":            {text: `{"public_projects":["OPEN"]}`, says: "alone"},
+		"another field":      {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"ZULU":["YANK"]}`, says: "alone"},
+		"a value more":       {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"]} ["ZULU"]`, says: "alone"},
+		"a name, not a key":  {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU Yankee"]}`, says: "alone"},
+		"no project":         {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":[]}`, says: "names no project"},
+		"no list":            {text: `{"read_at":"2026-12-29T06:00:00Z"}`, says: "names no project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := publicProjectsFile(t, readAt, "OPEN")
+			if tc.text != "" {
+				if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := readPublicProjects(path, readAt.Add(tc.after))
+			switch {
+			case tc.says == "" && (err != nil || !slices.Equal(r.Keys, []string{"OPEN"})):
+				t.Errorf("the file reads as %+v, %v, want OPEN", r, err)
+			case tc.says != "" && (err == nil || !strings.Contains(err.Error(), tc.says)):
+				t.Errorf("the file reads as %+v, %v, want a refusal that says %q", r, err, tc.says)
+			case tc.says != "" && (strings.Contains(err.Error(), "ZULU") || strings.Contains(err.Error(), "YANK")):
+				t.Errorf("the refusal quotes the file: %v", err)
+			}
+		})
+	}
+	if _, err := readPublicProjects(filepath.Join(t.TempDir(), "none.json"), readAt); err == nil {
+		t.Error("a file that is not there was read")
+	}
+}
+
+func TestThePublicProjectsGoWithTheModesThatCheckThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode  []string
+		takes bool
+	}{
+		{[]string{"-multiple", "1", "-private-projects", "none", "-out", t.TempDir()}, true},
+		{[]string{"-check-complete", "-copy-id", "production"}, true},
+		{[]string{"-make-rank-copy"}, true},
+		{[]string{"-drop-rank-copy"}, false},
+		{[]string{"-check-target"}, false},
+	} {
+		args := append([]string{"-dsn-file", credentialFileAt(t, "dsn", "postgres://user@postgres.ns.svc:5432/dispatch"), "-target", "incluster", "-namespace", "ns", "-public-projects", "public.json"}, tc.mode...)
+		_, opts, err := parseCopyCLI(args)
+		if tc.takes && (err != nil || opts.PublicProjects != "public.json") {
+			t.Errorf("%s reads -public-projects as %q, %v", tc.mode[0], opts.PublicProjects, err)
+		}
+		if !tc.takes && (err == nil || !strings.Contains(err.Error(), "-public-projects goes with")) {
+			t.Errorf("%s with -public-projects ended with %v, want it refused, since nothing there checks the file", tc.mode[0], err)
+		}
+	}
+}

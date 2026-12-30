@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -46,6 +49,20 @@ func (t storeTestCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 		PostgresVersion: pgVer,
 		DatabaseName:    curDB,
 	}, nil
+}
+
+// publicProjectsFile is an answer of public-projects.sql that lists keys as public at readAt.
+func publicProjectsFile(t testing.TB, readAt time.Time, keys ...string) string {
+	t.Helper()
+	raw, err := json.Marshal(publicProjects{ReadAt: readAt.UTC(), Keys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "public-projects.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func copyProtocolRead(t *testing.T, handler http.Handler, path, person string, out any) {
