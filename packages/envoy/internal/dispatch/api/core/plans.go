@@ -139,16 +139,18 @@ func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanReco
 	if writer.ProvesProjectDaemon(project) {
 		return nil
 	}
-	return s.ReadIssueWritePreflight(r.Context(), func(q Queryer) error {
-		held, err := ReadTaskPlanHolder(r.Context(), q, key)
-		if err != nil {
-			return err
-		}
-		if !held.Recorded {
-			return Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
-		}
-		return RequireTaskPlanSelection(r.Context(), q, writer, key, project, input.PlanAttempt, input.ArchitectSession)
-	})
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
+	}
+	held, err := ReadTaskPlanHolder(r.Context(), pool, key)
+	if err != nil {
+		return err
+	}
+	if !held.Recorded {
+		return Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
+	}
+	return RequireTaskPlanSelection(r.Context(), pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
 }
 
 func (input PlanRecordInput) StoreTasks() []workflowstore.PlanTask {

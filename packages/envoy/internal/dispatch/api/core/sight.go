@@ -57,11 +57,7 @@ func (class SightClass) String() string {
 }
 
 func ViewerFrom(ctx context.Context) model.Viewer {
-	return viewerOrNobody(ctx, true)
-}
-
-func viewerOrNobody(ctx context.Context, includeWriteScope bool) model.Viewer {
-	viewer, carried := CarriedViewer(ctx, includeWriteScope)
+	viewer, carried := CarriedViewer(ctx)
 	if !carried {
 		reportLostReader(ctx)
 		return model.Viewer{Restricted: true}
@@ -69,8 +65,8 @@ func viewerOrNobody(ctx context.Context, includeWriteScope bool) model.Viewer {
 	return viewer
 }
 
-func CarriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	if viewer, resolved := ResolvedViewer(ctx, includeWriteScope); resolved {
+func CarriedViewer(ctx context.Context) (model.Viewer, bool) {
+	if viewer, resolved := ResolvedViewer(ctx); resolved {
 		return viewer, true
 	}
 	resolve, ok := ctx.Value(viewerResolverKey{}).(func(context.Context))
@@ -78,10 +74,10 @@ func CarriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, b
 		return model.Viewer{}, false
 	}
 	resolve(ctx)
-	return ResolvedViewer(ctx, includeWriteScope)
+	return ResolvedViewer(ctx)
 }
 
-func ResolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+func ResolvedViewer(ctx context.Context) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if !carried || !lazy.Read.Load() {
 		return model.Viewer{}, false
@@ -89,30 +85,15 @@ func ResolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, 
 	if lazy.Err != nil {
 		return model.Viewer{}, true
 	}
-	if includeWriteScope {
-		if hold := lazy.hold.Load(); hold != nil {
-			return *hold, true
-		}
-	}
 	return lazy.Viewer, true
 }
 
-func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
-	lazy.listed.Store(&listed)
-	if access.SeesEveryRow(viewer) {
-		return
-	}
-	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen {
-		return
-	}
-	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
-	lazy.hold.Store(&viewer)
+func ListedCredential(ctx context.Context, caller string) access.Credential {
+	return CredentialOf(ViewerFrom(ctx), caller)
 }
 
-func ListedCredential(ctx context.Context, caller string) access.Credential {
-	viewer := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+func CredentialOf(viewer model.Viewer, listed string) access.Credential {
+	return access.Credential{Listed: []string{listed}, PersonSees: viewer.Sees, Person: !access.SeesEveryRow(viewer), Restricted: viewer.Restricted}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {

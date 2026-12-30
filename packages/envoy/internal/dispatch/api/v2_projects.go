@@ -247,7 +247,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
-	patched, err := s.readProjectsV2(core.WithAdmittedReads(r.Context()), &key, 1, 0, body.DefaultAssignee != nil)
+	patched, err := s.readProjectsV2(r.Context(), &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

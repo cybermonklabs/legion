@@ -15,7 +15,7 @@ import (
 )
 
 func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (report.WorkflowIssueFacts, error) {
-	if _, carried := core.CarriedViewer(ctx, true); carried {
+	if _, carried := core.CarriedViewer(ctx); carried {
 		var err error
 		if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return report.WorkflowIssueFacts{}, err

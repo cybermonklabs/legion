@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -310,7 +309,7 @@ func (run *issueStateRun) plan(
 		if err != nil {
 			return nil, nil, err
 		}
-		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, run.writer.CallerProject), project, private) {
+		if project == "" || !core.ListedCredential(ctx, run.writer.CallerProject).Sees(project, private) {
 			return nil, nil, core.OutsideProjectScopeError(run.writer.CallerProject)
 		}
 	}

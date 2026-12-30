@@ -127,21 +127,17 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
-func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
+func TestASnapshotsContextCarriesItsOwnReadOfTheCaller(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
 	reader := model.BrowserActor(apitest.SnapshotReader)
-	read := func(hold, transaction bool) (model.Viewer, model.Viewer) {
+	read := func(transaction bool) (model.Viewer, model.Viewer) {
 		t.Helper()
 		ctx := core.WithRequestViewerForTest(context.Background(), reader)
-		gate, err := api.ServerRequestViewerForTest(rig.Served, ctx)
-		if err != nil {
+		if _, err := api.ServerRequestViewerForTest(rig.Served, ctx); err != nil {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
-		}
-		if hold {
-			api.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
 		}
 		var q store.Queryer = rig.Database.Pool
 		if transaction {
@@ -156,22 +152,19 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", apitest.SnapshotReader, err)
 		}
-		held, resolved := core.ResolvedViewerForTest(ctx, true)
+		carried, resolved := core.ResolvedViewerForTest(ctx)
 		if !resolved {
 			t.Fatalf("the context the snapshot's read answers carries no read")
 		}
-		return own, held
+		return own, carried
 	}
 	for _, transaction := range []bool{true, false} {
-		own, held := read(true, transaction)
+		own, carried := read(transaction)
 		if slices.Contains(own.Sees, apitest.PrivateTestProject) || !slices.Contains(own.Sees, apitest.BrokerTestProject) {
 			t.Errorf("transaction %t: the snapshot's read answers %v, want %s's own read: %s and not %s", transaction, own.Sees, apitest.SnapshotReader, apitest.BrokerTestProject, apitest.PrivateTestProject)
 		}
-		if slices.Contains(held.Sees, apitest.PrivateTestProject) || !slices.Equal(held.Sees, own.Sees) {
-			t.Errorf("transaction %t: the snapshot context kept a write-only listed hold: %v, want raw %v", transaction, held.Sees, own.Sees)
-		}
-		if _, unheld := read(false, transaction); slices.Contains(unheld.Sees, apitest.PrivateTestProject) {
-			t.Errorf("control, transaction %t: a request that holds no project reads %v after the snapshot's read, want no %s", transaction, unheld.Sees, apitest.PrivateTestProject)
+		if !slices.Equal(carried.Sees, own.Sees) {
+			t.Errorf("transaction %t: the snapshot context carries %v, want the snapshot's own read %v", transaction, carried.Sees, own.Sees)
 		}
 	}
 	stands := model.Viewer{Sees: []string{apitest.BrokerTestProject}, AnyPrivate: true}

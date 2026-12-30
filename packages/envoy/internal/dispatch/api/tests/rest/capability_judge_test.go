@@ -182,14 +182,14 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		t.Errorf("the route's judge ran %d times behind the sight gate, want none", judge.calls)
 	}
 	judge.reads = false
-	expect("a scoped-list write preserves a handler refusal before its unreadable row read",
-		verdictOf("scoped judge refuses before reading", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
-	judge.reads = true
-	expect("a scoped-list write's unreadable row precedes a later handler refusal",
-		verdictOf("scoped judge reads first", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
-	if judge.calls != 2 {
-		t.Errorf("the scoped-list write ran its route's judge %d times, want twice", judge.calls)
+	outside := core.OutsideProjectScopeErrorForTest(apitest.PrivateTestProject)
+	for _, key := range []string{private, apitest.MissingIssue} {
+		expect("the project check precedes a handler's refusal for a token of a person who does not read the project it names, on "+key,
+			verdictOf("scoped judge refuses before reading", hiddenScoped, planned(patch, core.StepPathForTest{"key": key}, title)),
+			api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: outside.Code.Name(), Message: outside.Message})))
+	}
+	if judge.calls != 0 {
+		t.Errorf("the route's judge ran %d times behind the project check, want none", judge.calls)
 	}
 	judge.calls, judge.refusal, judge.reads = 0, nil, false
 

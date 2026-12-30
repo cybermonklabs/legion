@@ -444,25 +444,14 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if s.Deps.Store != nil {
 		pool = s.Deps.Store.Pool
 	}
-	var read issueWriteRead
-	var err error
-	if AdmittedIssueWriteProject(ctx) == "" {
-		read, err = ReadIssueWrite(ctx, pool, call)
-	} else {
-		err = s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
-			read, err = ReadIssueWrite(ctx, q, call)
-			return err
-		})
-	}
+	read, err := ReadIssueWrite(ctx, pool, call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	if pool, err = s.ReadyPool(); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-		return call.firstRead.once(ctx, q, call.Writer, &read)
-	}); err != nil {
+	if err := call.firstRead.once(ctx, pool, call.Writer, &read); err != nil {
 		return IssueWriteResult{}, err
 	}
 	verifiedRead, err := s.readCloseBeforeWrite(ctx, pool, &call, read)
@@ -547,9 +536,7 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	if err := probeEqualMove(ctx, q, *call); err != nil {
 		return nil, err
 	}
-	if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-		return refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0())
-	}); err != nil {
+	if err := refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0()); err != nil {
 		return nil, err
 	}
 	if !call.Close.needsManagingParent() {

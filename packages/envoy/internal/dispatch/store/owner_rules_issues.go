@@ -32,9 +32,6 @@ const OwnerMaintainsRankOrders OwnerRule = "maintain the rank order of every pro
 // project that waits for one of its issues moves that order; the answer names the project's own issues alone.
 const OwnerReadsRankOrders OwnerRule = "read the rank order of a visible project"
 
-// OwnerComputesAdmittedDeliveryRank preserves the existing decision for one admitted listed project and its existing ranking inputs.
-const OwnerComputesAdmittedDeliveryRank OwnerRule = "compute an admitted project's delivery rank"
-
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance OwnerRule = "read inherited values of a visible issue"
 

@@ -36,9 +36,11 @@ func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	key := r.PathValue("key")
-	if err := s.ReadIssueWritePreflight(r.Context(), func(q core.Queryer) error {
-		return core.RequireTaskPlanSelection(r.Context(), q, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession)
-	}); err != nil {
+	pool, err := s.ReadyPool()
+	if err == nil {
+		err = core.RequireTaskPlanSelection(r.Context(), pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -109,9 +111,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	graphWrite := false
 	if taskForm || textEdit {
-		err := s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
-			return q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
-		})
+		pool, err := s.ReadyPool()
+		if err == nil {
+			err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -121,13 +124,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		err = s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
-			if err := core.RequireTaskPlanSelection(ctx, q, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
-				return err
-			}
-			holder, err = core.ReadTaskPlanHolder(ctx, q, key)
-			return err
-		})
+		if err = core.RequireTaskPlanSelection(ctx, pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err == nil {
+			holder, err = core.ReadTaskPlanHolder(ctx, pool, key)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

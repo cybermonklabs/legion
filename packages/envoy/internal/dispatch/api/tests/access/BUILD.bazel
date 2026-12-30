@@ -42,6 +42,7 @@ go_test(
         "iap_socket_test.go",
         "identity_cache_test.go",
         "issue_list_plan_test.go",
+        "listed_token_writes_test.go",
         "lost_projects_sweep_rls_test.go",
         "lost_reader_test.go",
         "main_test.go",

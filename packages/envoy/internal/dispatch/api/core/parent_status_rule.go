@@ -426,7 +426,7 @@ func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (stri
 }
 
 func SeesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
-	if caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
+	if caller != "" && !ListedCredential(ctx, caller).Sees(project, private) {
 		return false
 	}
 	viewer := ViewerFrom(ctx)
@@ -440,7 +440,7 @@ func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func
 	credential := ListedCredential(ctx, caller)
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); access.CredentialCovers(credential, project, private) {
+		if project, private := projectOf(item); credential.Sees(project, private) {
 			seen = append(seen, item)
 		}
 	}

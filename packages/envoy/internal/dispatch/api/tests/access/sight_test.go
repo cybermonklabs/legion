@@ -191,6 +191,25 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
 }
 
+func TestTheListsOfPeopleAnswerEveryFullMemberWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	for _, path := range []string{"/api/v1/people", "/api/v1/users", "/api/v2/users"} {
+		listed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
+		apitest.RequireTaken(t, path+" as a full member who does not see the private project", listed, http.StatusOK)
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
+			if !strings.Contains(listed.Body.String(), `"`+person+`"`) {
+				t.Errorf("%s as a full member leaves out %s: %s", path, person, listed.Body)
+			}
+		}
+		refused := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightRestricted)
+		code, text := testserver.RefusalOf(t, refused)
+		if want := "GET " + path + " is served to no restricted member"; refused.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() || text != want {
+			t.Errorf("%s as a restricted member: %d %s, want 403 %s %q", path, refused.Code, refused.Body, apicode.RestrictedMember.Name(), want)
+		}
+	}
+}
+
 func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -592,21 +611,6 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Logf("rows the gate refused 401 NO_IDENTITY for a caller that carries no credential, by class: %v", classes)
 }
 
-// TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates: a
-// project-scoped credential's write of a project's row (scopeProject) is the project check's
-// (F0's R-35), not the sight gate's class, though the gate reads its viewer in front of that check
-// for the handler's holds (holdToSight); every read by that credential, and every write by a
-// credential that names no project, stays under the gate. Each request runs the route's own chain,
-// its handler replaced by a counter (throughChain):
-//   - the unlisted person's token naming the private project renames the private issue through
-//     to its handler, by its list, and is held at the project check on a comment on the private
-//     project's document by id, which its person does not read;
-//   - the owner's token naming the private project comments on that document through to its
-//     handler;
-//   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
-//     and the owner's token reads it;
-//   - the unlisted person's person-scoped token, which names no project, and the unlisted
-//     person's sign-in are each answered the gate's 404 on the rename.
 func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -633,7 +637,9 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		ran, status int
 	}{
 		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent},
+			sign(http.MethodPatch, issue, unlisted, rename), 0, http.StatusForbidden},
+		{"the owner's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
+			sign(http.MethodPatch, issue, apitest.NamingToken, rename), 1, http.StatusNoContent},
 		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden},
 		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
@@ -672,20 +678,12 @@ func (reads *failingProjectReads) TraceQueryStart(ctx context.Context, conn *pgx
 	return expired
 }
 
-// TestAScopedListWriteWhoseViewerReadFailsIsRefused: a project-scoped credential's write of a
-// project's row, which its list decides (R-35), still waits on the sight gate's read of what its
-// person reads (holdToSight). When that read fails - here past its deadline - the gate refuses the
-// write with that failure, a server fault (5xx), with the status and refusal code it answers the
-// token's read of the row under the same fault, and no handler runs: it never falls back to the
-// list. The same write without the fault reaches its handler by the list, so the fault is what
-// refuses it.
-func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
+func TestAScopedWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 	t.Parallel()
 	reads := &failingProjectReads{}
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Tracer: reads})
-	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
 	issue := "/api/v1/issues/" + rig.Private.Issue
-	rename := map[string]any{"title": "Renamed by its list"}
+	rename := map[string]any{"title": "Renamed by the owner's token"}
 	keyed := func(request *http.Request) *http.Request {
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		return request
@@ -695,11 +693,11 @@ func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 	}
 	const patch, get = "PATCH /api/v1/issues/{key}", "GET /api/v1/issues/{key}"
 	write, ran, _ := throughChain(t, rig.Served, &reads.projectReads, patch,
-		failing(keyed(rig.Caller.Presenting(t, http.MethodPatch, issue, unlisted, rename))))
+		failing(keyed(rig.Caller.Presenting(t, http.MethodPatch, issue, apitest.NamingToken, rename))))
 	read, readRan, _ := throughChain(t, rig.Served, &reads.projectReads, get,
 		failing(rig.Caller.Presenting(t, http.MethodGet, issue, apitest.NamingToken, nil)))
 	if ran != 0 || write.Code < http.StatusInternalServerError {
-		t.Errorf("the unlisted person's token renames the private issue by its list while its viewer read fails: ran the handler %d times and answered %d %s; want no run and the read's failure",
+		t.Errorf("the owner's token renames the private issue while its viewer read fails: ran the handler %d times and answered %d %s; want no run and the read's failure",
 			ran, write.Code, strings.TrimSpace(write.Body.String()))
 	}
 	if readRan != 0 || read.Code != write.Code || apitest.GateRefusalOf(read).Code != apitest.GateRefusalOf(write).Code {
@@ -707,8 +705,8 @@ func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 			readRan, read.Code, strings.TrimSpace(read.Body.String()), write.Code, strings.TrimSpace(write.Body.String()))
 	}
 	if taken, takenRan, _ := throughChain(t, rig.Served, &reads.projectReads, patch,
-		keyed(rig.Caller.Presenting(t, http.MethodPatch, issue, unlisted, rename))); takenRan != 1 {
-		t.Errorf("the same rename with its viewer read answered: ran the handler %d times and answered %d %s; want the handler once, by its list",
+		keyed(rig.Caller.Presenting(t, http.MethodPatch, issue, apitest.NamingToken, rename))); takenRan != 1 {
+		t.Errorf("the same rename with its viewer read answered: ran the handler %d times and answered %d %s; want the handler once",
 			takenRan, taken.Code, strings.TrimSpace(taken.Body.String()))
 	}
 }

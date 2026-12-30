@@ -28,7 +28,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		testserver.ActivateTaskTeam(t, rig)
 		attempt := rig.PlanCustody(t).Attempt
 		apitest.WantStatus(t, "select the plan while its project is public", rig.SelectPlan(t, rig.Daemon, attempt, work), http.StatusOK)
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(rig.Issue.Key), "bob")
+		rig.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
 		apitest.WantStatus(t, "select the next plan of the private project", rig.SelectPlan(t, rig.Daemon, attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse an attempt that does not hold the plan", rig.SelectPlan(t, rig.Daemon, uuid.NewString(), work), http.StatusConflict)
 	})
@@ -42,9 +42,41 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source's plan task", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
 			apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.PlanCustody(t).ReadinessRevision, "acme/source", "planner")), http.StatusOK))
 		apitest.WantStatus(t, "select the source's plan while the team's project is public", source.SelectPlan(t, holder.Daemon, grant.Attempt, work), http.StatusOK)
-		apitest.MakeProjectPrivateTo(t, source.Database, api.ServerDepsForTest(source.Served).Events, core.LegionProjectOfForTest(holder.Issue.Key), "bob")
+		source.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(holder.Issue.Key))
 		apitest.WantStatus(t, "select the source's next plan from the team's private project", source.SelectPlan(t, holder.Daemon, grant.Attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse a daemon that does not hold the plan", source.SelectPlan(t, other.Daemon, grant.Attempt, work), http.StatusForbidden)
+	})
+	t.Run("a need of a team's project hidden from its daemon's person", func(t *testing.T) {
+		t.Parallel()
+		source := testserver.NewTaskWorkflowRig(t)
+		testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+		source.SetPlan(t, work)
+		holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source's plan task", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
+			apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.PlanCustody(t).ReadinessRevision, "acme/source", "planner")), http.StatusOK))
+		project := core.LegionProjectOfForTest(holder.Issue.Key)
+		apitest.MakeProjectPrivateTo(t, source.Database, api.ServerDepsForTest(source.Served).Events, project, "bob")
+		missing, plan := project+"-999999", uuid.NewString()
+		stored := func() [2]int64 {
+			return [2]int64{apitest.EventHead(t, source.Database), apitest.CountRows(t, source.Database, `select count(*) from workflow_nodes`)}
+		}
+		needing := func(key string) *httptest.ResponseRecorder {
+			return source.Call(t, http.MethodPut, "/plans/"+plan, holder.Daemon, map[string]any{
+				"source": "default", "generation": 1, "tasks": []map[string]any{apitest.GraphTask("work", "dispatch://"+key)},
+				"plan_attempt": grant.Attempt, "architect_session": "session-architect",
+			})
+		}
+		before := stored()
+		hidden, absent := needing(holder.Issue.Key), needing(missing)
+		if hidden.Code < http.StatusBadRequest {
+			t.Errorf("a plan that needs the hidden %s: %d %s, want a refusal", holder.Issue.Key, hidden.Code, hidden.Body)
+		}
+		if differences := apitest.AnswerDifferences(hidden, absent, strings.NewReplacer(missing, holder.Issue.Key)); len(differences) != 0 {
+			t.Errorf("a plan that needs the hidden %s %s", holder.Issue.Key, strings.Join(differences, "; "))
+		}
+		if after := stored(); after != before {
+			t.Errorf("the refused plans moved the event head and the workflow nodes from %v to %v", before, after)
+		}
 	})
 	t.Run("the holder of an imported plan whose text changed", func(t *testing.T) {
 		t.Parallel()
@@ -63,7 +95,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-retained-implementer").Token, "binding_id": uuid.NewString(),
 					"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
 		}), importID, planID, 1)
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(rig.Issue.Key), "bob")
+		rig.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
 		selectText := func(attempt string) *httptest.ResponseRecorder {
 			return rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 				"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{}, "artifact_id": document.ID, "previous_version": 1, "version": 2,
@@ -131,7 +163,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 		testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 		other := second(t, rig, project)
 		rig.SetPlan(t, check)
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, project, "bob")
+		rig.MakePrivateNamingItsWriter(t, project)
 		refuse(t, other, "is already bound to task check in "+rig.Issue.Key, "")
 	})
 	for _, test := range []struct {
@@ -153,7 +185,11 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 			}
 			other := second(t, rig, project).Issue.Key
 			calls := testserver.ServeOriginalPullWithBody(t, rig, http.StatusOK, repo, "Dispatch: "+other)
-			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, project, "bob")
+			if project == core.LegionProjectOfForTest(rig.Issue.Key) {
+				rig.MakePrivateNamingItsWriter(t, project)
+			} else {
+				apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, project, "bob")
+			}
 			refuse(t, rig, "already belongs to other work", other)
 			if calls.Load() == 0 {
 				t.Error("the plan never read the named pull request from GitHub, so its text decided nothing")

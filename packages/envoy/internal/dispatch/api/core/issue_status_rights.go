@@ -417,11 +417,7 @@ func (s *Server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 	if err != nil {
 		return err
 	}
-	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	if AdmittedIssueWriteProject(ctx) != "" {
-		options.AccessMode = pgx.ReadWrite
-	}
-	q, err := pool.BeginTx(ctx, options)
+	q, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}

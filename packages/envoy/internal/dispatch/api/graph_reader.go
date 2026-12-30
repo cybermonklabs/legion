@@ -47,7 +47,7 @@ func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func boundReader(ctx context.Context, caller model.Actor, viewer model.Viewer) model.Actor {
-	if held, resolved := core.ResolvedViewer(ctx, true); resolved {
+	if held, resolved := core.ResolvedViewer(ctx); resolved {
 		viewer = held
 	}
 	caller.Viewer = &viewer

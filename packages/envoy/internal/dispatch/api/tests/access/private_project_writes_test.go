@@ -1,9 +1,5 @@
 //go:build testhooks
 
-//	the check's issue (refuseUncoveredCheck). The project check of a retraction asks about the
-//	retractCheckResult asks again in its transaction (refuseRetractionOfUncoveredCheck).
-//
-// - withinProjectScope refuses a status change of a private project's issue before the
 package access_test
 
 import (
@@ -27,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -212,7 +207,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -267,10 +261,6 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	}
 }
 
-// TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne: refuseUncoveredCheck and
-// refuseRetractionOfUncoveredCheck, the checks of a check's issue's project that readResultRequest
-// that no result holds. Through HTTP, resolveCheck and withinProjectScope refuse such a check
-// If this test fails because it is brittle, delete it.
 func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -338,9 +328,6 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	}
 }
 
-// withinProjectScope and reaches the results route's own check of the check's issue.
-// project: both ask a token's list about the check's issue (refuseUncoveredCheck,
-// If this test fails because it is brittle, delete it.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -445,14 +432,20 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		apitest.RequireTaken(t, "the retraction of the token that names the private project", retract(apitest.NamingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
 	})
 
-	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
+	t.Run("the unlisted person's token naming the private project meets its check as a missing one and its result as a missing result", func(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 		unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
-		recorded := rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
-		apitest.RequireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
+		record := func(token, check string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody(check, "pass", apitest.NewHeadCommit, nil))
+			}
+		}
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9", record(unlisted, "k1"), record(unlisted, "k9"))
+		recorded := record(apitest.NamingToken, "k1")()
+		apitest.RequireTaken(t, "the owner's token's result on k1", recorded, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 		if result.CheckIssueKey != parent {
-			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
+			t.Fatalf("the owner's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
 		}
 		retract := func(id string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {

@@ -415,12 +415,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Every repeatable-read request transaction resolves authoritative grants inside that same transaction through `store.WithTransactionViewerSource`, restores `dispatch_app` and installs all five fresh raw viewer settings before returning, aborting on any grant or setting failure; `store.SetViewer` replaces all five settings on an open transaction without changing its role.
   A GET whose snapshot shows other grants than its gates read, and that has written nothing yet, starts again, at most four times before it fails (`api/read_again.go`), so its gates, statements, arguments and shown names go by one viewer; it starts at the first gate that reads what the caller may see, and the gates outside, which judge the credential alone (`gateCallerScopes`, `gateCallerRule`), run once; a read of several records starts again as a whole; a write or a POST read does not start again, and takes the viewer of its snapshot from `core.SnapshotViewerOf`.
   A GET opens its last snapshot before it writes the first byte, because it cannot start again after that; the run of the API package's tests fails where one opens a snapshot later.
-  Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check keeps its temporary listed-project hold in its read-committed write transaction and in the reads that decide it.
-  On the pool, such a write would not find the issue that it was admitted to, and a check of it could pass because that issue looked missing.
-  So the reads before it that decide it take the same hold: `core.ReadIssueWritePreflight` opens a transaction of its own under the hold, and `core.WithAdmittedReads` gives it to one statement at a time where GitHub answers in between.
-  Every snapshot stays raw.
-  A repeated publication of role holders compares them in its raw snapshot, and reads those of an issue of the listed project as its route's declared owner operation (`roleHolderSetUnchanged`).
-  A close under the hold reads its tasks outside its transaction statement by statement, so that read can miss an attempt that a later statement names: its locked read decides, and takes a GitHub answer only for an inclusion that it finds itself.
+  A write reads under the same viewer projects as a read, on the pool and in its transaction, so it finds a row of a private project only where its person sees the project and its credential's list names it.
 
 - A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`) or every route holds (`everyRouteOwnerRules`: the read of what its caller may see, and the filter of issue keys), and any other rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
   An operation gives an effect nested in it no authority but its own: an event that holds an issue's eligibility needs `OwnerRecordsIssueWrites` on the route, or one of `store.OwnersOfIssueEvents` active around it (`store.QueueAsOwnerWithin`).
@@ -436,10 +431,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
   `RequestViewer` (`internal/dispatch/api/core/graph_reader.go`) resolves the viewer and fails where the context carries none.
-  `core.ViewerFrom` cannot fail, and in a write it includes the hold on the project that the write's credential lists.
+  A check of a write asks `Credential.Sees` of the credential that `core.CredentialOf` builds from that viewer; `access.CredentialCovers` alone decides no write, because it judges the credential's list and never the person.
   While some project is private, a live view is read for callers that resolve alike (`access.CallerKey`), and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
   `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
-  `core.ViewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
+  `core.ViewerFrom` cannot fail: it answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where and in the order it refuses a missing one, for each kind of caller, so neither the text nor the order of a refusal tells that something is hidden.
 
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.

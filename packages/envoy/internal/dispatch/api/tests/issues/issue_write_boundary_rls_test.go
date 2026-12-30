@@ -519,11 +519,11 @@ func TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore(t *testing.T) {
 	}
 }
 
-func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
+func TestAPrivateProjectsIssuePrechecksHoldForAListedPersonsToken(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.PrivateTestProject}, Settle: time.Hour})
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 			root := rig.Issue(t, apitest.PrivateTestProject, "Listed Legion parent", map[string]any{"labels": []string{"legion"}})
 			key := rig.Issue(t, apitest.PrivateTestProject, "Listed child with pending work", map[string]any{"parent": root, "spec": "Context\n"})
 			read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
@@ -536,7 +536,7 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "retain the import's own long repository label", `update issues set labels = $2 where key = $1`, key, []string{own, "before"})
 			apitest.SeedExec(t, rig.Database, "retain the matching imported issue link", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, key, "https://github.com/"+repo+"/issues/1")
 			rig.MakePrivate(t)
-			token := rig.NamingTokenOf(apitest.UnlistedPerson)
+			token := rig.NamingTokenOf(apitest.ListedPerson)
 			before := issueBoundaryRevisionOf(t, rig.Database, key)
 			versions := apitest.UploadedVersionCount(t, rig.Database, issue.PrimaryArtifactID)
 			refused := rig.Send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
@@ -546,17 +546,16 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 			}
 			replacement := []string{own, "after"}
 			accepted := rig.Send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"labels": replacement, "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
-			apitest.RequireTaken(t, "retain the admitted issue's own long repo label", accepted, http.StatusOK)
+			apitest.RequireTaken(t, "retain the private project's issue's own long repo label", accepted, http.StatusOK)
 			if got := apitest.DecodeBody[model.Issue](t, accepted).Labels; !slices.Equal(got, replacement) {
 				t.Fatalf("replacement labels = %v, want %v", got, replacement)
 			}
 			invalid := rig.Send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"labels": []string{own, strings.Repeat("x", 41)}, "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
 			apitest.RequireRefused(t, invalid, http.StatusBadRequest, "LABELS_INPUT")
-			apitest.RequireTaken(t, "admitted write does not widen an ordinary read", rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 		})
 		t.Run(version+"/p0-precheck", func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 			parent := rig.Issue(t, apitest.PrivateTestProject, "Listed priority source", map[string]any{"priority": 0})
 			key := rig.Issue(t, apitest.PrivateTestProject, "Listed priority child", map[string]any{"parent": parent, "priority": 1, "spec": "Context\n"})
 			read := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+key, nil)
@@ -565,7 +564,7 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.MakePrivate(t)
-			token := rig.NamingTokenOf(apitest.UnlistedPerson)
+			token := rig.NamingTokenOf(apitest.ListedPerson)
 			before := issueBoundaryRevisionOf(t, rig.Database, key)
 			versions := apitest.UploadedVersionCount(t, rig.Database, issue.PrimaryArtifactID)
 			response := rig.Send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"status": "done", "priority": nil, "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
@@ -573,21 +572,20 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 			if after := issueBoundaryRevisionOf(t, rig.Database, key); after != before || apitest.UploadedVersionCount(t, rig.Database, issue.PrimaryArtifactID) != versions {
 				t.Fatal("refused listed P0 close settled the document or changed the issue")
 			}
-			apitest.RequireTaken(t, "P0 precheck does not widen an ordinary read", rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 		})
 	}
 }
 
-func TestListedNeedsRemovalUsesItsAdmittedProject(t *testing.T) {
+func TestAListedPersonsTokenRemovesABlockerOfItsPrivateProject(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, field := range []string{"needs_remove", "blocked_by"} {
 			t.Run(version+"/"+field, func(t *testing.T) {
 				rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-				testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+				testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 				target := rig.Issue(t, apitest.PrivateTestProject, "A listed blocker", nil)
 				key := rig.Issue(t, apitest.PrivateTestProject, "Its listed blocked issue", map[string]any{"blocked_by": []string{target}})
 				rig.MakePrivate(t)
-				token := rig.NamingTokenOf(apitest.UnlistedPerson)
+				token := rig.NamingTokenOf(apitest.ListedPerson)
 				list := []string{}
 				if field == "needs_remove" {
 					list = []string{target}
@@ -595,51 +593,50 @@ func TestListedNeedsRemovalUsesItsAdmittedProject(t *testing.T) {
 				response := rig.Send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{
 					field: list, "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession},
 				})
-				apitest.RequireTaken(t, "remove the blocker through the admitted write", response, http.StatusOK)
+				apitest.RequireTaken(t, "remove the blocker", response, http.StatusOK)
 				if field == "needs_remove" {
 					requireBlockerChange(t, "listed-project removal", apitest.DecodeBody[blockerChangeAnswer](t, response), nil, nil, []string{target})
 				}
 				if apitest.CountRows(t, rig.Database, `select count(*) from issue_links where issue_key = $1`, key) != 0 {
-					t.Fatal("admitted removal retained its authorized blocker")
+					t.Fatal("the removal kept the blocker")
 				}
-				apitest.RequireTaken(t, "removal admission does not widen ordinary reads", rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+target, nil), http.StatusNotFound)
 			})
 		}
 	}
 }
 
-func TestListedAskCreateChecksItsAdmittedProject(t *testing.T) {
+func TestAListedPersonsTokenAsksOnItsPrivateProjectsIssue(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 			key := rig.Issue(t, apitest.PrivateTestProject, "A listed issue", nil)
 			rig.MakePrivate(t)
-			token := rig.NamingTokenOf(apitest.UnlistedPerson)
+			token := rig.NamingTokenOf(apitest.ListedPerson)
 			response := rig.Send(t, token, http.MethodPost, "/api/"+version+"/issues/"+key+"/asks", map[string]any{
 				"question": "Which harbor light fails first?", "options": []map[string]any{{"label": "North"}, {"label": "South"}},
 				"actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession},
 			})
-			apitest.RequireTaken(t, "ask on the admitted issue", response, http.StatusCreated)
+			apitest.RequireTaken(t, "ask on the private project's issue", response, http.StatusCreated)
 			got := apitest.DecodeBody[struct {
 				Advice struct {
 					Suggestions displaymodel.Suggestions `json:"suggestions"`
 				} `json:"advice"`
 			}](t, response).Advice.Suggestions
 			if got.Outcome != core.RelatedNoneForTest {
-				t.Fatalf("the admitted ask's related check = %+v, want %s", got, core.RelatedNoneForTest)
+				t.Fatalf("the ask's related check = %+v, want %s", got, core.RelatedNoneForTest)
 			}
-			apitest.RequireTaken(t, "ask admission does not widen ordinary reads", rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 		})
 	}
 }
 
-func TestListedWritesFindTheirAdmittedIssue(t *testing.T) {
+func TestAWriteUnderAPrivateProjectsIssueNeedsItsPersonAndItsList(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	key := rig.Issue(t, apitest.PrivateTestProject, "A listed issue to write under", nil)
 	rig.MakePrivate(t)
-	listed := rig.NamingTokenOf(apitest.UnlistedPerson)
+	listed, naming := rig.NamingTokenOf(apitest.ListedPerson), rig.NamingTokenOf(apitest.UnlistedPerson)
 	unlisted := "the unlisted person's own token"
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
 	answer.Person, answer.ProjectScope, answer.Projects = apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil
@@ -655,18 +652,18 @@ func TestListedWritesFindTheirAdmittedIssue(t *testing.T) {
 		body                  map[string]any
 		status                int
 	}{
-		{http.MethodPost, "v1", "/comments", text(nil), http.StatusForbidden},
-		{http.MethodPost, "v2", "/comments", text(nil), http.StatusForbidden},
+		{http.MethodPost, "v1", "/comments", text(nil), http.StatusCreated},
+		{http.MethodPost, "v2", "/comments", text(nil), http.StatusCreated},
 		{http.MethodPost, "v1", "/messages", text(nil), http.StatusCreated},
 		{http.MethodPost, "v2", "/messages", text(nil), http.StatusCreated},
 		{http.MethodPost, "v1", "/asks", text(map[string]any{"question": "Which harbor light fails first?"}), http.StatusCreated},
 		{http.MethodPost, "v1", "/handoffs/test", text(map[string]any{"body": `{"tested":"H1"}`}), http.StatusCreated},
 		{http.MethodPost, "v2", "/handoffs", text(map[string]any{"phase": "test", "body": `{"tested":"H2"}`}), http.StatusCreated},
 		{http.MethodPost, "v1", "/constraints", map[string]any{"actor": actor, "standard": "RFC 9110", "reference": "section 9.2.2"}, http.StatusCreated},
-		{http.MethodPost, "v1", "/artifacts", nil, http.StatusNotFound},
-		{http.MethodPost, "v2", "/artifacts", nil, http.StatusNotFound},
-		{http.MethodDelete, "v1", "/subscribers/" + apitest.BrokerTestSession, nil, http.StatusNotFound},
-		{http.MethodDelete, "v2", "/subscribers/" + apitest.BrokerTestSession, nil, http.StatusNotFound},
+		{http.MethodPost, "v1", "/artifacts", nil, http.StatusCreated},
+		{http.MethodPost, "v2", "/artifacts", nil, http.StatusCreated},
+		{http.MethodDelete, "v1", "/subscribers/" + apitest.BrokerTestSession, nil, 0},
+		{http.MethodDelete, "v2", "/subscribers/" + apitest.BrokerTestSession, nil, 0},
 	} {
 		t.Run(write.version+write.path, func(t *testing.T) {
 			send := func(token, issue string) *httptest.ResponseRecorder {
@@ -678,17 +675,23 @@ func TestListedWritesFindTheirAdmittedIssue(t *testing.T) {
 			}
 			missing := apitest.PrivateTestProject + "-999999"
 			before := rig.Written(t, key)
-			hidden, absent := send(unlisted, key), send(unlisted, missing)
-			if hidden.Code != http.StatusNotFound || hidden.Code != absent.Code ||
-				strings.ReplaceAll(hidden.Body.String(), key, "KEY") != strings.ReplaceAll(absent.Body.String(), missing, "KEY") {
-				t.Errorf("under an issue the caller cannot see: %d %s, and under a missing one %d %s; want one 404 for both",
-					hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+			for _, refused := range []struct {
+				token, code string
+				status      int
+			}{{unlisted, "", http.StatusNotFound}, {naming, "PROJECT_SCOPE", http.StatusForbidden}} {
+				hidden, absent := send(refused.token, key), send(refused.token, missing)
+				if hidden.Code != refused.status || !strings.Contains(hidden.Body.String(), refused.code) || hidden.Code != absent.Code ||
+					strings.ReplaceAll(hidden.Body.String(), key, "KEY") != strings.ReplaceAll(absent.Body.String(), missing, "KEY") {
+					t.Errorf("%s, under an issue its person cannot see: %d %s, and under a missing one %d %s; want one %d %s for both",
+						refused.token, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String(), refused.status, refused.code)
+				}
 			}
 			if after := rig.Written(t, key); after != before {
 				t.Errorf("the refused write changed %s to %s", before, after)
 			}
-			apitest.RequireTaken(t, "under the issue of the project the token lists, as main answers it", send(listed, key), write.status)
+			if write.status != 0 {
+				apitest.RequireTaken(t, "under the issue, by the token of a person on the project's list", send(listed, key), write.status)
+			}
 		})
 	}
-	apitest.RequireTaken(t, "the admitted writes do not widen an ordinary read", rig.Send(t, listed, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 }

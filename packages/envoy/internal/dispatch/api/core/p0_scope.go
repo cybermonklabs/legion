@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -397,10 +396,10 @@ const SpecWriterArchitectRole = "architect"
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent
-// that no issue holds or that a credential naming one project does not cover
-// (access.CredentialCovers), whose refusal the create's own read of its parent answers
+// that no issue holds or that a credential naming one project does not see
+// (access.Credential.Sees), whose refusal the create's own read of its parent answers
 // (readCreateParent), so a 403 naming p0 never tells such a caller that a private parent exists.
-// The coverage test is of parent alone, never of the issue its priority comes from: the walk reads
+// The sight test is of parent alone, never of the issue its priority comes from: the walk reads
 // the chain whole. The create's second check runs in its transaction, after the dependency
 // lock and the read of the parent. The project owner lock holds the controller binding until
 // commit. This check decides the write.
@@ -418,7 +417,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
+	if writer.CallerProject != "" && !ListedCredential(ctx, writer.CallerProject).Sees(standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

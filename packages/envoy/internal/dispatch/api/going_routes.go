@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -95,7 +94,6 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 		return
 	}
-	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
 	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -112,7 +110,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
+		if !found || !core.CredentialOf(viewer, covers).Sees(project, private) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}

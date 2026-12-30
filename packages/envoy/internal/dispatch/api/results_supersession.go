@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -173,7 +172,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 		if err != nil {
 			return displaymodel.CheckResult{}, err
 		}
-		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
+		if project == "" || !core.ListedCredential(ctx, callerProject).Sees(project, private) {
 			return displaymodel.CheckResult{}, core.OutsideProjectScopeError(callerProject)
 		}
 	}

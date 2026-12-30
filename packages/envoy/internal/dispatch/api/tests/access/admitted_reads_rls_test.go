@@ -30,7 +30,7 @@ func TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks(t *testing.T) {
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
 	unmet := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
-	rig.HideFrom(t, rig.Daemon)
+	rig.MakePrivate(t, rig.Daemon)
 	hidden := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 	if code, _ := testserver.RefusalOf(t, unmet); hidden.Code != unmet.Code || !strings.Contains(hidden.Body.String(), code) || rig.Status(t) == "done" {
 		t.Fatalf("with a check unmet the close answers %d %s, and %d %s before its project was private", hidden.Code, hidden.Body, unmet.Code, unmet.Body)
@@ -38,7 +38,7 @@ func TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks(t *testing.T) {
 	apitest.GiveProjectBackToTheReader(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, rig.Project)
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)
 	rig.PassStands(t, "k1", model.PassStandsYes)
-	rig.HideFrom(t, rig.Daemon)
+	rig.MakePrivate(t, rig.Daemon)
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 		t.Fatalf("the private project's close left mark %+v, want a verified one", mark)
@@ -61,11 +61,11 @@ func TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks(t *testing.T) {
 		}
 	}
 	wantRefusal("while its project is public")
-	rig.HideFrom(t, worker)
+	rig.MakePrivate(t, worker)
 	wantRefusal("in the private project")
 	apitest.GiveProjectBackToTheReader(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, rig.Project)
 	rig.Record(t, "k1", "pass", fmt.Sprintf("%040d", 5))
-	rig.HideFrom(t, worker)
+	rig.MakePrivate(t, worker)
 	apitest.WantStatus(t, "close the private project's issue once its check passes", rig.Send(t, http.MethodPatch, "", worker, done), http.StatusOK)
 }
 
@@ -96,7 +96,7 @@ func TestAResultInAPrivateProjectIsHeldToItsIssue(t *testing.T) {
 		}
 	}
 	refuseUnknown("while its project is public")
-	rig.HideFrom(t, worker)
+	rig.MakePrivate(t, worker)
 	refuseUnknown("in the private project")
 	apitest.WantStatus(t, "repeat the same role holders in the private project", rig.Send(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, holders), http.StatusOK)
 	private := apitest.DecodeBody[api.CheckResultDryRunForTest](t, apitest.WantStatus(t, "preview the result in the private project",
@@ -152,7 +152,7 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 				edit := map[string]any{"name": "verification.md", "content": test.later,
 					"precondition": apitest.UploadBaseNamed(t, rig.Handler, artifacts, "verification.md")}
 				if private {
-					rig.HideFrom(t, worker)
+					rig.MakePrivate(t, worker)
 				}
 				answered := make(chan *httptest.ResponseRecorder, 1)
 				go func() {
@@ -205,9 +205,8 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	byDaemon := testserver.TourCaller{Token: "the-listed-daemon", Broker: caller}
 	apitest.RequireTaken(t, "publish the session as the project's controller", testserver.PeopleRequest(t, request, http.MethodPut, apitest.ControllerAPIPath("PRIV"), byDaemon,
 		map[string]any{"session": apitest.BrokerTestSession, "revision": 1}), http.StatusOK)
-	for _, project := range []string{"PRIV", "ELSE"} {
-		apitest.MakeProjectPrivateTo(t, database, api.ServerDepsForTest(request.Served).Events, project, "bob")
-	}
+	request.MakePrivateNamingItsWriter(t, "PRIV")
+	apitest.MakeProjectPrivateTo(t, database, api.ServerDepsForTest(request.Served).Events, "ELSE", "bob")
 	steps := func(actor map[string]any, steps ...string) map[string]any {
 		return map[string]any{"gated_steps": steps, "actor": actor}
 	}
@@ -255,7 +254,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	for _, project := range listed.Items {
 		counts[project.Key] = project.OpenAsks
 	}
-	if want := map[string]int{"PUB": 0, "PRIV": 1, "ELSE": 0}; len(listed.Items) != len(want) || !maps.Equal(counts, want) {
+	if want := map[string]int{"PUB": 0, "PRIV": 3, "ELSE": 0}; len(listed.Items) != len(want) || !maps.Equal(counts, want) {
 		t.Errorf("a read lists the projects with %v open questions, want %v, those that its caller sees", counts, want)
 	}
 }

@@ -64,7 +64,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	callerProject := caller.CallerProject
 	if ProjectKeyPattern.MatchString(input.Project) {
-		viewer, resolved := ResolvedViewer(ctx, true)
+		viewer, resolved := ResolvedViewer(ctx)
 		if !resolved {
 			if viewer, err = s.ViewerAt(ctx, caller.Caller); err != nil {
 				return issueCreate{}, err
@@ -75,8 +75,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 			if err != nil {
 				return issueCreate{}, err
 			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
+			if !found || !CredentialOf(viewer, callerProject).Sees(input.Project, private) {
 				return issueCreate{}, pgx.ErrNoRows
 			}
 		}

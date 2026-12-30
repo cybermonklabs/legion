@@ -123,7 +123,6 @@ func (rig *PrivateDocumentRig) DeniedCallers(t *testing.T) []apitest.DocumentCal
 	}
 }
 
-// id, as a target that resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope); the document
 func (rig *PrivateDocumentRig) CredentialCallers(t *testing.T) []apitest.DocumentCaller {
 	t.Helper()
 	const personScoped = "the unlisted person's person-scoped token"
@@ -147,7 +146,7 @@ func (rig *PrivateDocumentRig) CredentialCallers(t *testing.T) []apitest.Documen
 	return []apitest.DocumentCaller{
 		{Name: "by an agent's broker token that names another project", Present: broker(apitest.ScopedToken), Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{Name: "by the unlisted person's broker token that names the private project", Present: broker(rig.NamingTokenOf(apitest.UnlistedPerson)),
-			Refuses: refusing(apicode.OAuthScopeRequired, removals...), WritesByIDAlone: true},
+			Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{Name: "by the deployment's shared session token naming its session", Present: shared,
 			Body: `{"actor":{"kind":"session","id":"abcdef0123456789"}}`, Refuses: refusing(apicode.OAuthScopeRequired, removals...)},
 		{Name: "by the deployment's shared session token naming no writer", Present: shared, Refuses: namingNoWriter},

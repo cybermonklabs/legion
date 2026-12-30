@@ -120,11 +120,9 @@ func TestACheckByATokenForAProjectItsPersonDoesNotReadAnswersAsItsCall(t *testin
 	}
 	filed := map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by its project's token", "force": true}
 	title := map[string]any{"title": "Renamed by its project's token"}
-	renamed := wantTargetWritable()
-	renamed.Status = http.StatusOK
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "a title in the project it names", command: "dispatch_issue_update", class: hidden,
-			targets: map[string]string{"issue": named}, policy: title, want: renamed,
+			targets: map[string]string{"issue": named}, policy: title, want: apitest.WantDenied("PROJECT_SCOPE"),
 			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + named, body: title}},
 		{name: "a comment in the project it names", command: "dispatch_comment", class: hidden,
 			targets: map[string]string{"issue": named}, policy: map[string]any{"body": "By its project's token."},

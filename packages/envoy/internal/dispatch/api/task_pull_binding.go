@@ -58,15 +58,7 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 	prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
-	var inherited string
-	var until int
-	var normalizeErr error
-	if err := s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
-		inherited, until, normalizeErr = normalizeTaskPullRequests(ctx, q, issue, tasks)
-		return nil
-	}); err != nil {
-		return taskPullReads{}, err
-	}
+	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
 	prepareSlots(preview)
@@ -86,9 +78,7 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		err := pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
 			ref.Repository, ref.Number).Scan(&boundIssue, &boundTask)
 		if err == nil {
-			if err := s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
-				return reads.checkTaskPullBinding(ctx, q, issue, task, boundIssue, boundTask)
-			}); err != nil {
+			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
 			continue

@@ -174,32 +174,23 @@ type LazyViewer struct {
 	Read     atomic.Bool  `json:"-" dispatch:"private"`
 	Viewer   model.Viewer `json:"-" dispatch:"private"`
 	Err      error        `json:"-" dispatch:"private"`
-	hold     atomic.Pointer[model.Viewer]
-	listed   atomic.Pointer[string]
-
-	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
+	prepared atomic.Pointer[store.PreparedViewer]
 }
 
 func storeViewerOf(viewer model.Viewer) store.Viewer {
 	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open}
 }
 
-func (v *LazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) {
-	viewer, kept := v.Viewer, &v.prepared
-	if write {
-		if hold := v.hold.Load(); hold != nil {
-			viewer, kept = *hold, &v.preparedHold
-		}
-	}
-	if prepared := kept.Load(); prepared != nil {
+func (v *LazyViewer) prepareForStore() (*store.PreparedViewer, error) {
+	if prepared := v.prepared.Load(); prepared != nil {
 		return prepared, nil
 	}
-	if viewer.All {
+	if v.Viewer.All {
 		return nil, errServerViewerOnRequest
 	}
-	prepared, err := store.Prepare(storeViewerOf(viewer))
+	prepared, err := store.Prepare(storeViewerOf(v.Viewer))
 	if err == nil {
-		kept.Store(prepared)
+		v.prepared.Store(prepared)
 	}
 	return prepared, err
 }
@@ -264,13 +255,7 @@ func (s *Server) storeViewer(ctx context.Context) (*store.PreparedViewer, error)
 	if _, err := s.RequestViewer(ctx); err != nil {
 		return nil, err
 	}
-	return lazy.prepareForStore(ctx.Value(admittedReadsKey{}) != nil)
-}
-
-type admittedReadsKey struct{}
-
-func WithAdmittedReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, admittedReadsKey{}, true)
+	return lazy.prepareForStore()
 }
 
 func (s *Server) TransactionViewer(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
@@ -282,8 +267,7 @@ func (s *Server) TransactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		if _, err := s.RequestViewer(ctx); err != nil {
 			return ctx, nil, err
 		}
-		write := (options.IsoLevel == "" || options.IsoLevel == pgx.ReadCommitted) && options.AccessMode != pgx.ReadOnly
-		prepared, err := lazy.prepareForStore(write)
+		prepared, err := lazy.prepareForStore()
 		return ctx, prepared, err
 	}
 	if !carried {
@@ -310,7 +294,7 @@ func (s *Server) TransactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		}
 	}
 	fresh := &LazyViewer{Caller: lazy.Caller, Viewer: read, held: lazy.held, snapshot: true}
-	prepared, err := fresh.prepareForStore(false)
+	prepared, err := fresh.prepareForStore()
 	return withReadViewer(ctx, fresh), prepared, err
 }
 

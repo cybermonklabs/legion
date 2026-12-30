@@ -141,7 +141,6 @@ func (s *server) planStatusChangeUnderLocks(
 func (s *server) planStatusChangeOn(
 	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
 ) (statusChangePlan, *core.StatusChangeRead, error) {
-	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.CallerProject
 	var credential access.Credential
 	if callerProject != "" {
@@ -150,7 +149,7 @@ func (s *server) planStatusChangeOn(
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
-		if project == "" || !access.CredentialCovers(credential, project, private) {
+		if project == "" || !credential.Sees(project, private) {
 			return statusChangePlan{}, nil, core.OutsideProjectScopeError(callerProject)
 		}
 	}
@@ -221,7 +220,7 @@ func visibleStatusChangeSteps(
 	if callerProject != "" || hides {
 		leftOut = read.LeftOut(func(key string) bool {
 			row := rows[key]
-			return callerProject != "" && !access.CredentialCovers(credential, row.Project, row.Private) ||
+			return callerProject != "" && !credential.Sees(row.Project, row.Private) ||
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}

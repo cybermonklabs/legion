@@ -303,8 +303,6 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
-var HoldListedProjectForTest = holdListedProject
-
 var HoldsForForTest = holdsFor
 
 var HoldsSegmentsForTest = holdsSegments

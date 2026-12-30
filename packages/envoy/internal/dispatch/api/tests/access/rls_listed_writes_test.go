@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	listedWritesOwner = "bob"
 	listedBySession   = "a session's token"
 	listedByDaemon    = "the project's Legion daemon"
 	listedByOwnCaller = "the drive's own caller"
@@ -226,8 +225,8 @@ func requireListedWrites(t *testing.T, part int) {
 		}
 	}
 	slices.Sort(refused)
-	t.Logf("writes taken with a project private to %s that a credential of %s lists: %v; %d refused:\n%s",
-		listedWritesOwner, apitest.BrokerTestPerson, taken, len(refused), strings.Join(refused, "\n"))
+	t.Logf("writes taken with a project of %s that names %s on its access list and that a credential of theirs lists: %v; %d refused:\n%s",
+		apitest.UnlistedPerson, apitest.BrokerTestPerson, taken, len(refused), strings.Join(refused, "\n"))
 	if len(answered) == 0 {
 		t.Error("no write was sent, so the comparison shows nothing")
 	}
@@ -301,7 +300,7 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 		}
 		world.awaitQuiet(t)
 		for _, project := range targets {
-			apitest.MakeProjectPrivateTo(t, world.tour.Database, api.ServerDepsForTest(world.tour.Served).Events, project, listedWritesOwner)
+			world.tour.MakePrivateNamingItsWriter(t, project)
 		}
 		key := uuid.NewString()
 		for attempt := range answers[index] {

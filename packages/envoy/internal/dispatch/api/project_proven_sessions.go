@@ -45,7 +45,7 @@ func (s *server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	project, err := scanListedProject(s.Deps.Store.Pool.QueryRow(core.WithAdmittedReads(r.Context()), projectRowQuery, key))
+	project, err := scanListedProject(s.Deps.Store.Pool.QueryRow(r.Context(), projectRowQuery, key))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

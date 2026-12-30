@@ -834,19 +834,6 @@ func TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy(t *testing.T) {
 	}
 }
 
-// TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere: a broker token that
-// names a private project and acts for a person who cannot read it begins no near-copy read in that
-// project on any route that creates an issue, so the gate's test of what its creator reads
-// (access.ProjectClause in duplicateCandidateSQL) never meets such a creator. Both create routes
-// hold the project their body names to the person's own viewer, since the sight gate leaves no
-// write whose project is in its body to the token's list (holdsEveryCaller): the unlisted person's
-// copy of a private issue begins no read, writes nothing, and is answered byte for byte as a create
-// into a project that does not exist, 404 NOT_FOUND, so it names none of the project's issues. The
-// listed person's token's copy begins one read on each route and is refused naming the private
-// issue, which shows the copy meets the gate. The Legion outage's join, whose path names the
-// project, creates by the token's list, and its create runs no gate: the project's daemon token,
-// acting for the unlisted person, opens the outage's issue in the private project, begins no read,
-// and is answered the outage record alone.
 func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.NearCopyVerdictOptions(t))
@@ -885,9 +872,9 @@ func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *
 		})
 	}
 
-	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	const daemon = "the private project's daemon's token, acting for the listed person"
 	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
-	answer.Person = apitest.UnlistedPerson
+	answer.Person = apitest.ListedPerson
 	rig.Broker.Says(daemon, answer)
 	joined, began := readsOf(func() *httptest.ResponseRecorder {
 		return rig.Send(t, daemon, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/legion-outages",

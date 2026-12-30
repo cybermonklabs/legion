@@ -140,7 +140,7 @@ const indexedPathBytes = 2000
 // by the rules that do not read it: their refusal stands, and otherwise the answer is the
 // stand-in's.
 func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, caller core.RuleCaller, planned plannedStep, judge core.CapabilityJudge) (core.CapabilityStepAnswer, error) {
-	step := core.RuleStep{Route: planned.route, Path: planned.values, SentPath: planned.path, Body: planned.body, File: planned.call.file, StandIns: planned.call.standIns, Linked: planned.call.linked, Tx: tx,
+	step := core.RuleStep{Route: planned.route, Path: planned.values, SentPath: planned.path, Body: planned.body, File: planned.call.file, StandIns: planned.call.standIns, Linked: planned.call.linked,
 		RefusalOf: func(err error) (int, string, string) {
 			refusal := s.handlerRefusalOf(nil, err)
 			return refusal.status, refusal.code, refusal.message
@@ -161,9 +161,6 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		})
 	}
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge, routeLayerTable())
-	if ended := step.EndListedProject(ctx, caller.Viewer); ended != nil {
-		return core.CapabilityStepAnswer{}, errors.Join(err, ended)
-	}
 	pending := step.Pending()
 	if pending == nil {
 		pending = planned.call.closing
@@ -262,8 +259,7 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
 	route := *step.Route
 	if !holdsEveryCaller(route) && caller.Project != "" {
-		holdListedProject(ctx, caller.Viewer, caller.Project)
-		return layerJudgement{marked: ctx}, step.ReadListedProject(ctx)
+		return layerJudgement{marked: ctx}, nil
 	}
 	if route.IDs != nil && route.IDs.Kind == "comment" {
 		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {

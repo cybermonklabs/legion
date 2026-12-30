@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A token that names a private project writes into it only while the token's person may see the
+  project. Without that, a write to the project, to an issue in it or to a body that names either
+  gets the answer of the same write to one that does not exist, before the body is read, and
+  stores nothing. A person on the project's list, and a credential that names no person, write as
+  before. The lists of people (`GET /api/v1/people`, `GET /api/v1/users` and `GET /api/v2/users`)
+  still answer every full member, and now refuse a limited member with the sentence of a
+  deployment-wide list.
+time: 2026-12-30T13:15:00Z
+custom:
+  Issue: INFRA-7181

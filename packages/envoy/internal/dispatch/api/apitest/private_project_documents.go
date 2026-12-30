@@ -29,8 +29,6 @@ type DocumentCaller struct {
 	Body      string
 	Session   string
 	Refuses   map[string]apicode.Code
-	// person on such a write alone (withinProjectScope). On a write that names the document by
-	WritesByIDAlone bool
 }
 
 func HiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer, byID bool) (fault string, residual bool) {

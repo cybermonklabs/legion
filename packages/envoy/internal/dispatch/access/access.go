@@ -680,10 +680,9 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // its resume reads it: every credential's but a broker token's, whose list is answered only while
 // some project is private or its person is a restricted member, as it was before (R9). Open is
 // every viewer that is not a restricted member's.
-// What a broker token that names one project writes, CredentialCovers states: every project's
-// objects that a credential naming no project may write, but for a private project that the token
-// does not name. Each write check of internal/dispatch/api asks it with the visibility of the
-// project that the write names.
+// What a broker token that names one project writes, Credential.Sees states: the objects of every
+// project that it reads. Each write check of internal/dispatch/api asks it with the visibility of
+// the project that the write names.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
 	credential, err := visibilityCredentialOf(actor)
 	if err != nil {

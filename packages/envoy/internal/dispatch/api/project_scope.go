@@ -217,15 +217,13 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	credential := core.CredentialOf(reads, callerProject)
+	credential.Restricted = credential.Restricted || (token != nil && token.ResultsOnly) || delegatedWrite || route.OwnProjectOnly
 	belongsTo, private, err := resolveProjectScope(ctx, q, path, resolve)
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
-	}
-	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !reads.Reads(belongsTo) {
+	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !credential.Sees(belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
@@ -233,8 +231,7 @@ func (s *server) projectScopeRefusal(
 		if err != nil {
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
-		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			route.HidesRow != nil && !reads.Reads(checkProject) {
+		if checkProject == "" || !credential.Sees(checkProject, checkPrivate) {
 			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}

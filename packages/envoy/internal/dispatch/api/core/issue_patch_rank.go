@@ -79,10 +79,11 @@ func (first *firstIssueRead) look(ctx context.Context, q Queryer, writer IssueWr
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	call.firstRead = &firstIssueRead{}
 	if namesLongBlockerList(call) {
-		if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
-			call.seenBlockers, err = seenBlockersForLongLists(ctx, q, call)
-			return err
-		}); err != nil {
+		pool, err := s.ReadyPool()
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if call.seenBlockers, err = seenBlockersForLongLists(ctx, pool, call); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -248,20 +249,4 @@ func seenBlockersForLongLists(ctx context.Context, q Queryer, call IssueWriteCal
 		return nil, err
 	}
 	return seen, nil
-}
-
-func (s *Server) ReadIssueWritePreflight(ctx context.Context, read func(Queryer) error) error {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	if AdmittedIssueWriteProject(ctx) == "" {
-		return read(pool)
-	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	return read(tx)
 }

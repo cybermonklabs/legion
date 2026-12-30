@@ -90,7 +90,7 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	key := step.Path.PathValue("key")
-	check, checkErr := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
+	check, checkErr := s.resolveCheckRows(ctx, q, key, caller.Project, input.Check)
 	if checkErr != nil {
 		return resultIndexAtCall(checkErr)
 	}
@@ -172,7 +172,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q core.Queryer, caller co
 		return nil, err
 	}
 	key := step.Path.PathValue("key")
-	check, err := s.resolveResultCheckForStep(ctx, q, caller, key, input.Check)
+	check, err := s.resolveCheckRows(ctx, q, key, caller.Project, input.Check)
 	if err != nil {
 		return resultIndexAtCall(err)
 	}
@@ -212,34 +212,6 @@ func resultIndexAtCall(err error) (*core.RuleAtCall, error) {
 			"the result write retries a check whose block index is owed, and only that retry determines whether the index is ready"), nil
 	}
 	return nil, err
-}
-
-func (s *server) resolveResultCheckForStep(ctx context.Context, q core.Queryer, caller core.RuleCaller, key, value string) (resolvedCheck, error) {
-	if caller.Project == "" || caller.Viewer.Reads(caller.Project) {
-		return s.resolveCheckRows(ctx, q, key, caller.Project, value)
-	}
-	read, readErr := s.resolveCheckRows(core.WithStepViewer(ctx, caller.Actor, caller.Viewer), q, key, caller.Project, value)
-	var readRefusal handlerRefusal
-	if readErr != nil {
-		readRefusal = s.handlerRefusalOf(nil, readErr)
-		if readRefusal.status >= http.StatusInternalServerError {
-			return resolvedCheck{}, readErr
-		}
-	}
-	check, err := s.resolveCheckRows(ctx, q, key, caller.Project, value)
-	if readErr == nil && err == nil && read.checkBlockRef == check.checkBlockRef {
-		return check, nil
-	}
-	if err != nil {
-		refusal := s.handlerRefusalOf(nil, err)
-		if refusal.status >= http.StatusInternalServerError {
-			return resolvedCheck{}, err
-		}
-		if readErr != nil && refusal == readRefusal {
-			return resolvedCheck{}, readErr
-		}
-	}
-	return resolvedCheck{}, core.ErrStepTargetUnreadable
 }
 
 func (s *server) judgeDeploy(_ context.Context, _ core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {

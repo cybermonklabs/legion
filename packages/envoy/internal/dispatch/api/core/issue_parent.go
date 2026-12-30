@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -184,7 +183,7 @@ func dependencyTargetSeen(ctx context.Context, caller string) func(dependencyKey
 	credential := ListedCredential(ctx, caller)
 	return func(dependency dependencyKey) bool {
 		return (caller == "" || dependency.project != "" &&
-			access.CredentialCovers(credential, dependency.project, dependency.private)) && seen(dependency.project)
+			credential.Sees(dependency.project, dependency.private)) && seen(dependency.project)
 	}
 }
 
@@ -244,7 +243,7 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []strin
 	visible := make(map[string]bool, len(named))
 	for _, issue := range named {
 		visible[issue.key] = issue.project != "" && seen(issue.project) &&
-			(caller == "" || access.CredentialCovers(credential, issue.project, issue.private))
+			(caller == "" || credential.Sees(issue.project, issue.private))
 	}
 	return visible, nil
 }
@@ -386,7 +385,7 @@ func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent str
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
+	if parentProject == "" || (caller != "" && !ListedCredential(ctx, caller).Sees(parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	above, err := refs.IssueAncestors(ctx, q, parent)
@@ -570,7 +569,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
-			!access.CredentialCovers(ListedCredential(ctx, caller), targetProject, targetPrivate) {
+			!ListedCredential(ctx, caller).Sees(targetProject, targetPrivate) {
 			return waits.notFound(target)
 		}
 	}

@@ -770,7 +770,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if err != nil {
 		return err
 	}
-	project, err := s.readAdmittedReportProject(ctx, target.Issue)
+	project, err := readReportProject(ctx, pool, target.Issue)
 	if err != nil {
 		return err
 	}
@@ -802,14 +802,6 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return errReportWriteRoute
 	}
 	return nil
-}
-
-func (s *server) readAdmittedReportProject(ctx context.Context, issue string) (project string, err error) {
-	err = s.ReadIssueWritePreflight(ctx, func(q core.Queryer) (err error) {
-		project, err = readReportProject(ctx, q, issue)
-		return err
-	})
-	return project, err
 }
 
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
@@ -1302,12 +1294,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		return
 	}
 	replay := point.Receipt != ""
-	var project string
-	if replay {
-		project, err = s.readAdmittedReportProject(ctx, target.Issue)
-	} else {
-		project, err = readReportProject(ctx, pool, target.Issue)
-	}
+	project, err := readReportProject(ctx, pool, target.Issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
@@ -182,7 +181,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := core.WithAdmittedReads(r.Context())
+	ctx := r.Context()
 	if request.input.CarriedFrom != nil {
 		if _, err := s.prepareResultCarry(ctx, pool, request.check, &request.input); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -252,7 +251,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
-	ctx := core.WithAdmittedReads(r.Context())
+	ctx := r.Context()
 	var waitedForIndex bool
 	check, err := withResultIndexRetry(ctx, s, &waitedForIndex, func() (resolvedCheck, error) {
 		return s.resolveCheck(ctx, pool, issueKey, callerProject, input.Check)
@@ -314,23 +313,18 @@ func refuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssu
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
+	if !core.ListedCredential(ctx, caller).Sees(project, private) {
 		return unknownCheck(check)
 	}
 	return nil
 }
 
 func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, error) {
-	if _, resolved := core.ResolvedViewer(ctx, true); !resolved {
+	if _, resolved := core.ResolvedViewer(ctx); !resolved {
 		return ctx, nil
 	}
 	readCtx, _, err := core.SnapshotViewerOf(ctx, q)
 	return readCtx, err
-}
-
-func seesResultProject(ctx, readCtx context.Context, caller, project string, private bool) bool {
-	return core.SeesAnswerProject(readCtx, caller, project, private) ||
-		caller != "" && project == caller && project == core.AdmittedIssueWriteProject(ctx)
 }
 
 func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
@@ -338,7 +332,7 @@ func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, proj
 	if err != nil {
 		return err
 	}
-	if !seesResultProject(ctx, readCtx, caller, project, private) {
+	if !core.SeesAnswerProject(readCtx, caller, project, private) {
 		return unknownCheck(value)
 	}
 	return nil
@@ -385,7 +379,6 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 				resolved = true
 				return request.check.checkResolution, nil
 			}
-			ctx = core.WithAdmittedReads(ctx)
 			if request.check.pin != 0 {
 				resolution, err := s.refreshResultPin(ctx, request, false)
 				if err != nil {
@@ -434,7 +427,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 }
 
 func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, preview bool) (checkResolution, error) {
-	ctx, pool := core.WithAdmittedReads(ctx), s.Deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
 		var indexed indexedCheck
 		var latest int
@@ -832,7 +825,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if repo == nil || s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.Deps.Attributor.HeadAttributedTo(core.WithAdmittedReads(ctx), s.Deps.Store.Pool, checkIssueKey, sha)
+	known, err := s.Deps.Attributor.HeadAttributedTo(ctx, s.Deps.Store.Pool, checkIssueKey, sha)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return

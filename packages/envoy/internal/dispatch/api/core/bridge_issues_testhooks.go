@@ -598,8 +598,6 @@ var V2OrdersForTest = v2Orders
 
 var V2PersonScopeForTest = V2PersonScope
 
-var WithAdmittedReadsForTest = WithAdmittedReads
-
 var WriteIssueComponentsForTest = writeIssueComponents
 
 func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) CloseDeploySampleForTest {

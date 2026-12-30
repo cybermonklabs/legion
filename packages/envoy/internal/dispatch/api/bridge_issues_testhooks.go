@@ -211,8 +211,6 @@ var ListingTextsV1ForTest = listingTextsV1
 
 var ListingTextsV1LimitedForTest = listingTextsV1Limited
 
-var LoadProjectDeliveryRankForTest = loadProjectDeliveryRank
-
 var LoadTreeIssuesForTest = loadTreeIssues
 
 const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes

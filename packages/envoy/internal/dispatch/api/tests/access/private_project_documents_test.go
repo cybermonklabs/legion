@@ -98,27 +98,6 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d GET reads of routes that name a document, %d of them answered as a missing target refused for its input", compared, residuals)
 }
 
-// TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
-// document, test hooks out, answers the unlisted person - at a browser and by their personal token
-// -, a request with no credential and each agent credential that does not read the private project
-// (credentialCallers) a write to the private project's document as the same write to a document, an
-// issue or a project that does not exist (answerDifferences), with each of its bodies: the write's
-// probe body, a malformed one its handler or its decoder refuses, where the probe body is one the
-// handler refuses first a body it takes (validBodies), and the body the credential's own write
-// carries where it carries one (documentCaller.body). A route whose path names the
-// document by its id answers each body exactly as for a missing id, whatever it refuses before it
-// reads the document; one that names it by its issue's or its project's key may answer a body a
-// missing target is refused for before it is read with that route's refusal of a missing target
-// instead (hiddenAnswerFault), a residual row security closes. A request with no credential is
-// answered for the public project's document as for a missing one too; it is sent with no
-// Idempotency-Key, which the keyed layer would refuse before anything else for want of a caller.
-// Every other write is sent with an
-// Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
-// refusal, so the replay is the same answer. A route whose path names the document by its id is
-// written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
-// document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
-// alone.
-// If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
@@ -126,7 +105,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	compared, residuals := 0, 0
 	for sent, caller := range callers {
 		for index, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
+			if route.Method == http.MethodGet || !testserver.NamesADocument(route) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern

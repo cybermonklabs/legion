@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -668,7 +667,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // no issue holds answers parentNotFound. A credential that names one project is asked about the
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
-// that the credential does not name answers parentNotFound too, as a parent that does not exist.
+// that the credential does not see answers parentNotFound too, as a parent that does not exist.
 func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
@@ -685,7 +684,7 @@ func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (st
 	if err != nil {
 		return "", nil, err
 	}
-	if caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), project, private) {
+	if caller != "" && !ListedCredential(ctx, caller).Sees(project, private) {
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil

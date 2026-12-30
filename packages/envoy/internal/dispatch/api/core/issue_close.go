@@ -648,7 +648,6 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if err != nil {
 		return nil, err
 	}
-	ctx = WithAdmittedReads(ctx)
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}

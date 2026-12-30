@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
-		core.HoldListed(lazy, viewer, listed)
-	}
-}
-
 func seenReferences(ctx context.Context, read refs.References) refs.References {
 	if !core.ViewerHidesRows(ctx) {
 		return read
@@ -59,25 +53,17 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 	if holdsEveryCaller(route) {
 		return held
 	}
+	scopeChecked := s.carryViewer(next)
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, scoped, err := s.CallerProject(r)
-		if err != nil {
+		_, scoped, err := s.CallerProject(r)
+		switch {
+		case err != nil:
 			s.WriteHandlerError(w, r, err)
-			return
+		case scoped:
+			scopeChecked(w, r)
+		default:
+			held(w, r)
 		}
-		if scoped {
-			r, viewer, resolved, err := s.RequestViewerOf(r)
-			if err != nil {
-				s.WriteAuthenticationError(w, r, err)
-				return
-			}
-			if resolved {
-				holdListedProject(r.Context(), viewer, listed)
-			}
-			next(w, r)
-			return
-		}
-		held(w, r)
 	}
 }
 

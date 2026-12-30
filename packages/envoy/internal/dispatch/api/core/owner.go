@@ -244,9 +244,11 @@ func RefuseMissingIssue(ctx context.Context, q Queryer, key string) error {
 }
 
 func (s *Server) RefuseMissingIssueOnPool(ctx context.Context, key string) error {
-	return s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-		return RefuseMissingIssue(ctx, q, key)
-	})
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
+	}
+	return RefuseMissingIssue(ctx, pool, key)
 }
 
 func IssueNotFoundOf(err error, key string) error {

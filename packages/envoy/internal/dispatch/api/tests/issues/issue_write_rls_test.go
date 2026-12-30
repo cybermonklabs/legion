@@ -993,20 +993,25 @@ func TestNewIssueRankCountsVisibleDescendantsAcrossAHiddenBranch(t *testing.T) {
 	}
 }
 
-func TestListedIssueCloseKeepsItsAdmittedPrechecks(t *testing.T) {
+func TestAPrivateProjectsIssueClosesByTheTokenOfAListedPersonAlone(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	key := rig.Issue(t, apitest.PrivateTestProject, "A listed issue to close", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	key := rig.Issue(t, apitest.PrivateTestProject, "A private project's issue to close", nil)
 	rig.MakePrivate(t)
-	token := rig.NamingTokenOf(apitest.UnlistedPerson)
-	first := rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+key,
-		map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
-	apitest.RequireTaken(t, "close by its existing listed-project admission", first, http.StatusOK)
-	if issue := apitest.DecodeBody[model.Issue](t, first); issue.Status != "done" || issue.ClosedAt == nil {
-		t.Fatalf("listed close did not persist: %s", first.Body)
+	closeBy := func(token, key string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+key,
+				map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}})
+		}
 	}
-	read := rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil)
-	apitest.RequireTaken(t, "listed close does not widen ordinary reads", read, http.StatusNotFound)
+	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
+	rig.RefusedAsMissing(t, []string{key}, http.StatusForbidden, "PROJECT_SCOPE", key, apitest.MissingIssue, closeBy(unlisted, key), closeBy(unlisted, apitest.MissingIssue))
+	first := closeBy(rig.NamingTokenOf(apitest.ListedPerson), key)()
+	apitest.RequireTaken(t, "close by the token of a person on the project's list", first, http.StatusOK)
+	if issue := apitest.DecodeBody[model.Issue](t, first); issue.Status != "done" || issue.ClosedAt == nil {
+		t.Fatalf("the close did not persist: %s", first.Body)
+	}
 }
 
 func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing.T) {

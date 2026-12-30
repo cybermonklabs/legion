@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -21,7 +19,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank, store.OwnerReadsIssueEligibility},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility},
 		Method:     http.MethodPost,
 		Pattern:    "/projects/{key}/delivery-rank",
 		Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -75,11 +73,6 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, scoped, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	request := core.V2Body[deliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
@@ -107,17 +100,13 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := core.WithRequestViewer(r.Context(), actor)
-	var named []string
-	if scoped && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
-		named = []string{key}
-	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	readable, err := core.DeliveryRankReadable(ctx, tx, actor, named...)
+	readable, err := core.DeliveryRankReadable(ctx, tx, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -131,7 +120,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	loaded, err := loadProjectDeliveryRank(ctx, tx, key, request, readable, len(named) != 0)
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -153,19 +142,6 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		decision.First = &answer.First
 	}
 	core.WriteJSON(w, http.StatusOK, decision)
-}
-
-func loadProjectDeliveryRank(ctx context.Context, tx pgx.Tx, project string, request deliveryRankRequest, readable deliveryrank.Readable, listed bool) (deliveryrank.Loaded, error) {
-	if !listed {
-		return deliveryrank.Load(ctx, tx, project, request.Returned, request.Starting, request.Holding, readable)
-	}
-	var loaded deliveryrank.Loaded
-	err := store.AsOwner(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, func(tx pgx.Tx) error {
-		var err error
-		loaded, err = deliveryrank.Load(ctx, tx, project, request.Returned, request.Starting, request.Holding, readable)
-		return err
-	})
-	return loaded, err
 }
 
 func (request deliveryRankRequest) validate() error {

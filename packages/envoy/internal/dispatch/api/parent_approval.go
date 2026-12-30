@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -320,7 +319,7 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key, callerProject, sess
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
 	if !stillParent || !proved || issue != *parent || agent != "architect" ||
-		callerProject != "" && !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
+		callerProject != "" && !core.ListedCredential(ctx, callerProject).Sees(project, private) {
 		return "", forbidden
 	}
 	if childProject != project {

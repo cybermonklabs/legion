@@ -965,9 +965,7 @@ func (s *Server) ResolveSuggestionProject(ctx context.Context, source suggestion
 	var err error
 	switch {
 	case source.issueKey != "":
-		err = s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-			return q.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
-		})
+		err = s.Deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, source.issueKey).Scan(&project)
 	case source.artifactID != "":
 		err = s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(project_key, '') from artifacts where id = $1`, source.artifactID).Scan(&project)
 	}

@@ -776,7 +776,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 			t.Errorf("%s renames OPEN's issue, a public project it does not list: %d %s, want 403 PROJECT_SCOPE", restricted, refused.Code, refused.Body.String())
 		}
 		if full := rename(outsider, open.Issue); full.Code >= http.StatusMultipleChoices {
-			t.Errorf("%s renames OPEN's issue by its list (R-35): %d %s, want it renamed", outsider, full.Code, full.Body.String())
+			t.Errorf("%s, a full member's, renames the issue of OPEN, a public project it does not list: %d %s, want it renamed", outsider, full.Code, full.Body.String())
 		}
 	})
 
@@ -794,7 +794,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 			t.Errorf("%s asks of SEEN, the project it lists: %d %s, want it recorded", restricted, own.Code, own.Body.String())
 		}
 		if full := ask(outsider, open.Key); full.Code != http.StatusCreated {
-			t.Errorf("%s asks of OPEN by its list: %d %s, want it recorded", outsider, full.Code, full.Body.String())
+			t.Errorf("%s, a full member's, asks of OPEN, a public project it does not list: %d %s, want it recorded", outsider, full.Code, full.Body.String())
 		}
 	})
 

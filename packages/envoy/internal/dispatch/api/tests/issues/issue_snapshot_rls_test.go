@@ -54,7 +54,6 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if err != nil || !slices.Contains(gate.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("gate did not see the project: %+v, %v", gate, err)
 	}
-	api.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
 	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
 	before := hook.Reads.Load()
 	tx, err := api.ServerDepsForTest(served).Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -77,56 +76,38 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	}
 	carried := core.ViewerFromForTest(readCtx)
 	if slices.Contains(carried.Sees, apitest.PrivateTestProject) {
-		t.Fatalf("snapshot carried listed write hold: %+v", carried)
+		t.Fatalf("snapshot context kept revoked project: %+v", carried)
 	}
 	assertSnapshotSettings(t, readCtx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
 	if reads := hook.Reads.Load() - before; reads != 1 {
 		t.Fatalf("one snapshot and repeated explicit safeguards resolved %d times, want once", reads)
 	}
 	listedCtx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)
-	raw, err := api.ServerRequestViewerForTest(served, listedCtx)
+	pool := api.ServerDepsForTest(served).Store.Pool
+	rows, err := pool.Query(listedCtx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.HoldListedProjectForTest(listedCtx, raw, apitest.PrivateTestProject)
-	if held := core.ViewerFromForTest(listedCtx); !slices.Contains(held.Sees, apitest.PrivateTestProject) {
-		t.Fatal("fixture did not install the admitted write-only hold")
+	if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, []string{visible}) {
+		t.Fatalf("a statement of a request whose credential alone lists the project = %v (%v), want only %s", got, err, visible)
 	}
-	for _, read := range []struct {
-		name string
-		ctx  context.Context
-		want []string
-	}{
-		{"an ordinary read beside the hold", listedCtx, []string{visible}},
-		{"a decision read of the admitted write", core.WithAdmittedReadsForTest(listedCtx), []string{visible, revoked}},
-		{"a decision read with no write admitted", core.WithAdmittedReadsForTest(core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)), []string{visible}},
-	} {
-		rows, err := api.ServerDepsForTest(served).Store.Pool.Query(read.ctx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if slices.Sort(read.want); err != nil || !slices.Equal(got, read.want) {
-			t.Fatalf("%s = %v (%v), want %v", read.name, got, err, read.want)
-		}
-	}
-	writeTx, err := api.ServerDepsForTest(served).Store.Pool.Begin(listedCtx)
+	writeTx, err := pool.Begin(listedCtx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := apitest.SnapshotIssueKeys(t, listedCtx, writeTx, visible, revoked); len(got) != 2 {
-		t.Fatalf("admitted read-committed write lost its listed hold: %v", got)
+	if got := apitest.SnapshotIssueKeys(t, listedCtx, writeTx, visible, revoked); !slices.Equal(got, []string{visible}) {
+		t.Fatalf("a write transaction of a request whose credential alone lists the project reads %v, want only %s", got, visible)
 	}
 	if err := writeTx.Rollback(listedCtx); err != nil {
 		t.Fatal(err)
 	}
-	readTx, err := api.ServerDepsForTest(served).Store.Pool.BeginTx(core.WithAdmittedReadsForTest(listedCtx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	readTx, err := pool.BeginTx(listedCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer readTx.Rollback(context.WithoutCancel(listedCtx))
 	if got := apitest.SnapshotIssueKeys(t, listedCtx, readTx, visible, revoked); !slices.Equal(got, []string{visible}) {
-		t.Fatalf("repeatable-read carried an admitted write hold: %v", got)
+		t.Fatalf("a snapshot of a request whose credential alone lists the project reads %v, want only %s", got, visible)
 	}
 	assertSnapshotSettings(t, listedCtx, readTx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
 }

@@ -12,10 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (rig CloseRig) HideFrom(t *testing.T, caller TourCaller) {
+func (tour *RouteTour) MakePrivateNamingItsWriter(t *testing.T, project string) {
 	t.Helper()
-	apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, rig.Project, "bob")
-	apitest.WantStatus(t, "hide the issue from a read by the credential that lists its project", rig.Send(t, http.MethodGet, "", caller, nil), http.StatusNotFound)
+	deps := api.ServerDepsForTest(tour.Served)
+	apitest.MakeProjectPrivateTo(t, tour.Database, deps.Events, project, apitest.UnlistedPerson)
+	SeedMember(t, tour.Database, *deps, apitest.BrokerTestPerson, "full", project)
+}
+
+func (rig CloseRig) MakePrivate(t *testing.T, caller TourCaller) {
+	t.Helper()
+	rig.MakePrivateNamingItsWriter(t, rig.Project)
+	apitest.WantStatus(t, "read the private project's issue by a credential that lists the project and whose person is on its list", rig.Send(t, http.MethodGet, "", caller, nil), http.StatusOK)
 }
 
 func (rig CloseRig) Send(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {

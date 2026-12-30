@@ -533,7 +533,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 	}
 }
 
-func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
+func TestCapabilityAnswersAnOwedHiddenCheckAsAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockBound})
@@ -575,16 +575,16 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 				step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "BLOCK_INDEX_OWED" {
 				t.Errorf("readable parent's owed index: %+v, want at-call RULE_AT_CALL BLOCK_INDEX_OWED", visible)
 			}
-			answer := rig.Ask(t, hidden, "dispatch_result", targets, row.body).Answer
-			apitest.RequireUnreadableStep(t, row.name, answer, http.MethodPost, row.route)
-			limitedAnswer := rig.Ask(t, limited, "dispatch_result", targets, row.body).Answer
-			call := rig.Call.Serve(limited.Request(t, http.MethodPost,
-				strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
-			if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-				t.Errorf("the project-scoped call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
-					call.Code, call.Body)
+			for _, class := range []apitest.CredentialClass{limited, hidden} {
+				answer := rig.Ask(t, class, "dispatch_result", targets, row.body).Answer
+				call := rig.Call.Serve(class.Request(t, http.MethodPost,
+					strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
+				if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
+					t.Errorf("the %s call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
+						class.Name, call.Code, call.Body)
+				}
+				apitest.RequireDeniedAsItsCall(t, row.name+" by "+class.Name, answer, http.MethodPost, row.route, call)
 			}
-			apitest.RequireDeniedAsItsCall(t, row.name, limitedAnswer, http.MethodPost, row.route, call)
 		})
 	}
 }

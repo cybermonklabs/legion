@@ -16,6 +16,11 @@ type ProjectFixture struct {
 	Result   string
 }
 
+func (fixture ProjectFixture) Fill(pattern string) string {
+	return strings.NewReplacer("{key}", fixture.Key, "{issue}", fixture.Issue, "{document}", fixture.Document, "{ask}", fixture.Ask,
+		"{comment}", fixture.Comment, "{message}", fixture.Message, "{result}", fixture.Result).Replace(pattern)
+}
+
 func HyphenatedEveryFour(id string) string {
 	digits := strings.ReplaceAll(id, "-", "")
 	var spelled strings.Builder

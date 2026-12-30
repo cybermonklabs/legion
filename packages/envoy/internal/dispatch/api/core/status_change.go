@@ -116,7 +116,6 @@ type StatusChangeRead struct {
 }
 
 func ReadStatusChange(ctx context.Context, q Queryer, key string, change StatusChange) (StatusChangeRead, error) {
-	ctx = WithAdmittedReads(ctx)
 	read := StatusChangeRead{named: ruleIssue{key: key}}
 	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
 		return StatusChangeRead{}, err

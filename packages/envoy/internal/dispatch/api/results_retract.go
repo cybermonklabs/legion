@@ -226,8 +226,6 @@ func missingResultV1(string) error {
 	return core.Errorf(apicode.ResultNotFound, "result not found")
 }
 
-// refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to
-// does not name already (withinProjectScope, projectOfRetractedCheck), so this one refuses it
 func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
 	if caller == "" {
 		return nil
@@ -236,7 +234,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(core.ListedCredential(ctx, caller), project, private) {
+	if !core.ListedCredential(ctx, caller).Sees(project, private) {
 		return core.OutsideProjectScopeError(caller)
 	}
 	return nil

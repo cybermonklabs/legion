@@ -357,7 +357,7 @@ func TestAVerifiedCloseRecordsInclusionOnlyForTheLockedPull(t *testing.T) {
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
 			if test.private {
-				rig.HideFrom(t, rig.Daemon)
+				rig.MakePrivate(t, rig.Daemon)
 			}
 			(*api.ServerAfterIssueLoadForTest(rig.Served)) = func(_ context.Context, key string) {
 				if key != rig.Issue {
@@ -419,7 +419,7 @@ func TestAVerifiedClosePassesOverAnAttemptThatItsFirstReadMissed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rig.HideFrom(t, rig.Daemon)
+			rig.MakePrivate(t, rig.Daemon)
 			var read, committed bool
 			hook := func(query pgx.TraceQueryStartData) {
 				read = read || strings.Contains(query.SQL, attempts)

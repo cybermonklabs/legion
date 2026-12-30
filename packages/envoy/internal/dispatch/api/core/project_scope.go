@@ -96,18 +96,6 @@ func IssueProject(ctx context.Context, q store.Queryer, key string) (project str
 	`, key))
 }
 
-func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string) (project string, private bool, err error) {
-	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		project, private, err = ScanProjectKey(q.QueryRow(ctx, `
-			select i.project_key, p.visibility = 'private'
-			from public.issues i join public.projects p on p.key = i.project_key
-			where i.key = $1 and i.project_key = $2
-		`, key, listed))
-		return err
-	})
-	return project, private, err
-}
-
 // isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
 // also takes a URN and any two characters around an id, and PostgreSQL refuses both.
 func isRowID(value string) bool {

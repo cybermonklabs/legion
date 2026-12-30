@@ -191,21 +191,6 @@ func IssueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 	return changes, err
 }
 
-func AdmittedIssueWriteProject(ctx context.Context) string {
-	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-	if !carried || lazy.hold.Load() == nil {
-		return ""
-	}
-	if listed := lazy.listed.Load(); listed != nil {
-		return *listed
-	}
-	return ""
-}
-
-func admittedIssueStatus(ctx context.Context, q Queryer, key string) (string, bool, error) {
-	return IssueStatus(WithAdmittedReads(ctx), key, PooledOwnerRead(q))
-}
-
 func (s *Server) QueueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {
 	keys := make([]string, len(notices))
 	for i, notice := range notices {
