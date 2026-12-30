@@ -827,7 +827,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A private project's Dispatch events and Legion records have subjects of their own, the public ones after `private.<PROJECT>.`, and the stream captures each family by name, never `private.>`.
   A filter or a follow of a public subject takes no message under `private.`: a session's consumer gets a private filter beside each public one, and the relay shows a private message only to a session that the private-project rule lets read its project.
-  Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart keeps the consumer with the filter it has.
+  Where the longer filter does not fit one request to the server, a registration is refused, and a relay's restart gives the consumer the public subjects of the follows alone.
   The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
   The listener's own durable acknowledges each private message and reports nothing of it on a public subject.
   So a stopped session gets no wake for a private event: these wakes are missing until the listener reports on the private wake subject, `private.<PROJECT>.notifications.legion.wake`, which the stream and the daemon's intake already take and on which no program publishes.

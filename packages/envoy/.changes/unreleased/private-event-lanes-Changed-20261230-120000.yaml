@@ -14,8 +14,8 @@ body: |-
   A session's consumer gets a private filter beside each topic the session follows, so its filter
   is longer. About 6,000 follows of an issue, or 4,500 of a document with a long name, fit in one
   NATS message of 1 MiB. A registration past that is refused with `413`. A relay that restarts
-  with such a list keeps the consumer with the filter it has and writes a warning: the session
-  gets nothing that only the longer filter takes, such as the private events.
+  with such a list gives the consumer the public subjects of the topics alone, as the release
+  before did, and writes a warning: the session keeps its public messages and gets no private event.
 
   A stopped session gets no wake for an event of a private project: these wakes are missing
   until the private wake channel is there. The listener counts them in
