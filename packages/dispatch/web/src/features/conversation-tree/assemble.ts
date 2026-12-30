@@ -6,6 +6,7 @@ import {
   type NodeState,
   nodeAddress,
 } from "./conversation-wire";
+import { readNode } from "./read-node";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -146,7 +147,8 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
   const read: Draft[] = [];
   const answers: Draft[] = [];
-  for (const node of nodes) {
+  for (const given of nodes) {
+    const node = readNode(given);
     const draft = draftOf(node);
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { checkFields } from "../check-fields";
+import type { ConversationNode } from "../conversation-wire";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -152,6 +153,36 @@ test("a check opens its place in the conversation", async () => {
     if (link === null) throw new Error("the check has no link to its place");
     await userEvent.setup().click(link);
     expect(view.opened).toEqual([VIEW_ROWS.c2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a check whose serves, attributes or time has the wrong shape keeps its place under its requirement, and only that field is left out", () => {
+  const wrong = (node: ConversationNode, fields: Record<string, unknown>) =>
+    ({ ...node, ...fields }) as unknown as ConversationNode;
+  const nodes = viewNodes().map((node) => {
+    if (node.id === VIEW_IDS.c1) return wrong(node, { attributes: null, serves: {} });
+    if (node.id === VIEW_IDS.c2) {
+      return wrong(node, { attributes: { ...node.attributes, run: 7, when: 1 } });
+    }
+    return node;
+  });
+  const view = drawView("verification", { nodes });
+  try {
+    const checksOf = (id: string) =>
+      view.ids("data-view-check", view.part("data-view-requirement", id));
+    expect(checksOf(VIEW_ROWS.r1)).toEqual([VIEW_ROWS.c1]);
+    expect(checksOf(VIEW_ROWS.r2)).toEqual([]);
+    expect(checksOf(VIEW_ROWS.r4)).toEqual([VIEW_ROWS.c2]);
+    const c1 = view.part("data-view-check", VIEW_ROWS.c1);
+    expect(c1.querySelector("[data-view-no-fails]")).not.toBeNull();
+    const c2 = view.part("data-view-check", VIEW_ROWS.c2);
+    expect(words(c2.querySelector("[data-view-fails]") ?? c2)).toContain(
+      "a check without a negative control is put before the lint."
+    );
+    expect(c2.querySelector("[data-view-runs]")).toBeNull();
+    expect(c2.querySelector('[data-view-field="run"]')).toBeNull();
   } finally {
     view.unmount();
   }

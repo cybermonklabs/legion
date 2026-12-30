@@ -17,8 +17,8 @@ export type ResolutionKind = "resolved" | "retracted" | "declined";
 export interface NodeResolution {
   readonly kind: ResolutionKind;
   readonly reason: string;
-  readonly by: Actor;
-  readonly at: string;
+  readonly by?: Actor;
+  readonly at?: string;
 }
 
 export interface NodePlace {

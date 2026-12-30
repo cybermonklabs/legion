@@ -59,3 +59,11 @@ test("any other field is labelled by the page's word for it, with a capital lett
     ["Time limit", "5m"],
   ]);
 });
+
+test("a time that names a member every object has reads as its own words, never as that member", () => {
+  for (const when of ["constructor", "__proto__", "toString"]) {
+    expect(checkFields({ when }).map((field) => [field.name, field.value])).toEqual([
+      ["when", when],
+    ]);
+  }
+});

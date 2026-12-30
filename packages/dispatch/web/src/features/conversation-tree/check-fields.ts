@@ -44,7 +44,8 @@ export function checkFields(attributes: Readonly<Record<string, string>>): reado
     lines.push({
       label: name === "negative_control" ? TREE_WORDS.fields.failsWhen : fieldLabel(name),
       name,
-      value: name === "when" ? (whenWords[value] ?? value) : value,
+      value:
+        name === "when" && Object.hasOwn(whenWords, value) ? (whenWords[value] ?? value) : value,
     });
   }
   return lines;
