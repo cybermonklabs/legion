@@ -497,6 +497,44 @@ test("a change made after the replay is said although the session never sent the
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: done."]);
 });
 
+test("changes that the replay already counted and that come after it say nothing, one by one and together, and a later change is said", async () => {
+  await liveView();
+  live(plan(1, "Read the plan"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 7 });
+    live(plan(2, "Write the parser"));
+    live(subagents(3, { Child: "running", Other: "running" }));
+    live(plan(4, "Write the importer"));
+    live(subagents(5, { Child: "completed", Other: "running" }));
+    await tick(ANNOUNCE_GAP_MS);
+    act(() => {
+      live(plan(6, "Write the guide"));
+      live(subagents(7, { Child: "completed", Other: "failed" }));
+    });
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(plan(8, "Write the notes"));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the notes."]);
+});
+
+test("a change drawn together with the kept lists before it is said, and the kept ones are not", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 4 });
+    act(() => {
+      live(subagents(2, { Child: "running", Other: "running" }));
+      live(subagents(4, { Child: "completed", Other: "running" }));
+      live(subagents(5, { Child: "completed", Other: "completed" }));
+    });
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Subagent Other: done."]);
+});
+
 test("an older plugin's replay has no counter, so the first list after it says nothing and the next change is said", async () => {
   renderViews();
   const heard = listen();

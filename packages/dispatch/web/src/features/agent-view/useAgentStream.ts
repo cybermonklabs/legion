@@ -133,16 +133,14 @@ function restoredBy(
   { conversation: before, replayedThrough, replays, restored }: Heard,
   now: AgentConversation
 ): RestoredActivity {
-  if (frame === undefined) return restored;
-  const { kind, seq } = frame;
-  const { plan, subagents } = replayedThrough !== undefined && seq > replayedThrough ? before : now;
-  if (kind === "plan" && restored.plan?.replay !== replays) {
-    return { ...restored, plan: { replay: replays, state: plan } };
-  }
-  if (kind === "subagents" && restored.subagents?.replay !== replays) {
-    return { ...restored, subagents: { replay: replays, state: subagents } };
-  }
-  return restored;
+  const kind = frame?.kind;
+  if (frame === undefined || (kind !== "plan" && kind !== "subagents")) return restored;
+  const kept = replayedThrough !== undefined && frame.seq <= replayedThrough;
+  if (!kept && restored[kind]?.replay === replays) return restored;
+  const { plan, subagents } = kept || replayedThrough === undefined ? now : before;
+  return kind === "plan"
+    ? { ...restored, plan: { replay: replays, state: plan } }
+    : { ...restored, subagents: { replay: replays, state: subagents } };
 }
 
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {

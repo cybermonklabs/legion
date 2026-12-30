@@ -177,13 +177,12 @@ export function useLiveAnnouncement(
   const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
   const memory = useRef({
     asked: new Set<string>(),
-    awaitsPlan: true,
-    awaitsSubagents: true,
     conversation,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
     prefix,
     replays,
+    restored,
     saidTurn: undefined as string | undefined,
     seen: null as Seen | null,
     timer: undefined as number | undefined,
@@ -202,16 +201,14 @@ export function useLiveAnnouncement(
     const now = seenOf(conversation);
     held.seen = now;
     if (now.current === undefined) held.lastCurrent = undefined;
-    const planRestored = restored.plan?.replay === replays;
-    const subagentsRestored = restored.subagents?.replay === replays;
+    const earlier = held.restored;
+    held.restored = restored;
     if (replays !== held.replays) {
       held.replays = replays;
       window.clearTimeout(held.timer);
       held.timer = undefined;
       held.pending = null;
       held.lastCurrent = undefined;
-      held.awaitsPlan = !planRestored;
-      held.awaitsSubagents = !subagentsRestored;
       return;
     }
     if (before !== null && mayStillRun(before.turn, now.turn)) {
@@ -224,13 +221,11 @@ export function useLiveAnnouncement(
     });
     const known = before && {
       ...before,
-      current: held.awaitsPlan ? start.current : before.current,
-      planKnown: !held.awaitsPlan || planRestored,
-      states: held.awaitsSubagents ? start.states : before.states,
-      subagentsKnown: !held.awaitsSubagents || subagentsRestored,
+      current: restored.plan === earlier.plan ? before.current : start.current,
+      planKnown: restored.plan?.replay === replays,
+      states: restored.subagents === earlier.subagents ? before.states : start.states,
+      subagentsKnown: restored.subagents?.replay === replays,
     };
-    if (planRestored) held.awaitsPlan = false;
-    if (subagentsRestored) held.awaitsSubagents = false;
     if (status !== "live") {
       window.clearTimeout(held.timer);
       held.timer = undefined;
