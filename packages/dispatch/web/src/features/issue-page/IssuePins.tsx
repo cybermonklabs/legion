@@ -245,9 +245,7 @@ function PinLine({
   return (
     <>
       {reads}
-      <span {...(line === "" ? pageChrome : authorText)}>
-        {named}
-      </span>
+      <span {...(line === "" ? pageChrome : authorText)}>{named}</span>
     </>
   );
 }
