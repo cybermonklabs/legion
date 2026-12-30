@@ -191,8 +191,7 @@ func (state *startupState) prepareServer() {
 	})
 	waitCounts := func() { waitForJob(countsStopped) }
 	waitPush := state.startPush()
-	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
-	waitShares := func() { waitForJob(sharesStopped) }
+	runner.startShares(ctx, shares)
 	var keepWarmStopped <-chan struct{}
 	if state.keepWarm != nil {
 		keepWarmStopped = runner.startTrackedJob(jobEmbedderKeepWarm, func() {
@@ -205,7 +204,6 @@ func (state *startupState) prepareServer() {
 		intakes.wait()
 		waitFill()
 		waitCounts()
-		waitShares()
 		waitCancel()
 		state.waitMergeReads()
 		state.waitMergeBot()
@@ -219,9 +217,12 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
-	state.waitShares = waitShares
 	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
+}
+
+func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
+	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
 }
 
 func (state *startupState) serve() {
@@ -234,7 +235,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
-	waitShares, waitCancel := state.waitShares, state.waitCancel
+	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -271,7 +272,6 @@ func (state *startupState) serve() {
 				intakes.wait()
 				waitFill()
 				waitCounts()
-				waitShares()
 				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
@@ -353,7 +353,6 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deferredI
 			{"architecture_import", state.appCtx.Architecture().Close},
 			{"keyword_fill", state.waitFill},
 			{"search_coverage_counts", state.waitCounts},
-			{"caller_shares", state.waitShares},
 			{"embedder_keep_warm", state.waitKeepWarm},
 			{"merge_group_cancel", state.waitCancel},
 			{"merge_state_reads", state.waitMergeReads},
