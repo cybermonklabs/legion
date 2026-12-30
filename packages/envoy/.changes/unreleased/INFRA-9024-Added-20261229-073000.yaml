@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The heartbeat codecs in `listenerwire/native` and `src/envoy-native-heartbeat.ts` gain the optional
+  session-mail request and answer. `at_host` names the highest host-held copy in each own or replaced
+  mailbox, 65 at most. `list_read` in a known answer says whether fan-out copies by the list that the answer
+  names. Presence and mail are read apart: malformed mail leaves a valid
+  presence standing and returns its fault without mail. The generated `HeartbeatMailRetryMs` contract
+  gives the service's 60000-millisecond wait after malformed request mail. Encoders refuse mail faults
+  and fields of the other state. No released program sends or reads this part yet.
+time: 2026-12-29T07:30:00Z
+custom:
+  Issue: INFRA-9024
