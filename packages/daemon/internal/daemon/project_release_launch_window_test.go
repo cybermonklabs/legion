@@ -68,6 +68,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 				t.Fatalf("store the released architect: %v", err)
 			}
 			window.commitStop = func() error {
+				r.board.refuseWorkflowReads(seed.key, true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
 					commits <- stop
@@ -99,6 +100,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if got := readIssue(t, rig.pool, issue.key); got.Status != "in_progress" || got.StoppedBy != "" {
 		t.Fatalf("the stop was applied before the delayed notification: status %s, stopped by %q", got.Status, got.StoppedBy)
 	}
+	rig.board.refuseWorkflowReads(issue.key, false)
 	interval := launched.Sub(stop.committed)
 	if interval < 0 {
 		t.Fatalf("the launcher returned before the Backlog commit: %v", interval)
