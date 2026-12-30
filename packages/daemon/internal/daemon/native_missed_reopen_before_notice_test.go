@@ -1083,12 +1083,13 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 				stop  *string
 			}{
 				{name: "each event delivered in order", after: func(missedReopenRig) {}, left: &want, stop: &wantAtStop},
-				{name: "each event delivered in order beside the mirror", skip: tc.brief, after: missedReopenRig.mirror, left: &mirrored, stop: &mirroredAtStop},
+				{name: "each event delivered in order beside the mirror", skip: tc.brief || inOrderOnly(), after: missedReopenRig.mirror, left: &mirrored, stop: &mirroredAtStop},
 			} {
 				if inOrder.skip {
 					continue
 				}
 				if !t.Run(inOrder.name, func(t *testing.T) {
+					recordMissedPanic(t)
 					r := rig(t)
 					if tc.taken == 0 {
 						start = readIssue(t, r.w.pool, writeChild).LastDispatchSeq + 1
@@ -1105,9 +1106,13 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 						}
 					}
 					*inOrder.left, freeInOrder = r.custody(), r.free()
+					recordMissedOrder(t, inOrder.name, *inOrder.left)
 				}) {
 					return
 				}
+			}
+			if inOrderOnly() {
+				return
 			}
 			if ended := fmt.Sprintf("%s at %s, waiting on its children false", writeRoot, phase.Testing); tc.waits && !strings.Contains(want, ended) {
 				t.Fatalf("premise: the cancelled close, delivered in order, did not end its parent's wait:\n%s", want)
@@ -1177,6 +1182,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 					mayBeFree := freeInOrder || slices.ContainsFunc(limits, func(limit missedLimit) bool { return limit.unheld })
 					var resumers map[string]dispatch.Actor
 					t.Run("late", func(t *testing.T) {
+						recordMissedPanic(t)
 						r := rig(t)
 						r.show(last)
 						leaves := slices.Concat(tc.leaves, order.leaves)
@@ -1197,6 +1203,11 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 						}
 						order.run(r)
 						whole := r.custody()
+						for _, limit := range limits {
+							recordMissedDifference(t, "limit: "+limit.name, "limited", "", "")
+						}
+						recordMissedDifference(t, map[bool]string{false: "late", true: "limited late"}[limited], compared(whole), want, atStop)
+						recordMissedDifference(t, "excused", missedOrderWithout(whole, missedOrderOutbox), missedOrderWithout(cmp.Or(order.want, late), missedOrderOutbox), "")
 						if limited {
 							r.requireNoWork(mayBeFree)
 						} else if got := compared(whole); got != want && !(tc.grows && got == atStop) {
@@ -1211,6 +1222,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 						for seq := start; seq <= last; seq++ {
 							r.deliver(seq)
 						}
+						recordMissedDifference(t, map[bool]string{false: "later", true: "limited later"}[limited], custody(), want, atStop)
 						if limited {
 							r.requireNoWork(mayBeFree)
 						} else if got := custody(); got != want {
@@ -1221,6 +1233,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 					for name, by := range resumers {
 						var got, want string
 						if !t.Run("late, then "+name, func(t *testing.T) {
+							recordMissedPanic(t)
 							r := rig(t)
 							r.show(last)
 							order.run(r)
@@ -1229,6 +1242,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 							}
 							got = r.resume(by).standing()
 						}) || !t.Run("in order, then "+name, func(t *testing.T) {
+							recordMissedPanic(t)
 							r := rig(t)
 							for seq := start; seq <= last; seq++ {
 								r.show(seq)
@@ -1238,6 +1252,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 						}) {
 							continue
 						}
+						recordMissedNext(t, name, got, want)
 						if got != want {
 							t.Errorf("%s, then %s, left\n%s\nwant what each event leaves in order:\n%s", order.name, name, got, want)
 						}
@@ -1256,6 +1271,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 					if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Revision: last, Reload: true}); err != nil {
 						t.Fatalf("the reload at %d: %v", last, err)
 					}
+					recordMissedDifference(t, "reload", missedOrderWithout(r.custody(), tc.leaves...), missedOrderWithout(want, tc.leaves...), "")
 					if got := r.custody(); missedOrderWithout(got, tc.leaves...) != missedOrderWithout(want, tc.leaves...) {
 						t.Errorf("the reload at %d left\n%s\nwant what each event leaves in order:\n%s", last, got, want)
 					}
