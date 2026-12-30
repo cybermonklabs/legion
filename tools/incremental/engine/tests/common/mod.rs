@@ -7,8 +7,8 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::foreseen::Entry;
 use incremental::message::{
-    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
-    Unit, Use, Why,
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
+    Question, Ran, ToPut, Two, Unit, Use, Why,
 };
 use incremental::plugin::{Event, Plugin, WithoutRun};
 use incremental::store::{Maker, Store};
@@ -98,6 +98,7 @@ type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
+type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
 
 /// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
 /// came before.
@@ -147,6 +148,10 @@ pub struct Closures<'a> {
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
     pub foreseen: Vec<PutBack>,
+    /// What it says of the outputs that would be put back ([`Plugin::before_put`]). Each is put back where there is none.
+    pub before_put: Option<PutWith<'a>>,
+    /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
+    pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -189,6 +194,8 @@ impl<'a> Closures<'a> {
             claims: RefCell::default(),
             without_run: RefCell::default(),
             foreseen: Vec::new(),
+            before_put: None,
+            puts_asked: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -358,6 +365,15 @@ impl Plugin for Closures<'_> {
         let started = self.started.borrow().len();
         self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
         Ok(())
+    }
+
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
+        let names = puts.iter().map(|put| put.name.clone()).collect();
+        self.puts_asked.borrow_mut().push((unit.to_owned(), names));
+        Ok(match &mut self.before_put {
+            Some(answer) => answer(unit, puts),
+            None => vec![PutAnswer::Put; puts.len()],
+        })
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {

@@ -246,6 +246,9 @@ Elsewhere the engine removes nothing.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
+A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
+Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
+A status says the same as the run, and a unit whose outputs are all in place asks nothing; a plug-in without it gets each output put back.
 
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.

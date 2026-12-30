@@ -201,6 +201,11 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
                         settles = is_told && !unit.makes;
                         Now::Restores(observed_by, names)
                     }
+                    // The plug-in leaves each output that is not in its place as it is: the run keeps the unit.
+                    Foresight::Keeps => {
+                        settles = true;
+                        Now::Holds(observed_by)
+                    }
                 },
                 Verdict::Run(why) => Now::Runs(why),
             };
@@ -680,7 +685,11 @@ impl<'a, 'b> Drive<'a, 'b> {
                     self.queue.push((unit, why));
                     continue;
                 }
-                Ok(None) => kept,
+                // The plug-in left each output that was not in its place as it is: nothing was put back.
+                Ok(None) => match kept {
+                    End::Restored(by) if self.engine.is_kept_as_is(&unit.unit) => End::Kept(by),
+                    kept => kept,
+                },
                 Err(why) => End::Unplaced(why),
             };
             self.end(&unit, end.clone())?;
