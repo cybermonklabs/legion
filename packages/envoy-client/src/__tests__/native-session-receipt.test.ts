@@ -62,21 +62,25 @@ for (const order of orders([1, 2, 3, 4, 5])) {
 test("RC1: a receipt cannot pass an open copy and handled can lie beyond the place", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
   rig.word("m3", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      places: new Map(),
-      handled: expect.objectContaining({ message_id: "m3", log_seq: 30n, log_id: "l1" }),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        places: new Map(),
+        handled: expect.objectContaining({ message_id: "m3", log_seq: 30n, log_id: "l1" }),
+      }),
+    })
+  );
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
   rig.word("m1", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+      }),
+    })
+  );
 });
 
 test("RC2: forty copies behind a never-ending first call are given once with sixteen slots", () => {
@@ -153,23 +157,18 @@ test("RC4: a receipt answered below its sent place retries the newest place with
 });
 
 for (const recorded of [false, true]) {
-  test(`RC5: a pending receipt never precedes the reconnect's first page, which ${recorded ? "already records" : "does not record"} its handled id`, () => {
+  test(`RC5: a pending receipt never precedes the reconnect's first page that counts, which ${recorded ? "already records" : "does not record"} its handled id`, () => {
     const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
     rig.word("m1", "handled");
     reconnect(rig).word("m2", "not-now");
-    expect(rig.calls("receipt")).toHaveLength(1);
-    rig.answer(
-      "mail",
-      page(
-        [copy(2)],
-        2n,
-        recorded
-          ? {
-              host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" },
-            }
-          : {}
-      )
+    const first = page(
+      [copy(2)],
+      2n,
+      recorded ? { host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" } } : {}
     );
+    rig.answer("mail", first);
+    expect(rig.calls("receipt")).toHaveLength(1);
+    rig.advance(5_000).answer("mail", first);
     expect(rig.calls("receipt")).toHaveLength(2);
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
     expect(currentReceipt(rig).handled?.message_id).toBe(recorded ? undefined : "m1");
@@ -264,6 +263,22 @@ test.each([
   expect(rig.calls("refuse")).toMatchObject([{ request: { request: { reason } } }]);
 });
 
+test("RC7: a refused message that a page shows once more under a higher number is not refused again", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "never").answer("refuse", { status: "refused" });
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(5n) }).run();
+  expect(rig.last("mail").request).toEqual(
+    expect.objectContaining({
+      request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+    })
+  );
+  const places = new Map([[session, { seq: 5n, log_seq: 50n, log_id: "l1" }]]);
+  rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
+  rig.answer("mail", page([copy(5, { message_id: "m1" })], 5n));
+  expect(rig.calls("refuse")).toHaveLength(1);
+  expect(rig.state.refusals.pending.size).toBe(0);
+});
+
 test("RC8: last handled is told before any message, once at the start", () => {
   const rig = new Rig()
     .start()
@@ -318,13 +333,15 @@ test("RC12: project_removed is automatic, not handled by the host", () => {
   const rig = new Rig().start().answer("mail", page([copy(1, { kind: "project_removed" })]));
   expect(rig.given()).toEqual([]);
   expect(rig.acts).toContainEqual({ kind: "project-removed", messageId: "m1", project: "ACME" });
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      handled: null,
-      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        handled: null,
+        places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+      }),
+    })
+  );
 });
 
 test("RC12: a refused unreadable copy never replaces the host's actual handled id", () => {
@@ -393,13 +410,15 @@ for (const hiddenTail of [false, true]) {
 test("RC14: an empty visible page is receipted immediately with its own through", () => {
   const rig = new Rig().start().answer("mail", page([], 43n));
   expect(rig.calls("receipt")).toHaveLength(1);
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      handled: null,
-      places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        handled: null,
+        places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
+      }),
+    })
+  );
   ack(rig);
   for (let hour = 1; hour <= 73; hour++)
     rig
@@ -441,6 +460,22 @@ for (const hole of [false, true]) {
     }
   });
 }
+
+for (const alone of ["own", "answered"] as const)
+  test(`RC15: a handled message that comes back is not given again while the ${alone} place alone has passed its number`, () => {
+    const rig = new Rig()
+      .start()
+      .answer("mail", page([copy(1), copy(2), copy(3, { message_id: "X" })]));
+    rig.word("m1", "handled").word("X", "handled");
+    if (alone === "own") rig.word("m2", "handled");
+    const seq = alone === "own" ? 1n : 3n;
+    const places = new Map([[session, { seq, log_seq: seq * 10n, log_id: "l1" }]]);
+    for (let n = 0; n < 2; n++) rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(alone === "own" ? 3n : 1n);
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(4n) }).run();
+    rig.answer("mail", page([copy(4, { message_id: "X" })], 4n));
+    expect(messages(rig)).toEqual(["m1", "m2", "X"]);
+  });
 
 for (const recorded of ["lower", "absent"] as const) {
   test(`RC12: records restored to ${recorded} host_handled are repaired by the highest handled id after the first page`, () => {
