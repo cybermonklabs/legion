@@ -238,7 +238,11 @@ func (s *Server) hasOrphans(a *localActor) bool {
 	return false
 }
 
-func (s *Server) forgetOrphan(p *process, a *localActor) error {
+func (s *Server) stopOrphan(p *process) error {
+	if err := p.stop(); err != nil {
+		return err
+	}
+	a := s.orphans[p].actor
 	delete(s.orphans, p)
 	if s.actors[metaID(a.record.Metadata)] != a && !s.hasOrphans(a) {
 		return os.RemoveAll(filepath.Dir(a.paths.Share))
@@ -253,8 +257,8 @@ func (s *Server) observeExit(a *localActor, p *process) {
 		defer s.mu.Unlock()
 		if a.proc == p {
 			_ = a.crash("PID 1 exited")
-		} else if orphan, ok := s.orphans[p]; ok && p.stop() == nil {
-			_ = s.forgetOrphan(p, orphan.actor)
+		} else if _, ok := s.orphans[p]; ok {
+			_ = s.stopOrphan(p)
 		}
 	}()
 }

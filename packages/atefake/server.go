@@ -156,12 +156,8 @@ func (s *Server) Close() error {
 	for _, a := range s.actors {
 		err = errors.Join(err, a.stop())
 	}
-	for p, a := range s.orphans {
-		if stopErr := p.stop(); stopErr != nil {
-			err = errors.Join(err, stopErr)
-		} else {
-			err = errors.Join(err, s.forgetOrphan(p, a.actor))
-		}
+	for p := range s.orphans {
+		err = errors.Join(err, s.stopOrphan(p))
 	}
 	s.mu.Unlock()
 	s.drains.Wait()
