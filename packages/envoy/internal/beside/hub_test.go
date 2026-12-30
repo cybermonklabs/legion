@@ -30,6 +30,7 @@ type hub struct {
 	away         bool
 	noSteering   bool
 	noPictures   bool
+	unsure       bool
 	starts       int
 	turn         string
 	turns        int
@@ -314,9 +315,24 @@ func (h *hub) saveUnseen() {
 func (h *hub) end(reason acp.StopReason) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.endLocked(reason)
+}
+
+// shortTurn is a turn that is over before any message can go into it.
+func (h *hub) shortTurn() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beginLocked("")
+	h.endLocked(acp.StopReasonEndTurn)
+}
+
+func (h *hub) endLocked(reason acp.StopReason) {
 	h.turn = ""
 	if reason == acp.StopReasonCancelled {
 		for _, message := range h.waiting {
+			if h.unsure {
+				continue
+			}
 			h.states[message] = messageDropped
 			h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": messageDropped})
 		}

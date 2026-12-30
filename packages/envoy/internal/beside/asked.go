@@ -115,7 +115,7 @@ func (l *link) tell(text string) error {
 }
 
 func (l *link) say(one news) {
-	l.put(Message{ID: one.ID, Blocks: textBlocks(one.Text), Waits: true}, func(refused string) {
+	l.put(Message{ID: one.ID, Blocks: textBlocks(one.Text), Quiet: true}, func(refused string) {
 		if refused != "" {
 			return
 		}

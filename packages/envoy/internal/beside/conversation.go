@@ -42,9 +42,11 @@ type Message struct {
 	// vouches for one.
 	Writer string
 	Blocks []acp.ContentBlock
-	// Waits: it starts no turn. It goes into the turn that runs, or else into the next one.
-	Waits bool
-	// Dropped runs when a stop ended the turn before the conversation had the message. It waits then.
+	// Quiet: it never starts a turn. It goes into the one that runs, or else into the next one.
+	Quiet bool
+	// Stopped: a stop dropped it, or may have. It starts no turn until one has ended without a stop.
+	Stopped bool
+	// Dropped runs when a stop drops it, or may have.
 	Dropped func()
 }
 
@@ -66,6 +68,12 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
+	// heard: this connection told of the drop. The launcher tells of it again each time it gets the
+	// message while no turn runs.
+	heard bool
+	// again: a line told of a drop that was heard, while the message was on its way. The answer says
+	// whether it is a new one.
+	again   bool
 	refused int
 	after   time.Time
 }
@@ -248,6 +256,7 @@ func (c *Conversation) joined(session string, turn bool) bool {
 		return false
 	}
 	for _, e := range c.open {
+		e.heard = false
 		if e.state != dropped || turn {
 			e.state = toSend
 		}
@@ -287,22 +296,33 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	}
 	c.mu.Lock()
 	ends := c.turnEnds
-	e.state = sending
+	e.state, e.again = sending, false
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
-	c.mu.Lock()
-	starts := e.state == sending && !e.Waits
-	c.mu.Unlock()
-	switch {
-	case errors.Is(err, acpclient.ErrIdle) && starts:
+	never := errors.Is(err, acpclient.ErrNoSteering)
+	if (never || errors.Is(err, acpclient.ErrIdle)) && c.starts(e) {
 		err = c.prompt(ctx, session, e, blocks, meta)
-	case errors.Is(err, acpclient.ErrNoSteering):
-		err = c.prompt(ctx, session, e, blocks, meta)
-		if errors.Is(err, acpclient.ErrBusy) {
+		if never && errors.Is(err, acpclient.ErrBusy) {
 			c.turnEnd(ctx, conn, ends)
 		}
 	}
 	c.answered(ctx, e, err)
+}
+
+// starts reports whether a message that no running turn takes may start one.
+func (c *Conversation) starts(e *entry) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return e.state == sending && !e.waits()
+}
+
+func (e *entry) waits() bool { return e.Quiet || e.Stopped }
+
+func (e *entry) stopped() {
+	e.Stopped = true
+	if e.Dropped != nil {
+		e.Dropped()
+	}
 }
 
 // answered notes what the launcher said to a message. A line can have said more already.
@@ -314,16 +334,19 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case err == nil && e.state == sending && e.again:
+		e.state = toSend
+		e.stopped()
+		c.change()
+	case err == nil && e.state == sending:
+		e.state, e.heard = sent, false
 	case err == nil:
-		if e.state == sending {
-			e.state = sent
-		}
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 		// The next join sends it again.
 	case c.entry(e.ID) != e || e.state == dropped || e.state == toSend:
-	case errors.Is(err, acpclient.ErrIdle):
+	case (errors.Is(err, acpclient.ErrIdle) || errors.Is(err, acpclient.ErrNoSteering)) && e.waits():
 		e.state = dropped
-	case errors.Is(err, acpclient.ErrBusy):
+	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
 		c.change()
 	default:
@@ -409,8 +432,9 @@ type handler struct{ c *Conversation }
 func (h handler) Update(u acpclient.Update) {
 	var line struct {
 		Update struct {
-			Message string `json:"messageId"`
-			State   string `json:"state"`
+			Message    string `json:"messageId"`
+			State      string `json:"state"`
+			StopReason string `json:"stopReason"`
 		} `json:"update"`
 	}
 	switch u.Kind {
@@ -431,22 +455,39 @@ func (h handler) Update(u acpclient.Update) {
 	switch u.Kind {
 	case updateMessageState:
 		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped {
-			e.state, e.Waits = dropped, true
-			if e.Dropped != nil {
-				e.Dropped()
+			if e.heard && e.state == sending {
+				e.again = true
+				return
 			}
+			e.state, e.heard = dropped, true
+			e.stopped()
 		}
 	case legionacp.UpdateTurnStarted:
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
-				e.state = sent
-			case e.state == dropped, e.state == sending && e.Waits:
+				e.state, e.heard = sent, false
+			case e.state == dropped, e.state == sent, e.state == sending && e.waits():
+				// The launcher takes each message once. After a stop it does not say of every one what
+				// became of it.
 				e.state = toSend
 			}
 		}
 	case legionacp.UpdateTurnComplete:
 		h.c.turnEnds++
+		for _, e := range h.c.open {
+			switch {
+			case line.Update.StopReason == string(acp.StopReasonCancelled):
+				if e.state == sent {
+					e.stopped()
+				}
+			case e.Stopped:
+				e.Stopped = false
+				if e.state != sending && !e.Quiet {
+					e.state = toSend
+				}
+			}
+		}
 	case legionacp.UpdateSessionEnded:
 		h.c.ended = true
 	}

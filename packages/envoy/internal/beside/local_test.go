@@ -220,7 +220,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.NoError(t, l.register(t.Context()))
 	require.Len(t, *told, 1)
 	notice := (*told)[0]
-	require.True(t, notice.Waits)
+	require.True(t, notice.Quiet)
 	require.Contains(t, text(notice), private)
 	require.Contains(t, text(notice), "repository_not_in_project")
 	require.Equal(t, []string{team}, l.wants().Topics)

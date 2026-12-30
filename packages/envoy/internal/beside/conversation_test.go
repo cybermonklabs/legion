@@ -125,6 +125,25 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// The launcher says that a message was dropped only where it is certain.
+func TestAStopWithoutAStateForTheMessage(t *testing.T) {
+	h := startHub(t)
+	h.unsure = true
+	h.begin()
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	testwait.Span(t, 200*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+	h.waitFor()
+	require.Equal(t, 1, h.turns)
+	h.begin()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 2, h.turns)
+}
+
 func TestTheLauncherRestarts(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -283,6 +302,58 @@ func TestAProgramThatTakesNoMessageDuringATurn(t *testing.T) {
 	h.waitFor("m1")
 	h.save()
 	r.wantSettled("m1")
+}
+
+// Such a program takes a message only as a turn of its own.
+func TestADroppedMessageAtAProgramThatTakesNoMessageDuringATurn(t *testing.T) {
+	h := startHub(t)
+	h.noSteering = true
+	r := join(t, h)
+	r.put("m1")
+	h.waitFor("m1")
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	h.begin()
+	h.end(acp.StopReasonCancelled)
+	testwait.Span(t, 200*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+	h.waitFor()
+	h.begin()
+	h.end(acp.StopReasonEndTurn)
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 4, h.turns)
+}
+
+func TestADroppedMessageMissesAShortTurn(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		stop func(*hub)
+	}{
+		{"a later stop", func(h *hub) { h.end(acp.StopReasonCancelled) }},
+		{"a later stop while the program is away", (*hub).endUnseen},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.end(acp.StopReasonCancelled)
+			h.shortTurn()
+			h.waitFor("m1")
+			require.Equal(t, 3, h.turns, "the message has a turn of its own")
+
+			row.stop(h)
+			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
+			h.waitFor()
+			r.put("m2")
+			h.waitFor("m2", "m1")
+			h.save()
+			r.wantSettled("m2", "m1")
+			require.Equal(t, 4, h.turns)
+		})
+	}
 }
 
 func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
