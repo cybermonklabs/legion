@@ -55,6 +55,20 @@ func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("copy -check-complete on a finished copy = %v, want nil", err)
 	}
+	_, counted, err := parseCopyCLI([]string{"-dsn-file", credentialFileAt(t, "dsn", "postgres://user@postgres.ns.svc:5432/dispatch"),
+		"-target", "incluster", "-namespace", "ns", "-check-complete", "-upkeep-counted", "-copy-id", "done-copy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), counted); err == nil || !strings.Contains(err.Error(), "search_upkeep") {
+		t.Errorf("copy -check-complete -upkeep-counted before the search upkeep's first count = %v, want it refused by name", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), counted); err != nil {
+		t.Errorf("copy -check-complete -upkeep-counted after that count = %v, want nil", err)
+	}
 }
 
 // TestCheckCompleteRefusesACopyStoppedPartWay stops a copy after a few replicate steps (the resume

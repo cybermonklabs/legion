@@ -1549,7 +1549,7 @@ seed_proof() {
 
 seed_adopt() {
   local template=$1 work=$2 t0=$3
-  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
+  vm_template_check "$template"
   seed_proof "$template" "$work"
   jq -n --arg at "$(utc_now)" --argjson seconds "$(elapsed_since "$t0")" --arg template "$template" \
     --argjson evidence "$SEED_EVIDENCE" \
@@ -1568,13 +1568,20 @@ vm_build_migration_versions() {
   commit_migration_versions "$REPO_DIR" "$commit"
 }
 
+vm_template_check() {
+  local build
+  build=$(vm_build_migration_versions) || exit 1
+  seed_template_check psql_at "$1" "$build"
+  upkeep_counted_check psql_at "$1" "$build"
+}
+
 reset_deployment() {
   local record=$1 template database started t0=$EPOCHREALTIME role steps=()
   template=$(cfg .cloudsql.template dispatch_seed)
   database=$(cfg .cloudsql.database dispatch)
   started=$(utc_now)
   db_exists "$template" || die "the instance has no template database $template; vm.sh seed first"
-  seed_template_check psql_at "$template" "$(vm_build_migration_versions)"
+  vm_template_check "$template"
 
   for role in "${DB_HOLDERS[@]}"; do
     container_stop "$role"

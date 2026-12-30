@@ -400,6 +400,12 @@ Until that mark, a repeat checks counts without rewriting rows. A mismatch remov
 After the mark, repeats accept the recorded success without recounting rows that a running server can change. A served copy without that success is refused by copy ID.
 Start Dispatch only after both commands exit successfully, then let `seed-finish` wait for its remaining queues and boot work.
 
+A server with the job `search upkeep` counts every search window and issue once, and no server embeds before that count ends.
+One statement of the count may run 30 minutes; the server starts a count that was cut from its beginning, and records no end for it.
+The count must be part of a saved database, so `seed-finish` waits for it first, and `seed-finish -only search_upkeep` waits for it alone.
+It logs the times of the starts it saw and of the end (`search_upkeep count:`), and stops after the second start without an end.
+A template, a freeze and a copy whose `copy.json` names `ready_at` are refused while `search_upkeep_state` does not read `marking and activated_at is not null`.
+
 The fixtures under `testdata/fillcompat` contain the target's migrated schema and rows from its own compiled queue worker.
 On a heavy-run machine, `FILL_COMPAT_OUT=DIR bash packages/envoy/loadtest/testdata/fillcompat/regenerate.sh FULL_SERVER_COMMIT` generates them twice and refuses, by name, any file (the database, the catalog or a file of expected rows) that differs between the two.
 The manual `loadtest_fill_fixture_generate` target is a fixture generator, not a test; its 1,800-second bound does not change the 60-second check deadlines.

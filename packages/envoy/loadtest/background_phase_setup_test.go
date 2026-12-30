@@ -186,7 +186,7 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	c.exec(t, `delete from embeddings`)
-	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
+	c.exec(t, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 1500) g`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
 		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
@@ -208,7 +208,7 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	if before.Embedding == nil || *before.Embedding != (backgroundEmbedding{Pending: 1500, Embedded: 2000}) {
 		t.Errorf("the step 0 file holds the embedding queue at %+v, want 1,500 pending and 2,000 embedded", before.Embedding)
 	}
-	c.exec(t, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.1::real, array[1536])::vector where id in ('owed-1', 'owed-2')`)
+	c.embedOwed(t, "owed-1", "owed-2")
 	_, _ = c.run(t, backgroundPhaseHeld, "1")
 	start, loops := c.run(t, backgroundPhaseStart, "2", "-before", c.file(backgroundPhaseBefore, "1"), "-held", c.file(backgroundPhaseHeld, "1"), "-phase-record", c.phaseRecord(t, 2))
 	if start.EmbeddingAtRaise == nil || *start.EmbeddingAtRaise != (backgroundEmbedding{Pending: 1498, Embedded: 2002}) {
