@@ -10,6 +10,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -41,7 +42,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			started := make(chan *contextBoundSubscription, 1)
 			release := make(chan struct{})
-			bound := *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ core.LiveStreamerForTest, _ string, _ core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
+			bound := *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ core.LiveStreamerForTest, _ string, _ core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscriptionForTest, *dispatchwire.LiveError) {
 				running := &contextBoundSubscription{done: make(chan struct{})}
 				go func() {
 					defer close(running.done)

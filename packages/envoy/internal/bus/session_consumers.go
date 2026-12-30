@@ -142,6 +142,8 @@ type SessionConsumers struct {
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
+	restartRecords             map[string]restartRecord
+	pendingPastEnd             map[string]bool
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -433,13 +435,14 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 		start.seq, start.caller = kept, false
 	}
 	if pending, ok := s.pendingStart(name); ok {
-		start.seq, start.caller = pending, false
+		start.seq, start.caller, start.pastEnd = pending, false, s.isPendingPastEnd(name)
 	}
 	return start
 }
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0)
 	updated, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated != nil}.withPrior(info), err
 }
@@ -629,6 +632,14 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
+	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	if errors.Is(err, errResumeRecordMoved) {
+		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	}
+	return start, err
+}
+
+func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -636,14 +647,20 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	var info *jetstream.ConsumerInfo
 	var judged *judgedEnd
 	var cause recreateCause
+	var pastEnd bool
 	for madeAgain := 0; ; {
 		stream := s.joinStreamRead()
 		info, err = s.info(ctx, name)
 		stepFound(ctx, info)
+		pastEnd = s.isPendingPastEnd(name)
 		if err != nil {
 			break
 		}
-		if cause = s.recreateBeforeKeep(info, filters, drops); cause == "" {
+		cause = s.recreateBeforeKeep(info, filters, drops)
+		if cause == "" && pastEnd {
+			cause = recreatePastStreamEnd
+		}
+		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if errors.Is(err, errConsumerMadeAgain) {
 				if madeAgain++; madeAgain <= consumernames.MaxConflicts {
@@ -668,7 +685,13 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if cause == recreateConsumerGone {
 			s.stepRecreates(ctx, prior, cause)
 		}
+		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
+			return SessionConsumerStart{}, err
+		}
 		s.setPendingStart(name, startSeq)
+		if pastEnd {
+			s.setPendingPastEnd(name)
+		}
 		_, err := s.delete(ctx, name)
 		if cause != recreateConsumerGone && (err == nil || errors.Is(err, errDeleteUnanswered) && !neverServed(err)) {
 			s.stepRecreates(ctx, prior, cause)
@@ -690,7 +713,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -769,6 +792,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
@@ -857,9 +881,10 @@ type SessionConsumerDelete struct {
 // up to its last were stored after that consumer's start was fixed and were never handed to it, so
 // the next create of the session starts at the stream's first sequence, as create's reset of a
 // start past the end and the relay's restart do, and skips none of them. The session is then handed
-// again what it was handed before at those sequences, which its plugin's ledger drops within 72
-// hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames (DELIVERY_LEDGER_LIMIT,
-// packages/envoy-client/src/delivery-ledger.ts).
+// again what it was handed before at those sequences, which its plugin drops by identity: Oh My Pi's
+// by the host records of its conversation, at any age, and Claude Code's and Codex's by their
+// delivery ledger, within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames
+// (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts).
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
 // consumer; a consumer the stream no longer holds with no pending start behind it; a floor of 0
@@ -931,11 +956,12 @@ func (s *SessionConsumers) deleteSteps(ctx context.Context, sessionID string, li
 		info = read
 	}
 	stepFound(ctx, info)
-	floor, err := s.recordResumeFloorAt(ctx, sessionID, ackFloor(info))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), s.isPendingPastEnd(name))
 	if err != nil {
 		return SessionConsumerDelete{}, err
 	}
 	s.setPendingStart(name, 0)
+	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
 	if deleted {
@@ -956,11 +982,12 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 	if !ok {
 		return 0, nil
 	}
-	floor, err := s.recordResumeFloorAt(ctx, sessionID, pending-1)
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name))
 	if err != nil {
 		return 0, err
 	}
 	s.setPendingStart(name, 0)
+	s.forgetRestartRecord(name)
 	return floor, nil
 }
 
@@ -974,6 +1001,7 @@ func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
 func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
+	delete(s.pendingPastEnd, name)
 	if start == 0 {
 		delete(s.pending, name)
 		return
@@ -982,6 +1010,21 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 		s.pending = map[string]uint64{}
 	}
 	s.pending[name] = start
+}
+
+func (s *SessionConsumers) setPendingPastEnd(name string) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingPastEnd == nil {
+		s.pendingPastEnd = map[string]bool{}
+	}
+	s.pendingPastEnd[name] = true
+}
+
+func (s *SessionConsumers) isPendingPastEnd(name string) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.pendingPastEnd[name]
 }
 
 type ConsumerPosition struct {
@@ -1447,6 +1490,7 @@ type consumerStart struct {
 	caller    bool
 	afterStop bool
 	judged    *judgedEnd
+	pastEnd   bool
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1466,7 +1510,8 @@ type consumerStart struct {
 // its consumer before the sweep recorded its floor and the reaper then stopped its interest row.
 // This case can occur on a deployment that does not derive its threshold above the sweep's bound
 // (SessionConsumerInactiveThreshold, InactiveThresholdFor). The cost is the same as for a clamped
-// start: the plugin's delivery ledger drops repeat frames within 72 hours and 20,000 frames.
+// start: the plugin drops repeat frames, Oh My Pi's by the host records of its conversation, and
+// Claude Code's and Codex's by their delivery ledger, within 72 hours and 20,000 frames.
 //
 // A caller's start above 0 reads the same record, and is lowered to its floor plus one when that
 // is lower and the record names the stream's own identity. A client's resume point only rises, so
@@ -1494,8 +1539,9 @@ type consumerStart struct {
 // one-copy stream lost every message, and the messages now at those sequences were stored after
 // that and never handed to the session. Started at the stream's first sequence, the first message
 // the consumer hands over is the first the stream holds on its filters, so none of them is
-// skipped, and the session's plugin drops by identity, in its delivery ledger, any it was handed
-// before, within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames
+// skipped, and the session's plugin drops by identity any it was handed before: Oh My Pi's by the
+// host records of its conversation, at any age, and Claude Code's and Codex's by their delivery
+// ledger, within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames
 // (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts). A session that
 // deregistered before such a loss comes back that way, with its resume point past the end and no
 // record to lower it: a loss that cuts the stream below the record's floor removes the record
@@ -1579,7 +1625,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	}
 	unclamped := startSeq
 	bound, clamped := state, true
-	if start.judged == nil || start.judged.seq != startSeq {
+	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
 		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
 			return nil, err
 		}
@@ -1631,6 +1677,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),
@@ -1648,6 +1695,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	}
 	start := c.Start
 	start.CreatedAt = info.Created
+	start.LastSeq = lastSeq
 	return start, nil
 }
 
