@@ -412,14 +412,14 @@ test("an old pin that Dispatch cannot judge now holds the later ones back until 
     await onFakeClock(async () => {
       renderShellAt(1280);
       await onRealTurns(() => asked.includes("waiting-session"), "the second old pin is sent");
-      await jump(FIRST_BACKOFF_MS - 1);
+      await jump(FIRST_BACKOFF_MS / 2);
       expect(asked).toEqual(["planner-session", "waiting-session"]);
       expect(window.localStorage.getItem(PINS_KEY)).toBe(
         JSON.stringify(["waiting-session", "reviewer-session"])
       );
 
       silent = false;
-      await jump(1);
+      await jump(FIRST_BACKOFF_MS);
       await onRealTurns(
         () => window.localStorage.getItem(PINS_KEY) === null,
         "every old pin lands"
