@@ -37,11 +37,6 @@ var satisfyIssueRepair = `with settled as (
 		  and not exists (select from search_upkeep_marks m
 		    where m.source = any($1) and m.source = 'issue_text' and m.key = i.key)
 		returning i.key, i.project_key, s.body, s.hash
-), restored as (
-	update embeddings e set text_snapshot = settled.body, content_hash = settled.hash, covers = null,
-		project_key = settled.project_key, pending_since = now()
-		from settled where e.kind = 'issue' and e.id = settled.key
-		  and (e.text_snapshot, e.content_hash, e.covers) is distinct from (settled.body, settled.hash, null::text[])
 )
 select from settled`
 
