@@ -57,7 +57,7 @@ returns table (key text, has_text boolean, matched boolean, model text, dead boo
 language sql stable as $$
   select i.key, src.body ~ '[^[:space:]]',
          m.matched, case when m.matched then coalesce(e.model, '') else '' end,
-         coalesce(q.dead, false), greatest(i.created_at, coalesce(q.pending_since, e.pending_since))
+         coalesce(q.dead, false), greatest(i.created_at, coalesce(e.pending_since, q.pending_since))
   from (
     select i.key, i.title, i.created_at from public.issues i where p_keys is null
     union all
