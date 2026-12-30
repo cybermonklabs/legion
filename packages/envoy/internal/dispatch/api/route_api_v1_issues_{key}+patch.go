@@ -2,11 +2,13 @@ package api
 
 import (
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
@@ -82,7 +84,7 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		return issueAdmissionReplay(&server{Server: apiMoveServer})
 	},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},

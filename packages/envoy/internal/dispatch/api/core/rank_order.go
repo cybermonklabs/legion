@@ -14,19 +14,26 @@ import (
 )
 
 type rankOrderInputs struct {
-	project          string
-	issues, blockers []string
+	projects, issues          []string
+	blockers, blockedProjects []string
+}
+
+func (inputs *rankOrderInputs) add(project string, issues, blockers []string) {
+	inputs.projects = append(inputs.projects, project)
+	inputs.issues = append(inputs.issues, issues...)
+	inputs.blockers = append(inputs.blockers, blockers...)
+	inputs.blockedProjects = append(inputs.blockedProjects, slices.Repeat([]string{project}, len(blockers))...)
 }
 
 func (inputs rankOrderInputs) reach(ctx context.Context, tx pgx.Tx) (linked, counting []string, err error) {
 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsProjectOrderInputs, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select array(select p from delivery_rank_linked_projects($2::text[] || $3::text[]) p order by p),
-			       array(select p from delivery_rank_order_projects($2::text[] || case
-			                 when exists (select from projects where key = $1::text and visibility = 'private') then '{}'::text[]
-			                 else $3::text[] end) p
-			             union select $1::text)
-		`, inputs.project, inputs.issues, inputs.blockers).Scan(&linked, &counting)
+			       array(select p from delivery_rank_order_projects($2::text[] || array(
+			                 select links.blocker from unnest($3::text[], $4::text[]) as links(blocker, project)
+			                 where not exists (select from projects where key = links.project and visibility = 'private'))) p
+			             union select unnest($1::text[]))
+		`, inputs.projects, inputs.issues, inputs.blockers, inputs.blockedProjects).Scan(&linked, &counting)
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the projects whose delivery-rank order %v and %v can move: %w", inputs.issues, inputs.blockers, err)
@@ -58,6 +65,17 @@ func selectRankOrders(ctx context.Context, tx pgx.Tx, inputs rankOrderInputs) (r
 	return orders, err
 }
 
+func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, inputs rankOrderInputs, actor model.Actor) (rankOrders, error) {
+	orders, err := selectRankOrders(ctx, tx, inputs)
+	if err != nil {
+		return rankOrders{}, err
+	}
+	if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(orders.projects, actor)...); err != nil {
+		return rankOrders{}, err
+	}
+	return orders, orders.readBefore(ctx, tx)
+}
+
 func (orders *rankOrders) readBefore(ctx context.Context, tx pgx.Tx) error {
 	if len(orders.projects) == 0 {
 		return nil
@@ -78,7 +96,7 @@ func (orders *rankOrders) readBefore(ctx context.Context, tx pgx.Tx) error {
 	})
 }
 
-func (s *Server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
+func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
 	if len(orders.projects) == 0 {
 		return nil
 	}

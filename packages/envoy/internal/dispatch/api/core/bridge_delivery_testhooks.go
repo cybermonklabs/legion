@@ -220,7 +220,9 @@ func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
 func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
 
 func SelectRankOrdersForTest(ctx context.Context, tx pgx.Tx, project string, issues []string) (rankOrders, error) {
-	return selectRankOrders(ctx, tx, rankOrderInputs{project: project, issues: issues})
+	var inputs rankOrderInputs
+	inputs.add(project, issues, nil)
+	return selectRankOrders(ctx, tx, inputs)
 }
 
 var ServerQueueMovedRankOrdersForTest = (*Server).queueMovedRankOrders

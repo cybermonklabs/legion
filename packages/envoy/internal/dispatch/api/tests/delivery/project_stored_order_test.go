@@ -44,6 +44,7 @@ func TestProjectStoredOrderCountsOnlyOwnAndPublicProjects(t *testing.T) {
 		{"a write that a switch waits for", storedOrderFollowsAWriteThatASwitchWaitsFor},
 		{"every writer stores one order", storedOrderIsOneForEveryWriter},
 		{"every writer stores one order beside a hidden project", storedOrderIsOneBesideAHiddenProject},
+		{"a state write of two projects stores it once", storedOrderIsStoredOnceByAStateWriteOfTwoProjects},
 		{"a writer who cannot see the project", storedOrderMovesForAWriterWhoCannotSeeIt},
 		{"each rule grants its own step", storedOrderRulesGrantOnlyTheirOwnStep},
 		{"a hidden write records no other writer's move", storedOrderLeavesAnotherWritersMoveToIt},
@@ -100,6 +101,12 @@ func (r storedOrderRig) patch(t *testing.T, login, key string, body map[string]a
 	t.Helper()
 	apitest.RequireTaken(t, fmt.Sprintf("PATCH %s %v as %s", key, body, login),
 		r.Send(t, http.MethodPatch, "/api/v1/issues/"+key, body, login), http.StatusOK)
+}
+
+func (r storedOrderRig) setState(t *testing.T, key string, body map[string]any) {
+	t.Helper()
+	apitest.RequireTaken(t, fmt.Sprintf("set the state of %s to %v", key, body),
+		r.Send(t, http.MethodPut, "/api/v2/issues/"+key+"/state", body, apitest.AccessOwner), http.StatusOK)
 }
 
 func (r storedOrderRig) publishOrders(t *testing.T) {
@@ -522,6 +529,9 @@ func storedOrderIsOneForEveryWriter(t *testing.T) {
 		{"a full member", func(t *testing.T, r storedOrderRig, key string) {
 			r.patch(t, apitest.AccessOwner, key, map[string]any{"status": "backlog"})
 		}},
+		{"a full member's state write", func(t *testing.T, r storedOrderRig, key string) {
+			r.setState(t, key, map[string]any{"state": "backlog"})
+		}},
 		{"a limited member's request", func(t *testing.T, r storedOrderRig, key string) {
 			r.patch(t, apitest.AccessRestricted, key, map[string]any{"status": "backlog"})
 		}},
@@ -592,6 +602,26 @@ func storedOrderIsOneBesideAHiddenProject(t *testing.T) {
 				t.Errorf("%s moved QUEUE's revision from %d to %d, want one more", writer.name, before, after)
 			}
 		})
+	}
+}
+
+func storedOrderIsStoredOnceByAStateWriteOfTwoProjects(t *testing.T) {
+	t.Parallel()
+	r := newStoredOrderRig(t)
+	q := r.issues(t, "QUEUE", "m", "n", "o")
+	open := r.issues(t, "OPEN", "b", "c")
+	r.patch(t, apitest.AccessOwner, q[1], map[string]any{"parent": open[0]})
+	r.turnPrivate(t, "QUEUE")
+	r.patch(t, apitest.AccessOwner, open[0], map[string]any{"needs_add": []string{q[2]}})
+	r.requireStoredOrder(t, "the public lift", "QUEUE", 1, q[2], q[0], q[1])
+	announced := len(apitest.RankOrderPublications(t, r.Database, "OPEN"))
+
+	before := r.order(t, "QUEUE", apitest.AccessOwner).Revision
+	r.setState(t, open[0], map[string]any{"state": "done", "include_children": true})
+	r.requireStoredOrder(t, "the close of an issue with its child", "QUEUE", 2, q[0], q[2])
+	r.requireStoredOrder(t, "the close of an issue with its child", "OPEN", announced+1, open[1])
+	if after := r.order(t, "QUEUE", apitest.AccessOwner).Revision; after != before+1 {
+		t.Errorf("one state write moved QUEUE's revision from %d to %d, want one more", before, after)
 	}
 }
 
