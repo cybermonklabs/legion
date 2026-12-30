@@ -384,11 +384,9 @@ func TestANoticeThatReplacesARefusedOneIsToldUnderItsConsumer(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC)
-	rig.relays.framesMu.Lock()
-	rig.relays.records[&relayRecord{sessionID: rig.sessionID, expiry: relayExpiry{
-		streamID: streamID, progress: session.StartExpiryProgress(bus.SessionPosition{StreamID: streamID, Created: began}, time.Time{}, nil),
-	}}] = struct{}{}
-	rig.relays.framesMu.Unlock()
+	run := &relayRun{sessionID: rig.sessionID}
+	rig.relays.relayFor(rig.sessionID, nil, run, relayStartRegistration)
+	rig.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: streamID, CreatedAt: began})
 
 	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, streamID, nil, nil)
 	if err != nil || notice == nil {

@@ -24,6 +24,8 @@ type ReplyHold struct {
 	held        *HeldReplies
 	flushPrefix string
 	flush       *HeldFlush
+	subscribed  string
+	subscribe   *HeldFlush
 	watchPrefix string
 	watched     map[string]struct{}
 	forwarded   chan struct{}
@@ -82,6 +84,13 @@ func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 	return h.flush
 }
 
+func (h *ReplyHold) HoldSubscription(subject string) *HeldFlush {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.subscribed, h.subscribe = subject, &HeldFlush{withheld: make(chan struct{})}
+	return h.subscribe
+}
+
 func (h *ReplyHold) WatchReply(prefix string) <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -117,6 +126,7 @@ func (h *ReplyHold) Restore() {
 func (h *ReplyHold) releaseLocked() {
 	h.prefix, h.replies, h.held = "", nil, nil
 	h.flushPrefix, h.flush = "", nil
+	h.subscribed, h.subscribe = "", nil
 	h.watchPrefix, h.watched, h.forwarded = "", nil, nil
 }
 
@@ -166,6 +176,14 @@ func (h *ReplyHold) published(conn *flushes, subject string) {
 	}
 }
 
+func (h *ReplyHold) subscribing(conn *flushes, subject string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.subscribe != nil && subject == h.subscribed && conn.kept == 0 {
+		conn.kept, conn.keptFor = conn.pings+1, h.subscribe
+	}
+}
+
 func (h *ReplyHold) pinged(conn *flushes) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -185,7 +203,7 @@ func (h *ReplyHold) withhold(subject string) bool {
 func (h *ReplyHold) keepPong(conn *flushes) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.flush == nil || conn.keptFor != h.flush || conn.kept == 0 || conn.pongs+1 != conn.kept {
+	if conn.kept == 0 || conn.keptFor != h.flush && conn.keptFor != h.subscribe || conn.pongs+1 != conn.kept {
 		return false
 	}
 	conn.pongs++
@@ -267,6 +285,8 @@ func (h *ReplyHold) relay(client net.Conn) {
 		switch {
 		case (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5):
 			h.request(conn, fields[1], fields[2])
+		case len(fields) >= 3 && strings.EqualFold(fields[0], "SUB"):
+			h.subscribing(conn, fields[1])
 		case len(fields) == 1 && strings.EqualFold(fields[0], "PING"):
 			h.pinged(conn)
 		}

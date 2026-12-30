@@ -483,14 +483,15 @@ func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 
 // ReportFront records the front gap that a frame carries under its own key gone. The notice says that messages are
 // missing, so it stands for each loss on the record as well. answered says that the session has answered a message since
-// that frame, so the wait for a further notice is over before it is written.
-func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool) {
+// that frame, so the wait for a further notice is over before it is written. It returns whether it made a report.
+func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool) (fresh bool) {
 	e.Notice(gone)
 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
 		e.Told = false
-		e.report(permits, gone)
+		_, fresh = e.report(permits, gone)
 		e.Told = e.Told && !answered
 	}
+	return fresh
 }
 
 func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
