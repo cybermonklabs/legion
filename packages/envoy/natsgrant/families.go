@@ -149,7 +149,7 @@ type Builder struct {
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"},
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"},
 		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())

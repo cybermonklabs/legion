@@ -209,7 +209,7 @@ func TestThePrivateProjectsWriteBudgetIsTwoSecondsAcrossResyncs(t *testing.T) {
 	_, err := writer.Sync(ctx, stands.read, stands.prepare)
 	require.Error(t, err, "a resync received another write window")
 	writer.Close()
-	held.Release()
+	held.Drop()
 	writer = hub.writerOn(t, "budget-resumed", proxy.URL(), hub.clock)
 	result, err := writer.Sync(testnats.Context(t), stands.read, stands.prepare)
 	require.NoError(t, err)

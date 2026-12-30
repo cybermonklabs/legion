@@ -61,13 +61,18 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	})
 }
 
-func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, set ...func(*AppContext)) http.Handler {
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, configure ...func(*AppContextOptions)) http.Handler {
+	t.Helper()
+	return serveAppContext(t, storeAppContext(t, database, signIn, configure...))
+}
+
+func storeAppContext(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, configure ...func(*AppContextOptions)) *AppContext {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	ctx, err := BuildAppContext(AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Identity:   signIn(people),
@@ -75,13 +80,19 @@ func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplesto
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
-	})
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	ctx, err := BuildAppContext(options)
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	for _, apply := range set {
-		apply(ctx)
-	}
+	return ctx
+}
+
+func serveAppContext(t *testing.T, ctx *AppContext) http.Handler {
+	t.Helper()
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler

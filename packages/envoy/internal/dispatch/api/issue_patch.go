@@ -95,6 +95,7 @@ func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]i
 	if !core.ViewerHidesRows(ctx) || len(ids) == 0 {
 		return ids, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	viewer, _ := core.ViewerFrom(ctx)
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
