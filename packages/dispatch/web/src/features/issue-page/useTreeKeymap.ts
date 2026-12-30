@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
@@ -60,8 +61,6 @@ const KEYED_CONTROLS = [
   '[data-row-act="reply"]',
   '[data-row-act="answer"]',
 ].join(", ");
-
-const HELD = '[aria-disabled="true"], :disabled';
 
 function pressedByAKey(control: HTMLElement): boolean {
   if (control.matches(KEYED_CONTROLS)) return true;
