@@ -695,7 +695,7 @@ export function sectionBarTop(page: Page): Promise<number> {
 
 export async function watchBlockPlaces(page: Page, blockId: string): Promise<void> {
   await page.addInitScript((id) => {
-    const places: { block: number; heading: number | null; scroll: number }[] = [];
+    const places: { block: number; heading: number | null }[] = [];
     Object.assign(window, { blockPlaces: places });
     const read = () => {
       const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -708,7 +708,6 @@ export async function watchBlockPlaces(page: Page, blockId: string): Promise<voi
         places.push({
           block: Math.round(block.getBoundingClientRect().top),
           heading: heading === undefined ? null : Math.round(heading.getBoundingClientRect().top),
-          scroll: Math.round(column.scrollTop),
         });
       }
       requestAnimationFrame(read);
@@ -719,7 +718,7 @@ export async function watchBlockPlaces(page: Page, blockId: string): Promise<voi
 
 export async function blockPlaces(
   page: Page
-): Promise<readonly { block: number; heading: number | null; scroll: number }[]> {
+): Promise<readonly { block: number; heading: number | null }[]> {
   const places = await page.evaluate(() => Reflect.get(window, "blockPlaces") as unknown);
   if (!Array.isArray(places) || places.length === 0) {
     throw new Error("the column drew no question block to follow");

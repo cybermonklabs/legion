@@ -2502,17 +2502,27 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await page.keyboard.press("q");
-  await expect(
-    inboxPane(page).locator(`[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`)
-  ).toHaveValue("> flip audit\n\n");
-  await selectWords(
-    inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
+  const answer = inboxPane(page).locator(
+    `[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`
+  );
+  await expectQuoted(answer, "> flip audit\n\n");
+
+  await answer.fill("");
+  await releaseFocus(page);
+  await selectAcross(
+    frame.locator("[data-proof-block-content]"),
+    "flip audit",
+    frame.locator("fieldset"),
     "Run it first"
   );
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  await selectWords(frame.locator("[data-proof-block-content] li").first(), "Run it first");
-  await expect(bar(page)).toHaveCount(0);
-  await expectNoQuoteReply(page);
+  await page.keyboard.press("q");
+  await expect(answer).toHaveValue(/^> flip audit run before the ledger moves\?\n/);
+  await expect(answer).toHaveValue(/\n> Run it first\n\n$/);
+  expect(
+    (await answer.inputValue()).match(/Run it first/g),
+    "the option, quoted once"
+  ).toHaveLength(1);
 });
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
