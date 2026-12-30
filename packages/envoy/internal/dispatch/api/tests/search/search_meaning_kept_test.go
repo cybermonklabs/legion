@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -529,11 +530,30 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		apitest.SeedExec(t, w.database, "delete a message", `update messages set deleted_at = now() where id = $1::uuid`, ids[at])
 		w.search(t, w.served, keptReader, "message", keptHome, author).require(t, slices.Delete(slices.Clone(ids), at, at+1), "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
 	})
+	for _, changed := range []struct {
+		name, kind, table, change string
+		filter                    keptFilter
+	}{
+		{"an ask of another author than its item", "ask", "asks", `update asks set author = jsonb_set(author, '{id}', '"alice"') where id::text = $1`, keptFilters[0]},
+		{"an ask of another date than its item", "ask", "asks", `update asks set edited_at = '1999-01-01' where id::text = $1`, keptFilters[2]},
+		{"an issue of another author than its item", "issue", "issues", `update issues set created_by = jsonb_set(created_by, '{id}', '"alice"') where key = $1`, keptFilters[0]},
+	} {
+		t.Run(changed.name, func(t *testing.T) {
+			ids := want[changed.kind+changed.filter.name+keptHome]
+			apitest.SeedExec(t, w.database, "leave the item as it was written", `alter table `+changed.table+` disable trigger user`)
+			apitest.SeedExec(t, w.database, "change the "+changed.kind, changed.change, ids[0])
+			w.search(t, w.served, keptReader, changed.kind, keptHome, changed.filter).require(t, ids[1:], changed.kind+" "+core.SearchOutcomeOK, []string{keptHome}, "kept")
+		})
+	}
 	w.dropAPassIndex(t)
 	t.Run("control: an index of the listing gone", func(t *testing.T) {
 		for at, kind := range keptKinds {
 			each(t, kind, keptHome, keptFilters[at:at+1], func(t *testing.T, filter keptFilter) {
-				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, want[kind+filter.name+keptHome],
+				ids := want[kind+filter.name+keptHome]
+				if kind == "issue" {
+					ids = ids[1:]
+				}
+				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids,
 					kind+" "+core.MeaningFilteredIndexesMissingForTest.String(), []string{keptHome}, "kept", "walk", "short")
 			})
 		}
@@ -986,12 +1006,63 @@ func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 	}
 }
 
+// A list takes half of its share of the search's time, so that the walk after it has as much, and
+// puts back each planner setting that it changed, which its transaction would keep.
+func TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	served, tracer := w.traced(t)
+	for _, kind := range keptKinds {
+		tracer.take()
+		w.search(t, served, keptReader, kind, keptHome, w.sinceTheNewest(t, kind, w.mostVectors(t, kind, keptHome)+1))
+		sent := tracer.take()
+		find := func(marker string) int {
+			at := slices.IndexFunc(sent, func(sent forcedWalkSent) bool { return strings.HasPrefix(sent.sql, "/* meaning "+marker+" ") })
+			if at < 0 {
+				t.Fatalf("the %s search sent no %s", kind, marker)
+			}
+			return at
+		}
+		settings := func(of forcedWalkSent, sent []forcedWalkSent) map[string]string {
+			set := map[string]string{}
+			for _, one := range sent {
+				if arguments := forcedWalkArgs(one.args); one.pid == of.pid && len(arguments) == 2 && strings.Contains(one.sql, "set_config") {
+					set[fmt.Sprint(arguments[0])] = fmt.Sprint(arguments[1])
+				}
+			}
+			return set
+		}
+		list, walk := find("kept"), find("walk")
+		before, after := settings(sent[list], sent[:list]), settings(sent[list], sent[list+1:])
+		reserve := int(core.MeaningShareReserveForTest.Milliseconds())
+		half, err := strconv.Atoi(before["statement_timeout"])
+		whole, walkErr := strconv.Atoi(settings(sent[walk], sent[:walk])["statement_timeout"])
+		if err != nil || walkErr != nil || half < 1 || max(2*half+reserve-whole, whole-reserve-2*half) > 1 {
+			t.Errorf("a list of %ss may take %d ms, and the walk after it, at the same time, %d (%v, %v), want half of that less the reserve of %d", kind, half, whole, err, walkErr, reserve)
+		}
+		changed := 0
+		for name, value := range before {
+			if strings.HasPrefix(name, "enable_") && value == "off" {
+				changed++
+				if after[name] != "on" {
+					t.Errorf("a list of %ss leaves %s %q, want it on again", kind, name, after[name])
+				}
+			}
+		}
+		if changed == 0 {
+			t.Errorf("a list of %ss changed no planner setting, want some", kind)
+		}
+	}
+}
+
 // The list of a filter that tests items and their issues starts from the first set that is no
 // larger than the list may hold, the author's items or those of the dates, and otherwise from the
 // issues. At every bound from one to past those sets it holds each item that passes once, and says
-// that it is past its bound from one item or vector more. Each set is the first at some bound, and
+// that it is past its bound from one item or vector more, and holds no item whose issue has left the
+// project. Each set is the first at some bound, and
 // the author's items and those of the dates also where the filter's other test drops some of them.
-// Only a list that starts from the issues finds issues by another test than their key.
+// The plan shows that the list holds the items that pass and no other, though a later test of the
+// filter would drop them, and that it starts from the issues only where neither set leads.
 func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -1002,6 +1073,18 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
+	for _, table := range []string{"issues", "asks", "messages", "search_items"} {
+		apitest.SeedExec(t, w.database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
+	}
+	apitest.SeedExec(t, w.database, "an issue that went to another project before its items did, with an ask and a message on it", `
+		with moved as (update issues set project_key = $2, number = number + 100000 where key = (select key from issues where project_key = $1 and status = $3
+		                 and created_by ->> 'id' = 'alice' and title not like 'Kept thread%' order by updated_at limit 1) returning key),
+		     items as (update search_items s set issue_key = moved.key from moved where (s.kind, s.id) in (
+		                 select distinct on (s.kind) s.kind, s.id from search_items s join issues i on i.key = s.issue_key
+		                  where s.project_key = $1 and s.kind in ('ask', 'message') and s.author ->> 'id' = 'alice' and i.status = $3
+		                  order by s.kind, s.written_at) returning s.kind, s.id, s.issue_key),
+		     ask as (update asks a set issue_key = items.issue_key from items where items.kind = 'ask' and items.id = a.id::text)
+		update messages m set issue_key = items.issue_key from items where items.kind = 'message' and items.id = m.id::text`, keptHome, keptSide, keptStatus)
 	for _, kind := range keptKinds {
 		graph, _ := store.MeaningGraphKindOf(kind)
 		changed, starts := "s.written_at", []string{"dates", "issues"}
@@ -1039,7 +1122,7 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 				var written, dated, items, others, outside int
 				var want []string
 				first("read the items that pass", `
-					with own as (select s.id, s.written_at, $3 = '' or s.author ->> 'id' = $3 as mine, $4 = '' or i.status = $4 as listed, `+changed+` >= $5 and `+changed+` < $6 as within
+					with own as (select s.id, s.written_at, $3 = '' or s.author ->> 'id' = $3 as mine, i.project_key = $1 and ($4 = '' or i.status = $4) as listed, `+changed+` >= $5 and `+changed+` < $6 as within
 					               from search_items s join issues i on i.key = s.issue_key where s.project_key = $1 and s.kind = $2)
 					select count(*) filter (where mine), count(*) filter (where written_at >= $5 and written_at < $6), count(*) filter (where mine and listed and within),
 					       count(*) filter (where not mine and listed and within), count(*) filter (where mine and listed and not within),
@@ -1067,6 +1150,15 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 							return scan.Relation == "issues" && scan.Node.Loops > 0 && !strings.Contains(scan.Node.IndexCond+scan.Node.RecheckCond, "(key = ")
 						}); fromIssues != (start == "issues") {
 							t.Errorf("%s, at most %d: the list starts from the issues: %t, want it to start from the %s\n%s", what, bound, fromIssues, start, explaintest.Outline(t, plan))
+						}
+						held := -1
+						for _, node := range explaintest.Nodes(t, plan) {
+							if strings.HasSuffix(node.SubplanName, "_kept_items") {
+								held = int(node.Rows)
+							}
+						}
+						if listed := min(items, bound+1); held != listed {
+							t.Errorf("%s, at most %d, from the %s: the list holds %d items, want the %d that pass\n%s", what, bound, start, held, listed, explaintest.Outline(t, plan))
 						}
 					}
 					if !past && len(want) > 0 {
