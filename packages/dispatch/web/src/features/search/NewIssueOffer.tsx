@@ -145,6 +145,13 @@ function FilingSaid({
       </p>
     );
   }
+  if (working) {
+    return (
+      <p className={barNoteClassName} role="status">
+        Filing {title === "" ? issue : `“${title}” ${issue}`}…
+      </p>
+    );
+  }
   if (issue === "") {
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
