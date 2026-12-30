@@ -424,6 +424,31 @@ def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
     assert "LEVEL" in one["variables"]
 
 
+@pytest.mark.parametrize("is_there", [False, True])
+def test_a_module_that_a_forked_process_looks_for(
+    is_there: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """The process saw the names in the directory, so it knows that none is that of the module."""
+    if is_there:
+        (root / "notes/plugin.py").write_text("")
+    (one,) = stages("""
+        import multiprocessing, sys
+        from importlib.util import find_spec
+        sys.path.insert(0, "notes")
+        with multiprocessing.get_context("fork").Pool(1) as pool:
+            pool.map(find_spec, ["plugin"])
+    """)
+    assert "notes/plugin" in one["links"]
+    assert one["got"].get("notes/plugin", "not known") == ("not known" if is_there else None)
+
+
+def test_a_program_that_follows_a_link_to_nothing(root: pathlib.Path, stages: Stages) -> None:
+    (root / "led").symlink_to("maybe")
+    time.sleep(0.03)  # whoever sees the link knows that it is older
+    (one,) = stages("import subprocess; subprocess.run(['test', '-e', 'led'])")
+    assert (one["links"], one["got"]) == (["led"], {"led": "nowhere"})
+
+
 def test_what_a_forked_process_removes_and_looks_for(stages: Stages) -> None:
     (one,) = stages("""
         import os

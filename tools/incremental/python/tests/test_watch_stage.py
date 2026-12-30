@@ -251,12 +251,128 @@ def test_a_file_that_it_put_in_place_by_another_name_is_its_own(
 
 def test_what_it_makes_in_a_new_directory_is_its_own(root: pathlib.Path, stage: Finish) -> None:
     def work() -> None:
-        (root / "work").mkdir()
+        (root / "work/deep").mkdir(parents=True)
         (root / "work/one.txt").write_text("x")
-        os.listdir("work")
-        assert not (root / "work/two.txt").exists()
+        assert (root / "work/one.txt").exists() and (root / "work/deep").is_dir()
 
     assert used(stage(work)) == {}
+
+
+def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """It makes the directory only where nothing is there. Once somebody else has put a file there,
+    it lists that one too."""
+
+    def work() -> None:
+        os.makedirs("work/deep", exist_ok=True)
+        (root / "work/one.txt").write_text("x")
+        os.listdir("work")
+        os.listdir("work/deep")
+
+    record = stage(work)
+    assert used(record) == {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
+    assert record["as_of"].keys() == {"work", "work/deep"}
+    # And now it is there
+    assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
+
+
+def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.mkdir("work")
+        os.listdir("work")
+        subprocess.run([sys.executable, "-c", "open('work/other', 'w')"], check=True)
+
+    record = stage(work)
+    assert record["others_in"] == {"work": []}
+    assert record["as_of"] == {}
+
+
+@pytest.mark.parametrize("is_there", [False, True])
+def test_a_glob_in_a_directory_that_it_makes_takes_the_names_of_others_like_it(
+    is_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """Its own names are there again whenever it ran, so they are no answer."""
+
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        for name in ("own.txt", "gone.txt"):
+            (root / "work" / name).write_text("x")
+        if is_there:
+            with _hooks.quiet():
+                (root / "work/other.txt").write_text("x")
+                (root / "work/other.csv").write_text("x")
+        glob.glob("work/*.txt")
+        os.remove("work/gone.txt")
+
+    record = stage(work)
+    assert used(record) == {
+        "like": [("work", TEXTS, ["other.txt"] if is_there else [])],
+        "made_in": {"work": ["own.txt"]},
+    }
+
+
+def test_a_name_that_it_made_and_removed_is_no_answer_of_a_glob(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+
+    def work() -> None:
+        (root / "notes/gone.txt").write_text("x")
+        glob.glob("notes/*.txt")
+        os.remove("notes/gone.txt")
+
+    assert stage(work)["like"] == [("notes", TEXTS, [])]
+
+
+@pytest.mark.parametrize("is_removed", [False, True])
+def test_what_it_waits_for_in_a_directory_that_it_makes_counts(
+    is_removed: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    change = _changed_by_others(root / "work/go", was_there=False)
+    waits = "os.mkdir('work')\nwhile not os.path.exists('work/go'):\n    change()\n"
+    more = "os.remove('work/go')\n" if is_removed else ""
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits + more, change))
+    expected = ([], {}) if is_removed else (["work/go"], {"work/go": "file"})
+    assert (record["links"], record["got"]) == expected
+
+
+def test_what_it_does_not_find_in_a_directory_that_it_makes_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        for name in ("one.txt", "two.txt"):
+            os.path.exists(f"work/{name}")
+        (root / "work/one.txt").write_text("x")
+
+    record = stage(work)
+    assert used(record) == {"links": ["work/two.txt"], "left": ["work/one.txt"]}
+    assert record["got"] == {"work/one.txt": None, "work/two.txt": None}
+
+
+def test_a_directory_that_it_makes_and_lists_and_that_nobody_else_can_know_does_not_count(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that is gone at its end, one with a name that is another one each time, and what it
+    declared."""
+    (root.parent / "temporary").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.parent / "temporary"))
+
+    def work() -> None:
+        os.mkdir("work")
+        os.listdir("work")
+        os.rmdir("work")
+        os.mkdir("out")
+        os.listdir("out")
+        os.path.exists("out/no")
+        made = tempfile.mkdtemp()
+        os.listdir(made)
+        os.path.exists(f"{made}/no")
+
+    assert used(stage(work, outs=("out",))) == {}
 
 
 def test_a_directory_that_was_there_does_not_become_its_own(
@@ -750,7 +866,12 @@ FOUND = {
     "os.path.exists('notes')": {"notes": "directory"},
     "os.path.exists('words.txt')": {"words.txt": "file"},
     "os.path.exists('led')": {},
-    "os.path.exists('led to nothing')": {},
+    "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
+    "open('led to nothing')": {},
+    "os.lstat('led to nothing')": {},
+    "os.path.exists('led to nothing'); another('nowhere')": {},
+    "os.symlink('nowhere', 'new'); os.path.exists('new')": {},
+    "os.path.exists('no'); another_link('no')": {},
     "os.path.exists('words.txt/below')": {},
     "os.access('no', os.R_OK)": {"no": None},
     "os.access('notes', os.R_OK)": {},
@@ -779,13 +900,19 @@ def test_what_a_look_found_is_in_the_record(look: str, root: pathlib.Path, stage
     (root / "led").symlink_to("notes")
     (root / "led to nothing").symlink_to("nowhere")
 
-    def another() -> None:
+    time.sleep(2 * _stage._TICK_NS / 1e9)  # whoever sees these links knows that they are older
+
+    def another(name: str = "no") -> None:
         with _hooks.quiet():
-            (root / "no").write_text("")
+            (root / name).write_text("")
+
+    def another_link(name: str) -> None:
+        with _hooks.quiet():
+            (root / name).symlink_to("nowhere")
 
     def work() -> None:
         with contextlib.suppress(OSError):
-            exec(look, {"os": os, "another": another})
+            exec(look, {"os": os, "another": another, "another_link": another_link})
 
     assert stage(work)["got"] == FOUND[look]
 
@@ -2574,6 +2701,7 @@ def test_the_words_of_a_record() -> None:
         "dirs": ["config"],
         "before_python": [],
         "made_in": {},
+        "others_in": {"plots": ["a.png"]},
         "variables": ["LEVEL", "MODE", "MPLBACKEND", "TZ"],
         "left": ["held.txt"],
         "searched": ["git"],
@@ -2597,6 +2725,7 @@ def test_the_words_of_a_record() -> None:
         "pipeline.input('kept.txt') declares it",
         "held.txt: it read and changed this file; another change of it runs the stage",
         "config: it listed; pipeline.input('config') declares it",
+        "plots: it made and listed this directory; another name in it runs the stage",
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",

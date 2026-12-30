@@ -39,6 +39,10 @@ def explain(record: Record | None) -> list[str]:
     for path, names, _ in record["like"]:
         how = f"it looked for names like {_pattern_of(names)} there"
         lines.append(_find(path, how, f"pipeline.input({path!r})", earlier))
+    for path in record["others_in"]:
+        lines.append(
+            f"{path}: it made and listed this directory; another name in it runs the stage"
+        )
     for path in _without_forms(record["links"]):
         lines.append(_find(path, "it looked whether this is there", None, earlier))
     for name in record["of_project"]:

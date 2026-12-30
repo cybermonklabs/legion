@@ -873,7 +873,7 @@ def _number(place: str, answer: object) -> int:
     """For `Listener.found`, from what a look gave, or None or False where it did not find it."""
     if isinstance(answer, os.stat_result):
         return answer.st_ino
-    return NOTHING if not answer and there(place, follow=False) is None else SOMETHING
+    return NOTHING if not answer and there(place) is None else SOMETHING
 
 
 def _put_before_modules() -> None:
