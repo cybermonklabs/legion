@@ -1,0 +1,14 @@
+# nats-session-path-login-change-takes-the-whole-time-for-each-statement: each statement of a change has the whole time of the change, so two of them hold a sign-in up beyond its limit.
+# package: ./internal/pgmigrate/
+# must fail: TestAMigrationInOneQueryIsMadeWholeOrLeavesNoLock/two_statements_take_too_long_together
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -119,7 +119,7 @@
+ func (l Locking) oneQueryText(tables []FirstLockTable, lock int64, table string, migration Migration) string {
+ 	bounds := setLocal(withTextSettings(
+ 		setting{"lock_timeout", millisecondsSetting(oneQueryLockTimeout)},
+-		setting{"statement_timeout", millisecondsSetting(max(oneQueryTime/time.Duration(len(Statements(migration.SQL))+1), time.Millisecond))},
++		setting{"statement_timeout", millisecondsSetting(oneQueryTime)},
+ 	))
+ 	var query strings.Builder
+ 	fmt.Fprintf(&query, "begin isolation level read committed;\n%sselect pg_advisory_xact_lock(%d);\n",

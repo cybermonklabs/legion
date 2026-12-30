@@ -3,11 +3,11 @@
 # must fail: TestAConnectionWithoutAnAnswerGivesItsPlaceUpAtOnceAndItsStatementEnds/the-pool-that-makes-the-tables
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -230,7 +230,6 @@
+@@ -243,7 +243,6 @@
  		if pool.ConnConfig.ConnectTimeout <= 0 {
  			pool.ConnConfig.ConnectTimeout = dial
  		}
 -		leaveDeadConnections(pool)
- 		params := pool.ConnConfig.RuntimeParams
- 		if _, fault = pinParam(setting, params, idleInTransactionSetting, strconv.FormatInt(idleInTransaction.Milliseconds(), 10)); fault == nil {
- 			schema, fault = pinSchema(setting, params)
+ 		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
+ 	})...)
+ 	if err != nil {
