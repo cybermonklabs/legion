@@ -1,0 +1,297 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) {
+	t.Parallel()
+	const version = 20261230030248
+	db := openMigratedTestStore(t, version-1)
+	ctx := t.Context()
+	const (
+		repo      = "acme/widgets"
+		unknownID = "00000000-0000-0000-0000-000000000001"
+		staleID   = "00000000-0000-0000-0000-000000000002"
+		readyID   = "00000000-0000-0000-0000-000000000003"
+		laterID   = "00000000-0000-0000-0000-000000000004"
+	)
+	unknownAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	staleAt := unknownAt.Add(24 * time.Hour)
+	readyAt := staleAt.Add(24 * time.Hour)
+	stageAt := staleAt.Add(12 * time.Hour)
+	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_judgements(repo,judgement) values ($1,11)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	writeGroup := func(id string, at time.Time, judgement int, members, leftOut string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, `insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+			values ($1,$2,$3,$4,'base',$5,4,$6,'stage')`, repo, id, at, judgement, members, leftOut); err != nil {
+			t.Fatalf("insert proposal %s: %v", id, err)
+		}
+	}
+	writeGroup(unknownID, unknownAt, 10, `[]`, `[{"number":7,"reason":"stack_not_proven","own_readiness":"fact_not_read"}]`)
+	writeGroup(staleID, staleAt, 9, `[{"number":7,"rank":{"board_rank":"stale"}},{"number":9}]`, `[]`)
+	writeGroup(readyID, readyAt, 11, `[]`, `[{"number":7,"reason":"beyond_size","rank":{"board_rank":"ready"}}]`)
+	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
+		values ($1,'00000000-0000-0000-0000-000000000011',$2,'base',
+		  '[{"number":8,"head":"0123456789abcdef0123456789abcdef01234567","rank":{"board_rank":"staging"}}]','[]',$3)`, repo, unknownID, stageAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx, migrationsThrough(t, version)); err != nil {
+		t.Fatalf("apply first-readiness migration: %v", err)
+	}
+	var firstGroup, seenReady, seenUnknown time.Time
+	var seenReadyID, seenUnknownID, rank, reason string
+	if err := db.Pool.QueryRow(ctx, `select j.first_group_at,r.first_ready_at,r.first_ready_group::text,r.rank->>'board_rank',
+		r.first_unknown_at,r.first_unknown_group::text,r.first_unknown_reason from merge_bot_first_readiness r
+		join merge_bot_judgements j using (repo) where r.repo=$1 and r.number=7`, repo).
+		Scan(&firstGroup, &seenReady, &seenReadyID, &rank, &seenUnknown, &seenUnknownID, &reason); err != nil ||
+		!firstGroup.Equal(unknownAt) || !seenReady.Equal(readyAt) || seenReadyID != readyID || rank != "ready" ||
+		!seenUnknown.Equal(unknownAt) || seenUnknownID != unknownID || reason != "stack_not_proven" {
+		t.Fatalf("backfill of #7 = group %v, ready %v %s %q, unknown %v %s %q, err %v", firstGroup, seenReady, seenReadyID, rank, seenUnknown, seenUnknownID, reason, err)
+	}
+	if err := db.Pool.QueryRow(ctx, `select first_ready_at,first_ready_group::text,rank->>'board_rank'
+		from merge_bot_first_readiness where repo=$1 and number=8`, repo).Scan(&seenReady, &seenReadyID, &rank); err != nil ||
+		!seenReady.Equal(stageAt) || seenReadyID != unknownID || rank != "staging" {
+		t.Fatalf("backfill of #8 = ready %v %s %q, err %v", seenReady, seenReadyID, rank, err)
+	}
+	var stalePresent bool
+	if err := db.Pool.QueryRow(ctx, `select exists(select from merge_bot_first_readiness where repo=$1 and number=9)`, repo).
+		Scan(&stalePresent); err != nil || stalePresent {
+		t.Fatalf("backfill from lower judgement = %t, %v, want absent", stalePresent, err)
+	}
+	laterAt := readyAt.Add(time.Hour)
+	writeGroup(laterID, laterAt, 12, `[{"number":7},{"number":9}]`, `[]`)
+	for _, want := range []struct {
+		number int
+		at     time.Time
+		id     string
+	}{{7, readyAt, readyID}, {9, laterAt, laterID}} {
+		if err := db.Pool.QueryRow(ctx, `select first_ready_at,first_ready_group::text from merge_bot_first_readiness
+			where repo=$1 and number=$2`, repo, want.number).Scan(&seenReady, &seenReadyID); err != nil ||
+			!seenReady.Equal(want.at) || seenReadyID != want.id {
+			t.Errorf("first readiness of #%d after old writer's insert = %v %s %v, want %v %s", want.number, seenReady, seenReadyID, err, want.at, want.id)
+		}
+	}
+}
+
+func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
+	t.Parallel()
+	const version = 20261230030248
+	ctx := t.Context()
+	live := openMigratedTestStore(t, version-1)
+	history := openMigratedTestStore(t, version-1)
+	migrations := migrationsThrough(t, version)
+
+	if err := live.migrate(ctx, migrations); err != nil {
+		t.Fatal(err)
+	}
+	recordGroup := func(db *Store, values string) {
+		t.Helper()
+		execFixture(t, ctx, db, "record a group", `insert into merge_bot_groups
+			(repo,id,pass_at,judgement,base_sha,members,size,left_out,mode) values `+values)
+	}
+	for _, db := range []*Store{live, history} {
+		execFixture(t, ctx, db, "seed latest judgement", `insert into merge_bot_judgements(repo,judgement) values ('acme/widgets',13)`)
+		for _, values := range []string{
+			`('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000003','2026-10-03 UTC',12,'base','[{"number":8,"rank":{"board_rank":"ready"}}]',4,'[]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000002','2026-10-02 UTC',11,'base','[{"number":9}]',4,'[]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000004','2026-10-04 UTC',11,'base','[{"number":10,"rank":{"board_rank":"stale"}}]',4,'[]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000005','2026-10-03 UTC',11,'base','[]',4,'[{"number":11,"reason":"fact_not_read"}]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000000','2026-10-03 UTC',12,'base','[{"number":12}]',4,'[]','stage')`,
+			`('acme/widgets','00000000-0000-0000-0000-000000000006','2026-10-05 UTC',12,'base','[{"number":10,"rank":{"board_rank":"rechecked"}}]',4,'[]','stage')`,
+		} {
+			recordGroup(db, values)
+		}
+		execFixture(t, ctx, db, "seed retroactive judgement", `insert into merge_bot_judgements(repo,judgement) values ('acme/retro',10)`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000a','2026-10-01 UTC',10,'base',
+			'[{"number":21,"rank":{"board_rank":"pruned"}}]',4,'[{"number":22,"reason":"not_judged","rank":{"board_rank":"pruned"}}]','stage')`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000d','2026-10-01 12:00 UTC',10,'base',
+			'[{"number":24}]',4,'[{"number":23,"reason":"not_judged"}]','stage')`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000c','2026-10-03 UTC',10,'recheck',
+			'[{"number":20,"rank":{"board_rank":"stale"}},{"number":22,"rank":{"board_rank":"stale"}},{"number":23,"rank":{"board_rank":"stale"}},{"number":26,"rank":{"board_rank":"stale"}}]',4,
+			'[{"number":24,"reason":"fact_not_read","rank":{"board_rank":"stale"}},{"number":28,"reason":"fact_not_read"},{"number":30,"reason":"not_ready","rank":{"board_rank":"stale"}},{"number":31,"reason":"fact_not_read"}]','stage')`)
+		execFixture(t, ctx, db, "record staging independently of its proposal", `
+			insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
+			values ('acme/retro','00000000-0000-0000-0000-00000000000e','00000000-0000-0000-0000-00000000000c',
+			  'base','[{"number":25,"rank":{"board_rank":"staged"}},{"number":26,"rank":{"board_rank":"staged"}},{"number":28,"rank":{"board_rank":"staged"}}]','[]','2026-10-04 UTC')`)
+		if db == live {
+			execFixture(t, ctx, db, "prune the first proposal after its evidence is saved",
+				`delete from merge_bot_groups where repo='acme/retro' and id='00000000-0000-0000-0000-00000000000a'`)
+		}
+		execFixture(t, ctx, db, "advance judgement before writing the newly judged pass",
+			`update merge_bot_judgements set judgement=11 where repo='acme/retro'`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000b','2026-10-02 UTC',11,'base',
+			'[{"number":21},{"number":23},{"number":25,"rank":{"board_rank":"judged"}}]',4,'[]','stage')`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000f','2026-10-05 UTC',11,'base',
+			'[]',4,'[{"number":32,"reason":"not_judged"}]','stage')`)
+		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-000000000010','2026-10-05 UTC',11,'base',
+			'[{"number":33}]',4,'[]','stage')`)
+	}
+	if err := history.migrate(ctx, migrations); err != nil {
+		t.Fatal(err)
+	}
+	read := func(db *Store, repo string) ([]int32, string) {
+		t.Helper()
+		var numbers []int32
+		var rows string
+		err := db.Pool.QueryRow(ctx, `
+			select array_agg(number order by number), coalesce(jsonb_agg(to_jsonb(r) order by number)::text,'[]')
+			from merge_bot_first_readiness r where repo=$1`, repo).Scan(&numbers, &rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return numbers, rows
+	}
+	for repo, want := range map[string][]int32{
+		"acme/widgets": {7, 8, 9, 10},
+		"acme/retro":   {21, 22, 23, 24, 25, 26, 28, 33},
+	} {
+		numbers, backfill := read(history, repo)
+		if !reflect.DeepEqual(numbers, want) {
+			t.Fatalf("%s backfill kept pull requests %v, want %v", repo, numbers, want)
+		}
+		liveNumbers, recorded := read(live, repo)
+		if recorded != backfill {
+			t.Errorf("%s live pull requests %v differ from backfill %v\nlive: %s\nbackfill: %s", repo, liveNumbers, numbers, recorded, backfill)
+		}
+	}
+}
+
+func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
+	t.Parallel()
+	const version = 20261230030248
+	db := openMigratedTestStore(t, version-1)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	migrations := migrationsThrough(t, version)
+
+	execFixture(t, ctx, db, "seed backfill and reader rows", `
+		insert into pull_request_heads (repo,number,head_sha,state) values ('acme/widgets',7,'head-7','open');
+		insert into merge_bot_judgements (repo,judgement) values ('acme/widgets',10);
+		insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+		values ('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage');`)
+	execFixture(t, ctx, db, "install backfill pause", `
+		create function test_pause_readiness_backfill() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(672253567);
+			return new;
+		end $$;
+		create function test_attach_readiness_backfill_pause() returns event_trigger language plpgsql as $$
+		begin
+			if exists (select from pg_event_trigger_ddl_commands() where object_identity='public.merge_bot_first_readiness') then
+				create trigger test_pause_readiness_backfill before insert on merge_bot_first_readiness
+				for each row when (new.number=7) execute function test_pause_readiness_backfill();
+			end if;
+		end $$;
+		create event trigger test_attach_readiness_backfill_pause on ddl_command_end
+		when tag in ('CREATE TABLE') execute function test_attach_readiness_backfill_pause();`)
+	gate, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running sync.WaitGroup
+	defer func() {
+		cancel()
+		_ = gate.Rollback(context.Background())
+		running.Wait()
+	}()
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(672253567)`); err != nil {
+		t.Fatal(err)
+	}
+	gatePID := int32(gate.Conn().PgConn().PID())
+	migrated := make(chan error, 1)
+	running.Go(func() { migrated <- db.migrate(ctx, migrations) })
+	migrationPID := testwait.Until(t, "the backfill to insert the seeded readiness row and wait on the advisory lock", func() (uint32, bool) {
+		select {
+		case err := <-migrated:
+			t.Fatalf("migration returned before reaching the backfill pause: %v", err)
+		default:
+		}
+		var pid uint32
+		err := db.Pool.QueryRow(ctx, `
+			select coalesce((select l.pid from pg_locks l where l.locktype='advisory' and not l.granted
+				and l.pid in (`+runnerBackend+`) and $2=any(pg_blocking_pids(l.pid))),0)`, migrationLockKey, gatePID).Scan(&pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+
+	for _, table := range []string{"pull_request_heads", "merge_bot_judgements"} {
+		reader, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Release()
+		tx, err := reader.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `set local lock_timeout='150ms'`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		var count int
+		err = tx.QueryRow(ctx, "select count(*) from "+table+" where repo='acme/widgets'").Scan(&count)
+		_ = tx.Rollback(ctx)
+		if err != nil || count != 1 {
+			t.Errorf("ordinary SELECT on %s during backfill returned %d rows, error %v, want 1 row", table, count, err)
+		}
+	}
+
+	writes := []string{
+		`insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+		 values ('acme/widgets','00000000-0000-0000-0000-000000000002','2026-10-02 UTC',10,'base','[{"number":8}]',4,'[]','stage')`,
+		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
+		 values ('acme/widgets','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001',
+			'base','[{"number":9}]','[]','2026-10-03 UTC')`,
+	}
+	completed := make([]chan error, len(writes))
+	for i, query := range writes {
+		writer, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writerPID := writer.Conn().PgConn().PID()
+		done := make(chan error, 1)
+		completed[i] = done
+		running.Go(func() {
+			defer writer.Release()
+			_, err := writer.Exec(ctx, query)
+			done <- err
+		})
+		if err, early := awaitBlockedBy(t, db, migrationPID, writerPID, done); early {
+			t.Fatalf("source insert %d returned before the migration committed: %v", i, err)
+		}
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the migration to commit", migrated); err != nil {
+		t.Fatal(err)
+	}
+	for _, done := range completed {
+		if err := testwait.Receive(t, "a source insert to commit with the new trigger", done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	err = db.Pool.QueryRow(ctx, `
+		select count(*) from merge_bot_first_readiness where repo='acme/widgets'
+		and (number, first_ready_group) in (
+			(7,'00000000-0000-0000-0000-000000000001'::uuid),
+			(8,'00000000-0000-0000-0000-000000000002'::uuid),
+			(9,'00000000-0000-0000-0000-000000000001'::uuid))`).Scan(&count)
+	if err != nil || count != 3 {
+		t.Fatalf("backfill and queued inserts recorded %d of 3 expected readiness rows: %v", count, err)
+	}
+}

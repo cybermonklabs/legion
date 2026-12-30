@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_stagings": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingV2"
+      },
+      "type": "array"
+    },
+    "first_group_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "first_readiness": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotFirstReadinessV2"
+      },
+      "type": "array"
+    },
+    "group_at": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotGroupV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "first_group_at",
+    "first_readiness",
+    "group_at",
+    "active_stagings"
+  ],
+  "type": "object"
+}

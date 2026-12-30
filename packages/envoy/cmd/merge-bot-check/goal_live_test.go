@@ -43,6 +43,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Groups[i].Judgement++
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
+	oldReadyAt := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
+	oldUnknownAt := oldReadyAt.Add(-30 * time.Minute)
 	type commit = struct {
 		subject string
 		at      time.Time
@@ -109,6 +111,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		searchReset                       time.Time
 		takeSearch                        bool
 		tokenLife                         int64
+		unreadBeforeFirstReady            bool
+		reopenedAfterExpiry               bool
 	}
 	type liveReading struct {
 		goalReplay
@@ -251,7 +255,43 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(pulls)
+			case path == "/api/v2/merge-bot/first-readiness":
+				query := r.URL.Query()
+				answer := map[string]any{"first_group_at": fixture.Groups[0].PassAt, "first_readiness": []any{}, "active_stagings": []any{}}
+				if query.Get("at") != "" {
+					if query.Get("at") != fixture.From.Format(time.RFC3339) {
+						t.Errorf("boundary query at = %q, want %s", query.Get("at"), fixture.From.Format(time.RFC3339))
+					}
+					answer["group_at"] = fixture.Groups[1]
+				}
+				var rows []map[string]any
+				for number := range strings.SplitSeq(query.Get("numbers"), ",") {
+					switch number {
+					case "1", "2", "3":
+						n, _ := strconv.Atoi(number)
+						rank := fixture.Groups[2].Members[n-1].Rank
+						rows = append(rows, map[string]any{"number": n, "first_ready_at": fixture.Groups[2].PassAt, "first_ready_group": "ready", "rank": rank})
+					case "4":
+						if fault.reopenedAfterExpiry {
+							rows = append(rows, map[string]any{"number": 4, "history_incomplete": true})
+							continue
+						}
+						row := map[string]any{"number": 4, "first_ready_at": oldReadyAt, "first_ready_group": "pruned-ready", "rank": waiting.Rank}
+						if fault.unreadBeforeFirstReady {
+							row["first_unknown_at"], row["first_unknown_group"], row["first_unknown_reason"] = oldUnknownAt, "pruned-unread", "fact_not_read"
+						}
+						rows = append(rows, row)
+					}
+				}
+				if len(rows) != 0 {
+					answer["first_readiness"] = rows
+				}
+				_ = json.NewEncoder(w).Encode(answer)
 			case path == "/api/v2/merge-bot/groups":
+				if r.URL.Query().Get("day") <= "2026-12-07" {
+					w.WriteHeader(http.StatusGone)
+					return
+				}
 				groups := []groupRecord{}
 				for _, g := range fixture.Groups {
 					if g.PassAt.Format(time.DateOnly) == r.URL.Query().Get("day") {
@@ -364,9 +404,15 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		for i, pr := range collected.PullRequests {
 			numbers[i] = pr.Number
 		}
-		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
-			t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 4 merged and #4, %v, older, prior and ready, and 1",
+		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || !slices.Equal(collected.MergedBefore, fixture.MergedBefore) || len(collected.Groups) != 2 || collected.Groups[0].ID != "prior" || len(collected.Stagings) != 1 {
+			t.Fatalf("collected pull requests %+v, merged the week before %v, groups %+v and %d stagings; want the 4 merged and #4, %v, prior and ready, and 1",
 				collected.PullRequests, collected.MergedBefore, collected.Groups, len(collected.Stagings), fixture.MergedBefore)
+		}
+		var readinessResult result
+		population, _, _ := goalPopulation(&collected, newGoalReadiness(collected.Groups, collected.Stagings), goalOnMain(&collected), &readinessResult)
+		i := slices.IndexFunc(population, func(pr goalReady) bool { return pr.pr.Number == 4 })
+		if i < 0 || !population[i].first.Equal(oldReadyAt) || population[i].wait != 97*time.Hour {
+			t.Fatalf("first readiness of #4 is missing or different in %+v, want %s and a 97-hour wait", population, oldReadyAt)
 		}
 		if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil ||
 			collected.PullRequests[0].StackRead || g.stackReads != 2 {
@@ -415,6 +461,30 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
 		}
 	})
+	for _, tc := range []struct {
+		name, want string
+		fault      liveFault
+	}{
+		{"pruned unread readiness still refuses",
+			"UNKNOWN: #4's first ready record is unknown: the group of " + oldUnknownAt.Format(time.RFC3339) +
+				" left it out fact_not_read, before its first ready record at " + oldReadyAt.Format(time.RFC3339),
+			liveFault{unreadBeforeFirstReady: true}},
+		{"reopened after expiry still refuses", "UNKNOWN: #4's first readiness history expired before it reopened",
+			liveFault{reopenedAfterExpiry: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "goal.json")
+			g := live(t, tc.fault, "--job-minutes-file", minutes, "--record", record)
+			if g.code != 3 || !strings.Contains(g.stderr, tc.want) {
+				t.Fatalf("live exit %d: %s; want UNKNOWN with %q", g.code, g.report(), tc.want)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr)
+			if code != g.code || stderr.String() != g.stderr || stdout.String() != g.stdout {
+				t.Fatalf("replay exit %d: %s%s; want the live report at exit %d:\n%s", code, &stdout, &stderr, g.code, g.report())
+			}
+		})
+	}
 
 	t.Run("missing job-minutes file", func(t *testing.T) {
 		g := live(t, liveFault{}, "--job-minutes-file", minutes+".missing")
