@@ -10,13 +10,15 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/ctxlock"
 )
 
 type roomInstance struct {
 	hold      roomHold
 	cursor    roomCursor
 	committed roomHeadWatermark
-	catchUp   sync.Mutex
+	catchUp   ctxlock.Mutex
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
