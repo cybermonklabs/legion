@@ -1,0 +1,8 @@
+h16-no-overdue-mark	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h17-overdue-within-the-hour	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h22-mark-dropped-without-an-answer	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h24-a-held-start-clears-the-mark	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h30-a-held-start-keeps-the-mark-of-the-role-service	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h25-an-undecided-answer-clears-the-mark	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h26-one-role-alone	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
+h27-the-newest-role-first	^TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert$
