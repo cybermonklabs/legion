@@ -883,38 +883,56 @@ func MarkedClosedByClient(ctx context.Context) bool {
 	return rec != nil && rec.closedByClient.Load()
 }
 
-// ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
-// request's own context has ended canceled: its client ended it while its handler ran
-// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
-// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
-// but never ends, answer false. A child of that last one, which the server cancels itself, answers
-// true once the client has left.
+// ClientEnded reports whether ctx has itself ended canceled because the client it works for left. For
+// a request, ctx carries the request's line and the request's own context has ended canceled: its
+// client ended it while its handler ran (MarkClosedByClient), or net/http did once the handler
+// returned. For a socket, the context that ends with it has ended canceled (EndsWithItsClient). A
+// context no request made, one Detached masks, and a context.WithoutCancel of the request's context,
+// which carries its line but never ends, answer false. A child of that last one, which the server
+// cancels itself, answers true once the client has left.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
+	socket, _ := ctx.Value(socketEndKey{}).(context.Context)
+	return requestEnded(ctx) || socket != nil && socket.Err() == context.Canceled
+}
+
+func requestEnded(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
 }
 
-// MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
-// client ended the request while a statement ran on ctx, so the line says StatusClientClosed
-// whatever that statement then answers, a result included, and whatever the handler then writes.
-// store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
-// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
+type socketEndKey struct{}
+
+// EndsWithItsClient returns ctx, a context that ends when a socket ends, marked so that its end counts
+// as the client's (ClientEnded) for each statement that runs on it or on a child of it. net/http ends
+// no request's context while the handler that took over its connection runs, so a socket's own context
+// is the only sign that its client left. A child that the server cancels alone, as it does to stop one
+// subscription, has no such end.
+func EndsWithItsClient(ctx context.Context) context.Context {
+	return context.WithValue(ctx, socketEndKey{}, ctx)
+}
+
+// MarkClientEnded marks the line of ctx's request closed by its client when that client has ended the
+// request: it ended while a statement ran on ctx, so the line says StatusClientClosed whatever that
+// statement then answers, a result included, and whatever the handler then writes. The end of a socket
+// marks nothing, since its line names the upgrade. store's request-abort handler calls it, on pgx's
+// context-watcher goroutine, when it takes over such a statement; the mark is an atomic, so the line
+// reads it from the handler's goroutine.
 func MarkClientEnded(ctx context.Context) {
-	if ClientEnded(ctx) {
+	if ctx.Err() == context.Canceled && requestEnded(ctx) {
 		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
 	}
 }
 
-// Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on its credential check
+// Detached returns ctx with its request's recorder and its socket's end masked (ClientEnded), so a
+// caller resolved on it names no one on the line. A connection that resolves its caller again on its credential check
 // (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
-	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
+	return context.WithValue(context.WithValue(ctx, callerKey{}, (*recorder)(nil)), socketEndKey{}, nil)
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
