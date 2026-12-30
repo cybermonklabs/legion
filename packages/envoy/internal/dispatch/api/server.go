@@ -874,7 +874,7 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	return handler
+	return s.withRouteOwnerRules(route, handler)
 }
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
