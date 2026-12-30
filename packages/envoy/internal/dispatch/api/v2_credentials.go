@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -149,7 +150,7 @@ type signInRevokedV2 struct {
 }
 
 func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -158,7 +159,7 @@ func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -170,7 +171,7 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -179,7 +180,7 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -203,7 +204,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			if record.State == input.State {
 				standing = raw
 			}
-		case core.PutChangesNothing(input, current, recordSetter(record, login), login):
+		case apiform.ChangesNothing(input, current, recordSetter(record, login), login):
 			core.RelayBrokerResponse(w, r, raw, nil)
 			return
 		}
@@ -283,19 +284,19 @@ func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string
 	return record, raw, nil
 }
 
-func recordSetter(stored wire.RecordResponse, login string) core.PutSetter {
+func recordSetter(stored wire.RecordResponse, login string) apiform.Setter {
 	service := ""
 	if stored.Service != nil {
 		service = *stored.Service
 	}
 	if record.MayDecide(stored.Kind, stored.Approver, service, login, nil) {
-		return core.SetBy(login)
+		return apiform.SetBy(login)
 	}
-	return core.SetBy("")
+	return apiform.SetBy("")
 }
 
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	_, client, ok := s.DecidingBrokerCaller(w, r)
+	_, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -313,7 +314,7 @@ func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -324,7 +325,7 @@ func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -336,7 +337,7 @@ func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -345,7 +346,7 @@ func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
