@@ -7,7 +7,8 @@ import {
   workComparisonSource,
   workRemeasurementSource,
 } from "../../../../shared/contract";
-import { Inspector, type Target } from "./inspector";
+import { registerDom } from "../../../test/dom";
+import type { Target } from "./inspector";
 import {
   ActiveEffort,
   activeEffortLabel,
@@ -21,6 +22,9 @@ import {
   timelineCoverage,
   workCoverageLabel,
 } from "./present";
+
+await registerDom("http://activity.test/timeline");
+const { Inspector } = await import("./inspector");
 
 // The inspector starts its session's transcript read through the page's query client.
 const render = (element: ReactElement) =>

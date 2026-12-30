@@ -5,7 +5,10 @@ import {
   pullsCoverageSources,
 } from "../../../../server/surfaces/pulls/contract";
 import type { Receipt } from "../../../../shared/contract";
-import { absentSentence, absentSources, dashRows } from "./coverage";
+import { registerDom } from "../../../test/dom";
+
+await registerDom("http://activity.test/pulls");
+const { absentSentence, absentSources, dashRows } = await import("./coverage");
 
 type Source = keyof typeof pullsCoverageSources;
 

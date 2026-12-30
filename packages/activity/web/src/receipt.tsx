@@ -2,16 +2,8 @@ import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
 import { type Coverage, type Receipt, replicaStatusUnavailable } from "../../shared/contract";
 import { coverageClass, loadErrorClass } from "../../shared/page-markers";
-import { dataAge } from "./data-age";
+import { dataAge, receiptTime } from "./data-age";
 
-/** The UTC day and minute a receipt's times are shown with, such as "27 Dec, 02:16". */
-export const receiptTime = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
 const surfaceDay = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",

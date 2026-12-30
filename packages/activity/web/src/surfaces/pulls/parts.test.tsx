@@ -10,9 +10,12 @@ import {
 } from "../../../../server/surfaces/pulls/contract";
 import type { Selection } from "../../../../shared/contract";
 import { apiRoutes } from "../../../../shared/page-markers";
+import { registerDom } from "../../../test/dom";
 import type { UnitSource } from "./coverage";
-import pullsSurface from "./index";
-import {
+
+await registerDom("http://activity.test/");
+const { default: pullsSurface } = await import("./index");
+const {
   Attention,
   BehindLine,
   BehindNote,
@@ -25,7 +28,7 @@ import {
   RecordNote,
   UnitCount,
   UtcTime,
-} from "./parts";
+} = await import("./parts");
 
 const quiet: PullRow = {
   repo: "demo/pull-receipts",

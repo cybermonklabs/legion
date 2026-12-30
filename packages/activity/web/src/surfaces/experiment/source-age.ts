@@ -1,6 +1,5 @@
 import type { ExperimentSource } from "../../../../server/surfaces/experiment/contract";
-import { ageAgainstLimit } from "../../data-age";
-import { receiptTime } from "../../receipt";
+import { ageAgainstLimit, receiptTime } from "../../data-age";
 
 /**
  * The words shown beside a number that this source feeds: that the source was never read, with

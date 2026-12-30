@@ -37,14 +37,9 @@ import {
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { activityAddress } from "../../address";
 import { readActivity, readActivityResponse, untilWarm } from "../../api";
+import { receiptTime as clock } from "../../data-age";
 import { readTag, usePageReadRole } from "../../query-client";
-import {
-  CoverageNotice,
-  receiptTime as clock,
-  LoadError,
-  ReplicaStatusNotice,
-  useNow,
-} from "../../receipt";
+import { CoverageNotice, LoadError, ReplicaStatusNotice, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
 import { experimentFirstRead, experimentListLimit } from "./first-read";

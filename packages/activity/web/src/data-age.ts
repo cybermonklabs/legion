@@ -1,5 +1,14 @@
 import type { Receipt } from "../../shared/contract";
 
+/** The UTC day and minute a receipt's times are shown with, such as "27 Dec, 02:16". */
+export const receiptTime = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
 /**
  * The age at `now` of data that ends at `from`, against the limit the server states for its
  * generation (`limitSeconds`, what normal running gives). Age and limit are whole minutes, both

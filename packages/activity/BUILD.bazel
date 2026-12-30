@@ -30,8 +30,12 @@ _WARMING_TESTS = [
 ]
 
 # The scan for copied marker and route values reads the whole package's code, the other lanes'
-# test files and the browser tests among it, so it runs as its own lane that holds all of them.
-_MARKER_TESTS = ["shared/marker-literals.test.ts"]
+# test files and the browser tests among it, and the scan for modules that a test file loads before
+# its DOM reads every test file, so they run as their own lane that holds all of them.
+_MARKER_TESTS = [
+    "shared/marker-literals.test.ts",
+    "web/test/dom-load.test.ts",
+]
 
 _TEST_PATTERNS = [
     "**/*.test.ts",

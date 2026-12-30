@@ -2,7 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import { apiRoutes } from "../../../../shared/page-markers";
-import { type Target, transcriptPages } from "./inspector";
+import { registerDom } from "../../../test/dom";
+import type { Target } from "./inspector";
+
+await registerDom("http://activity.test/timeline");
+const { transcriptPages } = await import("./inspector");
 
 const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T03:00:00.000Z" };
 const selection: Selection = { scope: { kind: "roots", roots: ["TEST-1"] }, window };
