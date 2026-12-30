@@ -1357,6 +1357,7 @@ go_test(
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
         "session_members_test.go",
+        "session_pages_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",

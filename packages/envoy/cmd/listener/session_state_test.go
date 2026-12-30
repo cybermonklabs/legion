@@ -79,12 +79,17 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
+	now := streamCreatedClock(t, client)
+	return stalledSessionsReplica(t, client, now), now
+}
+
+func stalledSessionsReplica(t *testing.T, client *bus.Client, now *stateClock) *listenerDeps {
+	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
@@ -97,7 +102,7 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 }
 
 func register(t *testing.T, d *listenerDeps, sessionID string, entry session.SessionEntry) int64 {

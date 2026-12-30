@@ -12,6 +12,7 @@ go_library(
         "moveback_sender.go",
         "role_lane_exception.go",
         "session_access.go",
+        "sessions_query.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -37,6 +38,7 @@ go_test(
         "moveback_sender_test.go",
         "moveback_sender_vectors_test.go",
         "outage_test.go",
+        "sessions_query_test.go",
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
