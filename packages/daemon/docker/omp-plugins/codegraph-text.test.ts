@@ -1158,27 +1158,17 @@ const database = (project: string) => join(indexDir(project), "codegraph.db");
 const setMetadata = (key: string, value: string) =>
   `INSERT OR REPLACE INTO project_metadata(key, value, updated_at) VALUES ('${key}', '${value}', 0);`;
 
-function sql(project: string, statement: string, env: Env) {
-  return __timeSync("sql", () => sql0(project, statement, env));
+function sql(project: string, statement: string) {
+  return __timeSync("sql", () => sql0(project, statement));
 }
-function sql0(project: string, statement: string, env: Env) {
-  command(
-    node,
-    [
-      "--disable-warning=ExperimentalWarning",
-      "-e",
-      `
-    const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(process.argv[1]);
-    db.exec(process.argv[2]);
+function sql0(project: string, statement: string) {
+  const db = new Database(database(project));
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec(statement);
+  } finally {
     db.close();
-  `,
-      database(project),
-      statement,
-    ],
-    project,
-    env
-  );
+  }
 }
 
 async function holdWalReader(project: string, env: Env, work: () => Promise<void>) {
@@ -1231,7 +1221,6 @@ async function holdWalReader0(project: string, env: Env, work: () => Promise<voi
 
 for (const { label, warning, ...terminal } of terminalModes)
   describe(`H — pinned CLI ${label}`, () => {
-    const timeout = 35_000;
     let base: string;
     let root: string;
     let env: Env;
@@ -1243,6 +1232,16 @@ for (const { label, warning, ...terminal } of terminalModes)
     const copy = (name: string) => {
       const dir = join(root, name);
       __timeSync("copy base", () => cpSync(base, dir, { recursive: true, preserveTimestamps: true }));
+      return dir;
+    };
+    const fixture = (name: string, build: (dir: string) => void) => {
+      const built = join(scratch, "fixtures", name);
+      if (!existsSync(built)) {
+        mkdirSync(built, { recursive: true });
+        build(built);
+      }
+      const dir = join(root, name);
+      __timeSync("copy fixture", () => cpSync(built, dir, { recursive: true, preserveTimestamps: true }));
       return dir;
     };
     const init = (dir: string) => command(cli, ["init", dir, "--yes"], dir, env);
@@ -1269,9 +1268,10 @@ for (const { label, warning, ...terminal } of terminalModes)
       };
       const { version } = JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8"));
       expect(command(cli, ["--version"], root, env).trim()).toBe(version);
-      base = fresh("base");
-      writeSources(base);
-      init(base);
+      base = fixture("base", (dir) => {
+        writeSources(dir);
+        init(dir);
+      });
     }), 35_000);
 
     async function live(dir: string, params: Params, extra: Env = {}) {
@@ -1331,8 +1331,7 @@ for (const { label, warning, ...terminal } of terminalModes)
     }, 35_000);
     test("02 indexed and clean", () => probe(base, readerProbes), 35_000);
     test("03 empty index", async () => {
-      const dir = fresh("empty");
-      init(dir);
+      const dir = fixture("empty", init);
       await probe(dir, [[fileParams, "No files indexed.", EMPTY_INDEX]]);
     }, 35_000);
     test("04 modified, added, and removed files", async () => {
@@ -1384,8 +1383,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           dir,
           `PRAGMA wal_autocheckpoint = 0;
         INSERT INTO project_metadata VALUES ('test_wal_padding', hex(zeroblob(262144)), 0);
-        DELETE FROM project_metadata WHERE key = 'test_wal_padding';`,
-          env
+        DELETE FROM project_metadata WHERE key = 'test_wal_padding';`
         );
         expect(statSync(`${database(dir)}-wal`).size).toBeGreaterThan(statSync(database(dir)).size);
         const text = textOf(
@@ -1409,7 +1407,7 @@ for (const { label, warning, ...terminal } of terminalModes)
     for (const [state, fact] of states)
       test(`09 unfinished state: ${state}`, async () => {
         const dir = copy(state);
-        sql(dir, setMetadata("index_state", state), env);
+        sql(dir, setMetadata("index_state", state));
         await probe(dir, [
           [{ action: "status" }, fact, INCOMPLETE_INDEX],
           [{ action: "init" }, "index is incomplete", fact, INCOMPLETE_INDEX],
@@ -1420,8 +1418,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       sql(
         dir,
         setMetadata("indexed_with_extraction_version", "1") +
-          setMetadata("indexed_with_version", "1.6.3"),
-        env
+          setMetadata("indexed_with_version", "1.6.3")
       );
       await probe(dir, [
         [{ action: "status" }, "Index was built by v1.6.3", INCOMPLETE_INDEX],
@@ -1456,8 +1453,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         dir,
         `DELETE FROM unresolved_refs;
       INSERT INTO unresolved_refs(from_node_id, reference_name, reference_kind, line, col, file_path, language)
-      SELECT id, 'fixtureMissing', 'call', 1, 0, file_path, 'typescript' FROM nodes WHERE file_path = 'src/a.ts' LIMIT 1;`,
-        env
+      SELECT id, 'fixtureMissing', 'call', 1, 0, file_path, 'typescript' FROM nodes WHERE file_path = 'src/a.ts' LIMIT 1;`
       );
       await probe(dir, [
         [
@@ -1472,7 +1468,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       test(`14 missing symbols in ${count} files`, async () => {
         const dir = copy(`missing-symbols-${count}`);
         const paths = count === 1 ? "'src/a.ts'" : "'src/a.ts', 'src/b.ts'";
-        sql(dir, `UPDATE files SET node_count = 0, errors = NULL WHERE path IN (${paths});`, env);
+        sql(dir, `UPDATE files SET node_count = 0, errors = NULL WHERE path IN (${paths});`);
         await probe(dir, [
           [
             { action: "status" },
@@ -1484,7 +1480,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       }, 35_000);
     test("15 frameworks changed", async () => {
       const dir = copy("frameworks");
-      sql(dir, setMetadata("frameworks_since_index", '{"added":["react"],"removed":["vue"]}'), env);
+      sql(dir, setMetadata("frameworks_since_index", '{"added":["react"],"removed":["vue"]}'));
       await probe(dir, [[{ action: "status" }, "added react", "removed vue", INCOMPLETE_INDEX]]);
     }, 35_000);
     test("16 foreign database", async () => {
@@ -1505,23 +1501,24 @@ for (const { label, warning, ...terminal } of terminalModes)
       await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
     }, 35_000);
     test("18 linked Git worktree shares parent index", async () => {
-      const dir = fresh("git-main");
-      writeSources(dir);
-      git(dir, "init", "-q");
-      git(dir, "add", "src");
-      git(
-        dir,
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        "Fixture"
-      );
-      init(dir);
+      const dir = fixture("git-main", (repo) => {
+        writeSources(repo);
+        git(repo, "init", "-q");
+        git(repo, "add", "src");
+        git(
+          repo,
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-qm",
+          "Fixture"
+        );
+        init(repo);
+      });
       const linked = join(dir, "linked");
       git(dir, "worktree", "add", "--detach", linked);
       expect(existsSync(indexDir(linked))).toBe(false);
