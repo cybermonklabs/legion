@@ -22,7 +22,7 @@ func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 					t.Errorf("%s: %s was not read: %s", when, table.Table, table.Unread)
 				}
 				for _, place := range table.Wrong {
-					t.Errorf("%s: WRONG %s %s (%s): %d rows, %s: %s", when, table.Table, place.Place, place.Kind, place.Rows, strings.Join(place.Keys, "; "), shownRow(t, database, table.Table, place.Keys[0]))
+					t.Errorf("%s: WRONG %s %s (%s): %d rows, %s: %s", when, table.Table, place.Place, place.Kind, place.Rows, strings.Join(place.Keys, "; ")+" lacks "+strings.Join(place.Lacks, ", "), shownRow(t, database, table.Table, place.Keys[0]))
 				}
 			}
 		}

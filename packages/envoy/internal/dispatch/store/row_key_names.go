@@ -37,11 +37,12 @@ type KeyNamesTable struct {
 
 // KeyNamesPlace is one place in a table's rows whose names lack their project among the rows' keys: a column, or a path
 // into its JSON, after the kinds that the rows state. Kind says what the names are. Rule says why the rows may lack the
-// project, and is empty where nothing allows it. Keys are the primary keys of the first rows.
+// project, and is empty where nothing allows it. Keys are the primary keys of the first rows, and Lacks are the projects
+// that the first of them lacks.
 type KeyNamesPlace struct {
 	Place, Kind, Rule string
 	Rows              int
-	Keys              []string
+	Keys, Lacks       []string
 }
 
 // Clean says whether every table was read to its end and no row lacks the project of an item that it names.
@@ -269,6 +270,10 @@ type namesRow struct {
 	json    []byte
 }
 
+func (r namesRow) has(project string) bool {
+	return project == r.home || slices.Contains(r.targets, project)
+}
+
 // smallestPage is the fewest rows that a page is halved to before its error counts.
 const smallestPage = 16
 
@@ -371,7 +376,7 @@ func searchTableByNames(ctx context.Context, q Queryer, table namesTable, names 
 				*counted++
 			}
 		}
-		wrong := excepted.add(table.name, row, lackingNames(row, found, names), true)
+		wrong := excepted.add(table.name, row, lackingNames(row, found, names), names, true)
 		if wrong {
 			suspects = append(suspects, row.key)
 		}
@@ -395,7 +400,7 @@ func readSuspectsAgain(ctx context.Context, q Queryer, table namesTable, names *
 		if err != nil {
 			return err
 		}
-		wrong.add(table.name, row, lackingNames(row, found, names), false)
+		wrong.add(table.name, row, lackingNames(row, found, names), names, false)
 	}
 	report.Wrong = wrong.sorted()
 	return nil
@@ -425,7 +430,7 @@ type namesPlaces map[[2]string]*KeyNamesPlace
 
 // add counts row at each place whose names lack their project, among the excepted places alone or among the others alone,
 // and says whether any place is not excepted.
-func (p namesPlaces) add(table string, row namesRow, lacking []foundName, excepted bool) (wrong bool) {
+func (p namesPlaces) add(table string, row namesRow, lacking []foundName, names *itemNames, excepted bool) (wrong bool) {
 	counted := map[[2]string]bool{}
 	for _, name := range lacking {
 		at := [2]string{name.place, name.kind}
@@ -436,7 +441,7 @@ func (p namesPlaces) add(table string, row namesRow, lacking []foundName, except
 		}
 		counted[at] = true
 		if p[at] == nil {
-			p[at] = &KeyNamesPlace{Place: name.place, Kind: name.kind, Rule: rule}
+			p[at] = &KeyNamesPlace{Place: name.place, Kind: name.kind, Rule: rule, Lacks: slices.DeleteFunc(slices.Clone(names.sets[name.projects]), row.has)}
 		}
 		p[at].Rows++
 		if len(p[at].Keys) < 5 {
@@ -462,7 +467,7 @@ func lackingNames(row namesRow, found []foundName, names *itemNames) []foundName
 		return nil
 	}
 	lacks := func(projects projectSet) bool {
-		return slices.ContainsFunc(names.sets[projects], func(project string) bool { return project != row.home && !slices.Contains(row.targets, project) })
+		return slices.ContainsFunc(names.sets[projects], func(project string) bool { return !row.has(project) })
 	}
 	var lacking []foundName
 	for _, name := range found {
