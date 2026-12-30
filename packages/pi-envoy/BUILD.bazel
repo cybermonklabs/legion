@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,39 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_gives_an_end_another_id",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/gives-an-end-another-id/src/mail-harness.ts packages/pi-envoy/src/mail-harness.ts",
+    bun_args = _TIMEOUT + ["-t", "'(also where the program is killed before that end is saved)'"],
+    data = _TEST_DATA + glob(["c/gives-an-end-another-id/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_invents_a_holder",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/invents-a-holder/beside/envoy-client/src/host/native-registry.ts packages/envoy-client/src/host/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a claim that Envoy does not allow names no holder)'"],
+    data = _TEST_DATA + glob(["c/invents-a-holder/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a claim that Envoy does not allow names no holder|also where the program is killed before that end is saved)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
