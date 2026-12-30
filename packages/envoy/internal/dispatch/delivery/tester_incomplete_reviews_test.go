@@ -57,6 +57,7 @@ func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
+			seeded := seedReadinessCoverage(t, r)
 			if err := r.sweepGitHubReadiness(ctx); batches != 1 || err == nil || !strings.Contains(err.Error(), wantError) {
 				t.Fatalf("readiness batches=%d, sweep error=%v; want one batch and %q", batches, err, wantError)
 			}
@@ -68,7 +69,7 @@ func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 			if i < 0 || s.PullRequests[i].Head != "head-7" || s.PullRequests[i].GitHubReadiness != nil {
 				t.Fatalf("the refused batch lost the subject or recorded an observation: %+v", s.PullRequests)
 			}
-			if s.GitHubReadinessCompleteAt != nil {
+			if readinessCoverageRenewed(t, r, seeded) {
 				t.Fatalf("the refused batch renewed coverage: %s", s.GitHubReadinessCompleteAt)
 			}
 			reject = false

@@ -69,6 +69,7 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 				}
 				fake.app.mux.ServeHTTP(w, req)
 			}})
+			seeded := seedReadinessCoverage(t, r)
 			err := r.sweepGitHubReadiness(passCtx)
 			wantContinuations := 1
 			if mode == "invalid cursor" {
@@ -93,8 +94,8 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.GitHubReadinessCompleteAt != nil {
-				t.Fatalf("%s recorded a completed sweep: %v", mode, s.GitHubReadinessCompleteAt)
+			if readinessCoverageRenewed(t, r, seeded) {
+				t.Fatalf("%s renewed the completed sweep's clock: %v", mode, s.GitHubReadinessCompleteAt)
 			}
 		})
 	}
