@@ -71,7 +71,6 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	for name, home := range map[string]string{
 		"claude-code": "CLAUDE_CONFIG_DIR=" + filepath.Join(state, "claude"),
 		"codex":       "CODEX_HOME=" + filepath.Join(state, "codex"),
-		"oh-my-pi":    "",
 	} {
 		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
 			Program: name, Role: "tester", RoleTextFile: role,
@@ -81,7 +80,7 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 			continue
 		}
 		command := program.Command()
-		if command.Argv[0] != "/opt/"+name || home != "" && !slices.Contains(command.Environment, home) || home == "" && !slices.Contains(command.Argv, role) {
+		if command.Argv[0] != "/opt/"+name || !slices.Contains(command.Environment, home) {
 			t.Errorf("%s starts with %+v", name, command)
 		}
 	}

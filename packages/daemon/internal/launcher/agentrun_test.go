@@ -11,7 +11,7 @@ import (
 func TestTheLauncherSaysWhichAgentProgramsItRunsItself(t *testing.T) {
 	t.Parallel()
 	hello := newRig(t).hello
-	if want := []string{"claude-code", "codex", "oh-my-pi"}; !slices.Equal(hello.AgentPrograms, want) {
+	if want := []string{"claude-code", "codex"}; !slices.Equal(hello.AgentPrograms, want) {
 		t.Errorf("the hello names the agent programs %q, want %q", hello.AgentPrograms, want)
 	}
 }

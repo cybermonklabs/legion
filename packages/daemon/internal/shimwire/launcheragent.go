@@ -22,12 +22,10 @@ const (
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
-// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
-// one.
+// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
-	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
