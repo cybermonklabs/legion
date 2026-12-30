@@ -25,6 +25,13 @@ fn text(path: &str) -> CString {
     CString::new(path).expect("a path without a zero byte")
 }
 
+/// The clock that the kernel moves once in each tick.
+fn tick() -> (i64, i64) {
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_COARSE, &raw mut now) };
+    (now.tv_sec, now.tv_nsec)
+}
+
 fn word(done: i32) -> String {
     if done == 0 { "ok".to_owned() } else { error() }
 }
@@ -80,6 +87,20 @@ fn does(order: &str, held: &mut Open) -> String {
         }
         "stat" => look(path, 0),
         "lstat" => look(path, libc::AT_SYMLINK_NOFOLLOW),
+        // Looks until it sees something else there, for 100 ms at most, and says whether that came in one tick of the kernel's
+        // clock with the look before.
+        "until" => {
+            let (start, mut before) = (std::time::Instant::now(), tick());
+            let first = look(path, 0);
+            loop {
+                let since = tick();
+                let now = look(path, 0);
+                if now != first || start.elapsed().as_millis() > 100 {
+                    break format!("{first} then {now}{}", if tick() == before { " in one tick" } else { "" });
+                }
+                before = since;
+            }
+        }
         "readlink" => {
             let mut to = [0u8; 256];
             match unsafe { libc::readlink(text(path).as_ptr(), to.as_mut_ptr().cast(), to.len()) } {

@@ -400,6 +400,26 @@ impl Cases {
         end
     }
 
+    /// The first unit looks again and again for a file that is not in the directory that it made, and something outside the work
+    /// puts a directory with such a file in the place of that one in one call. No file of the unit's own tells it.
+    fn swapped_at_once(&mut self) -> End {
+        let root = self.scratch.at.join(format!("case{}", self.many + 1));
+        let [end, _] = self.begun(&[], false, &mut |worker, saw| {
+            std::fs::create_dir(root.join("r/w")).expect("another directory");
+            std::fs::write(root.join("r/w/p"), "1").expect("a file in it");
+            saw.push(("mkdir r/d2/m".to_owned(), worker.ask("a mkdir r/d2/m")));
+            assert_eq!(worker.ask("go until r/d2/m/p"), "ok");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let [one, other] = ["r/w", "r/d2/m"].map(|path| {
+                std::ffi::CString::new(root.join(path).into_os_string().into_encoded_bytes()).expect("a path")
+            });
+            let (at, how) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
+            assert_eq!(unsafe { libc::renameat2(at, one.as_ptr(), at, other.as_ptr(), how) }, 0);
+            saw.push(("until r/d2/m/p".to_owned(), worker.ask("hear a")));
+        });
+        end
+    }
+
     /// Does orders of one unit, and gives whether its record still holds once others were done, and what it sees then.
     fn after(&mut self, orders: &str, change: &str) -> (bool, Saw, Saw) {
         let [mut end, _] = self.case(&lines(orders), false);
@@ -729,8 +749,12 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
     ];
     let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The first write is there for 60 ms only, and on a machine with much to do the look can come later than that.
     let mut saw = 0;
-    for _ in 0..5 {
+    for turn in 0..50 {
+        if turn >= 5 && saw > 0 {
+            break;
+        }
         let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
         let [end, _] = cases.case(&lines(orders), false);
         assert!(!end.is_wrong(), "{}", end.text());
@@ -771,6 +795,24 @@ fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
     });
     let wrong = kept_wrongly(&mut cases, all);
     assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_unit() {
+    let mut cases = Cases::new("pairs-at-once");
+    let (mut met, mut tries) = (0, 0);
+    while met < 5 && tries < 200 {
+        tries += 1;
+        let end = cases.swapped_at_once();
+        let said = &end.saw[2].1;
+        // Else the swap came before its first look.
+        if said.starts_with("nothing then file 1") {
+            assert!(!end.is_kept(0), "kept wrongly: {:?}: {:?}", end.saw, end.facts);
+            met += usize::from(said.ends_with(" in one tick"));
+        }
+    }
+    println!("{met} of {tries} swaps came between two looks in one tick");
+    assert!(met > 0, "no swap came between two looks in one tick, so this shows nothing");
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
