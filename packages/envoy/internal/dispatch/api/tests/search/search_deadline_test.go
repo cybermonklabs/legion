@@ -143,7 +143,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	*api.ServerSearchFallbackBudgetForTest(served) = fallback
 	api.ServerDetachedForTest(served).Wait()
 	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
-		_, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}})
+		_, err := texttrees.ReadKeysOn(t.Context(), conn, pmdoc.ServedSchema(), []texttrees.Key{{Mode: pmdoc.DisplayLatest}})
 		conn.Release()
 		if err != nil {
 			t.Fatalf("prepare the read of the display trees: %v", err)
