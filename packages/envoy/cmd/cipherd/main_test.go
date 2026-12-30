@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -539,8 +541,23 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	}), giveUpLine(t)
 }
 
+const giveUpSetting = "BROKER_TEST_GIVE_UP="
+
 func giveUpLine(t *testing.T) string {
-	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	end, bounded := testwait.GiveUpAt(t)
+	return giveUpSetting + clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded).String()
+}
+
+func TestATokenRequestAtTheTestsGiveUpHasItsWholeTimeInTheBroker(t *testing.T) {
+	t.Parallel()
+	broker, err := clock.ParseDeadline(strings.TrimPrefix(giveUpLine(t), giveUpSetting))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, _ := testwait.GiveUpAt(t)
+	if left, bounded := broker.Within(clocktest.New(end), wire.OAuthDeadline); bounded && left < wire.OAuthDeadline {
+		t.Errorf("a token request at the test's give-up has %s in the broker, want the %s that it has in production", left, wire.OAuthDeadline)
+	}
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
