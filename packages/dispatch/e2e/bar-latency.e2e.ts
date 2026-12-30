@@ -6,7 +6,6 @@ import { modKey } from "./keyboard-palette";
 import {
   armPress,
   armRun,
-  delayWordReads,
   figuresOf,
   type Press,
   pressEnded,
@@ -37,6 +36,10 @@ const CARD_WHOLE_HOLD_MS = 9_000;
 const RUN_STEP_HOLD_MS = 9_000;
 const RUN_WORD_HOLD_MS = 12_000;
 const RUN_WHOLE_HOLD_MS = 15_000;
+// The plan control's holds: the frames before the plan, then the plan, so a first row timed at an
+// earlier frame falls before the plan's hold.
+const PLAN_BEFORE_HOLD_MS = 3_000;
+const PLAN_ROW_HOLD_MS = 10_000;
 const PANEL = '[data-testid="going-side-panel"]';
 const BAR = '[role="dialog"][aria-label="Search"]';
 
@@ -288,7 +291,7 @@ test("holding the run's first step nine seconds, its first word twelve and its w
   }
 });
 
-test("delaying the run's event stream by ten seconds breaks the first-row bar", async ({
+test("holding the run's plan frame ten seconds, and its event stream before it three, breaks the first-row bar", async ({
   browser,
 }, info) => {
   needsRealModels();
@@ -297,12 +300,20 @@ test("delaying the run's event stream by ten seconds breaks the first-row bar", 
   const session = await asUser(browser, "alice");
   try {
     const page = await session.newPage();
-    await delayWordReads(page, RUN_EVENTS, 10_000);
+    await stageStreamEvents(page, RUN_EVENTS, {
+      call: PLAN_BEFORE_HOLD_MS,
+      plan: PLAN_ROW_HOLD_MS,
+      reply: PLAN_BEFORE_HOLD_MS,
+      text: PLAN_BEFORE_HOLD_MS,
+    });
     const run = await planInTheBar(page, changeWords(0, key, CHANGED[0] ?? "", key));
     const figures = runFiguresOf([run]);
-    await reportRunFigures(info, "ten-second event hold", figures, ["first_row_ms"]);
+    await reportRunFigures(info, "three and ten second event holds", figures, ["first_row_ms"]);
     expect(run.outcome, "the held request still draws a plan").toBe("shown");
-    expect(figures.times.first_row_ms.p90).toBeGreaterThan(10_000);
+    expect(figures.times.first_row_ms.n, "the request's first row").toBe(1);
+    expect(figures.times.first_row_ms.p90, "the first row, after the plan's hold").toBeGreaterThan(
+      PLAN_ROW_HOLD_MS
+    );
     expect(() =>
       expect(figures.times.first_row_ms.p90).toBeLessThanOrEqual(PLAN_FIRST_ROW_BAR_MS)
     ).toThrow();
@@ -368,8 +379,8 @@ const KEY_PAINT_BAR_MS = 200;
  * Presses q twenty times in the open bar and gives each press's time from the key event to the
  * animation frame that draws it, sorted. The time ends in that frame's requestAnimationFrame
  * callback, once the box holds the new letter, which runs just before the browser paints the
- * frame: it leaves out the paint itself. holdMs blocks the page for that long in each keydown, as
- * a slow handler would.
+ * frame: it leaves out the paint itself. holdMs blocks that frame for so long before the time is
+ * taken, as a slow render would, so a time taken before the frame would leave the hold out.
  */
 async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
   const bar = await openCardBar(page);
@@ -385,9 +396,13 @@ async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
         input.addEventListener(
           "keydown",
           (event) => {
-            const until = performance.now() + hold;
-            while (performance.now() < until) {
-              // A slow handler: the page draws nothing while it runs.
+            if (hold > 0) {
+              requestAnimationFrame(() => {
+                const until = performance.now() + hold;
+                while (performance.now() < until) {
+                  // A slow render: the frame draws nothing while it runs.
+                }
+              });
             }
             const frame = () => {
               if (input.value === value)
@@ -415,7 +430,9 @@ function reportKeyPaint(label: string, times: readonly number[]): void {
   );
 }
 
-test("blocking each key press for 300 ms breaks the key-press bar", async ({ browser }) => {
+test("blocking the frame of each key press for 300 ms breaks the key-press bar", async ({
+  browser,
+}) => {
   const session = await asUser(browser, "alice");
   try {
     const times = await keyPaintTimes(await session.newPage(), 300);

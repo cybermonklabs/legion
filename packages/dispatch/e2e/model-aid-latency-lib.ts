@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Locator, Page, TestInfo } from "./test";
 
 export interface AnswerWatch {
@@ -29,14 +28,6 @@ declare global {
     __modelAidPress?: Stamps;
     __barRun?: RunStamps;
   }
-}
-
-/** Holds each read of a stream the path pattern names for `ms` before it goes to the server. */
-export async function delayWordReads(page: Page, stream: RegExp, ms: number): Promise<void> {
-  await page.route(stream, async (route) => {
-    if (route.request().method() === "GET") await sleep(ms);
-    await route.continue();
-  });
 }
 
 /** What stageStreamEvents holds: the stream's URL pattern and each event name's stage in ms. */
@@ -151,7 +142,8 @@ interface RunStamps {
 /**
  * Arms the page for one press of Enter that starts a run. A MutationObserver stamps, with
  * performance.now(), the first moment each watched part is in the page and drawn: a step, a word
- * of the answer, a row of the plan, the run's end or its failure.
+ * of the answer, a row of the plan, the run's end or its failure. Each stamp is taken in the
+ * observer's callback, after the layout it reads and before the browser paints that frame.
  */
 export async function armRun(page: Page, watch: RunWatch): Promise<void> {
   await page.evaluate((spec) => {
