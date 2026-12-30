@@ -97,6 +97,37 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 }
 
+func TestSandboxOptionsCarryTheLatticeServerAndRepositories(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	const server = "https://lattice.example:8443"
+	repositories := []string{"Acme/Widgets", "Example/Gadgets"}
+	cfg.Runtime.Kubernetes.Sandbox.Lattice = &config.LatticeConfig{Server: server, Repositories: repositories}
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opts.Sandbox.Lattice; got == nil || got.Server != server || !slices.Equal(got.Repositories, repositories) {
+		t.Fatalf("the sandbox runtime receives Lattice settings %+v, want server %s and repositories %v", got, server, repositories)
+	}
+}
+
+func TestLatticeLeavesAnEmptyVirtualSelectorInactive(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.Runtime.Kubernetes.Sandbox.Virtual = &config.VirtualConfig{DiskSize: "64Gi"}
+	cfg.Runtime.Kubernetes.Sandbox.Lattice = &config.LatticeConfig{
+		Server: "https://lattice.example:8443", Repositories: []string{"acme/widgets"},
+	}
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Sandbox.Virtual != nil {
+		t.Fatal("the worker-image probe would require virtual workspaces for a project that selects only Lattice workspaces")
+	}
+}
+
 func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")

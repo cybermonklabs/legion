@@ -587,7 +587,7 @@ func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool
 	if repo.IsZero() {
 		return false
 	}
-	if !r.sandboxConfig.VirtualWorkspace(issue, repo.String()) {
+	if r.sandboxConfig.latticeWorkspace(issue, repo.String(), false) == nil && !r.sandboxConfig.VirtualWorkspace(issue, repo.String()) {
 		return true
 	}
 	name, err := r.issueSandbox(issue)
@@ -903,6 +903,21 @@ type cacheSweepWork struct {
 
 func (r *Runtime) cacheSweepSet() []ghrepo.Repository {
 	live := r.cacheRepositories()
+	if lattice := r.sandboxConfig.Lattice; lattice != nil && len(lattice.Repositories) > 0 {
+		checkouts := map[string]bool{}
+		for _, obj := range r.pods.GetStore().List() {
+			pod := obj.(*corev1.Pod)
+			if !refreshable(pod) || pod.Labels[labelWorkspace] != "" {
+				continue
+			}
+			if repo, named := fetchRepository(pod); named {
+				checkouts[strings.ToLower(repo.String())] = true
+			}
+		}
+		live = slices.DeleteFunc(slices.Clone(live), func(repo ghrepo.Repository) bool {
+			return lattice.selects(repo.String()) && !checkouts[strings.ToLower(repo.String())]
+		})
+	}
 	cached := slices.Clip(live)
 	r.mu.Lock()
 	defer r.mu.Unlock()

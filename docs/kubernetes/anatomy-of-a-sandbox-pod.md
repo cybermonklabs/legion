@@ -3,7 +3,10 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
-A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual` too, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)); the rest of this page describes the pod of a checkout.
+A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual`, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
+A plain Lattice issue pod carries `legion.dev/workspace: lattice` and runs `workspace-init provision` with `--lattice-server <server>` to provision its workspace at `/legion/workspaces/<owner>/<repo>/<issue>`, with the issue key lowercased.
+The pod uses no repository cache.
+The rest of this page describes the checkout pod, with the Lattice pod's shared mounts and environment noted below ([A Lattice workspace](a-lattice-workspace.md)).
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
@@ -308,7 +311,11 @@ The first build that mints that owner for real fails, naming the owner;
 from then every bundle built for that role fails, the refresh writes none of the role's Secret, and the pod keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 A daemon that takes its tokens from the secrets broker through `token_command` is bounded by the broker, which releases a token only for the accounts the profile its command names lists, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing there.
-The issue's provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token, both kept current by the gh refresher's minute, projected into `workspace-init` alone.
+In a checkout pod the provisioning Secret, `<sandbox>-boot`, holds the provisioning token and the repository cache's bearer token.
+The credential refresher keeps both tokens current every minute, and the pod projects them into `workspace-init` alone.
+In a Lattice pod the same Secret holds the provisioning token and `LEGION_LATTICE_CA`.
+The refresher updates that certificate from the `lattice-client` ConfigMap every minute.
+`workspace-init` and `roles` mount that certificate authority as `/etc/lattice/ca.crt` and a projected service-account token for the `lattice` audience as `/var/run/secrets/lattice/token`, both read-only.
 
 **Each role in namespaces of its own.**
 The launcher starts each role generation through the hidden `legion launcher role-init`, in its own Linux user, mount, PID and IPC namespaces.
@@ -417,7 +424,8 @@ The pod is bounded on the node's disk, and Legion sets no affinity on it (GKE Au
 [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
 
 The variables below are the ones a role's agent process carries, not the ones its container's pod spec lists:
-the `roles` container's own spec carries a single variable, `POD_UID` from the downward API (`packages/daemon/internal/runtime/sandbox/testdata/golden/worker.json` gives the `roles` container an `env` of `POD_UID` alone).
+The checkout pod's `roles` container spec carries `POD_UID` from the downward API (`packages/daemon/internal/runtime/sandbox/testdata/golden/worker.json`).
+The Lattice pod additionally sets `LEGION_LATTICE_SERVER` in that container, so the launcher and its role processes receive the same address.
 `launchEnvironment` (`manifest.go`) splits the rendered environment in two
 — the kubelet-resolved entries go on the container, and the plain `NAME=value` pairs travel in the daemon's start command for that role to `legion launcher`, which hands them to that role's `legion worker-shim` and so to its agent (`launcherCommand`, `launcher.go`).
 So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;

@@ -158,6 +158,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
 			{Name: "launcher-tester", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "a"}}},
 		}}, want: "runtime.kubernetes.pod.volumes[1].name launcher-tester is a volume Legion puts in every pod"},
+		{name: "the Lattice token volume name", pod: Pod{Volumes: []corev1.Volume{
+			{Name: "lattice-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}},
+		}}, want: "runtime.kubernetes.pod.volumes[0].name lattice-token is reserved for Lattice workspace credentials"},
 		{name: "an issue's own claim", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: IssueClaimName("legion-acme-acme-7-architect")}}},
 		}}, want: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name issue-legion-acme-acme-7 is a claim Legion makes for an issue's, a tree's or a repository cache's own volume: name a claim of your own"},
@@ -185,6 +188,8 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},
 		{name: "a mount above a path Legion mounts", pod: mountAt("/var/run/legion"), want: overlaps("/var/run/legion", "/var/run/legion/agent-secrets", false)},
 		{name: "a mount at the root", pod: mountAt("/"), want: overlaps("/", "/home/legion/.config", false)},
+		{name: "a mount over the Lattice CA", pod: mountAt("/etc/lattice/ca.crt"),
+			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /etc/lattice/ca.crt overlaps /etc/lattice, which Legion reserves for Lattice workspace credentials"},
 		{name: "a mount where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home"),
 			want: overlaps("/var/run/legion/home", "/var/run/legion/home", false)},
 		{name: "a mount under where an issue pod holds the home's volumes", pod: mountAt("/var/run/legion/home/operator"),

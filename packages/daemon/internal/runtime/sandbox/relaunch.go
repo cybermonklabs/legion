@@ -162,6 +162,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if ownsScopedVolume(s) && !l.spec.KeepIssueVolume {
 		l.spec.KeepIssueVolume = true
 		l.microVM = l.microVM.retainingVolume()
+		if l.lattice != nil {
+			l.lattice = nil
+			r.workspaceCache(&l)
+		}
 	}
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
@@ -266,6 +270,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	covered := roundCovers(l.kind)
 	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual
+	liveLattice := live && pod.Labels[labelWorkspace] == workspaceLattice
 	shape := l.shapeKey()
 	if live && shape.sandbox == SandboxMicroVM {
 		shape.virtual = liveVirtual
@@ -280,7 +285,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	switch {
 	case !live:
 		forced = notLive
-	case replacement != "" && !drifted && !(liveVirtual && replacement == replacedToKeepVolume):
+	case replacement != "" && !drifted && !((liveVirtual || liveLattice) && replacement == replacedToKeepVolume):
 		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
 	case moved:
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"

@@ -1024,6 +1024,8 @@ var nestedKeys = []memberGroup{
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
 		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
 			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a pod-owned raw block device instead of a checkout. An issue named here whose pod runs in gVisor is refused. A change applies to the next pod, but an existing kept checkout volume stays in use while `microvm.keep_volume` is true."},
+		{Name: "lattice", Default: "no issue pod uses a Lattice workspace", RequiredBy: "no",
+			Description: "The repositories whose new issue pods use a standalone Lattice workspace, except for issues that keep a microVM volume. A live pod keeps its workspace mode. Virtual selectors must be empty when Lattice selects repositories."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
@@ -1070,6 +1072,12 @@ var nestedKeys = []memberGroup{
 			Description: "The operator's HTTPS Git cache base URL, which serves each repository at `/<owner>/<name>`. The vws sidecar and workspace-init send the pod's GitHub lease to the cache and trust the certificate authority in ConfigMap `git-cache-client`."},
 		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
 			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
+	}},
+	{Path: latticeKey, Members: []member{
+		{Name: "server", Default: "none", RequiredBy: "when `repositories` names a repository",
+			Description: "The Lattice HTTPS origin (`https://host` or `https://host:port`). The pod trusts the certificate authority in ConfigMap `lattice-client`."},
+		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
+			Description: "Repositories in `owner/name` form, each named once and compared without regard to case."},
 	}},
 }
 

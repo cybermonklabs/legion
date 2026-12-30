@@ -109,6 +109,150 @@ func TestAVirtualPodIsProvisionedWithTheGitCachesCA(t *testing.T) {
 	}
 }
 
+func latticeClient(ca []byte) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "lattice-client", Namespace: testNamespace},
+		Data: map[string]string{"ca.crt": string(ca)}}
+}
+
+func TestALatticeLaunchChecksItsCAAndMakesNoRepositoryCache(t *testing.T) {
+	t.Parallel()
+	ca := newCertificate(t, true)
+	for _, tc := range []struct {
+		name    string
+		objects []k8sruntime.Object
+		refusal string
+	}{
+		{"valid CA", []k8sruntime.Object{latticeClient(ca)}, ""},
+		{"missing ConfigMap", nil, "not found"},
+		{"missing key", []k8sruntime.Object{&corev1.ConfigMap{ObjectMeta: latticeClient(ca).ObjectMeta}}, "holds no such key"},
+		{"malformed PEM", []k8sruntime.Object{latticeClient([]byte("not a certificate"))}, "is not one PEM certificate"},
+		{"multiple certificates", []k8sruntime.Object{latticeClient(append(slices.Clone(ca), ca...))}, "is not one PEM certificate"},
+		{"not a CA", []k8sruntime.Object{latticeClient(newCertificate(t, false))}, "certificate is no CA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := rootSpec(t)
+			g := newRig(t, tc.objects, withOptions(func(opts *Options) { opts.Sandbox.Lattice = latticeFor(spec.Repository) }))
+			g.launcher(spec.Claim)
+			_, err := g.r.Spawn(g.ctx, spec)
+			name := SandboxName(spec.Claim)
+			if cache := g.sandbox(CacheSandboxName(testProject, spec.Repository)); cache != nil {
+				t.Errorf("the launch made repository cache %s", cache.Name)
+			}
+			boot := g.secret(secretName(name))
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), "ConfigMap lattice-client") || !strings.Contains(err.Error(), tc.refusal) {
+					t.Errorf("Spawn = %v, want a refusal naming ConfigMap lattice-client and saying %q", err, tc.refusal)
+				}
+				if boot != nil || g.pod(name) != nil {
+					t.Error("the refused launch wrote a provisioning Secret or started a pod")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boot == nil {
+				t.Fatal("the launch wrote no provisioning Secret")
+			}
+			if string(boot.Data["LEGION_LATTICE_CA"]) != string(ca) || len(boot.Data["LEGION_PROVISION_TOKEN"]) == 0 {
+				t.Error("the Secret did not receive the CA and the provisioning token")
+			}
+			if _, found := boot.Data[cacheTokenKey]; found {
+				t.Error("the Secret carries a repository cache bearer")
+			}
+		})
+	}
+}
+
+func TestTheRefreshCopiesTheChangedCAForALiveLatticePod(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	g := newRig(t, []k8sruntime.Object{latticeClient(newCertificate(t, true))},
+		withOptions(func(opts *Options) { opts.Sandbox.Lattice = latticeFor(spec.Repository) }))
+	g.spawn(spec)
+	name := SandboxName(spec.Claim)
+	g.eventually("the runtime to hold the pod", func() bool { return g.r.storedPod(name) != nil })
+	newCA := newCertificate(t, true)
+	configMaps := g.kube.CoreV1().ConfigMaps(testNamespace)
+	if _, err := configMaps.Update(g.ctx, latticeClient(newCA), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	boot := g.secret(secretName(name))
+	if boot == nil || string(boot.Data["LEGION_LATTICE_CA"]) != string(newCA) {
+		t.Fatal("the live pod's provisioning Secret did not receive the changed CA")
+	}
+	if _, err := configMaps.Update(g.ctx, latticeClient([]byte("invalid")), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	boot = g.secret(secretName(name))
+	if boot == nil || string(boot.Data["LEGION_LATTICE_CA"]) != string(newCA) {
+		t.Fatal("an invalid ConfigMap changed the CA in the live pod's provisioning Secret")
+	}
+}
+
+func TestAReplacementInLatticeModeDoesNotWaitForARepositoryCache(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	g := newRig(t, nil, withOptions(func(opts *Options) { opts.Sandbox.Lattice = latticeFor(spec.Repository) }))
+	if err := g.r.IssueRepositoryCacheWait(spec.Issue, spec.Repository); err != nil {
+		t.Errorf("a replacement lattice pod is waiting on a cache: %v", err)
+	}
+	if err := g.r.CheckIssueRepositoryCache(g.ctx, spec.Issue, spec.Repository); err != nil {
+		t.Errorf("a replacement lattice pod checked for a cache: %v", err)
+	}
+}
+
+func TestTheCacheSweepUsesTheLivePodsWorkspaceMode(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	latticeOnly := ghrepo.MustParse("example/lattice-only")
+	cached := func() []ghrepo.Repository { return []ghrepo.Repository{spec.Repository, latticeOnly} }
+	g := newRig(t, nil, withOptions(func(opts *Options) { opts.CacheRepositories = cached }))
+	loc := g.spawn(spec)
+	cacheStored(g, spec.Repository)
+	secondRuntime(t, g, func(opts *Options) {
+		opts.CacheRepositories = cached
+		opts.Sandbox.Lattice = latticeFor(latticeOnly)
+		opts.Sandbox.Lattice.Repositories = append(opts.Sandbox.Lattice.Repositories, spec.Repository.String())
+	})()
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cache := g.sandbox(CacheSandboxName(testProject, latticeOnly)); cache != nil {
+		t.Errorf("the sweep created a cache for the lattice-only repository %s", latticeOnly)
+	}
+	name := CacheSandboxName(testProject, spec.Repository)
+	cache := g.sandbox(name)
+	if cache == nil || cache.Annotations[annotationCacheUnusedAt] != "" {
+		t.Errorf("the sweep did not retain the cache used by the live checkout pod %s", loc.Sandbox.Name)
+	}
+}
+
+func TestALiveLatticePodKeepsItsWorkspaceWhenTheSettingIsRemoved(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	g := newRig(t, []k8sruntime.Object{latticeClient(newCertificate(t, true))},
+		withOptions(func(opts *Options) { opts.Sandbox.Lattice = latticeFor(spec.Repository) }))
+	loc := g.spawn(spec)
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil || pod.Labels["legion.dev/workspace"] != "lattice" {
+		t.Fatal("the fixture did not start a lattice pod")
+	}
+	secondRuntime(t, g, func(opts *Options) { opts.Sandbox.Lattice = nil })()
+	g.launcher(spec.Claim)
+	next := g.resumeNext(loc, &spec)
+	if next.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the configuration change replaced pod %s with %s", loc.Sandbox.PodUID, next.Sandbox.PodUID)
+	}
+	pod = g.pod(next.Sandbox.Name)
+	if pod.Labels["legion.dev/workspace"] != "lattice" || envOf(pod.Spec.Containers[0])["LEGION_LATTICE_SERVER"] != "https://lattice.example:8443" {
+		t.Error("the kept roles container lost its lattice address")
+	}
+}
+
 func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string, ghrepo.Repository) {
 	t.Helper()
 	var pods []string

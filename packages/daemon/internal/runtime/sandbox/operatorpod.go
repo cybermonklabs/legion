@@ -70,6 +70,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	add(ompdirs.ConfigRootVariable, "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)", false)
 	add(agentDirVariable, "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
+	add(latticeServerVariable, "Legion sets for issue pods whose workspace uses Lattice (runtime.kubernetes.sandbox.lattice)", false)
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
 	for _, pair := range claudelaunch.Environment("") {
 		name, _, _ := strings.Cut(pair, "=")
@@ -153,6 +154,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 			if volume.Name == workDiskMountVolume || volume.Name == workDiskStateVolume {
 				return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is reserved for Block work", i, volume.Name)
 			}
+			if volume.Name == latticeTokenVolume || volume.Name == latticeCAVolume {
+				return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is reserved for Lattice workspace credentials", i, volume.Name)
+			}
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
 		}
 		if claim := volume.PersistentVolumeClaim; claim != nil && legionClaim(claim.ClaimName) {
@@ -180,6 +184,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 				if spelled, ok := throughImageLinks(mount.MountPath, owned, overlaps); ok {
 					if blockWork && owned == workDiskPath {
 						return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which Legion reserves for Block work", i, mount.MountPath, owned, spelled)
+					}
+					if owned == latticeTokenDir || owned == latticeCADir {
+						return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which Legion reserves for Lattice workspace credentials", i, mount.MountPath, owned, spelled)
 					}
 					return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which %s: a mount may be neither at, under, nor above %s",
 						i, mount.MountPath, owned, spelled, owner.owns, owner.forbidden)

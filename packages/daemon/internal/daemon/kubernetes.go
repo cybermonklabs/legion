@@ -394,13 +394,16 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			}
 		}
 	}
-	if v := c.Virtual; v != nil {
+	if v := c.Virtual; v != nil && (c.Lattice == nil || len(c.Lattice.Repositories) == 0) {
 		size, err := resource.ParseQuantity(v.DiskSize)
 		if err != nil {
 			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
 		}
 		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
 			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache, WarmPool: v.WarmPool}
+	}
+	if l := c.Lattice; l != nil {
+		settled.Lattice = &sandbox.Lattice{Server: l.Server, Repositories: l.Repositories}
 	}
 	return settled, nil
 }

@@ -330,6 +330,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		}
 		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
 		sidecar = []corev1.Container{r.vwsSidecar(l)}
+	} else if l.lattice != nil {
+		command = append(command, "--lattice-server", l.lattice.Server)
+		mounts = append(mounts, latticeMounts()...)
 	}
 	if l.pool {
 		return sidecar
@@ -383,6 +386,13 @@ func vwsMount(propagation corev1.MountPropagationMode) corev1.VolumeMount {
 	return corev1.VolumeMount{Name: vwsVolume, MountPath: VWSRoot, MountPropagation: &propagation}
 }
 
+func latticeMounts() []corev1.VolumeMount {
+	return []corev1.VolumeMount{
+		{Name: latticeTokenVolume, MountPath: latticeTokenDir, ReadOnly: true},
+		{Name: latticeCAVolume, MountPath: latticeCADir, ReadOnly: true},
+	}
+}
+
 func vwsResources() corev1.ResourceRequirements {
 	reserved := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("500m"),
@@ -408,6 +418,8 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	items := r.provisionItems()
 	if l.virtual != nil {
 		items = r.virtualProvisionItems()
+	} else if l.lattice != nil {
+		items = append([]corev1.KeyToPath{{Key: provisionTokenKey, Path: provisionTokenKey}}, r.gitOriginItems()...)
 	}
 	volumes := []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -416,6 +428,16 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 			DefaultMode: new(int32(0o440)),
 		}}},
 		{Name: tempVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+	}
+	if l.lattice != nil {
+		return append(volumes,
+			projectedTokenVolume(latticeTokenVolume, workspaceLattice, "token"),
+			corev1.Volume{Name: latticeCAVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName:  secretName(l.name),
+				Items:       []corev1.KeyToPath{{Key: latticeCASecretKey, Path: gitCacheCAKey}},
+				DefaultMode: new(int32(0o440)),
+			}}},
+		)
 	}
 	if l.virtual == nil {
 		return volumes
@@ -467,6 +489,9 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	case l.virtual != nil:
 		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
 		flags = append(flags, "--"+launcher.WorkspaceFlag, l.workspace)
+	case l.lattice != nil:
+		shared = append(shared, latticeMounts()...)
+		resolved = append(resolved, corev1.EnvVar{Name: latticeServerVariable, Value: l.lattice.Server})
 	}
 	if r.testPostgres {
 		flags = append(flags, "--test-postgres")
@@ -695,13 +720,20 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err != nil {
 		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
+	var certificate clientCA
+	switch {
+	case l.lattice != nil:
+		certificate = latticeWorkspaceCA
+	case l.virtual != nil:
+		certificate = gitCacheWorkspaceCA
+	}
 	var data map[string][]byte
-	if l.virtual != nil {
-		ca, err := r.gitCacheCA(ctx)
+	if certificate.secretKey != "" {
+		ca, err := r.readClientCA(ctx, certificate)
 		if err != nil {
 			return err
 		}
-		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), gitCacheCASecretKey: ca})
+		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), certificate.secretKey: ca})
 	} else {
 		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
 		if err != nil {

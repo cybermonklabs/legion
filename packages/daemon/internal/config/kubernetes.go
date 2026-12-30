@@ -132,6 +132,7 @@ type SandboxConfig struct {
 	CanaryIssues []string
 	MicroVM      *MicroVMConfig
 	Virtual      *VirtualConfig
+	Lattice      *LatticeConfig
 }
 
 type MicroVMConfig struct {
@@ -153,6 +154,11 @@ type MetadataConfig struct {
 	WorkloadPool     string
 	IdentityProvider string
 	ServiceAccount   string
+}
+
+type LatticeConfig struct {
+	Server       string
+	Repositories []string
 }
 
 type VirtualConfig struct {
@@ -787,6 +793,11 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 	}
+	if block := fields["lattice"]; block != nil {
+		if settled.Lattice, err = readLattice(block, settled.Virtual); err != nil {
+			return SandboxConfig{}, err
+		}
+	}
 	if err := checkBlockWorkSelection(settled); err != nil {
 		return SandboxConfig{}, err
 	}
@@ -839,6 +850,56 @@ func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
 		issues = append(issues, issue)
 	}
 	return issues, nil
+}
+
+const latticeKey = sandboxKey + ".lattice"
+
+func readLattice(value *yaml.Node, virtual *VirtualConfig) (*LatticeConfig, error) {
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping", latticeKey)
+	}
+	fields, err := describedMembers(value, latticeKey, latticeKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &LatticeConfig{}
+	server, err := readString(fields["server"], latticeKey+".server")
+	if err != nil {
+		return nil, err
+	}
+	if server != nil && *server != "" {
+		if path, ok := GitCacheAddress(*server); !ok || path != "" {
+			return nil, fmt.Errorf("%s.server must be https:// in lowercase followed by a host of letters, digits, . and -, with an optional :port from 1 to 65535", latticeKey)
+		}
+		block.Server = *server
+	}
+	if repositories := fields["repositories"]; repositories != nil {
+		const key = latticeKey + ".repositories"
+		block.Repositories, err = readStrings(repositories, key)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[string]int, len(block.Repositories))
+		for index, written := range block.Repositories {
+			if _, err := parseRepository(fmt.Sprintf("%s[%d]", key, index), written); err != nil {
+				return nil, err
+			}
+			name := strings.ToLower(written)
+			if first, duplicate := seen[name]; duplicate {
+				return nil, fmt.Errorf("%s[%d] names the repository entry [%d] names: a repository is named once, compared without case", key, index, first)
+			}
+			seen[name] = index
+		}
+	}
+	if len(block.Repositories) > 0 {
+		if block.Server == "" {
+			return nil, fmt.Errorf("%s.server is required when %s.repositories selects repositories", latticeKey, latticeKey)
+		}
+		if virtual != nil && len(virtual.Issues)+len(virtual.Repositories) > 0 {
+			return nil, fmt.Errorf("%s.repositories cannot select repositories when %s selects issues or repositories: a project runs one workspace mode", latticeKey, virtualKey)
+		}
+	}
+	return block, nil
 }
 
 const (

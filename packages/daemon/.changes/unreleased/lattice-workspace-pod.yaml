@@ -1,0 +1,11 @@
+kind: Added
+custom:
+  Issue: INFRA-759
+body: |-
+  Issue pods can use a plain Lattice workspace. Set `runtime.kubernetes.sandbox.lattice.server`
+  to the Lattice HTTPS origin and list the repositories in `runtime.kubernetes.sandbox.lattice.repositories`.
+  New issue pods for those repositories use Lattice unless they keep a microVM volume.
+  Live pods keep the workspace mode they started with.
+  Set `ca.crt` in the `lattice-client` ConfigMap in the runtime namespace and allow the daemon's
+  Role to read that ConfigMap. Daemon API contract entry `20261230042609` covers the new
+  `workspace-init` argument and the worker image that reads it.

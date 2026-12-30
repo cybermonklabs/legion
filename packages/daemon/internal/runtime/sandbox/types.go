@@ -43,6 +43,7 @@ type SandboxConfig struct {
 	CanaryIssues []string
 	MicroVM      *MicroVM
 	Virtual      *Virtual
+	Lattice      *Lattice
 }
 
 type MicroVM struct {
@@ -66,6 +67,23 @@ type BlockWork struct {
 
 type MetadataEndpoint struct {
 	WorkloadPool, IdentityProvider, ServiceAccount string
+}
+
+type Lattice struct {
+	Server       string
+	Repositories []string
+}
+
+func (l *Lattice) selects(repo string) bool {
+	return l != nil && slices.ContainsFunc(l.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
+}
+
+func (c SandboxConfig) latticeWorkspace(issue, repo string, scoped bool) *Lattice {
+	kept := c.Of(issue) == SandboxMicroVM && c.MicroVM != nil && c.MicroVM.KeepVolume
+	if scoped || kept || !c.Lattice.selects(repo) {
+		return nil
+	}
+	return c.Lattice
 }
 
 type Virtual struct {

@@ -89,6 +89,7 @@ var runtimeOwned = func() map[string]bool {
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		latticeServerVariable:            true,
 		runtime.SystemPromptArmsVariable: true,
 	}
 	for _, name := range []string{
@@ -176,6 +177,7 @@ func legionVolumeNames(roles []claim.Role, exchange, blockWork bool) []string {
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 		poolTokenVolume, storeTokenVolume,
+		latticeTokenVolume, latticeCAVolume,
 		roleRuntimeVolume, roleSecretsVolume, roleBrokerKeysVolume,
 	}
 	if exchange {
@@ -219,7 +221,7 @@ func legionMountPaths(exchange, blockWork bool) []string {
 		paths = append(paths, workDiskPath)
 	}
 	slices.Sort(paths)
-	return paths
+	return append(paths, latticeTokenDir, latticeCADir)
 }
 
 var roleNamespacePaths = []string{"/dev/shm", "/run/lock", "/tmp", "/var/tmp"}
@@ -232,6 +234,7 @@ type launch struct {
 	kind             podKind
 	microVM          *MicroVM
 	virtual          *Virtual
+	lattice          *Lattice
 	roles            []claim.Role
 	agentRoles       map[claim.Agent]claim.Role
 	workspace        string
@@ -551,6 +554,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		if r.sandboxConfig.VirtualWorkspace(spec.Issue, virtualRepository) {
 			l.virtual = r.sandboxConfig.Virtual
+		} else {
+			l.lattice = r.sandboxConfig.latticeWorkspace(spec.Issue, spec.Repository.String(), spec.KeepIssueVolume)
 		}
 	}
 	r.workspaceCache(&l)
@@ -640,7 +645,7 @@ func (r *Runtime) workspaceCache(l *launch) {
 	l.cacheURL, l.gitCacheURL = "", ""
 	if l.virtual != nil {
 		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, l.spec.Repository)
-	} else {
+	} else if l.lattice == nil {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, l.spec.Repository))
 	}
 }
@@ -810,6 +815,8 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
 		labels[l.virtual.MetadataDenialLabel] = metadataDenied
+	} else if l.lattice != nil {
+		labels[labelWorkspace] = workspaceLattice
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1243,14 +1250,17 @@ const (
 )
 
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
-	cache := []corev1.EnvVar{
-		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
-		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
-	}
-	if l.gitCacheURL != "" {
+	var cache []corev1.EnvVar
+	switch {
+	case l.gitCacheURL != "":
 		cache = []corev1.EnvVar{
 			{Name: workspace.GitCacheURLVariable, Value: l.gitCacheURL},
 			{Name: workspace.GitCacheCAFileVariable, Value: ProvisionDir + "/" + gitCacheCASecretKey},
+		}
+	case l.lattice == nil:
+		cache = []corev1.EnvVar{
+			{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
+			{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
 		}
 	}
 	var tasks []corev1.EnvVar

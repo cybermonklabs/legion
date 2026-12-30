@@ -91,21 +91,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		cacheReads[cache] = token
 		return token
 	}
-	var gitCacheCAOf []byte
-	gitCacheRead, gitCacheLogged := false, false
-	readGitCacheCA := func(boot *corev1.Secret) cacheCredentials {
-		if gitCacheRead && (len(gitCacheCAOf) == 0 || bytes.Equal(boot.Data[gitCacheCASecretKey], gitCacheCAOf)) {
-			return cacheCredentials{ca: gitCacheCAOf}
-		}
-		gitCacheRead = true
-		ca, err := r.gitCacheCA(ctx)
-		if err != nil && !gitCacheLogged {
-			gitCacheLogged = true
-			r.log.Warn("sandbox runtime: git cache CA read failed; pods on the git cache keep the CA their Secret holds", "err", err)
-		}
-		gitCacheCAOf = ca
-		return cacheCredentials{ca: ca}
-	}
+	readGitCacheCA := r.refreshClientCA(ctx, gitCacheWorkspaceCA)
+	readLatticeCA := r.refreshClientCA(ctx, latticeWorkspaceCA)
 	pods := r.pods.GetStore().List()
 	var issues []string
 	for _, obj := range pods {
@@ -151,6 +138,10 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			continue
 		}
 		lease := provisioning(repo)
+		if pod.Labels[labelWorkspace] == workspaceLattice {
+			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readLatticeCA)
+			continue
+		}
 		if gitCacheOf(pod.Spec) != "" {
 			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readGitCacheCA)
 			continue
@@ -168,8 +159,27 @@ func refreshable(pod *corev1.Pod) bool {
 }
 
 type cacheCredentials struct {
-	token string
-	ca    []byte
+	token       string
+	ca          []byte
+	certificate clientCA
+}
+
+func (r *Runtime) refreshClientCA(ctx context.Context, certificate clientCA) func(*corev1.Secret) cacheCredentials {
+	held := cacheCredentials{certificate: certificate}
+	read, logged := false, false
+	return func(boot *corev1.Secret) cacheCredentials {
+		if read && (len(held.ca) == 0 || bytes.Equal(boot.Data[certificate.secretKey], held.ca)) {
+			return held
+		}
+		read = true
+		ca, err := r.readClientCA(ctx, certificate)
+		if err != nil && !logged {
+			logged = true
+			r.log.Warn("sandbox runtime: "+certificate.name+" CA read failed; pods keep the CA their Secret holds", "err", err)
+		}
+		held.ca = ca
+		return held
+	}
 }
 
 func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCache func(boot *corev1.Secret) cacheCredentials) {
@@ -191,7 +201,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 		held := readCache(secret)
 		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
 		cacheChanged := held.token != "" && bootToken != held.token
-		caChanged := cache == "" && len(held.ca) > 0 && !bytes.Equal(secret.Data[gitCacheCASecretKey], held.ca)
+		caChanged := len(held.ca) > 0 && !bytes.Equal(secret.Data[held.certificate.secretKey], held.ca)
 		if !leaseChanged && !cacheChanged && !caChanged {
 			return
 		}
@@ -205,7 +215,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			secret.Data[cacheTokenKey] = []byte(held.token)
 		}
 		if caChanged {
-			secret.Data[gitCacheCASecretKey] = held.ca
+			secret.Data[held.certificate.secretKey] = held.ca
 		}
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 		if err == nil {
@@ -216,7 +226,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
 			}
 			if caChanged {
-				r.log.Info("sandbox runtime: git cache CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "configmap", gitCacheClientConfigMap)
+				r.log.Info("sandbox runtime: "+held.certificate.name+" CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "configmap", held.certificate.configMap)
 			}
 			return
 		}
