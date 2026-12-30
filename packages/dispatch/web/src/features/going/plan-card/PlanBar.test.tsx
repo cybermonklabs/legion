@@ -1069,6 +1069,7 @@ test("a row that names where its value came from shows the record and the words 
       "from DEMO-12's description“When run 3 passes, move DEMO-15 to Todo.”"
     );
     expect(within(first as HTMLElement).getByRole("link", { name: "DEMO-12" })).toBeTruthy();
+    expect(first?.firstElementChild?.childNodes).toHaveLength(1);
     expect(planRowElement(1).querySelector("[data-plan-source]")?.textContent).toBe(
       "from DEMO-12“Close it when done.”"
     );

@@ -132,8 +132,10 @@ function SourceMark({ source }: { readonly source: RowSource }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-1" data-plan-source="">
       <span className={`${SOURCE_CHIP} self-start`}>
-        from {record}
-        {source.field === undefined ? null : `'s ${source.field}`}
+        <span>
+          from {record}
+          {source.field === undefined ? null : `'s ${source.field}`}
+        </span>
       </span>
       <p
         className={`border-l-2 pl-2 text-xs leading-prose ${trustWarningBorder} ${textMutedOnSurface}`}
