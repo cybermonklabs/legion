@@ -4,11 +4,13 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
@@ -41,7 +43,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -59,9 +60,9 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
+    | { readonly square: true; readonly variant?: IconButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
@@ -83,15 +84,15 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            if (type === "submit") event.currentTarget.form?.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
@@ -106,7 +107,7 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = PressProps & { readonly children: string } & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );

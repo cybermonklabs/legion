@@ -120,6 +120,7 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "meaning_vectors_repeat_queue",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -134,6 +135,7 @@ const tables = [
   "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
+  "request_invocations",
   "session_moves",
   "session_owners",
   "session_projects",
@@ -224,6 +226,9 @@ const tablesIfPresent = [
   "pull_request_item_heads",
   "pull_request_items",
   "live_undelivered_marks_owed",
+  "session_use_restore_jobs",
+  "session_use_waiting",
+  "session_use_propagation",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -371,6 +376,12 @@ const kept: Readonly<Record<string, string>> = {
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  meaning_vectors_residency:
+    "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+  meaning_vectors_stale_sweep:
+    "the one row of the sweep of vector copies an earlier release left unreadable (migration 20261222230009), its cursor and whether it is done, which its migration inserts: without it each maintenance pass's sweep fails on its first read (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+  meaning_vectors_residency_epochs:
+    "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   session_projects_filled: "marks a fill done",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
@@ -426,6 +437,22 @@ const keptIfPresent: Readonly<Record<string, string>> = {
     "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
   server_process_session_recording:
     "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  session_use_state:
+    "the session-use record's one row, which its migration inserts: without it every read of the record fails and no use gets a number",
+  session_use_census:
+    "the session census's one row, which its migration inserts: without it the census never ends, and ReadSessionUseState, which joins it to session_use_state, finds no row",
+  session_use_broker_records:
+    "the broker's numbered rows: session_use_state keeps the newest number held, and the broker sends only later rows, so an emptied row does not come back",
+  session_use_historical_accounts:
+    "the projects of each account that a kept broker row names, gathered over time: the broker sends only those of now, so an emptied row loses the earlier ones",
+  session_use_own_records:
+    "Dispatch's own numbered rows: the hub's list names those the broker has not confirmed, so an emptied row reads as lost in a restore and can close its session",
+  session_use_floor_losses:
+    "the rows asked of the broker: it repeats its answer until Dispatch accepts it, and Dispatch refuses an answer to a row that is not here",
+  session_use_closures:
+    "the sessions closed for good: agent_sessions keeps restore_closed, and a replayed closing is not applied again",
+  session_use_sessions:
+    "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   row_security_switch:
     "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   github_repository_identity_cursor:

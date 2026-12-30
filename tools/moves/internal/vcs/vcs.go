@@ -78,7 +78,7 @@ func (m Merge) Paths() []string {
 	return paths
 }
 
-const FormattingRecovery = "finish the standard buildozer, native Gazelle and buildifier steps and the native dependency/build checks as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit"
+const FormattingRecovery = "finish the pending formatting steps (buildozer, Gazelle and buildifier for bazel_format; biome format --write for biome_format) and the native dependency/build checks as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit"
 
 func unsplitRecovery(m Merge, root string, jj bool) (chain, note string) {
 	if len(m.Unsplit) == 0 {
