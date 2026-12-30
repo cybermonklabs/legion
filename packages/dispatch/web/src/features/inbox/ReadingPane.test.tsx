@@ -2759,6 +2759,55 @@ function askThread(ask: InboxRow): MyReplyThreadRow {
   });
 }
 
+for (const [item, opens, draw, name, to, reference] of [
+  [
+    "a question",
+    "the question on its issue's page",
+    () => renderPane({ ask: issueAsk() }),
+    "CORE-1 Fix the thing",
+    "/issues/CORE-1/asks/ask-a",
+    "dispatch://CORE-1",
+  ],
+  [
+    "a question on a project document",
+    "the question in its document",
+    () => renderPane({ ask: issueAsk({ ...IN_DESIGN_NOTES, artifact_id: "artifact-1" }) }),
+    "CORE Design notes · Project document",
+    "/projects/CORE/documents/design-notes?ask=ask-a",
+    "dispatch://CORE/artifact/design-notes",
+  ],
+  [
+    "a question's thread",
+    "its issue",
+    () =>
+      renderThread(askThread(issueAsk()), {
+        seed: (client) =>
+          client.setQueryData(["ask-thread", "ask-a"], { ask: issueAsk(), ...issueAsk().thread }),
+      }),
+    "CORE-1 Fix the thing",
+    "/issues/CORE-1",
+    "dispatch://CORE-1",
+  ],
+] as const) {
+  test(`the link in the card's head of ${item} opens ${opens} and has a preview`, async () => {
+    const { view } = draw();
+    try {
+      const head = await waitFor(() => {
+        const drawn = screen
+          .getByTestId("inbox-pane")
+          .querySelector<HTMLElement>("[data-ask-card-head]");
+        if (drawn === null) throw new Error("the card draws no head");
+        return drawn;
+      });
+      const link = await within(head).findByRole("link", { name });
+      expect(link).toHaveAttribute("href", to);
+      expect(link).toHaveAttribute("data-dispatch-ref", reference);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<void> {
   await waitFor(() => expect(runtime.connections).toHaveLength(1));
   runtime.sync();

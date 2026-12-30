@@ -82,11 +82,12 @@ interface PaneFlowProps {
 }
 
 function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): AskCardHead {
+  const askPage = askPagePath(ask);
   return {
-    issue: { elementTiming: "inbox-content" },
+    issue: { elementTiming: "inbox-content", to: askPage },
     actions: {
       assigns: true,
-      openPage: askPagePath(ask),
+      openPage: askPage,
       snoozes: true,
       unassigned: isUnassigned({ ask, kind: "ask" }),
       viewer,
