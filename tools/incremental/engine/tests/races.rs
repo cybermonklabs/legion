@@ -347,6 +347,36 @@ fn one_record_that_names_the_other_unit_is_enough_and_a_unit_that_does_not_run_h
     }
 }
 
+/// Only the record of `a` names the two, and `b` is given out first, since `a` needs `x`. So nothing that runs says that `a` has
+/// to wait: its own record does.
+#[test]
+fn the_record_of_the_unit_that_is_given_out_later_is_enough_too() {
+    let _limit = Limit::new(60);
+    let scratch = Scratch::new();
+    scratch.write("b.in", "one");
+    let does = |name: &str| {
+        let digest = incremental::world::digest(scratch.read("b.in").as_bytes());
+        match name {
+            "a" => run(&scratch, name, BOTH, 0),
+            "b" => {
+                let says = Says { changed: &["r/x"], ..Says::default() };
+                Ran { own: own(says, 0), ..done(name, vec![got(file("b.in"), &digest)]) }
+            }
+            _ => done(name, Vec::new()),
+        }
+    };
+    let units = vec![unit("x"), needs("a", &["x"]), unit("b")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
+    plugin.takes = 2;
+    plugin.slowest = Some("b".to_owned());
+    let (_, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
+    std::thread::sleep(std::time::Duration::from_millis(70));
+    scratch.write("b.in", "two");
+    let runs = until_rest(&mut plugin, &scratch, 4);
+    assert_eq!(runs, [[["b"], ["a"]]], "`a` ran beside `b` again, or was given out before it");
+}
+
 /// Units of one asker go in one request, and the plug-in can run them side by side. So two of them that raced go in two.
 #[test]
 fn two_units_of_one_request_that_raced_go_in_two() {
