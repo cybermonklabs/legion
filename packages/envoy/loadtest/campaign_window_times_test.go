@@ -11,6 +11,7 @@ import (
 )
 
 func TestCampaignPostsTheWindowsQuestionWithItsStepsAtOneAndTenTimes(t *testing.T) {
+	t.Parallel()
 	tenTimes := []campaignStep{{Step: "restore", StartedAt: "2026-12-10T06:00:00Z", EndedAt: "2026-12-10T14:00:00Z"},
 		{Step: "graph_build", StartedAt: "2026-12-10T14:00:00Z", EndedAt: "2026-12-11T02:00:00Z"}}
 	b, err := json.Marshal(map[string]any{"steps": tenTimes})
@@ -41,6 +42,7 @@ func TestCampaignPostsTheWindowsQuestionWithItsStepsAtOneAndTenTimes(t *testing.
 }
 
 func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
+	t.Parallel()
 	tc := testHeldCampaign(t, nil)
 	resume := func(args ...string) error { return tc.run(append([]string{"-state", tc.state, "-resume"}, args...)...) }
 	for _, refused := range []struct {
@@ -103,6 +105,7 @@ func TestCampaignSendsAHeldShapesWindowToTheWindowsRuling(t *testing.T) {
 }
 
 func TestCampaignCarriesAHeldShapesWindowRulingThroughShapesReport(t *testing.T) {
+	t.Parallel()
 	tc := testHeldCampaign(t, nil)
 	const held, window = "large-48=window:dispatch://example/comment/to-the-window", "large-48=first:dispatch://example/comment/window-first"
 	for _, args := range [][]string{{"-held-ruling", held}, {"-window-ruling", window}} {
@@ -121,6 +124,7 @@ func TestCampaignCarriesAHeldShapesWindowRulingThroughShapesReport(t *testing.T)
 }
 
 func TestCampaignTakesARulingIntoTheReportAtOnce(t *testing.T) {
+	t.Parallel()
 	tc := testHeldCampaign(t, nil)
 	before := len(tc.tools.reports)
 	const ruling = "large-48=first:dispatch://example/comment/held-first"

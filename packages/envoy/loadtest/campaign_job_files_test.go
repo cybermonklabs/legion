@@ -15,6 +15,7 @@ import (
 )
 
 func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		mix     int
@@ -24,6 +25,7 @@ func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
 		{name: "files that do not fit", mix: 1000 << 10, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newTestCampaign(t, nil)
 			mix := filepath.Join(t.TempDir(), "mix.json")
 			if err := os.WriteFile(mix, bytes.Repeat([]byte(" "), tc.mix), 0o600); err != nil {

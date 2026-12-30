@@ -19,8 +19,10 @@ func testStoppedOnTwoDumps(err error, st *campaignState) bool {
 }
 
 func TestCampaignStopsStoredRunsAfterTheSameHeldRecallEndOnTwoDumps(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{shapeRecallInvalid, shapeRecallControlNeverFalls} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			record := func(name, instance string) string {
 				t.Helper()
@@ -55,6 +57,7 @@ func TestCampaignStopsStoredRunsAfterTheSameHeldRecallEndOnTwoDumps(t *testing.T
 // the dump counts toward the two-dumps stop, so a miss on the next dump stops the campaign on the
 // prepared copy.
 func TestCampaignCountsANoProofCheckDecidedAMissAsAMiss(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-no_proof", "recall-miss"}})
 	_ = tc.run(tc.start...)
 	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
@@ -256,8 +259,10 @@ func TestCampaignVoidsTheRunsOfACheckStoppedAtItsLimitOnAMissAtItsServerCommit(t
 }
 
 func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"recall-no_proof", "recall-unknown-verdict"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"pass", outcome}, "ep-32-cache/second": {"measures-late"}})
 			if err := tc.run(tc.start...); err != nil {
 				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -308,8 +313,10 @@ func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.
 // A check with no result posts its E and ERROR lines for the check's owner at once, whatever its end:
 // a non-zero exit, an M line naming another head, or no V line.
 func TestCampaignPostsANoResultChecksLinesForTheChecksOwnerAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"recall-none", "recall-error-after-readings", "recall-other-head", "recall-no-verdict"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
 			retried := false
 			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
@@ -364,6 +371,7 @@ func TestCampaignPostsANoResultChecksLinesForTheChecksOwnerAtOnce(t *testing.T) 
 // After a second no result, an invalid check or one that had no proof, the host goes on to its next
 // step at once: it is resumed at the poll that reads its check's end, never held until --pause-max.
 func TestCampaignSendsTheHostOnAtOnceAfterItsCheckEnds(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		outcomes map[string][]string
@@ -374,6 +382,7 @@ func TestCampaignSendsTheHostOnAtOnceAfterItsCheckEnds(t *testing.T) {
 		{"no proof", map[string][]string{"recall/prepared": {"recall-no_proof"}}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, c.outcomes)
 			_ = tc.run(tc.start...)
 			rc := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
@@ -390,6 +399,7 @@ func TestCampaignSendsTheHostOnAtOnceAfterItsCheckEnds(t *testing.T) {
 // later attempt: here the fixed copy's rerun and the A' copy's check, whose host is made only after
 // the fix is named.
 func TestCampaignRunsAFixVersionOnTheCheckItFixesAndEveryLaterAttempt(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}, tableCopyAPrime: {"slow"}})
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		var prepared, aprime *campaignCopy
@@ -432,6 +442,7 @@ func TestCampaignRunsAFixVersionOnTheCheckItFixesAndEveryLaterAttempt(t *testing
 // run, which waits for one of five places and is made once the check held the copy, so it pauses
 // after its measured step for the fix.
 func TestCampaignRunsALateFixOnTheNextRunOfItsCopyToEndItsStepTwo(t *testing.T) {
+	t.Parallel()
 	outcomes := map[string][]string{"recall/prepared": {"recall-invalid"}}
 	for _, shape := range []string{"large-48", "shared-64", "ep-32-cache", "n4-48", "n4-48-inrow"} {
 		outcomes[shape+"/first"] = []string{"slow"}
@@ -467,6 +478,7 @@ func TestCampaignRunsALateFixOnTheNextRunOfItsCopyToEndItsStepTwo(t *testing.T) 
 // fix by the next dump that dump counts in the copy's row: a miss on dump 1, then the failed dry
 // run of dump 2's fix, stops the campaign on the prepared copy, two dumps with no pass.
 func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss", "recall-invalid"}})
 	var exit exitStatusError
 	if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
@@ -518,8 +530,10 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 // check's own setup stop, is an order fault on the host: its STOPPED line goes to the architect, and
 // the check takes the no-result route, once more on its host.
 func TestCampaignPostsACountedCopyNotReadyAsAnOrderFaultThenRerunsIt(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"recall-not-ready", "recall-setup-stop"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
 			err := tc.run(tc.start...)
 			rc := copyOfState(tc.stateNow(), 1, tableCopyPrepared).Recall
@@ -538,6 +552,7 @@ func TestCampaignPostsACountedCopyNotReadyAsAnOrderFaultThenRerunsIt(t *testing.
 // counts that wait in the attempt and its rerun, and a host's instance holds a fix only while its life
 // holds the attempt's bound and the wait.
 func TestCampaignHoldsTheWaitForTheCopyInEachAttemptsBound(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.start = append(tc.start, "-ready-max", "20h")
 	if err := tc.run(tc.start...); err == nil || !strings.Contains(err.Error(), "does not fit") || len(tc.cluster.creates) != 0 {

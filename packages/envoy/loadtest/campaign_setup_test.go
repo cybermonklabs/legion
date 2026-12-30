@@ -569,6 +569,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 }
 
 func TestCampaignReadsBaseImageTags(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		images  map[string]fakeCampaignImage
@@ -587,6 +588,7 @@ func TestCampaignReadsBaseImageTags(t *testing.T) {
 			tags: []string{testBaseCommit, "test-" + testBaseCommit}, failure: os.ErrNotExist},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newTestCampaign(t, nil)
 			c.tools.images = tc.images
 			err := c.run(c.start...)
