@@ -220,7 +220,7 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		var access model.ProjectAccessEventPayload
 		payload, _ := event.Payload.(json.RawMessage)
 		if err := json.Unmarshal(payload, &access); err == nil && access.Change != model.AccessSlackChannelsChanged {
-			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
+			h.dirtyLegionProjectLocked(g, "", now, deliveryMarkEvent)
 			h.dirtyBoardsShowingLocked(g, access.Project, now)
 		}
 	}
