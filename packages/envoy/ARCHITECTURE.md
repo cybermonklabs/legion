@@ -1344,7 +1344,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each build preserves its own complete membership, ordering and same-build continuation.
 
 - An answer of Dispatch's API names an agent only to a caller who may see it, in the refusal of a claim or a release, in a delivery attempt or a mention, and in `write_recipients` (`internal/dispatch/api/core/agent_sight.go`).
-  Stored events do not follow this rule yet.
   An agent of a project that the caller may not see reads as an id that names no session, and a role that it holds as a role that nobody holds.
   An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
   Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
