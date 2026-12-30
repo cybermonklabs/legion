@@ -1058,7 +1058,7 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
-	if route.Version == core.ApiV2 && core.KeyedMethod(route) {
+	if route.Version == core.ApiV2 && core.KeyedMethod(route) && !strings.Contains(route.Pattern, "/_test/writes/slow") {
 		keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.IdempotencyKeyPattern, "^"), "$")
 		keyUse := "Required with invocation headers; otherwise optional."
 		if route.RequiresRequestKey {
