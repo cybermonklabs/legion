@@ -337,6 +337,12 @@ bun_install(
     bun = "@bun//:bun",
     export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
+    platform_binary = {
+        "biome": "node_modules/@biomejs/cli-linux-{arch}/biome",
+    },
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-{arch}/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(

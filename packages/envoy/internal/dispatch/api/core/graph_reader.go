@@ -193,9 +193,6 @@ var errServerViewerOnRequest = errors.New("api: the server's own viewer cannot r
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
 func WithRequestViewer(ctx context.Context, caller model.Actor) context.Context {
-	if caller.Act != nil && GoingMutation(ctx) != nil {
-		caller = goingVisibilityActor(caller)
-	}
 	if carried, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer); ok {
 		if access.ResolvesAlike(carried.Caller, caller) {
 			return ctx

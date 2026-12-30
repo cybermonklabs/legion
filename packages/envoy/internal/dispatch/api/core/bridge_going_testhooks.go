@@ -50,8 +50,6 @@ const GoingGrantTokenExpiredForTest = goingGrantTokenExpired
 
 const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingReplyFrameForTest = goingReplyFrame
@@ -59,8 +57,6 @@ const GoingReplyFrameForTest = goingReplyFrame
 var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
-
-var GoingVisibilityActorForTest = goingVisibilityActor
 
 const HiddenAncestorForTest = hiddenAncestor
 
