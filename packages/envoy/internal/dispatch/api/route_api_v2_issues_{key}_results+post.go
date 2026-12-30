@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Record one result of one check, a bearer naming its session in actor. " +
+		Description: "Record one result of one check at a commit, a pass or a failure, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
