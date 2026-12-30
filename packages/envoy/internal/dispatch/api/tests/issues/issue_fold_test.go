@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -458,9 +460,17 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	token := "token." + caller.Jkt
 	rig.Broker.Says(token, testserver.LiveDaemonToken(caller.Jkt))
-	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
+	deps := *api.ServerDepsForTest(rig.Served)
+	served, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.System.Pool.Config())
 	for round := 1; round <= 3; round++ {
 		unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
+		exists := make(chan struct{})
+		beginNextRun := sync.OnceFunc(func() { close(exists) })
+		testcleanup.Add(t, beginNextRun)
+		(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
+			<-exists
+			return 0
+		}
 		gate, err := rig.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -493,6 +503,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 		if created := rig.Issue(t, nil, "", ""); created != unborn {
 			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
 		}
+		beginNextRun()
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}

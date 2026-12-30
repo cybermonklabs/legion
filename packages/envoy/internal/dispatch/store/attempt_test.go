@@ -306,7 +306,7 @@ func TestAnAttemptHoldsTheConflictsOfTheRequestPool(t *testing.T) {
 		{"a commit", inATransaction(execOf(refusedAtItsClose)), store.AtCommit},
 		{"a row on the pool itself", func(ctx context.Context) error {
 			return pool.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
-		}, store.AtRowRead},
+		}, store.AtBatchItem},
 		{"the rows of a batch on the pool itself", func(ctx context.Context) error {
 			return batchItem(ctx, pool, conflictInTheSecond, func(results pgx.BatchResults) error { return collectNumbers(results.Query()) })
 		}, store.AtRowRead},
