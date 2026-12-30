@@ -10,8 +10,9 @@ body: |-
   restoring ordinary access, with a subject-filtered stream purge that leaves no marker. Both
   require `--nats` with the hub's client URLs. `hold set` reads the serving broker's pods and
   refuses one at another digest than `--broker-digest`. `hold set` refuses a
-  stream it protects and reads (the notification stream, the session consumers' records and each
-  bucket but the Legion task bucket) that the server writes with no client (sources, a mirror, a
+  stream it protects and reads (the notification stream, the session consumers' records, each copied
+  bucket, the Legion agent registry, the merge-state records, the spent DPoP proofs and the webhook
+  redelivery records) that the server writes with no client (sources, a mirror, a
   republish, a subject transform or message schedules), naming the stream, the setting and how to
   remove it before the hold: `nats stream edit <stream> --no-republish --force` (natscli 0.5.0 or
   later; `--no-transform`, `--no-mirror`) with the token of a client whose grant holds the stream's
@@ -32,9 +33,7 @@ body: |-
   it. `envoy-infra streams update` also makes and updates each stream of the topology table by
   its rules, and the census keeps Dispatch's `dispatch-ci-revisions` durable, the OSS Verify
   runner's `ossv-find-builder` and each `proof-frontier-dispatch-<PROJECT>` durable in the shape
-  its grant reads, removing any other consumer of those names. With
-  `BROKER_NATS_STREAMS_OPERATOR_MADE` set to `true`, every client but the operator and the topology
-  service loses its stream create and update.
+  its grant reads, removing any other consumer of those names.
   With `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and
   with `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole,
   stream calls included, so with both off a release changes no decision.
