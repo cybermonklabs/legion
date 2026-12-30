@@ -104,11 +104,19 @@ test("a session the experiment's issue ties found by a Legion title is a worker,
   }
 });
 
-test("the change read reads the loads once and the other tables only at the loaded batches", () => {
-  const reads = [...changedTimeSplitSessionsSql.matchAll(/FROM ([\w.]+)/g)].map(
-    ([, relation]) => relation
+test("the change read groups the loads with no FINAL, counts a batch by its newest load, and reads the other tables only at the loaded batches", () => {
+  const reads = [...changedTimeSplitSessionsSql.matchAll(/FROM ([\w.]+)( FINAL)?/g)].map(
+    ([, relation, final]) => `${relation}${final ?? ""}`
   );
-  expect(reads).toEqual(["transcripts.loads", "events.session_batches", "transcripts.resets"]);
+  expect(reads).toEqual([
+    "transcripts.loads",
+    "transcripts.loads",
+    "events.session_batches",
+    "transcripts.resets FINAL",
+  ]);
+  expect(changedTimeSplitSessionsSql).toContain(
+    "HAVING max(loaded_at) < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')"
+  );
   expect(
     changedTimeSplitSessionsSql.match(/WHERE \(host, batch\) IN \(SELECT arrayJoin\(loaded\)\)/g)
   ).toHaveLength(2);

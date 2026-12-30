@@ -57,15 +57,28 @@ const fillReserveMs = 20_000;
  * whether a reset other than of usage alone names them (`reset` 1): a reset can change any of
  * their earlier rows, a batch only their newest.
  *
- * The loaded batches are a scalar so that the loads are read once, and the two reads after it
- * name only those `(host, batch)` pairs, the prefix of both tables' keys.
+ * A batch counts by its newest load, the row `ReplacingMergeTree(loaded_at)` keeps, so a batch
+ * loaded again at or after `{observedAt}` waits for the next period. The loads are grouped rather
+ * than read with FINAL because FINAL reads every part that holds the hosts' keys, the large old
+ * part among them, while an ordinary read skips each part whose own min and max of `loaded_at`
+ * lie outside the period.
+ *
+ * The loaded batches are a scalar so that the two reads after it share one answer and name only
+ * those `(host, batch)` pairs, the prefix of both tables' keys.
  */
 export const changedTimeSplitSessionsSql = `/* experiment:time-split:changed */
   WITH (
-    SELECT groupArray((host, batch)) FROM transcripts.loads FINAL
-    WHERE host IN {hosts:Array(String)}
-      AND loaded_at >= fromUnixTimestamp64Milli({previous:Int64}, 'UTC')
-      AND loaded_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
+    SELECT groupArray((host, batch)) FROM (
+      SELECT host, batch FROM transcripts.loads
+      WHERE (host, batch) IN (
+        SELECT host, batch FROM transcripts.loads
+        WHERE host IN {hosts:Array(String)}
+          AND loaded_at >= fromUnixTimestamp64Milli({previous:Int64}, 'UTC')
+          AND loaded_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
+      )
+      GROUP BY host, batch
+      HAVING max(loaded_at) < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
+    )
   ) AS loaded
   SELECT toString(host) AS host, session_id AS sessionId, max(reset) AS reset FROM (
     SELECT host, session_id, toUInt8(0) AS reset FROM events.session_batches
