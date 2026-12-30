@@ -111,7 +111,10 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 			}
 		} else {
 			before = issueValues(issue, shown.Fields)
-			after = proposedIssueValues(issue, shown.Fields, change.body)
+			after, err = proposedIssueValues(issue, shown.Fields, change.body)
+			if err != nil {
+				return Observation{}, err
+			}
 		}
 	}
 	shown.Before, err = json.Marshal(before)
@@ -212,7 +215,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args map[string]any, answer *Response) (Observation, error) {
+func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {
 		return Observation{}, refusal("observe the change before reading its response")
@@ -255,7 +258,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 		}
 		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
 		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
-		values["key"], values["title"], values["status"] = issue.Key, issue.Title, issue.Status
+		values.Key, values.Title, values.Status = &issue.Key, &issue.Title, &issue.Status
 		return observationAfter(shown, values)
 	}
 	if issue.Key != shown.Item || issue.Key != shown.Issue {
@@ -288,7 +291,7 @@ func followingValue(following bool) map[string]bool {
 	return map[string]bool{"following": following}
 }
 
-func observedFields(tool string, class goingtools.WriteClass, args map[string]any) []string {
+func observedFields(tool string, class goingtools.WriteClass, args arguments) []string {
 	switch class {
 	case goingtools.CreatePlain:
 		return []string{"issue"}
@@ -321,77 +324,43 @@ func observedFields(tool string, class goingtools.WriteClass, args map[string]an
 	return fields
 }
 
-func issueValues(issue *issueSnapshot, fields []string) map[string]any {
-	values := make(map[string]any, len(fields))
-	for _, field := range fields {
-		switch field {
-		case "title":
-			values[field] = issue.Title
-		case "status":
-			values[field] = issue.Status
-		case "priority":
-			values[field] = issue.Priority
-			values["resolved_priority"], values["priority_from"] = issue.ResolvedPriority, issue.PriorityFrom
-		case "labels":
-			values[field] = issue.Labels
-		case "assignee":
-			values[field] = issue.Assignee
-		case "route":
-			values[field] = issue.Route
-		case "parent":
-			values[field] = issue.Parent
-		case "blocked_by":
-			values[field] = issue.BlockedBy
-		case "components":
-			values[field] = issue.Components
-		case "repo":
-			values[field] = issue.Repo
-		case "due_date":
-			values[field] = issue.DueDate
-		case "external_links":
-			values[field] = issue.ExternalLinks
-		case "rank":
-			values[field] = issue.Rank
-		case "advances":
-			ids := make([]string, 0, len(issue.Advances))
-			for _, advance := range issue.Advances {
-				if !advance.Inherited {
-					ids = append(ids, advance.ID)
-				}
-			}
-			values[field] = map[string]any{"ids": ids, "revision": issue.AdvancesRevision}
-		}
-	}
-	return values
-}
-
-func proposedIssueValues(issue *issueSnapshot, fields []string, body map[string]any) map[string]any {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) (arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := body["labels_add"].([]any); ok {
+	if added, ok := argumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
-		for _, value := range added {
-			label := value.(string)
+		for _, label := range added {
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
-		after["labels"] = labels
+		if err := after.put("labels", labels); err != nil {
+			return nil, err
+		}
 	}
-	if added, ok := body["needs_add"].([]string); ok {
+	if added, ok := argumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
 				blockers = append(blockers, key)
 			}
 		}
-		after["blocked_by"] = blockers
+		if err := after.put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
-	if removed, ok := body["needs_remove"].([]string); ok {
+	if removed, ok := argumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
-		after["blocked_by"] = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		if err := after.put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
 	if ids, ok := body["advances"]; ok {
-		after["advances"] = map[string]any{"ids": ids}
+		if err := after.put("advances", struct {
+			IDs json.RawMessage `json:"ids"`
+		}{ids}); err != nil {
+			return nil, err
+		}
 	}
-	return after
+	return after, nil
 }

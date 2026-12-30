@@ -152,7 +152,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
-			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five additional scoped intake consumers `-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`, and the hand-off consumer's `legion-go-<token>-answers`. Scoped wake probes use `-wake-project`. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
+			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`) and the hand-off consumer's `legion-go-<token>-answers`. Scoped wake probes use `-wake-project`. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{
@@ -184,6 +184,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "provider_keys", Default: "the agents' Oh My Pi receives no provider credential", RequiredBy: "no",
 			Description: "The provider credentials every agent's Oh My Pi receives in its environment: each variable Oh My Pi reads, an upper-case environment variable name, mapped to the key of the providers Secret that holds it, or, under `runtime: tmux`, to a secretsd key or a `file:/abs/path` the daemon reads once at boot.",
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
+		},
+		{
+			Name: "model_key_command", Default: "Claude Code uses its existing credentials", RequiredBy: "no",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code. Use a command such as `cat /path/to/key`, with the file readable from the role. Claude Code runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
 			Name: "omp_invocation", Default: "`LEGION_OMP_PATH` in the daemon's environment, which names the `omp` binary directly", RequiredBy: "when runtime is tmux and `LEGION_OMP_PATH` is unset",

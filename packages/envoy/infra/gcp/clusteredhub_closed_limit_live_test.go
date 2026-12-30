@@ -4,12 +4,15 @@ package gcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/conf"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
@@ -114,6 +117,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			values["config"].(map[string]any)["merge"].(map[string]any)["max_closed_clients"] = 9999
 			unsafe := renderedConfigMap(t, helmTemplate(t, r.archive, r.release, r.namespace, values), r.release)
 			unsafeConf := dig(t, unsafe, "data", "nats.conf").(string)
+			requireServerDrainBounds(t, r.natsConf, r.authConf)
 			require.Contains(t, strings.Join(strings.Fields(unsafeConf), ""), `"max_closed_clients":9999`, "the merge reaches nats.conf:\n%s", unsafeConf)
 			err := closedLimitCheck(t, r.release, unsafe)
 			var fault *core.RenderedHubConfigError
@@ -137,4 +141,31 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			require.Equal(t, chart, read)
 		})
 	}
+}
+
+func requireServerDrainBounds(t *testing.T, natsConf, authConf string) {
+	t.Helper()
+	prepared, err := natslayout.PrepareConf([]byte(natsConf), core.HubConfigAllowance(map[string]string{clusteredHubAuthConfKey: authConf}))
+	require.NoError(t, err)
+	parsed, err := conf.Parse(string(prepared))
+	require.NoError(t, err)
+	drain := map[string]any{}
+	for _, key := range []string{"max_pending", "write_deadline"} {
+		if value, set := parsed[key]; set {
+			drain[key] = value
+		}
+	}
+	limits, err := json.Marshal(drain)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "nats.conf")
+	require.NoError(t, os.WriteFile(path, limits, 0o600))
+	options, err := natsserver.ProcessConfigFile(path)
+	require.NoError(t, err)
+	server, err := natsserver.NewServer(options)
+	require.NoError(t, err)
+	t.Cleanup(server.Shutdown)
+	varz, err := server.Varz(nil)
+	require.NoError(t, err)
+	require.LessOrEqual(t, varz.MaxPending, int64(64*1024*1024))
+	require.LessOrEqual(t, varz.WriteDeadline, 10*time.Second)
 }

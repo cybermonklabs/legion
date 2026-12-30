@@ -1208,7 +1208,7 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 		return
 	}
 	if w.slug == "root-architect" {
-		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		status, body := untilStateAnswers(l.d.t, func() (int, []byte) { return l.d.request(http.MethodGet, "/legion/v1/state", nil, true) })
 		var state api.State
 		if status != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Issues[w.issue].Architect == nil ||
 			state.Issues[w.issue].Architect.LaunchProfile != want {

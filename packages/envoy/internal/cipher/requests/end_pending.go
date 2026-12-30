@@ -100,13 +100,56 @@ const endPendingRequestsStatement = `with ended as (
 )
 select id, enrollment_id, record_id from ended`
 
+// endedRequestWakesQuery answers, for each request of $1 that is owed a receipt, the session it
+// goes to: its session as the broker holds it everywhere (storedRequestSession), which is the
+// session its enrollment records, whatever the request named, and for an enrollment that records
+// none, as a person's sign-in on a machine records none, the session the request named when it
+// was made. A request with neither is owed none. Neither is a request of a revoked enrollment,
+// unless the enrollment ended dormant, as carriesForItsSession in package enroll reads it: a box
+// whose lease lapsed leaves its pending request standing for its session, which still hears of
+// the request's end.
+//
+// It must be a statement of its own, after endPendingRequestsStatement in the same READ COMMITTED
+// transaction. An adoption moves a box's requests, overdue ones too, to the enrollment that
+// replaces it in one transaction, so that statement can wait on a request the adoption holds and
+// end it under the adopting enrollment; a join in that statement reads its first snapshot, which
+// does not hold that enrollment, and would find no session. This statement takes a snapshot of its
+// own, which does.
+var endedRequestWakesQuery = `select r.id::text, ` + storedRequestSession + `
+	from requests r join enrollments e on e.id = r.enrollment_id
+		and (e.revoked_at is null or e.dormant_since is not null)
+	where r.id = any($1::uuid[]) and ` + storedRequestSession + ` is not null`
+
+// endedRequestWake is one receipt an ended request is owed: the request and the session it goes to.
+type endedRequestWake struct {
+	RequestID string
+	SessionID string
+}
+
+// endedRequestWakes reads, in tx, the receipt each of ended is owed (endedRequestWakesQuery); a
+// request owed none has no row.
+func endedRequestWakes(ctx context.Context, tx pgx.Tx, ended []endedRequest) ([]endedRequestWake, error) {
+	if len(ended) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(ended))
+	for i, r := range ended {
+		ids[i] = r.ID
+	}
+	rows, err := tx.Query(ctx, endedRequestWakesQuery, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[endedRequestWake])
+}
+
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
 // tx, writing in the same statement each one's audit row and, for a request with a
 // credential-request record, the record's terminal event. A request no longer pending is left as
 // it is. It is how every writer but a decision of a person's or the judge's
 // (Machine.ApplyPageDecision and ApplyJudgeDecision, which write their own event) ends a pending
 // request: the requesting session's cancel (Cancel), the sweep's expiry and its denial of what a
-// broker with BROKER_SIGNIN=off can never put to a person (expirePending, and denyUndecidable in a
+// broker with BROKER_SIGNIN=off can never put to a person (ExpirePending, and denyUndecidable in a
 // fenced transaction, naming its revision), Create's end of a request signed for another broker
 // address (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the
 // record's event with the request's transition, but no reader relies on that event being there,

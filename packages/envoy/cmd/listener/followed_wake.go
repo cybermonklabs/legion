@@ -119,17 +119,17 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
 	if cfg.edge != nil {
-		return false
+		return false, false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
 	if len(owned) == 0 && len(stopped) == 0 {
-		return false
+		return false, false
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := !cfg.lastTry(message)
 	var reports errgroup.Group
 	started := false
 	var seen map[string]struct{}
@@ -190,5 +190,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	for _, interest := range stopped {
 		report(interest.SessionID)
 	}
-	return reports.Wait() != nil && canRetry
+	failed := reports.Wait() != nil
+	return failed && canRetry, failed && !canRetry
 }

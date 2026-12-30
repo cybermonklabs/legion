@@ -62,7 +62,11 @@ var heldRebuildCases = []heldRebuildCase{
 	{name: "relay restart through KeepListed", writer: filterAfterRestart, restart: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		listedAt := rig.deps.consumers.mark()
-		listed := rig.relays.listConsumers()[sessionID]
+		consumers, whole := rig.relays.listConsumers()
+		if !whole {
+			t.Fatalf("the relays' list of the session consumers came back partial")
+		}
+		listed := consumers[sessionID]
 		if listed == nil {
 			t.Fatalf("the relays' list holds no consumer of %s", sessionID)
 		}

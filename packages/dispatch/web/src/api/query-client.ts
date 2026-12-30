@@ -9,6 +9,7 @@ import {
   hashKey,
   notifyManager,
   type Query,
+  type QueryCache,
   type QueryCacheNotifyEvent,
   QueryClient,
   type QueryClientConfig,
@@ -78,6 +79,28 @@ export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknow
   return query === undefined ? undefined : fetchOut(query);
 }
 
+const lastReadFailed = new WeakMap<QueryCache, WeakMap<Query, boolean>>();
+
+function lastReads(cache: QueryCache): WeakMap<Query, boolean> {
+  const known = lastReadFailed.get(cache);
+  if (known !== undefined) return known;
+  const ended = new WeakMap<Query, boolean>();
+  lastReadFailed.set(cache, ended);
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || !answersAFetch(event)) return;
+    const { action } = event;
+    if (action.type === "error" && action.error instanceof CancelledError) return;
+    ended.set(event.query, action.type === "error");
+  });
+  return ended;
+}
+
+export function readFailed(client: QueryClient, queryKey: QueryKey): boolean {
+  const ended = lastReads(client.getQueryCache());
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query !== undefined && (query.state.status === "error" || ended.get(query) === true);
+}
+
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
   if (event.type === "removed") return true;
   if (event.type !== "updated") return false;
@@ -143,6 +166,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
+    lastReads(this.getQueryCache());
     this.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
