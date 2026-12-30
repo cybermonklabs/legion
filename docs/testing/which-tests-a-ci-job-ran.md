@@ -1,6 +1,7 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+It also runs `//docs/site:typecheck` and the medium `//docs/site:build` on every pull request, as `.github/workflows/ci.yaml` lists them, since their inputs reach most of the repository.
 A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.
 Only tests that finish have results.

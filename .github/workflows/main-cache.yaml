@@ -424,7 +424,10 @@ jobs:
             selected="$RUNNER_TEMP/affected-targets.txt"
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
-              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              # The docs site's checks read sources from most of the repository, which its own package does not
+              # hold, so every pull request runs them. Bazel's cache returns an earlier result when no input changed.
+              printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' \
+                '//docs/site:typecheck' '//docs/site:build' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
@@ -831,7 +834,8 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
+            # The required selection holds small tests and //docs/site:build, which is medium.
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)

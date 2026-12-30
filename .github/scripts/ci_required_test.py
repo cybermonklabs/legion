@@ -1615,7 +1615,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual(0, result.returncode, result.stderr)
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
         for target in ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
-                       f'//{store}:store_test'):
+                       '//docs/site:typecheck', '//docs/site:build', f'//{store}:store_test'):
             self.assertEqual(1, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
