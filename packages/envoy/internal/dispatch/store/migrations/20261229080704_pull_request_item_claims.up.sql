@@ -48,8 +48,6 @@ create index pull_request_items_unfound_issue_keys on public.pull_request_items 
     with (fastupdate = off) where unfound_issue_keys <> '{}';
 create index pull_request_items_cited_addresses on public.pull_request_items using gin (public.item_search_hashes(cited_addresses))
     with (fastupdate = off) where cited_addresses <> '{}';
-create index pull_request_items_search_keys on public.pull_request_items
-    using gin (public.item_search_hashes(own_issue_keys || item_claim_issue_keys)) with (fastupdate = off);
 
 create table public.pull_request_item_heads (
     repo text not null,
@@ -389,7 +387,8 @@ with norm as (
     select lower(p_repo) as repo
 ), heads as materialized (
     select h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
-        h.commit_keys, h.commit_trailer_keys, coalesce(h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1, false) as commits_current
+        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_keys end as commit_keys,
+        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_trailer_keys end as commit_trailer_keys
     from public.pull_request_heads h cross join norm n
     where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = p_number
 ), deliveries as materialized (
@@ -483,15 +482,14 @@ with norm as (
 ), claim_words as materialized (
     select * from words
     union all
-    -- A merged pull request without a head row has its title here alone, and until every word was read once, no later write takes
-    -- back a key that the row stored. They add claims, and leave the words unread.
+    -- A merged pull request without a head row has its title here alone. It adds a claim, and leaves the words unread.
     select false, d.url, coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]),
         d.attribution_cited_issues, d.attribution_branch_keys, d.attribution_commit_keys, d.attribution_body_trailer_keys,
         d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
     from deliveries d
     cross join decision dec
     cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
-    where d.unread and not (dec.has_heads and dec.words_read)
+    where d.unread and not dec.has_heads
 ), raw_own (issue_key) as (
     select k.key
     from claim_words w
@@ -505,10 +503,9 @@ with norm as (
     from heads h
     cross join decision dec
     cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
-    -- Until every word was read once, a push takes back no key that an older commit named.
     cross join lateral unnest(
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || case when h.commits_current or not dec.words_read then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
     where not dec.words_present
     union
@@ -718,7 +715,7 @@ begin
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
                 ) k(key)
                 order by k.key
             ),
@@ -728,7 +725,8 @@ begin
             'own_words_unread', n.words_unread))
         from (
             select h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
-        h.commit_keys, h.commit_trailer_keys, coalesce(h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1, false) as commits_current, h.read_via
+        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_keys end as commit_keys,
+        case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_trailer_keys end as commit_trailer_keys, h.read_via
             from jsonb_populate_recordset(null::public.pull_request_heads, v_removed) h
         ) h
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
@@ -851,15 +849,17 @@ begin
         v_writes := coalesce(v_writes, '[]'::jsonb) || (
         select jsonb_agg(jsonb_build_object(
             'repo', n.repo, 'number', d.number, 'head_sha', '',
-            'own_issue_keys', array(
-                select distinct k.key
-                from unnest(
-                    coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
-                    || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
-                    || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
-                ) k(key)
-                order by k.key
-            ),
+            'own_issue_keys', case when not n.unread then
+                array(
+                    select distinct k.key
+                    from unnest(
+                        coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
+                        || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
+                        || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
+                    ) k(key)
+                    order by k.key
+                )
+                else '{}'::text[] end,
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
                     where s.repo = n.repo and s.number = d.number and (s.own_inputs->>'version')::integer = 1

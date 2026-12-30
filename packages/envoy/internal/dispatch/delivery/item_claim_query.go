@@ -35,7 +35,8 @@ var (
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'`
 
 	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
-        h.commit_keys, h.commit_trailer_keys, coalesce(` + itemClaimCommitsCurrent + `, false) as commits_current`
+        case when ` + itemClaimCommitsCurrent + ` then h.commit_keys end as commit_keys,
+        case when ` + itemClaimCommitsCurrent + ` then h.commit_trailer_keys end as commit_trailer_keys`
 
 	itemClaimCommitsCurrent = `h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version)
 )
@@ -144,15 +145,14 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
 ), claim_words as materialized (
     select * from words
     union all
-    -- A merged pull request without a head row has its title here alone, and until every word was read once, no later write takes
-    -- back a key that the row stored. They add claims, and leave the words unread.
+    -- A merged pull request without a head row has its title here alone. It adds a claim, and leaves the words unread.
     select false, d.url, coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]),
         d.attribution_cited_issues, d.attribution_branch_keys, d.attribution_commit_keys, d.attribution_body_trailer_keys,
         d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
     from deliveries d
     cross join decision dec
     cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
-    where d.unread and not (dec.has_heads and dec.words_read)` + incomplete + `
+    where d.unread and not dec.has_heads` + incomplete + `
 ), raw_own (issue_key) as (
     select k.key
     from claim_words w
@@ -166,10 +166,9 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from heads h
     cross join decision dec
     cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
-    -- Until every word was read once, a push takes back no key that an older commit named.
     cross join lateral unnest(
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || case when h.commits_current or not dec.words_read then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
     where not dec.words_present
     union
