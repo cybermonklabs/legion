@@ -97,6 +97,7 @@ go_test(
         "//packages/envoy/pgdsn",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
