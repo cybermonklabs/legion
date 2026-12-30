@@ -1115,7 +1115,7 @@ Only a complete count shows that a short walk missed nothing, and only by the wi
 
 In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 rows that a walk hands up, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
-An author's issues cost more than that, because no index holds their author and the list reads every issue of the project.
+Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
 
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.
