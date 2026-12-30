@@ -1,0 +1,319 @@
+import { randomUUID } from "node:crypto";
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+  WholeBody,
+} from "@legion/envoy-client/delivery";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
+import type { DurableEffect } from "@legion/envoy-client/host/records";
+import {
+  type Acceptance,
+  type HostMessage,
+  NeverShownError,
+  type PersonEnd,
+  type PersonMessage,
+  type Placed,
+  type SessionMailHarness,
+} from "@legion/envoy-client/host/session-mail-host";
+import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
+import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
+import type { ContentBlock, SideTurn } from "@legion/pi-shared/pi-types";
+import {
+  readAttempt,
+  type StoppedUserTurn,
+  StopUnreadError,
+  stopOutcome,
+} from "@legion/pi-shared/stop-told";
+import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
+
+type Content = string | readonly ContentBlock[];
+
+export interface PreparedContent {
+  readonly content: Content;
+  readonly pictures: readonly string[];
+}
+
+export interface TypedInputEnd {
+  readonly isSubmitted: boolean;
+  readonly handled: string | undefined;
+  readonly reply: DeliveryReplyArgs | undefined;
+}
+
+export type ControllerWord =
+  | { readonly kind: "found"; readonly whole: WholeBody }
+  | { readonly kind: "refused"; readonly error: string }
+  | { readonly kind: "later"; readonly reason: string };
+
+export interface MailHarnessHost {
+  readonly sessionId: string;
+  readonly records: Pick<RecordRuntime, "answered" | "mayOwnLine" | "took">;
+  readonly unwritten: Pick<
+    UnwrittenFrames,
+    "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
+  >;
+  readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
+  readonly post: SessionMailHarness["post"];
+  readonly commandKind: (text: string) => "shell" | "slash" | undefined;
+  readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>;
+  readonly controllerWord: (rendered: RenderInboundResult) => Promise<ControllerWord | undefined>;
+  readonly accept: (
+    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery }
+  ) => Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined>;
+  readonly prepareCard: (
+    message: HostMessage,
+    whole: WholeBody | undefined
+  ) => Promise<PreparedContent>;
+  readonly prepareTurn: (delivery: DispatchDelivery) => Promise<PreparedContent>;
+  readonly received: (rendered: RenderInboundResult) => void;
+  readonly picturesShown: (pictures: readonly string[]) => void;
+  readonly typeInput: (turn: AcceptedUserTurn, prepared: PreparedContent) => Promise<TypedInputEnd>;
+  readonly runShell: (
+    delivery: DispatchDelivery,
+    begin: BeginCommand
+  ) => Promise<DeliveryReplyArgs>;
+  readonly sideTurn: () => SideTurn | undefined;
+  readonly sendBeside: (delivery: DispatchDelivery, reply: DeliveryReplyArgs) => Promise<void>;
+}
+
+interface Work<Effect> {
+  isTaken(): boolean;
+  hand(): void;
+  end(effect: Effect): void;
+  fail(error: unknown): void;
+}
+
+function place<Effect>(
+  run: (work: Work<Effect>) => Promise<void>,
+  takeOut: () => boolean
+): Placed<Effect> {
+  const admitted = Promise.withResolvers<void>();
+  const effect = Promise.withResolvers<Effect>();
+  admitted.promise.catch(() => undefined);
+  effect.promise.catch(() => undefined);
+  let state: "made" | "handed" | "taken" = "made";
+  const hand = (): void => {
+    if (state === "made") state = "handed";
+    admitted.resolve();
+  };
+  const work: Work<Effect> = {
+    isTaken: () => state === "taken",
+    hand,
+    end(value) {
+      hand();
+      effect.resolve(value);
+    },
+    fail(error) {
+      admitted.reject(error);
+      effect.reject(error);
+    },
+  };
+  run(work).catch(work.fail);
+  return {
+    admitted: admitted.promise,
+    effect: effect.promise,
+    async takeBack() {
+      if (state === "made" || (state === "handed" && takeOut())) state = "taken";
+      return state === "taken" ? "taken" : "seen";
+    },
+  };
+}
+
+function lineClaim(
+  ended: (effect: DurableEffect) => void,
+  fail: (error: unknown) => void
+): TurnClaim {
+  return {
+    async settle(outcome) {
+      if (outcome.kind === "conversation" && "effect" in outcome) ended(outcome.effect);
+      else fail(new Error(`the message ended as ${outcome.kind}, without a saved line`));
+      return true;
+    },
+    release: () => fail(new Error("Oh My Pi gave the message back unwritten")),
+    reopen: () => undefined,
+  };
+}
+
+function withLines(content: Content, lines: readonly string[]): Content {
+  if (lines.length === 0) return content;
+  const text = lines.join("\n");
+  return typeof content === "string" ? `${content}\n${text}` : [...content, { type: "text", text }];
+}
+
+export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
+  const { sessionId, records, unwritten } = host;
+
+  const card = (
+    identity: HandledIdentity,
+    deliverAs: CardDelivery,
+    prepare: () => PreparedContent | Promise<PreparedContent>,
+    delivery?: DispatchDelivery
+  ): Placed<DurableEffect> => {
+    const tag = randomUUID();
+    return place(
+      async (work) => {
+        const { content, pictures } = await prepare();
+        if (work.isTaken()) return;
+        const claim = lineClaim(work.end, work.fail);
+        const sent = unwritten.sendCard(sessionId, content, deliverAs, identity, claim, delivery, {
+          tag,
+        });
+        if (sent === "closed") return;
+        work.hand();
+        host.picturesShown(pictures);
+      },
+      () => unwritten.takeBackTagged(tag)
+    );
+  };
+
+  const show = (message: HostMessage): Placed<DurableEffect> => {
+    const { identity, rendered, lines, startsTurn } = message;
+    const wanted = rendered.delivery?.mode === "aside" ? "aside" : "card";
+    return card(
+      identity,
+      startsTurn ? wanted : "inert",
+      async () => {
+        host.received(rendered);
+        const word = await host.controllerWord(rendered);
+        if (word?.kind === "later") throw new Error(word.reason);
+        if (word?.kind === "refused") {
+          if (rendered.delivery !== undefined) {
+            await host.post(rendered.delivery, { error: word.error }, {});
+          }
+          throw new NeverShownError(word.error);
+        }
+        const { content, pictures } = await host.prepareCard(message, word?.whole);
+        return { content: withLines(content, lines), pictures };
+      },
+      rendered.delivery
+    );
+  };
+
+  const askAside = ({ delivery, rendered }: PersonMessage): Placed<PersonEnd> =>
+    place<PersonEnd>(
+      async (work) => {
+        const word = await host.controllerWord(rendered);
+        if (work.isTaken()) return;
+        if (word?.kind === "later") throw new Error(word.reason);
+        work.hand();
+        const ask = host.sideTurn();
+        const result =
+          word?.kind === "refused"
+            ? { error: word.error }
+            : ask === undefined
+              ? { error: "This OMP host does not support BTW delivery" }
+              : await ask({ prompt: delivery.body }).then(
+                  ({ replyText }) => ({ body: replyText }),
+                  (error: unknown) => ({ error: messageFor(error) })
+                );
+        work.end({ kind: "answered-side-question", result });
+      },
+      () => false
+    );
+
+  const runShell = ({ delivery }: PersonMessage, begin: BeginCommand): Placed<PersonEnd> =>
+    place<PersonEnd>(
+      async (work) => {
+        const result = await host.runShell(delivery, async (text) => {
+          await begin(text);
+          if (work.isTaken()) throw new Error("the command was taken back before it began");
+          work.hand();
+        });
+        work.end({ kind: "answered-command", result });
+      },
+      () => false
+    );
+
+  const typeInput = (message: PersonMessage, begin: BeginCommand): Placed<PersonEnd> => {
+    const { delivery, identity, lines } = message;
+    const { id, body, mode } = delivery;
+    return place<PersonEnd>(
+      async (work) => {
+        const { content, pictures } = await host.prepareTurn(delivery);
+        if (work.isTaken()) return;
+        if (host.commandKind(body) !== undefined) {
+          await begin(body);
+          if (work.isTaken()) return;
+        }
+        records.took(identity);
+        unwritten.awaitTurn(id, {
+          sessionID: sessionId,
+          identity,
+          claim: lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail),
+          via: "typed",
+          delivery,
+          mayBeRepeat: lines.length > 0,
+        });
+        const typed = host.typeInput(
+          { messageId: id, body: [body, ...lines].join("\n"), mode },
+          { content: withLines(content, lines), pictures }
+        );
+        work.hand();
+        const { isSubmitted, handled, reply } = await typed;
+        if (isSubmitted) {
+          if (reply !== undefined) await host.sendBeside(delivery, reply);
+          return;
+        }
+        unwritten.forgetTurn(id);
+        if (reply === undefined)
+          throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
+        work.end({ kind: "answered-command", result: reply });
+      },
+      () => unwritten.takeBackTagged(id)
+    );
+  };
+
+  const accepted = async (
+    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
+    signal: AbortSignal
+  ): Promise<Acceptance> => {
+    const word = await host.controllerWord(rendered);
+    signal.throwIfAborted();
+    if (word?.kind === "later") throw new Error(word.reason);
+    if (word?.kind === "refused") {
+      await host.post(rendered.delivery, { error: word.error }, { signal });
+      return { kind: "ended", outcome: { kind: "refused", shown: false, reason: word.error } };
+    }
+    const answer = await host.accept(rendered);
+    if (answer === undefined) return { kind: "card" };
+    if ("stopped" in answer) return { kind: "ended", outcome: answer.stopped };
+    const { delivery, turn } = answer;
+    return { kind: "taken", delivery: { ...delivery, body: turn.body, mode: turn.mode } };
+  };
+
+  return {
+    handOn: host.handOn,
+    show,
+    note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),
+    isCommand: (text) => host.commandKind(text) !== undefined,
+    accept: (delivery, signal, rendered) => accepted({ ...rendered, delivery }, signal),
+    carryOut(message, begin) {
+      const { body, mode } = message.delivery;
+      host.received(message.rendered);
+      if (mode === "btw") return askAside(message);
+      return host.commandKind(body) === "shell"
+        ? runShell(message, begin)
+        : typeInput(message, begin);
+    },
+    async findAnswer(delivery) {
+      try {
+        const shown = await readAttempt(host.dispatch, sessionId, delivery);
+        if (shown === undefined) return undefined;
+        const stopped = stopOutcome(shown, sessionId, delivery);
+        if (stopped !== undefined) return stopped;
+        if (shown.delivery.reply_id == null) return undefined;
+        return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
+      } catch (error) {
+        if (error instanceof StopUnreadError && error.refused) return undefined;
+        throw error;
+      }
+    },
+    post: host.post,
+    mayHaveSeen: (identity) => records.mayOwnLine(identity),
+    wasRead: async () => true,
+  };
+}
