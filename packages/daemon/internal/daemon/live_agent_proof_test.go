@@ -309,24 +309,27 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	}
 	testbin.OMPHome(t, omp, home)
 	plugins := proofPluginsDir()
-	type pluginSource struct {
-		pkg    string
-		parent string // "packages" or "plugins"
-	}
-	sources := []pluginSource{
-		{pkg: "pi-envoy", parent: "packages"},
-		{pkg: "pi-legion", parent: "packages"},
-		{pkg: "pi-dispatch", parent: "plugins"},
-	}
-	for _, src := range sources {
-		pkg := src.pkg
-		// When packing from a checkout that predates pi-dispatch, skip it.
-		if plugins == "" {
-			if _, err := os.Stat(filepath.Join(root, src.parent, pkg)); os.IsNotExist(err) {
-				t.Logf("pack: %s/%s not present in %s, skipping", src.parent, pkg, root)
-				continue
-			}
+	// Determine whether this checkout carries the standalone pi-dispatch package.
+	// Evidence: the checkout's own pack-plugin.sh accepts "pi-dispatch" in its
+	// case statement.  An older checkout whose dispatch was bundled inside
+	// pi-envoy does not, and its pack helper refuses the name outright.
+	hasDispatch := false
+	if plugins != "" {
+		// Prebuilt tarballs: check whether the producer supplied pi-dispatch.tgz.
+		if _, err := os.Stat(filepath.Join(plugins, "pi-dispatch.tgz")); err == nil {
+			hasDispatch = true
 		}
+	} else {
+		packScript := filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh")
+		if body, err := os.ReadFile(packScript); err == nil && strings.Contains(string(body), "pi-dispatch") {
+			hasDispatch = true
+		}
+	}
+	required := []string{"pi-envoy", "pi-legion"}
+	if hasDispatch {
+		required = append(required, "pi-dispatch")
+	}
+	for _, pkg := range required {
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
 			packed := filepath.Join(work, "pack-"+pkg)
@@ -372,14 +375,22 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	if err := json.Unmarshal(out, &listing); err != nil {
 		t.Fatalf("decode the plugin listing %s: %v", out, err)
 	}
+	enabled := map[string]string{}
 	var installed []string
 	for _, plugin := range listing.NPM {
 		if plugin.Enabled {
 			installed = append(installed, plugin.Name+"@"+plugin.Version)
+			enabled[plugin.Name] = plugin.Version
 		}
 	}
-	if len(installed) < 2 || len(installed) > 3 {
-		t.Fatalf("the profile %s has %v enabled, want at least pi-envoy and pi-legion (and pi-dispatch when present in the checkout)", profile, installed)
+	for _, pkg := range required {
+		name := "@sjawhar/" + pkg
+		if _, ok := enabled[name]; !ok {
+			t.Fatalf("the profile %s is missing required plugin %s; enabled: %v", profile, name, installed)
+		}
+	}
+	if len(installed) != len(required) {
+		t.Fatalf("the profile %s has %v enabled, want exactly %v", profile, installed, required)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }
