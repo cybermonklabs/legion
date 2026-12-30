@@ -1463,8 +1463,8 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 80 | 3 |
 | `rooms` | 69 | 0 |
-| `worker` or `rooms,worker` | 134 | 45 |
-| `api,worker` or `all` | 139 | 48 |
+| `worker` or `rooms,worker` | 138 | 49 |
+| `api,worker` or `all` | 143 | 52 |
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
