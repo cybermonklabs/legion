@@ -600,9 +600,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		}
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
-				if workflowstore.IsQualifiedNeed(need) && !slices.ContainsFunc(prior.QualifiedNeeds, func(resolved workflowstore.TaskNeed) bool {
-					return resolved.Reference == need
-				}) {
+				if _, held := heldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
 					return true
 				}
 			}

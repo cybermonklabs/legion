@@ -143,6 +143,7 @@ type issueStateDiscovery struct {
 }
 
 func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
+	core.MarkDependencyWrite(ctx)
 	preparation := &issueStatePreparation{
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),

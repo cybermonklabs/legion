@@ -35,9 +35,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
 	var dependencies planDependencies
-	var lock func(context.Context, pgx.Tx, core.IssueWriter) error
+	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
 	if len(input.Plan.Tasks) != 0 {
-		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter) error {
+		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			if !writer.ProvesProjectDaemon(project) {
+				return nil
+			}
 			imported, err := workflowstore.HasTaskImport(ctx, tx, r.PathValue("key"))
 			if err != nil || imported {
 				return err

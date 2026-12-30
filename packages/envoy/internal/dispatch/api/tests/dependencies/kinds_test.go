@@ -186,7 +186,12 @@ func (roles dependencyRoles) documentPlanRequest(version int, tasks ...map[strin
 
 func (roles dependencyRoles) importRequest(role string, tasks ...map[string]any) *http.Request {
 	roles.t.Helper()
-	return roles.as(roles.inProjectOf(role).daemon(), http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/workflow/import", map[string]any{
+	return roles.importRequestBy(roles.inProjectOf(role).daemon(), role, tasks...)
+}
+
+func (roles dependencyRoles) importRequestBy(caller testserver.TourCaller, role string, tasks ...map[string]any) *http.Request {
+	roles.t.Helper()
+	return roles.as(caller, http.MethodPut, "/api/v2/issues/"+roles.key(role)+"/workflow/import", map[string]any{
 		"import_id": uuid.NewString(), "attempts": []any{},
 		"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1, "tasks": tasks},
 	})

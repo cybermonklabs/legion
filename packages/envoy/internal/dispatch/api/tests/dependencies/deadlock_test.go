@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -146,49 +147,87 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 	}
 }
 
+type lockTake func(context.Context, pgx.Tx) error
+
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
-func TestAStatusChangeWhosePlanIsEndedAsADeadlockCanBeSentAgain(t *testing.T) {
+func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 	rig := newDependencyRig(t)
-	roles := planting("issue").then(func(roles dependencyRoles) {
-		roles.plant("one", "issue")
-		roles.plant("two", "issue")
-	})(t, rig, "PLANNED")
-	rows, err := rig.Database.Pool.Query(t.Context(), `select key from unnest($1::text[]) key order by hashtext('issue:' || key)`,
-		[]string{roles.key("issue"), roles.key("one"), roles.key("two")})
-	if err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name, project string
+		seed          dependencySeed
+		request       func(dependencyRoles) *http.Request
+		takes         func(dependencyRoles) []lockTake
+	}{
+		{
+			name: "a status change under the owners of its plan", project: "PLANNED",
+			seed: planting("issue").then(func(roles dependencyRoles) {
+				roles.plant("one", "issue")
+				roles.plant("two", "issue")
+			}),
+			request: requesting(http.MethodPost, "v1", "issue", "/status-change", func(dependencyRoles) map[string]any {
+				return map[string]any{"status": "done", "unlink_children": true}
+			}),
+			takes: func(roles dependencyRoles) []lockTake {
+				rows, err := rig.Database.Pool.Query(t.Context(), `select key from unnest($1::text[]) key order by hashtext('issue:' || key)`,
+					[]string{roles.key("issue"), roles.key("one"), roles.key("two")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var takes []lockTake
+				for _, owner := range owners {
+					takes = append(takes, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, store.IssueOwner(owner)) })
+				}
+				return takes
+			},
+		},
+		{
+			name: "a priority beside GitHub links", project: "RESERVED", seed: planting("issue"),
+			request: patching("v1", "issue", map[string]any{"priority": 1, "external_links": []map[string]any{
+				{"url": "https://github.com/acme/reserved/issues/1", "kind": "issue"},
+				{"url": "https://github.com/acme/reserved/issues/2", "kind": "issue"},
+				{"url": "https://github.com/acme/reserved/issues/3", "kind": "issue"},
+			}}),
+			takes: func(dependencyRoles) []lockTake {
+				var takes []lockTake
+				for _, link := range []string{"acme/reserved#1", "acme/reserved#2", "acme/reserved#3"} {
+					takes = append(takes, func(ctx context.Context, tx pgx.Tx) error {
+						_, err := advisorystore.LockExternalLink(link).Exec(ctx, tx)
+						return err
+					})
+				}
+				return takes
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			roles := row.seed(t, rig, row.project)
+			takes := row.takes(roles)
+			gate, crossing := hold(t, rig.Database, takes[1]), hold(t, rig.Database, takes[2])
+			request := repeated(t, row.request(roles))
+			write := start(t, rig.Handler, request(), nil)
+			write.waitsBehind(t, rig.Database, gate)
+			crossed := make(chan error, 1)
+			go func() { crossed <- takes[0](context.Background(), crossing.tx) }()
+			testwait.Eventually(t, "the other transaction to wait for the write until its one look for a deadlock is over", func() bool {
+				var waits bool
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select $1::int = any(pg_blocking_pids($2::int)) and exists (select from pg_locks
+					where pid = $2 and not granted and waitstart < clock_timestamp() - 2 * current_setting('deadlock_timeout')::interval)`,
+					write.backend.Load(), crossing.backend).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			})
+			gate.release(t)
+			wantConflict(t, write.answers(t))
+			if err := testwait.Receive(t, "the other transaction's lock", crossed); err != nil {
+				t.Fatal(err)
+			}
+			crossing.release(t)
+			apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
+		})
 	}
-	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := func(place int) func(context.Context, pgx.Tx) error {
-		return func(ctx context.Context, tx pgx.Tx) error {
-			return store.LockOwner(ctx, tx, store.IssueOwner(owners[place]))
-		}
-	}
-	gate, crossing := hold(t, rig.Database, owner(1)), hold(t, rig.Database, owner(2))
-	request := repeated(t, requesting(http.MethodPost, "v1", "issue", "/status-change", func(dependencyRoles) map[string]any {
-		return map[string]any{"status": "done", "unlink_children": true}
-	})(roles))
-	write := start(t, rig.Handler, request(), nil)
-	write.waitsBehind(t, rig.Database, gate)
-	crossed := make(chan error, 1)
-	go func() { crossed <- owner(0)(context.Background(), crossing.tx) }()
-	testwait.Eventually(t, "the other transaction to wait for the write until its one look for a deadlock is over", func() bool {
-		var waits bool
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select $1::int = any(pg_blocking_pids($2::int)) and exists (select from pg_locks
-			where pid = $2 and not granted and waitstart < clock_timestamp() - 2 * current_setting('deadlock_timeout')::interval)`,
-			write.backend.Load(), crossing.backend).Scan(&waits); err != nil {
-			t.Fatal(err)
-		}
-		return waits
-	})
-	gate.release(t)
-	wantConflict(t, write.answers(t))
-	if err := testwait.Receive(t, "the other transaction's lock", crossed); err != nil {
-		t.Fatal(err)
-	}
-	crossing.release(t)
-	apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
 }

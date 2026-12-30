@@ -22,7 +22,7 @@ import {
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
 import { SubagentOpener, sendsTranscripts } from "./subagent-opener";
 
-interface StateLook {
+export interface StateLook {
   readonly mark: StatusValue;
   readonly tone?: string;
   readonly word: string;

@@ -42,7 +42,7 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 				return core.Errorf(apicode.PlanInput, "task %s binds child %s more than once", task.ID, task.ChildIssue)
 			}
 			children[task.ChildIssue] = true
-			if prior == nil || prior.ChildIssue != task.ChildIssue {
+			if !holdsChild(prior, task.ChildIssue) {
 				if err := validatePlanChild(ctx, tx, candidate.Issue, *task, visible); err != nil {
 					return err
 				}
@@ -80,6 +80,21 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 	return nil
 }
 
+func holdsChild(prior *workflowstore.PlanTask, child string) bool {
+	return prior != nil && prior.ChildIssue == child
+}
+
+func heldNeed(prior *workflowstore.PlanTask, reference string) (workflowstore.TaskNeed, bool) {
+	if prior != nil {
+		for _, held := range prior.QualifiedNeeds {
+			if held.Reference == reference {
+				return held, true
+			}
+		}
+	}
+	return workflowstore.TaskNeed{}, false
+}
+
 func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask, visible func(string) (bool, error)) error {
 	ok, err := visible(task.ChildIssue)
 	if err != nil {
@@ -106,12 +121,8 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	if !parsed {
 		return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q, which must refer to an issue or selected plan task", task.ID, reference)
 	}
-	if prior != nil {
-		for _, held := range prior.QualifiedNeeds {
-			if held.Reference == reference {
-				return held, nil
-			}
-		}
+	if held, ok := heldNeed(prior, reference); ok {
+		return held, nil
 	}
 	notFound := core.Errorf(apicode.PlanInput, "task %s names %q, which is missing, inaccessible or not an executable task of the selected plan", task.ID, reference)
 	ok, err := visible(ref.IssueKey)
@@ -212,29 +223,25 @@ func locatePlanNeed(reference string) (ref text.Ref, defaultTask string, ok bool
 		(ref.Kind == "issue" || ref.Kind == "block" && ref.Item == "")
 }
 
-func issuesNamedByPlans(plans ...*workflowstore.Plan) []string {
+func issuesNewToTasks(previous, plan *workflowstore.Plan) []string {
+	if plan == nil {
+		return nil
+	}
 	named := map[string]struct{}{}
-	for _, plan := range plans {
-		if plan == nil {
+	for _, task := range plan.Tasks {
+		prior := previous.TaskByKey(task.TaskKey())
+		if task.ChildIssue != "" && !holdsChild(prior, task.ChildIssue) {
+			named[task.ChildIssue] = struct{}{}
+		}
+		if task.Needs == nil {
 			continue
 		}
-		for _, task := range plan.Tasks {
-			if task.ChildIssue != "" {
-				named[task.ChildIssue] = struct{}{}
-			}
-			for _, need := range task.QualifiedNeeds {
-				named[need.Issue] = struct{}{}
-			}
-			if task.Needs == nil {
+		for _, reference := range *task.Needs {
+			if _, held := heldNeed(prior, reference); held || !workflowstore.IsQualifiedNeed(reference) {
 				continue
 			}
-			for _, reference := range *task.Needs {
-				if !workflowstore.IsQualifiedNeed(reference) {
-					continue
-				}
-				if ref, _, ok := locatePlanNeed(reference); ok {
-					named[ref.IssueKey] = struct{}{}
-				}
+			if ref, _, ok := locatePlanNeed(reference); ok {
+				named[ref.IssueKey] = struct{}{}
 			}
 		}
 	}
@@ -269,11 +276,7 @@ func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write plan
 		if write.carry != nil {
 			write.carry(current, candidate.Tasks)
 		}
-		reads := issuesNamedByPlans(current)
-		added := slices.DeleteFunc(issuesNamedByPlans(&candidate), func(issue string) bool {
-			_, read := slices.BinarySearch(reads, issue)
-			return read
-		})
+		reads, added := issuesNewToTasks(nil, current), issuesNewToTasks(current, &candidate)
 		sees, err := core.SeesDependencies(ctx, q, write.caller, added)
 		if err != nil {
 			return err

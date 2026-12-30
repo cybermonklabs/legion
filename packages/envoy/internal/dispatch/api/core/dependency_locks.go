@@ -24,17 +24,18 @@ type dependencyWriteMark struct{}
 
 type dependencyWrite struct{ locks, counted atomic.Bool }
 
-// MarkDependencyWrites answers a context that remembers whether a write under it took the locks of a
-// dependency write, so that RefuseWriteConflict knows the deadlocks of those writes from the others. It
-// is of one write, however often that write runs again, so that the series count its trees once.
+// MarkDependencyWrites answers a context that remembers whether a write under it is a dependency
+// write, so that RefuseWriteConflict knows the deadlocks of those writes from the others. It is of one
+// write, however often that write runs again, so that the series count its trees once.
 func MarkDependencyWrites(ctx context.Context) context.Context {
 	return context.WithValue(ctx, dependencyWriteMark{}, new(dependencyWrite))
 }
 
-// MarkDependencyWrite notes in ctx a dependency write. LockDependencyWrite notes each one that takes
-// its locks. A plan write that changes no need takes none of them, and still takes issue owners in two
-// steps, beside writes that take the same owners in one. A status change plans under issue owners in a
-// transaction of its own, before it takes a tree.
+// MarkDependencyWrite notes in ctx a dependency write. A write calls it before it waits for its first
+// lock, whatever that lock is: PostgreSQL can end it as a deadlock there, long before it asks for a
+// tree. So a write whose request can change the graph is noted, also where its issue then shows that
+// it changes nothing, and so is a plan write that changes no need: it takes issue owners in two steps,
+// beside writes that take the same owners in one.
 func MarkDependencyWrite(ctx context.Context) {
 	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); ok {
 		write.locks.Store(true)
@@ -47,7 +48,8 @@ func isDependencyWrite(ctx context.Context) bool {
 }
 
 // LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
-// lock more trees than one write may.
+// lock more trees than one write may. It notes the write as MarkDependencyWrite does, so that a write
+// without a note of its own is known at least from its trees on.
 func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
 	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)

@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,12 +24,19 @@ func TestTheSharedPoolAndADirectConnectionTimeAnAdvisoryLock(t *testing.T) {
 		t.Fatalf("open the direct connection: %v", err)
 	}
 	t.Cleanup(func() { direct.Close(context.Background()) })
+	serverTLS, _ := abortTestCertificates(t)
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
+	secured := abortPool(t, database, func(config *pgxpool.Config) {
+		proxy.Carries(1)(config)
+		config.ConnConfig.TLSConfig = &tls.Config{InsecureSkipVerify: true}
+	})
 
 	for _, session := range []struct {
 		name  string
 		begin func(context.Context) (pgx.Tx, error)
 	}{
 		{"the shared pool", database.Pool.Begin},
+		{"the shared pool over TLS", secured.Begin},
 		{"a direct connection", direct.Begin},
 	} {
 		t.Run(session.name, func(t *testing.T) {

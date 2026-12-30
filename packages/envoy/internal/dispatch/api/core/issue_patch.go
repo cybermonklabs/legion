@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -327,6 +328,13 @@ func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
 }
 
+func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
+		read.componentsProvided || read.repoProvided || input.Advances != nil ||
+		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
+		input.Labels != nil && !carriesLegion(read.labels)
+}
+
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
 func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueWriteRead, error) {
 	input := call.Fields
@@ -450,15 +458,15 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			attemptErr = errCloseLocksContended
 		}
 	}()
-	var pool *store.Pool
-	if s.Deps.Store != nil {
-		pool = s.Deps.Store.Pool
-	}
-	read, err := ReadIssueWrite(ctx, pool, call)
+	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if pool, err = s.ReadyPool(); err != nil {
+	if read.mayLockTrees(call.Fields) {
+		MarkDependencyWrite(ctx)
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	if err := call.firstRead.once(ctx, pool, call.Writer, &read); err != nil {
@@ -501,9 +509,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, fmt.Errorf("bound locks for verified close: %w", err)
 		}
 		defer func() {
-			var lock *pgconn.PgError
 			var rank *boardrank.Contended
-			if takingCloseLocks && (errors.As(attemptErr, &lock) && lock.Code == "55P03" || errors.As(attemptErr, &rank)) {
+			if takingCloseLocks && (store.ReadSQLState(attemptErr).Is(pgerrcode.LockNotAvailable) || errors.As(attemptErr, &rank)) {
 				attemptErr = errCloseLocksContended
 			}
 		}()
@@ -873,13 +880,8 @@ func (s *Server) PrepareIssueWrite(
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if input.CheckAdmission {
-		if input.ExpectedSeq == nil {
-			return IssueWriteResult{}, Errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
-		}
-		if err := checkIssueAdmission(ctx, tx, before, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
+	if err := checkIssueAdmission(ctx, tx, call, before); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if step != nil && step.Leaves != nil {
 		leaves, err := step.Leaves(ctx, tx, before)
@@ -1155,9 +1157,13 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		if closing || reopening {
+			ledger.IssueOpenChanged(key)
+		}
 		if err := writeReopenedAbove(ctx, tx, above); err != nil {
 			return IssueWriteResult{}, err
 		}
+		ledger.IssueOpenChanged(above.keys()...)
 		if previousClaim != nil {
 			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 				return IssueWriteResult{}, err

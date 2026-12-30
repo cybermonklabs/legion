@@ -117,13 +117,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	var pool Queryer
-	if s.Deps.Store != nil {
-		pool = s.Deps.Store.Pool
-	}
-	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
-		apiform.WarnLoneCR(r.Context(), field, values...)
-	})
+	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -220,6 +214,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 
+	changesGraph := len(blockers) > 0 || parentKey != ""
+	if changesGraph {
+		MarkDependencyWrite(r.Context())
+	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -250,7 +248,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// create of the project waits for. A new issue with no parent and no blocker needs none: nothing
 	// can name it before it commits.
 	var trees *treelocks.Trees
-	if len(blockers) > 0 || parentKey != "" {
+	if changesGraph {
 		if err := RefuseUnseenDependencies(r.Context(), tx, callerProject, waits, parentKey); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
