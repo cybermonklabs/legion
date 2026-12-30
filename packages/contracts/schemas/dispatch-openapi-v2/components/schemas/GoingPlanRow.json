@@ -13,12 +13,19 @@
         "link",
         "claim",
         "create_plain",
-        "document"
+        "document",
+        "call"
       ],
       "type": "string"
     },
     "created": {
       "type": "string"
+    },
+    "editable": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "fields": {
       "items": {
@@ -47,18 +54,25 @@
     "row": {
       "type": "integer"
     },
+    "source": {
+      "$ref": "#/components/schemas/GoingPlanSource"
+    },
     "state": {
       "enum": [
         "waiting",
         "approved",
         "done",
         "failed",
-        "skipped"
+        "skipped",
+        "unknown"
       ],
       "type": "string"
     },
     "tool": {
       "type": "string"
+    },
+    "undoable": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -70,7 +84,8 @@
     "needs",
     "item",
     "before",
-    "after"
+    "after",
+    "undoable"
   ],
   "type": "object"
 }

@@ -97,6 +97,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
 	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
+	reflect.TypeOf(goingplan.Source{}): "GoingPlanSource",
 
 	reflect.TypeOf(delivery.DeliveryComponentView{}):     "DeliveryComponent",
 	reflect.TypeOf(measures.DailyPoint{}):                "DeliveryDailyPoint",
