@@ -915,6 +915,21 @@ export function useHeldSends(): HeldSends {
   return heldSends(useQueryClient());
 }
 
+export function addressedSend(
+  held: HeldSend | undefined,
+  address: Address | undefined
+): HeldSend | undefined {
+  if (held?.status !== "refused" || address === undefined || sameAddress(held.request, address)) {
+    return held;
+  }
+  const { owner, replyTo, statement } = address;
+  return {
+    ...held,
+    refusal: movedRefusal(held.refusal, held.request),
+    request: { ...held.request, owner, replyTo, statement },
+  };
+}
+
 export function useHeldSend(
   mutationKey: MutationKey | undefined,
   address?: Address
@@ -928,17 +943,7 @@ export function useHeldSend(
     mutationKey === undefined ? [] : [{ named: sendName(mutationKey) }],
     (rows) => (mutationKey === undefined ? undefined : heldUnder(rows, mutationKey, address))
   );
-  return useMemo(() => {
-    if (held?.status !== "refused" || address === undefined || sameAddress(held.request, address)) {
-      return held;
-    }
-    const { owner, replyTo, statement } = address;
-    return {
-      ...held,
-      refusal: movedRefusal(held.refusal, held.request),
-      request: { ...held.request, owner, replyTo, statement },
-    };
-  }, [address, held]);
+  return useMemo(() => addressedSend(held, address), [address, held]);
 }
 
 export function useComposeAdditionalSends(

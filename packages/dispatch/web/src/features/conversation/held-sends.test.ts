@@ -1518,6 +1518,162 @@ test.each(["Retry", "new Send", "prepared Send"] as const)(
   }
 );
 
+test("a composer's prepared Send that cannot retire the earlier try says so, also when a Retry from Pending changes draws a new refusal while it is prepared", async () => {
+  const client = signedIn();
+  const name = composeSendKey("draft", "planner-session");
+  const later = new ApiError(403, { code: "FORBIDDEN", error: "a later, different refusal" });
+  const bodies: string[] = [];
+  let refuseWith = verdict;
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return Promise.reject(refuseWith);
+    }
+  );
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const composer = renderHook(
+    () => useComposerSend(name, { landed: () => {}, refused: () => {} }),
+    { wrapper }
+  );
+  let restore = () => {};
+  try {
+    act(() =>
+      composer.result.current.send(() => ({ ...agentSend, sendKey: keyMinted(Date.now()) }))
+    );
+    await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+    const row = heldSends(client).get(name);
+    const prepared = Promise.withResolvers<void>();
+    act(() =>
+      composer.result.current.send(
+        () => ({ ...newText, sendKey: keyMinted(Date.now() + 1) }),
+        undefined,
+        async (ready) => {
+          await prepared.promise;
+          return ready;
+        }
+      )
+    );
+    refuseWith = later;
+    let retried = false;
+    act(() => {
+      retried = writesOf(client).retry(row?.id ?? 0);
+    });
+    expect(retried).toBe(true);
+    await waitFor(() => expect(heldSends(client).get(name)).toMatchObject({ refusal: later }));
+    restore = installRefusingCloses();
+    await act(async () => {
+      prepared.resolve();
+      await prepared.promise;
+    });
+    await waitFor(() => expect(composer.result.current.sending).toBe(false));
+    await waitFor(() =>
+      expect(composer.result.current.refusal).toBeInstanceOf(EarlierTryKeptError)
+    );
+    expect({ bodies, row: heldSends(client).get(name) }).toMatchObject({
+      bodies: ["Status please", "Status please"],
+      row: { id: row?.id, refusal: later, status: "refused" },
+    });
+  } finally {
+    restore();
+    composer.unmount();
+    createAgentMessage.mockRestore();
+    writesOf(client).clear();
+  }
+});
+
+function replyElsewhere(): Address {
+  return {
+    anchor: agentSend.anchor,
+    edit: undefined,
+    kind: agentSend.kind,
+    owner: agentSend.owner,
+    replyTo: {
+      actor: { id: "planner-session", kind: "session" },
+      excerpt: "The relay is fixed",
+      id: "message-9",
+      mentions: [],
+      parentKind: "comment",
+    },
+    statement: agentSend.statement,
+  };
+}
+
+test("a composer for another reply says its Retry kept the earlier try of a moved send, and the words give way when a Retry from Pending changes is stopped again", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (sessionID, input, bounds) => {
+        bounds.sent?.({
+          body: input,
+          method: "POST",
+          path: `/api/v1/agents/${sessionID}/messages`,
+        });
+        return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      }
+    );
+    const client = signedIn();
+    const writes = writesOf(client);
+    const held = heldSends(client);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const stopAgain = async () => {
+      await pastTheDeadline();
+      held.stop(agentKey);
+      await settle();
+      jest.advanceTimersByTime(60_000);
+      await settle();
+    };
+    let restore = () => {};
+    const composer = renderHook(
+      () =>
+        useComposerSend(agentKey, {
+          composeAddress: replyElsewhere(),
+          landed: () => {},
+          refused: () => {},
+        }),
+      { wrapper }
+    );
+    try {
+      act(() => held.send(agentKey, agentSend));
+      await act(stopAgain);
+      act(() =>
+        held.carry(agentKey, agentSend, {
+          owner: agentSend.owner,
+          replyTo: {
+            actor: { id: "planner-session", kind: "session" },
+            excerpt: "The relay is fixed",
+            id: "message-3",
+            mentions: [],
+            parentKind: "comment",
+          },
+        })
+      );
+      expect(composer.result.current.refusal).toBeInstanceOf(SendMovedError);
+      const posts = createAgentMessage.mock.calls.length;
+      restore = installRefusingCloses();
+      act(() => composer.result.current.retry());
+      await act(settle);
+      expect({
+        posts: createAgentMessage.mock.calls.length,
+        refusal: composer.result.current.refusal,
+      }).toMatchObject({ posts, refusal: expect.any(EarlierTryKeptError) });
+      restore();
+      restore = () => {};
+      act(() => {
+        writes.retry(held.get(agentKey)?.id ?? 0);
+      });
+      await act(stopAgain);
+      expect(createAgentMessage.mock.calls.length).toBeGreaterThan(posts);
+      expect(composer.result.current.refusal).toBeInstanceOf(SendMovedError);
+    } finally {
+      restore();
+      composer.unmount();
+      createAgentMessage.mockRestore();
+      writes.clear();
+    }
+  });
+});
+
 test("a moved send keeps one refusal across renders of a new address, and a new refusal of its row makes a new one", async () => {
   await onFakeClock(async () => {
     const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
@@ -1535,20 +1691,6 @@ test("a moved send keeps one refusal across renders of a new address, and a new 
     const held = heldSends(client);
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
-    const elsewhere = (): Address => ({
-      anchor: agentSend.anchor,
-      edit: undefined,
-      kind: agentSend.kind,
-      owner: agentSend.owner,
-      replyTo: {
-        actor: { id: "planner-session", kind: "session" },
-        excerpt: "The relay is fixed",
-        id: "message-9",
-        mentions: [],
-        parentKind: "comment",
-      },
-      statement: agentSend.statement,
-    });
     const refusalOf = (send: HeldSend | undefined) =>
       send?.status === "refused" ? send.refusal : undefined;
     const stopAgain = async () => {
@@ -1561,7 +1703,7 @@ test("a moved send keeps one refusal across renders of a new address, and a new 
     try {
       held.send(agentKey, agentSend);
       await stopAgain();
-      const before = renderHook(() => useHeldSend(agentKey, elsewhere()), { wrapper });
+      const before = renderHook(() => useHeldSend(agentKey, replyElsewhere()), { wrapper });
       const first = refusalOf(before.result.current);
       before.rerender();
       const second = refusalOf(before.result.current);
@@ -1570,7 +1712,7 @@ test("a moved send keeps one refusal across renders of a new address, and a new 
       expect(second).toBe(first);
       writes.retry(held.get(agentKey)?.id ?? 0);
       await stopAgain();
-      const after = renderHook(() => useHeldSend(agentKey, elsewhere()), { wrapper });
+      const after = renderHook(() => useHeldSend(agentKey, replyElsewhere()), { wrapper });
       const third = refusalOf(after.result.current);
       after.unmount();
       expect(third).toBeInstanceOf(SendMovedError);

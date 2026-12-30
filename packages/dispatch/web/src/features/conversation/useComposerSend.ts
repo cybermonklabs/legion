@@ -8,7 +8,13 @@ import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { EarlierTryKeptError } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
-import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
+import {
+  addressedSend,
+  type HeldDraft,
+  type HeldSend,
+  useHeldSend,
+  useHeldSends,
+} from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
 type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
@@ -16,11 +22,12 @@ type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
 interface PreparingSend {
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
-  readonly over: Error | undefined;
   readonly prepare: PrepareSend;
   readonly request: SentRequest;
   readonly visibleDraft: SentDraft | undefined;
 }
+
+const preparedOver = new WeakMap<Error, Error | undefined>();
 
 export interface ComposerSend {
   readonly held: HeldSend | undefined;
@@ -62,10 +69,19 @@ export function useComposerSend(
   const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const pending = useSending(preparationKey);
+  const refusedNow = () => {
+    const now = addressedSend(store.get(key, composeAddress), composeAddress);
+    return now?.status === "refused" ? now : undefined;
+  };
   const preparationOptions = useStableMutationOptions({
     mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
       const ready = await prepare(request);
-      store.send(mutationKey, ready, visibleDraft, focus);
+      try {
+        store.send(mutationKey, ready, visibleDraft, focus);
+      } catch (error) {
+        if (error instanceof EarlierTryKeptError) preparedOver.set(error, refusedNow()?.refusal);
+        throw error;
+      }
     },
     mutationKey: preparationKey,
     networkMode: "always",
@@ -88,7 +104,7 @@ export function useComposerSend(
       : undefined;
   const prepared =
     preparation.error instanceof EarlierTryKeptError &&
-    (refusedHeld === undefined || refusedHeld.refusal !== preparation.variables?.over)
+    (refusedHeld === undefined || refusedHeld.refusal !== preparedOver.get(preparation.error))
       ? null
       : preparation.error;
   const preparingFocus = useKeyedMutationState({
@@ -122,10 +138,11 @@ export function useComposerSend(
     readHeld,
     refusal: prepared ?? keptNow ?? refusedHeld?.refusal,
     retry: () => {
+      const now = refusedNow();
       setKept(
         store.retry(key)
           ? undefined
-          : { error: new EarlierTryKeptError(), id: refusedHeld?.id, over: refusedHeld?.refusal }
+          : { error: new EarlierTryKeptError(), id: now?.id, over: now?.refusal }
       );
     },
     send: (build, visibleDraft, prepare) => {
@@ -138,13 +155,13 @@ export function useComposerSend(
           store.send(key, request, visibleDraft);
         } catch (error) {
           if (!(error instanceof EarlierTryKeptError)) throw error;
-          setKept({ error, id: refusedHeld?.id, over: refusedHeld?.refusal });
+          const now = refusedNow();
+          setKept({ error, id: now?.id, over: now?.refusal });
         }
       } else {
         preparation.mutate({
           focus: pressOfWrite(),
           mutationKey: key,
-          over: refusedHeld?.refusal,
           prepare,
           request,
           visibleDraft,
