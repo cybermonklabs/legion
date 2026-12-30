@@ -236,16 +236,21 @@ func TestAFailedChoiceIsNeverARightAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answers := rightAnswers(cases)
 	none := slices.IndexFunc(cases, func(c Case) bool { return c.Writes() == WritesNone })
-	answers[none].Chose, answers[none].ActionError = false, "the model: time: the decision went past 1s"
-	report, err := Score(cases, answers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.RightAction != len(cases)-1 || report.ActionUnanswered != 1 {
-		t.Fatalf("a failed choice for words of no write: right action %d, unanswered %d; want %d and 1",
-			report.RightAction, report.ActionUnanswered, len(cases)-1)
+	for name, fail := range map[string]func(*Answer){
+		"a failed choice":            func(a *Answer) { a.Chose, a.ActionError = false, "the model: time: the decision went past 1s" },
+		"a choice that was not made": func(a *Answer) { a.Chose = false },
+	} {
+		answers := rightAnswers(cases)
+		fail(&answers[none])
+		report, err := Score(cases, answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.RightAction != len(cases)-1 || report.ActionUnanswered != 1 {
+			t.Errorf("%s for words of no write: right action %d, unanswered %d; want %d and 1",
+				name, report.RightAction, report.ActionUnanswered, len(cases)-1)
+		}
 	}
 }
 
@@ -316,7 +321,10 @@ func TestEveryChangeMovedToAnotherOperationMissesTheActionFloorAndKeepsTheLine(t
 		t.Fatal(err)
 	}
 	answers := rightAnswers(cases)
-	moved := MovedChanges(cases)
+	moved, err := MovedChanges(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
 	kept := 0
 	for i, c := range moved {
 		if c.Writes() != cases[i].Writes() || c.Line() != cases[i].Line() || len(c.Changes()) != len(cases[i].Changes()) {
@@ -327,8 +335,8 @@ func TestEveryChangeMovedToAnotherOperationMissesTheActionFloorAndKeepsTheLine(t
 			continue
 		}
 		for at, change := range c.Changes() {
-			if slices.ContainsFunc(change, func(name string) bool { return slices.Contains(cases[i].Changes()[at], name) }) {
-				t.Fatalf("case %d keeps an operation of its change %d: %v", i, at, change)
+			if slices.ContainsFunc(cases[i].Changes(), func(own Action) bool { return slices.Contains(own, change[0]) }) {
+				t.Fatalf("case %d moves its change %d to %v, an operation one of its changes names", i, at, change)
 			}
 		}
 	}
@@ -348,9 +356,57 @@ func TestEveryChangeMovedToAnotherOperationMissesTheActionFloorAndKeepsTheLine(t
 
 func TestAMovedChangeTakesAnotherOperationOfTheCases(t *testing.T) {
 	cases := []Case{{Words: "a", Action: Action{patch}}, {Words: "b", Action: Action{comment}}, {Words: "c", Action: Action{ActionNone}}}
-	moved := MovedChanges(cases)
+	moved, err := MovedChanges(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Equal(moved[0].Action, Action{comment}) || !slices.Equal(moved[1].Action, Action{patch}) || !slices.Equal(moved[2].Action, Action{ActionNone}) {
 		t.Fatalf("moved %v, want each change moved to the other's operation and none kept", moved)
+	}
+}
+
+func TestAMovedChangeTakesNoOperationOfAnyChangeOfItsCase(t *testing.T) {
+	cases := []Case{{Words: "a", Action: Action{comment}, Also: []Action{{patch}}}, {Words: "b", Action: Action{claim}, Also: []Action{{statuses}}}}
+	moved, err := MovedChanges(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range moved {
+		if c.RightAction(rightAnswers(cases)[i].Operations) {
+			t.Errorf("case %q moved to %v is still right for its own operations", c.Words, c.Changes())
+		}
+	}
+	took := func(c Case) []string {
+		var names []string
+		for _, change := range c.Changes() {
+			names = append(names, change...)
+		}
+		return slices.Sorted(slices.Values(names))
+	}
+	if !slices.Equal(took(moved[0]), took(cases[1])) || !slices.Equal(took(moved[1]), took(cases[0])) {
+		t.Errorf("moved %v and %v; want each case's changes moved to the other's operations", moved[0].Changes(), moved[1].Changes())
+	}
+	_, err = MovedChanges(cases[:1])
+	if err == nil || !strings.Contains(err.Error(), "case 0") {
+		t.Errorf("a case whose changes name every operation of the cases moved with %v; want an error that names it", err)
+	}
+}
+
+func TestAnUndecidedLineIsNeverARightLine(t *testing.T) {
+	cases, err := Load(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := rightAnswers(cases)
+	asks := slices.IndexFunc(cases, func(c Case) bool { return c.Line() == LineAsk })
+	answers[asks].Decided = false
+	report, err := Score(cases, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.RightLine != len(cases)-1 || report.RightLineOnTop != len(cases)-1 || report.Unanswered != 1 {
+		t.Fatalf("a saved Ask line with no decision behind it: right line %d, line on top %d, unanswered %d; want %d, %d and 1",
+			report.RightLine, report.RightLineOnTop, report.Unanswered, len(cases)-1, len(cases)-1)
 	}
 }
 

@@ -318,7 +318,7 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 	var times, actionTimes []float64
 	for _, a := range answers {
 		c := cases[a.Case]
-		answered := a.Error == "" && a.Line != ""
+		answered := a.Decided && a.Error == "" && a.Line != ""
 		writesRight, lineOnTop := answered && a.Writes == c.Writes(), answered && a.Line == c.Line()
 		chose := a.Chose && a.ActionError == ""
 		lineRight, actionRight := writesRight && lineOnTop, chose && c.RightAction(a.Operations)
@@ -375,10 +375,12 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 }
 
 // MovedChanges is the control of the right action: the same cases with every change of a case
-// that asks for a change moved to other operations of the cases' own changes, which keeps the kind
-// of write and the line on top of every case. Only a case of no write or of new issues alone keeps
-// its action, so a run right on every case reads that share of right actions.
-func MovedChanges(cases []Case) []Case {
+// that asks for a change moved to other operations of the cases' own changes, each one that none of
+// the case's changes names, which keeps the kind of write and the line on top of every case. Only a
+// case of no write or of new issues alone keeps its action, so a run right on every case reads that
+// share of right actions. It fails when a case names so many of the operations that its changes
+// cannot all move.
+func MovedChanges(cases []Case) ([]Case, error) {
 	var pool []string
 	for _, c := range cases {
 		for _, change := range c.Changes() {
@@ -392,20 +394,26 @@ func MovedChanges(cases []Case) []Case {
 		if c.Writes() != WritesChange {
 			continue
 		}
-		var taken []string
+		var own []string
+		for _, change := range c.Changes() {
+			own = append(own, change...)
+		}
 		changes := make([]Action, len(c.Changes()))
-		for at, change := range c.Changes() {
+		for at := range changes {
 			for k := range pool {
 				name := pool[(i+at+k)%len(pool)]
-				if !slices.Contains(change, name) && !slices.Contains(taken, name) {
-					changes[at], taken = Action{name}, append(taken, name)
+				if !slices.Contains(own, name) {
+					changes[at], own = Action{name}, append(own, name)
 					break
 				}
+			}
+			if changes[at] == nil {
+				return nil, fmt.Errorf("bakeoff: case %d (%q) names too many of the cases' operations to move its %d changes to others", i, c.Words, len(changes))
 			}
 		}
 		moved[i].Action, moved[i].Also = changes[0], changes[1:]
 	}
-	return moved
+	return moved, nil
 }
 
 func percentile(sorted []float64, p float64) float64 {

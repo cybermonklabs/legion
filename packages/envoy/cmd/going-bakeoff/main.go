@@ -22,10 +22,11 @@
 //
 // --out keeps every answer as JSON. --score calls no model: it scores the answers a run kept against
 // the cases of --cases, which is how a change of the labels is shown to move the score. --moved
-// scores against the same cases with every change moved to other operations (bakeoff.MovedChanges),
-// the control of the right action, which must then read under its floor with the right line
-// unchanged. The command exits 0 when both floors and the time floor are met, in each repeat on its
-// own as well, 1 when they are not or the run fails, and 2 on a usage error.
+// scores against the same cases with every change moved to operations that none of its case's
+// changes names (bakeoff.MovedChanges), the control of the right action, which must then read
+// under its floor with the right line unchanged; it fails when a case's changes cannot all move.
+// The command exits 0 when both floors and the time floor are met, in each repeat on its own as
+// well, 1 when they are not or the run fails, and 2 on a usage error.
 package main
 
 import (
@@ -104,7 +105,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if *moved {
-		cases = bakeoff.MovedChanges(cases)
+		if cases, err = bakeoff.MovedChanges(cases); err != nil {
+			fmt.Fprintln(stderr, "going-bakeoff:", err)
+			return 1
+		}
 	}
 	report, err := bakeoff.Score(cases, measured.Answers)
 	if err != nil {

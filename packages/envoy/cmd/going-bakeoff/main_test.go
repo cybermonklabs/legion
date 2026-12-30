@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,6 +105,8 @@ func asLabelled(t *testing.T) answerer {
 			return yesNo(*c.Asks)
 		case "several":
 			return yesNo(len(changes) > 1)
+		case "count":
+			return pick(strconv.Itoa(min(len(changes), 4)))
 		case "group":
 			mu.Lock()
 			delete(given, c.Words)
@@ -117,6 +120,13 @@ func asLabelled(t *testing.T) answerer {
 				return pick("none")
 			}
 			return pick(groupOf(changes[1]))
+		case "more":
+			mu.Lock()
+			defer mu.Unlock()
+			if len(given[c.Words]) >= len(changes) {
+				return pick("none")
+			}
+			return pick(groupOf(changes[len(given[c.Words])]))
 		case "route":
 			mu.Lock()
 			defer mu.Unlock()
@@ -287,6 +297,30 @@ func TestTheSameAnswersWithEveryChangeMovedMissOnlyTheActionFloor(t *testing.T) 
 	}
 	if model.calls.Load() != calls {
 		t.Errorf("--score --moved called the model")
+	}
+}
+
+func TestAMoveThatCannotBeBuiltEndsTheScore(t *testing.T) {
+	dir := t.TempDir()
+	casesPath, saved := filepath.Join(dir, "cases.json"), filepath.Join(dir, "answers.json")
+	words := "close DEMO-1 and say why"
+	if err := os.WriteFile(casesPath, []byte(`[{"words":"`+words+`","context":{"path":"/"},"action":"PATCH /api/v2/issues/{key}","also":["POST /api/v2/issues/{key}/comments"],"asks":false}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, err := json.Marshal(savedRun{Repeats: 1, Answers: []bakeoff.Answer{{Words: words, Writes: bakeoff.WritesChange, Line: bakeoff.LineDo, Decided: true, Chose: true,
+		Operations: []string{"PATCH /api/v2/issues/{key}", "POST /api/v2/issues/{key}/comments"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(saved, run, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runBakeoff(t, "--score", saved, "--cases", casesPath); code != 0 {
+		t.Fatalf("the run unmoved: exit %d, want 0:\n%s", code, out)
+	}
+	code, out := runBakeoff(t, "--score", saved, "--cases", casesPath, "--moved")
+	if code != 1 || !strings.Contains(out, `case 0 ("close DEMO-1 and say why") names too many of the cases' operations`) || strings.Contains(out, "right action") {
+		t.Fatalf("a case whose changes name every operation of the cases, moved: exit %d, want 1 with the case named and no score:\n%s", code, out)
 	}
 }
 
