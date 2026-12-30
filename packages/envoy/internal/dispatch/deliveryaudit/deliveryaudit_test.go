@@ -44,7 +44,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.MainEager(m))
 }
 

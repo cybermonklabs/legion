@@ -24,7 +24,7 @@ Before it starts a server, the test holds its route list to the route declaratio
 A route, state, body form or row kind that the list lacks, or holds beyond them, fails it.
 
 Its `conversation-rule` subtest runs first.
-It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs run without test hooks.
+It asks the head's read check with each caller's own credential, through a test hook that a third process of the head's build serves on the head's database, since the two servers that answer the pairs start without `DISPATCH_TEST_HOOKS`.
 The read check must refuse every caller each row of both session conversations, and must admit a row of the readable issue to exactly the callers the test sends a readable row.
 The full member's two-person thread comparisons require read admission independently of the hook's answer; the message whose parties are absent follows the head's actual read rule.
 If it fails, no other subtest runs.
@@ -106,7 +106,7 @@ A failing local run names the failing step and prints the directory that holds i
 Each negative control runs in a scratch copy, built and set as `DISPATCH_BIN`, and stops at the head's tests.
 For a worker-removal control, disable only the outer sight hold on that route in both the normal and mutant scratch builds; otherwise it masks removal of the worker's read check.
 Keep credential, project, prefix, decoder and keyed layers unchanged, and keep that shared setup patch separate from the worker-removal mutation.
-Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test -tags e2e -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatch`, with the test's other required settings and the corresponding scratch build in `DISPATCH_TEST_HEAD_BIN`.
+Run the worker's affected pairs directly with `UNREADABLE_ROWS_OUTER_SIGHT=bypassed go -C packages/envoy test -tags e2e,testhooks -count=1 -v -run '^TestUnreadableRowsLiveTester$/^hidden$/^v1-comment-edit$' ./cmd/dispatch`, with the test's other required settings and the corresponding scratch build in `DISPATCH_TEST_HEAD_BIN`.
 Use the same mode for the normal and worker-removal scratch builds; the wrapper unsets inherited `UNREADABLE_ROWS_*` settings, so it cannot carry this control mode.
 The unmodified native proof uses neither scratch patch nor this mode.
 With the head's program named for both builds (`DISPATCH_TEST_BASE_BIN` set to the file that `DISPATCH_TEST_HEAD_BIN` names, in a `go test` run without the script), `TestUnreadableRowsLive` stops before its first subtest and names the one SHA-256.
