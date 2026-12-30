@@ -151,6 +151,15 @@ class RoutingTest(unittest.TestCase):
                           plugins=['//packages/claude-envoy:test', '//packages/contracts:test', '//packages/pi-envoy:test'],
                           other=['//packages/envoy/infra:go_vet_live'])
 
+    def test_cipherd_with_daemon(self):
+        cipherd = 'packages/envoy/cmd/cipherd'
+        daemon = 'packages/daemon/internal/api'
+        self.assert_parts(tools=['//:root_test', f'//{daemon}:test', '//packages/pi-legion:test'],
+                          other=[f'//{cipherd}:test', '//packages/envoy:go_vet_linux'])
+        self.assertEqual(ROUTER['plan']({cipherd, 'packages/daemon'}), ['tools', 'other'])
+        for packages in [{daemon}, {cipherd}, {cipherd, 'packages/daemon-old'}, {daemon, cipherd + '-old'}]:
+            self.assertEqual(ROUTER['plan'](packages), [])
+
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
                          {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},
