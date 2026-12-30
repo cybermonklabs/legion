@@ -1,0 +1,14 @@
+# service-end-daemons-mint-states-nothing: the open answer of a daemon's mint does not name the origin of the daemon's token.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfADaemonsMintClosesWithItsPod
+--- a/packages/envoy/internal/cipher/oauth/delegation.go
++++ b/packages/envoy/internal/cipher/oauth/delegation.go
+@@ -258,7 +258,7 @@
+ 	if kind != oauth2.AccessToken {
+ 		return nil, nil
+ 	}
+-	openanswer.State(ctx, session.Origin.Platform())
++	openanswer.State(ctx)
+ 	return request, nil
+ }
+ 
