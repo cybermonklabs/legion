@@ -452,27 +452,17 @@ func findFrameField(data []byte, name string) (field frameField, found bool, err
 	if _, named, err := roleframe.JSONField(data, name); err != nil || !named {
 		return frameField{}, false, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if _, err := decoder.Token(); err != nil {
-		return frameField{}, false, err
-	}
-	opening := int(decoder.InputOffset())
-	for start := opening; decoder.More(); {
-		key, err := decoder.Token()
-		if err != nil {
-			return frameField{}, false, err
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return frameField{}, false, err
-		}
-		end := int(decoder.InputOffset())
-		if key == name {
-			return frameField{start: start, value: end - len(value), end: end, first: start == opening}, true, nil
+	opening := bytes.IndexByte(data, '{') + 1
+	start := opening
+	_, err = roleframe.TopLevelJSONFields(data, func(key, value []byte) {
+		at := roleframe.Offset(data, value)
+		end := at + len(value)
+		if roleframe.KeyNames(key, name) {
+			field, found = frameField{start: start, value: at, end: end, first: start == opening}, true
 		}
 		start = end
-	}
-	return frameField{}, false, nil
+	})
+	return field, found, err
 }
 
 func replaceFrameField(data []byte, name, text string) ([]byte, error) {

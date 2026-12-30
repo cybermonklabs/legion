@@ -138,6 +138,9 @@ func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error)
 	}
 }
 
+// Offset is where a key token or a value that a visit borrowed from data starts in data.
+func Offset(data, borrowed []byte) int { return cap(data) - cap(borrowed) }
+
 func jsonStringTextValid(text []byte) bool {
 	if bytes.IndexByte(text, '\\') < 0 {
 		return true
