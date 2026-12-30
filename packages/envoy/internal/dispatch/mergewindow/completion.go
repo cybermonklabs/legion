@@ -69,14 +69,14 @@ func (w *window) completionIndex() completionIndex {
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
 		viable: make([]bool, len(w.prs)), firstSeats: make([]bool, len(w.prs)),
 	}
-	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
+	mayJudge := func(i int) bool { return w.subject(i) && !w.draft(i) || w.unreadLayer[i].Unread != "" }
 	var places int
 	for i, p := range w.prs {
 		if w.mayLandOnDefault(i) && !p.Draft && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
 			!slices.ContainsFunc(w.chain[i], func(j int) bool { return !mayJudge(j) }) {
 			x.viable[i] = true
 		}
-		if w.subject(i) && !w.queued(i) && !w.recorded(p.Number) {
+		if w.subject(i) && !w.draft(i) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
 				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j) || w.keptAsRecorded(j))
 			})
@@ -703,13 +703,14 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			var subjectFacts facts
 			needsStack := w.readinessNeedsStack(i)
 			unreadHead := w.readiness[i].Fact == UnreadState && !needsStack
-			if !w.strictQueueUnread[i] {
+			followsTops := w.draft(i) && len(h.tops) > 0
+			if !w.strictQueueUnread[i] && !followsTops {
 				w.addUnreadRanks(&subjectFacts, []int{i}, false)
 				if !needsStack {
 					subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause)
 				}
 			}
-			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) {
+			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) && !followsTops {
 				p := &w.prs[i]
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack])
 			}

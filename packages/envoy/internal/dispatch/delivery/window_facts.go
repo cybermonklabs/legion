@@ -636,17 +636,7 @@ func observedWindowSubject(p WindowPullRequest, repository *WindowRepository, ev
 	if f := p.Facts; f != nil && (f.Queued || slices.Contains(f.Unread, mergewindow.UnreadQueue)) {
 		return true
 	}
-	if every {
-		return p.Facts == nil || p.Facts.Draft == nil || !*p.Facts.Draft
-	}
-	return windowEverySubject(p, repository)
-}
-
-func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
-	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
-		return false
-	}
-	return windowMayLandOnDefault(p, repository)
+	return every || windowMayLandOnDefault(p, repository)
 }
 
 func windowMayLandOnDefault(p WindowPullRequest, repository *WindowRepository) bool {
