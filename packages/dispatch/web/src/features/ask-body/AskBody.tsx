@@ -1253,6 +1253,7 @@ export function AskBody({
       displayedAsk.block_artifact === undefined ? null : (
         <p
           className={`mt-2 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+          data-quote-skip=""
           {...marks?.pageChrome}
         >
           <AskBlockLink ask={displayedAsk} />
