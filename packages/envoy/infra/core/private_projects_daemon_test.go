@@ -120,6 +120,7 @@ func TestPrivateProjectsDaemonHoldsADaemonsRightsAlone(t *testing.T) {
 		{"delete the earlier reader under a longer subject", publish, deleteReader + "legion-go-EXAMPLE-dispatch-server.>"},
 		{"delete the earlier reader of no project", publish, deleteReader + "legion-go--dispatch-server"},
 		{"delete the earlier reader of a name that is no project's key", publish, deleteReader + "legion-go-example-dispatch-server"},
+		{"pause the earlier reader", publish, "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch-server"},
 		{"delete a reader of another stream", publish, "$JS.API.CONSUMER.DELETE.KV_envoy_roles.legion-go-EXAMPLE-dispatch-server"},
 		{"write the list of private projects", publish, "$KV.envoy_private_projects.>"},
 		{"publish into every inbox", publish, "_INBOX.>"},

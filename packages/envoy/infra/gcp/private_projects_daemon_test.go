@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func deployedDaemonUser(t *testing.T) gcp.NATSUserArgs {
@@ -54,14 +55,20 @@ func privateHubWithDaemons(t *testing.T) *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
-	t.Parallel()
-	private := chartAuthConf(chartValues(t, runClusteredHub(t, privateHubWithDaemons(t))))
-	users, err := core.ConfUsers([]byte(private))
+func authServiceAndDaemons(t *testing.T, authConf string) []core.ConfUser {
+	t.Helper()
+	users, err := core.ConfUsers([]byte(authConf))
 	require.NoError(t, err)
 	require.Len(t, users, 2)
 	require.Equal(t, "example-auth", users[0].Name)
 	require.Equal(t, "example-daemons", users[1].Name)
+	return users
+}
+
+func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
+	t.Parallel()
+	private := chartAuthConf(chartValues(t, runClusteredHub(t, privateHubWithDaemons(t))))
+	users := authServiceAndDaemons(t, private)
 	require.Equal(t, deployedDaemonUser(t).Permissions.Publish.Allow, users[1].Publish.Allow)
 	require.Equal(t, deployedDaemonUser(t).Permissions.Publish.Deny, users[1].Publish.Deny)
 	require.Equal(t, deployedDaemonUser(t).Permissions.Subscribe.Allow, users[1].Subscribe.Allow)
@@ -77,13 +84,17 @@ func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
 		args := privateHubWithDaemons(t)
 		args.Users[1].Permissions, args.Users[1].Daemon = nil, true
 		text := chartAuthConf(chartValues(t, runClusteredHub(t, args)))
-		users, err := core.ConfUsers([]byte(text))
-		require.NoError(t, err)
-		require.Len(t, users, 2)
-		require.Equal(t, "example-auth", users[0].Name)
-		require.Equal(t, "example-daemons", users[1].Name)
+		users := authServiceAndDaemons(t, text)
 		require.Equal(t, core.DaemonPermissions().Publish.Allow, users[1].Publish.Allow)
 		require.Equal(t, 1, strings.Count(text, privateProjectsTagLines), "%s", text)
+	})
+	t.Run("on a hub with an account layout", func(t *testing.T) {
+		t.Parallel()
+		args := privateHubWithDaemons(t)
+		args.AccountLayout = string(natslayout.StepFirstHold)
+		text := chartAuthConf(chartValues(t, runClusteredHub(t, args)))
+		authServiceAndDaemons(t, text)
+		require.Contains(t, text, `server_tags: ["`+natsgrant.PrivateProjectsServerTag+`", "`+natslayout.StepTag(natslayout.StepFirstHold)+`"]`+"\n")
 	})
 }
 
