@@ -207,8 +207,7 @@ impl Watch {
                     }
                     return self.goes_through(dir);
                 }
-                // Nothing is there, or a file is, and a directory can come in its place.
-                Err(ENOENT | ENOTDIR) if dir.len() > 1 => at = dir,
+                Err(ENOENT) if dir.len() > 1 => at = dir,
                 Err(error) => return unwatched(dir, error),
             }
         }

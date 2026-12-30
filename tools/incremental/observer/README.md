@@ -224,9 +224,14 @@ worker.
   something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
   say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
   without need.
-  - Goes unnoticed: a directory on the way that was moved away, had another one in its place and was moved back; a name that came to a
-    listed directory and went, or went and came back; and something that was there for a while where the unit found nothing. There the
-    record compares what was found and not when it changed.
+  - A name has no such time. So the kernel tells of each name that comes to a directory or goes from it (`inotify`), where the unit
+    listed the directory, found nothing in it, or went through it. The record is incomplete where a name came and went, or went and came
+    back, while the unit ran: in a directory that it listed, where it had found nothing, or on the way to what it asked for. So it is
+    where the kernel had no room for all that it had to tell.
+  - Goes unnoticed: the same in `/proc` and `/sys`, whose names the kernel does not tell; what another machine does in a file system that
+    both have mounted; and in a directory that the kernel does not watch, since the user may not read it or has as many watches as the
+    machine allows (`fs.inotify.max_user_watches`, `max_user_instances`). Among what the record accepts, `not watched` names such a
+    directory.
   - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a
     stranger changes the file and changes it back while such a call is on its way, and sets the time of the last write back as well,
     that goes unnoticed.
