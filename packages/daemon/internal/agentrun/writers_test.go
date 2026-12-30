@@ -93,9 +93,11 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				went("m-1", "Do it.", ana)
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
-				went("m-2", "Use main.", ben)
 				if tc.together {
-					want = append(want, message("", "By nobody.", "", 0))
+					went("m-2", "Use main.\n", ben)
+					want = append(want, message("", "By nobody.\n", "", 0))
+				} else {
+					went("m-2", "Use main.", ben)
 				}
 				pass(time.Second)
 				a.steer("m-3", "Use Go.", legionacp.OutcomeInjected)

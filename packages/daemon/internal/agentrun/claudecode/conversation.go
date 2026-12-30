@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,16 +157,27 @@ func (r row) holds(sought agentrun.Sought) (part agentrun.Place, found bool) {
 	if !whole || !sought.At(r.Timestamp) {
 		return part, false
 	}
-	held := r.content()
+	held, before := r.content(), beforeAnother(want)
 	for first := range len(held) - len(want) + 1 {
-		if reflect.DeepEqual(held[first:first+len(want)], want) {
-			if len(held) > len(want) {
-				part.Block, part.Blocks = first, len(want)
-			}
-			return part, true
+		end := first + len(want)
+		if shown := held[first:end]; !reflect.DeepEqual(shown, want) && (end == len(held) || !reflect.DeepEqual(shown, before)) {
+			continue
 		}
+		if len(held) > len(want) {
+			part.Block, part.Blocks = first, len(want)
+		}
+		return part, true
 	}
 	return part, false
+}
+
+func beforeAnother(message []any) []any {
+	last, _ := message[len(message)-1].(map[string]any)
+	words, ends := last["text"].(string)
+	if !ends {
+		return message
+	}
+	return append(slices.Clone(message[:len(message)-1]), text(words+"\n"))
 }
 
 func (r row) content() []any {

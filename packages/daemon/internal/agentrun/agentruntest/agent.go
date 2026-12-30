@@ -449,9 +449,13 @@ type Turn struct {
 // does when the model reads it.
 func (t *Turn) ShowSteered(text string, more ...string) {
 	if len(more) > 0 {
-		blocks := []acp.ContentBlock{acp.TextBlock(text)}
-		for _, other := range more {
-			blocks = append(blocks, acp.TextBlock(other))
+		all := append([]string{text}, more...)
+		blocks := make([]acp.ContentBlock, len(all))
+		for k, message := range all {
+			if k < len(all)-1 {
+				message += "\n"
+			}
+			blocks[k] = acp.TextBlock(message)
 		}
 		t.live.store.write(map[string]any{
 			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
