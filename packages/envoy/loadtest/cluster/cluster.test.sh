@@ -801,6 +801,27 @@ flags_name_dir() {
   done
   ((n > 0)) || { echo "fake kubectl exec: a start given credentials gives its job no -…-file flag" >&2; return 1; }
 }
+# loadgen copy's answer where FAKE_COPY_PROJECTS names the projects that the copy's database holds.
+public_projects_fake() {
+  local closed
+  [ -n "${FAKE_COPY_PROJECTS:-}" ] || return 0
+  if [[ $1 != *" -public-projects /work/public-projects.json"* ]]; then
+    echo "loadgen copy: -public-projects FILE is required on production's data" >&2
+    return 1
+  fi
+  closed=$(jq --arg held "$FAKE_COPY_PROJECTS" '($held | split(",")) - .public_projects | length' "$FAKE_DIR/runner/work/public-projects.json") || return 1
+  [ "$closed" = 0 ] || {
+    echo "loadgen copy: projects of this copy that are not public in production, as read at 2026-12-19T03:00:00Z: $closed; delete this copy and take a newer recovery point" >&2
+    return 1
+  }
+}
+# loadgen copy's answer to -image-migrated where FAKE_LEDGER_LATER says that a later build than those
+# that a dump may come from has migrated the database.
+ledger_fake() {
+  [ -n "${FAKE_LEDGER_LATER:-}" ] && [[ $1 == *" -image-migrated "* ]] || return 0
+  echo 'loadgen copy: image-migrated schema refused before writing: migration ledger differs from every supported server' >&2
+  return 1
+}
 # graph_walkable_fake SCRIPT: loadgen graph-walkable on the DSN the runner composes, SCRIPT that
 # call's script, which goes into graph-runs. As loadgen reads its -stall-log through the wait, the
 # fake waits up to 10 s for that file to hold a line and records what it holds then, "<stall-log>:
@@ -1908,17 +1929,12 @@ case $verb in
       # passes.
       *"copy -check-complete"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/reuse-checks"
+        ledger_fake "$c" || exit 1
         if [ "${FAKE_REUSE:-pass}" = foreign ]; then
           echo 'loadgen copy: copy-id is not a complete copy in public.loadtest_copy_progress (a foreign or unfinished copy)' >&2
           exit 1
         fi
-        if [ -n "${FAKE_SCRUB_PROJECTS:-}" ]; then
-          if [[ $c != *'-private-projects "$2"'* ]] ||
-            [ "$(tr ',' '\n' <<<"${cmd[-1]}" | sort -u)" != "$(tr ',' '\n' <<<"$FAKE_SCRUB_PROJECTS" | sort -u)" ]; then
-            echo 'loadgen copy: copy was scrubbed with other -private-projects; restore the dump afresh' >&2
-            exit 1
-          fi
-        fi
+        public_projects_fake "$c" || exit 1
         if [ "${FAKE_SCRUB_RULES_CHANGED:-}" = 1 ]; then
           echo 'loadgen copy: copy was scrubbed with other privacy rules; restore the dump afresh' >&2
           exit 1
@@ -1951,6 +1967,7 @@ case $verb in
         echo "PROBEA is $probe_v, PROBEB is $probe_v"
         ;;
       *"/work/loadgen copy -check-visibility "*)
+        ledger_fake "$c" || exit 1
         probe_v=public private_held=""
         [ ! -f "$FAKE_DIR/probe-visibility" ] || probe_v=$(<"$FAKE_DIR/probe-visibility")
         if [[ $c == *"-check-visibility private "* ]]; then
@@ -2070,6 +2087,11 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* ]]; then
+          mkdir -p "$FAKE_DIR/graph-jobs"
+          public_projects_fake "$c" >"$FAKE_DIR/graph-jobs/${cmd[4]}.log" 2>&1 && rm -f -- "$FAKE_DIR/graph-jobs/${cmd[4]}.rc" ||
+            echo 1 >"$FAKE_DIR/graph-jobs/${cmd[4]}.rc"
+        fi
         if [[ $c == *"# copy-multiply"* && -n ${FAKE_FILL_PAUSED_AFTER_MULTIPLY:-} ]]; then
           : >"$FAKE_DIR/fill-paused-after-multiply"
           rm -f "$FAKE_DIR/fill-resumed"
@@ -3769,6 +3791,7 @@ case $sql in
     ;;
   "select ic.relname from pg_inherits"*) printf '%s\n' meaning_vectors_p0_hnsw meaning_vectors_p1_hnsw meaning_vectors_p1_issue_hnsw catalog_document_graph ;;
   # The dump's snapshot a clone of a prepared copy holds (derive's read of its restore record).
+  "select copy_id from public.loadtest_copy_progress where step = 'census'") echo copy-20261219T030000Z ;;
   "select record->>'snapshot_time' from loadtest_restore.source") echo "${FAKE_DERIVE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" ;;
   # The meaning_vectors fill's row (prepare's PREPARE_FILL_SQL): FAKE_FILL_STATE where set, else
   # filling at the first read and done at every later one, so prepare's wait reads it again.
@@ -4058,7 +4081,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
-  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED
+  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -6957,9 +6980,18 @@ run_cluster down --namespace "$ns"
 pass "a refused target never starts Dispatch: with a refusing guard no kubectl call scales Dispatch above 0 and no Postgres StatefulSet is applied"
 }
 
+readonly public_projects=$tmp/public-projects.json
+public_projects_at() {
+  local at=$1
+  shift
+  jq -n --argjson at "$at" '{read_at: ($at | todateiso8601), public_projects: $ARGS.positional}' --args "$@"
+}
+public_projects_at "$(date +%s)" ACME BETA LATER >"$public_projects"
+readonly clock_public_projects=$tmp/clock-public-projects.json
+public_projects_at "$clock_start" ACME BETA LATER >"$clock_public_projects"
+
 readonly copy_recovery=2026-12-01T04:00:00Z copy_build_start=2026-12-01T05:00:00Z
-# shellcheck disable=SC2054 # ACME,BETA is one --private-projects flag value, not two elements
-copy_args=(--multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start")
+copy_args=(--multiple 10 --private-projects none --public-projects "$public_projects" --recovery-point "$copy_recovery" --build-start "$copy_build_start")
 readonly -a pod_dsn_env=("DSN_HOST=postgres.$ns.svc" DSN_PORT=5432 DSN_USER=dispatch "DSN_PASSWORD=$cloudsql_pw"
   DSN_SSLMODE=disable DSN_INSTANCE=postgres)
 readonly restore_bucket=example-dump-bucket restore_prefix=dumps/2026-12-19T03:00:00Z/
@@ -6976,29 +7008,37 @@ run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 rm -f "$fake/guard-runs"
 
-run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects none
 { ((RC != 0)) && grep -qF -- '--recovery-point <RFC3339 UTC> is required' "$tmp/out"; } ||
   fail "copy accepted a missing --recovery-point on a database no restore loaded: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point not-a-date
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects none --recovery-point not-a-date
 { ((RC != 0)) && grep -qF -- "--recovery-point 'not-a-date' is not an RFC3339" "$tmp/out"; } ||
   fail "copy accepted a malformed --recovery-point: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery"
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects none --recovery-point "$copy_recovery"
 { ((RC != 0)) && grep -qF -- '--build-start <RFC3339 UTC> is required' "$tmp/out"; } ||
   fail "copy accepted a missing --build-start on a database outside the pod: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start not-a-date
+run_cluster copy --namespace "$ns" --multiple 10 --private-projects none --recovery-point "$copy_recovery" --build-start not-a-date
 { ((RC != 0)) && grep -qF -- "--build-start 'not-a-date' is not an RFC3339" "$tmp/out"; } ||
   fail "copy accepted a malformed --build-start: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start" \
+run_cluster copy --namespace "$ns" --private-projects none --recovery-point "$copy_recovery" --build-start "$copy_build_start" \
   --baseline-comments 268870 --baseline-asks 13293
 { ((RC != 0)) && grep -qF -- '--baseline-documents <n> is required' "$tmp/out"; } ||
   fail "copy chose a multiple with no --baseline-documents: $(cat "$tmp/out")"
-run_cluster copy --namespace "$ns" --multiple 0 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start"
+run_cluster copy --namespace "$ns" --multiple 0 --private-projects none --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 { ((RC != 0)) && grep -qF -- "--multiple '0' is not a whole number >= 1" "$tmp/out"; } ||
   fail "copy took --multiple 0: $(cat "$tmp/out")"
+identity_refused "copy with no list of the public projects" 'copy: --public-projects FILE is required' copy --namespace "$ns" --multiple 10 --private-projects none \
+  --recovery-point "$copy_recovery" --build-start "$copy_build_start"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 
 rm -f "$fake/applied.yaml"
-run_cluster copy --namespace "$ns" "${copy_args[@]}"
+FAKE_COPY_PROJECTS=ACME,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]}"
+{ ((RC == 1)) && grep -qF 'loadgen copy -make-rank-copy ended with 1' "$tmp/out" && grep -qE "delete $cloudsql_instance\$" "$tmp/out" && ! grep -qE 'ACME|ZULU' "$tmp/out"; } ||
+  fail "copy of a database with a project that turned private exited $RC, did not name the command that deletes it, or names a project: $(cat "$tmp/out")"
+{ [ -z "$(doc_of Deployment dispatch-rank)" ] && ! grep -qE 'scale deployment dispatch(-rank)? --replicas [1-9]' "$fake/kubectl.log"; } ||
+  fail "copy started a server on a database with a project that turned private: $(grep 'scale deployment' "$fake/kubectl.log")"
+rm -f "$fake/applied.yaml" "$fake/guard-runs" "$fake/runner-starts" "$fake/kubectl.log"
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
 
 [ "$(grep -c -- 'copy -check-target -target cloudsql' "$fake/guard-runs")" = 2 ] ||
@@ -7024,11 +7064,8 @@ grep -qE 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch
   fail "copy did not delete every object the ranking render made: $(grep 'delete deployment/dispatch-rank' "$fake/kubectl.log" || echo none)"
 [ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
-grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
-  fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
-grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private projects: 2)' "$tmp/out" ||
-  fail "copy did not log how many private projects the multiply scrubs: $(grep -F 'multiplying the copy' "$tmp/out")"
-! grep -qE 'ACME|BETA' "$tmp/out" || fail "copy printed a private project's key to its log: $(grep -E 'ACME|BETA' "$tmp/out")"
+grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects none -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
+  fail "the multiply call lacks -multiple 10 -private-projects none -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
@@ -7086,7 +7123,13 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}"
 [ -f "$fake/rank-clone-done" ] || fail "the first copy left no source-ranking marker in the step directory"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
-run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+FAKE_COPY_PROJECTS=ACME,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+{ ((RC == 1)) && grep -qF 'the multiply (loadgen copy) ended with 1' "$tmp/out" && grep -qE "delete $cloudsql_instance\$" "$tmp/out" && ! grep -qE 'ACME|ZULU' "$tmp/out"; } ||
+  fail "copy --resume on a database with a project that turned private exited $RC, did not name the command that deletes it, or names a project: $(cat "$tmp/out")"
+! tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -E 'scale deployment dispatch(-rank)? --replicas [1-9]' >"$tmp/scaled" ||
+  fail "copy --resume started a server on a database with a project that turned private: $(cat "$tmp/scaled")"
+kubectl_lines=$(wc -l <"$fake/kubectl.log")
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
 first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
@@ -7094,7 +7137,7 @@ first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE '
 grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the source's ranking: $(cat "$tmp/out")"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy --resume ranked the source again: $(cat "$fake/rank-clone-runs")"
 [ "$(grep -c '^copy-rank-make ' "$fake/runner-starts")" = 1 ] || fail "copy --resume made the ranking copy again"
-[ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 2 ] || fail "copy --resume did not run the multiply again"
+[ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 3 ] || fail "copy --resume did not run the multiply again"
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not reach the copy's ranking (step 5)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
@@ -7225,12 +7268,12 @@ run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --build-
 { ((RC != 0)) && grep -qF 'it takes no --build-start' "$tmp/out"; } ||
   fail "copy took --build-start after a restore: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
-FAKE_PG_SERVICE_RUN='' run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 \
+FAKE_PG_SERVICE_RUN='' run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" --baseline-documents 130089 \
   --baseline-comments 268870 --baseline-asks 13293
 { ((RC != 0)) && grep -qF "copy: Service postgres's run label ('') and the lock dispatch-loadtest-lock's run id ('$run') in $ns must each be a run id" "$tmp/out"; } ||
   fail "copy went on with a Service that carries no run label (exit $RC): $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a copy refused for the Service's missing run label ran a target guard"
-FAKE_PG_SERVICE_RUN=lt-another-run FAKE_GUARD=broker run_cluster copy --namespace "$ns" --private-projects none \
+FAKE_PG_SERVICE_RUN=lt-another-run FAKE_GUARD=broker run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" \
   --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293
 ((RC != 0)) || fail "copy went on past a guard that refused: $(cat "$tmp/out")"
 grep -qF -- '-service-run lt-another-run -lock-run '"$run" "$fake/guard-runs" ||
@@ -7240,12 +7283,12 @@ run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 
   --baseline-asks 13293 --mix "$tmp/no-such-mix.json"
 { ((RC != 0)) && grep -qF -- "copy: --mix '$tmp/no-such-mix.json' is not a file" "$tmp/out" && [ ! -s "$fake/guard-runs" ]; } ||
   fail "copy took a --mix that is not a file, or ran its guard first: exit $RC: $(tail -n 3 "$tmp/out")"
-FAKE_MIGRATE_FAIL='migrate: test restore migration refused' run_cluster copy --namespace "$ns" --private-projects none \
+FAKE_MIGRATE_FAIL='migrate: test restore migration refused' run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" \
   --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293
 ((RC != 0)) && grep -qF 'migrate: test restore migration refused' "$tmp/out" ||
   fail "copy did not run and refuse the restored database's failed migrate step: $(cat "$tmp/out")"
 ! grep -q '^copy-' "$fake/runner-starts" || fail "copy wrote before its restored database's migration succeeded"
-run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 --baseline-comments 268870 \
+run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" --baseline-documents 130089 --baseline-comments 268870 \
   --baseline-asks 13293 --mix "$replay_mix_file"
 ((RC == 0)) || fail "copy on the pod exited $RC: $(cat "$tmp/out")"
 in_order "migrate=$(job_event poll migrate-dispatch "$from" Complete)" "copy=$(kline '# copy-rank-make')"
@@ -8014,7 +8057,7 @@ printf '{"schema":1,"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/run-job-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -8052,7 +8095,7 @@ echo '{"day": "2026-12-01", "source": "a test", "lines": ["chat"]}' >"$chatfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["gateway"]}' >"$gwfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": [{"message": "mw"}]}' >"$mwfile"
 run_cluster run-job --name lt-20261203t010101-ef56 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 \
-  -- tenfold --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
+  -- tenfold --public-projects "$public_projects" --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job -- tenfold --chat-sample --gateway-sample --merge-window-sample exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job with the samples did not print valid YAML: $(cat "$tmp/out")"
 cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -8073,7 +8116,7 @@ done
 local costs=$tmp/run-job-graphql-costs.json
 printf '[\r\n  {"kind":"synthetic","query_sha256":"%064d","cost":7,"source":"synthetic wrapper fixture"}\r\n]\r\n\r\n' 0 >"$costs"
 run_cluster run-job --name graphql-costs --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --github-fake sample --github-fake-graphql-costs "$costs"
+  -- tenfold --public-projects "$public_projects" --github-fake sample --github-fake-graphql-costs "$costs"
 ((RC == 0)) || fail "run-job could not carry GraphQL costs: $(cat "$tmp/out")"
 jq -j '.items[] | select(.kind == "ConfigMap")
   | if .binaryData["github-fake-graphql-costs"] != null then .binaryData["github-fake-graphql-costs"] else .data["github-fake-graphql-costs"] | @base64 end' \
@@ -8085,7 +8128,7 @@ jq -e --arg p "$mountdir/github-fake-graphql-costs/${costs##*/}" '
     and ($pod.containers[0].volumeMounts | any(.name == "run-job-files" and .readOnly == true))
     and ($pod.volumes[0].configMap.items | any(.key == "github-fake-graphql-costs" and .path == ("github-fake-graphql-costs/" + ($p | split("/") | last))))' \
   "$tmp/out" >/dev/null || fail "run-job did not mount and forward GraphQL costs under their flag and original base name"
-local -a all_files=(tenfold)
+local -a all_files=(tenfold --public-projects "$public_projects")
 local all_input=$tmp/all-file-input.json
 printf '%s\n' '{"day":"2026-11-30","source":"test","lines":["timing"]}' >"$all_input"
 for flag in "${file_flags[@]}"; do
@@ -8221,11 +8264,11 @@ reuse_up() {
 part_reuse() {
 
 reuse_up "$tmp/root-reuse"
-run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
-grep -qE -- '-private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 ACME,BETA$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id and the call's private projects: $(cat "$fake/reuse-checks" 2>/dev/null)"
+grep -qE -- '-public-projects /work/public-projects.json -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
 guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -8257,7 +8300,7 @@ pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a 
 
 reuse_up "$tmp/root-reuse-image"
 jq '.image_migrated = true' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
-run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
 ((RC == 0)) && grep -qF -- ' -image-migrated -timeout ' "$fake/runner-starts" ||
   fail "a reused image-migrated copy lost its schema-aware seed finish: $(cat "$tmp/out")"
 jq -e '.copy_image_migrated == true' "$run_dir/state.json" >/dev/null ||
@@ -8272,12 +8315,12 @@ reuse_up "$tmp/root-reuse-foreign"
 local malformed=$tmp/reuse-copy-malformed.json invalid
 for invalid in '""' '7' 'null' '[]'; do
   jq --argjson id "$invalid" '.copy_id = $id' "$reuse_file" >"$malformed"
-  run_cluster start --namespace "$ns" --reuse-copy "$malformed" --private-projects ACME,BETA
+  run_cluster start --namespace "$ns" --reuse-copy "$malformed" --private-projects none --public-projects "$public_projects"
   ((RC != 0)) || fail "start --reuse-copy accepted a copy record without a nonempty string ID"
   { [ ! -s "$fake/reuse-checks" ] && [ ! -s "$fake/guard-runs" ] && ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log"; } ||
     fail "start --reuse-copy ran a check or scaled Dispatch for a malformed copy ID"
 done
-FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
+FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
 ((RC == 1)) || fail "start --reuse-copy of a foreign copy exited $RC, not 1: $(cat "$tmp/out")"
 [ -s "$fake/reuse-checks" ] || fail "start --reuse-copy ran no completeness check"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
@@ -8300,11 +8343,49 @@ identity_refused() {
 }
 
 identity_controls() {
-  local what=$1
-  shift
-  export FAKE_SCRUB_PROJECTS=ACME,BETA
-  identity_refused "$what, with a newly private project," 'other -private-projects' "${@/ACME,BETA/ACME,BETA,ZULU}"
+  local what=$1 instance=$2
+  shift 2
+  export FAKE_COPY_PROJECTS=ACME,BETA
+  FAKE_COPY_PROJECTS=ACME,BETA,ZULU identity_refused "$what, with a project that turned private," 'not public in production, as read at' "$@"
+  grep -qF -- " delete $instance" "$tmp/out" || fail "$what, with a project that turned private, does not name the command that deletes $instance"
   FAKE_SCRUB_RULES_CHANGED=1 identity_refused "$what, on a copy that other rules scrubbed," 'other privacy rules' "$@"
+}
+
+# Each call is refused before anything is created, by the file or by the record of the copy that it names.
+public_projects_refused() {
+  local what=$1 record=$2 i now kind words file=$tmp/refused-public-projects.json
+  local -a args
+  shift 2
+  now=$(date +%s)
+  while IFS='|' read -r kind words; do
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" != --public-projects ] || break; done
+    args[i + 1]=$file
+    public_projects_at "$now" ACME BETA >"$file"
+    case $kind in
+      missing) args=("${args[@]:0:i}" "${args[@]:i+2}") ;;
+      old) public_projects_at $((now - 86410)) ACME BETA >"$file" ;;
+      future) public_projects_at $((now + 600)) ACME BETA >"$file" ;;
+      empty) public_projects_at "$now" >"$file" ;;
+      other) printf 'ZULU\n' >"$file" ;;
+      gone) rm -f -- "$file" ;;
+      closed)
+        [ -n "$record" ] || continue
+        jq '. + {private_projects: ["QZXV"], project_spans: [{project: "ACME"}, {project: "QZXV"}, {project: "PROBEA"}, {project: "ZULU"}]}' "$record" >"$record.closed"
+        args=("${args[@]/#$record/$record.closed}")
+        ;;
+    esac
+    identity_refused "$what, with a list of the public projects that is $kind," "$words" "${args[@]}"
+    no_create || fail "$what created something with a list of the public projects that is $kind"
+  done <<'KINDS'
+missing|--public-projects FILE is required
+old|was not read within the last 24 hours
+future|was not read within the last 24 hours
+empty|names no project
+other|is not what public-projects.sql prints
+gone|is not a file
+closed|that are not public in production: 1; delete this copy
+KINDS
 }
 
 part_scrub_identity_start() {
@@ -8312,16 +8393,19 @@ part_scrub_identity_start() {
 local start
 reuse_up "$tmp/root-scrub-identity-start"
 start=(start --namespace "$ns" --reuse-copy "$reuse_file")
-identity_refused "start --reuse-copy with no list of private projects" 'start: --private-projects <keys|none> is required' "${start[@]}"
-[ ! -e "$fake/guard-runs" ] || fail "start --reuse-copy with no list of private projects went on to the copy: $(cat "$fake/guard-runs")"
-identity_refused "start --reuse-copy with a lowercase key" "start: --private-projects is not a comma-separated list of project keys" "${start[@]}" --private-projects ACME,beta
+identity_refused "start --reuse-copy with no --private-projects" 'start: --private-projects none is required' "${start[@]}"
+identity_refused "start --reuse-copy with a project's key" "start: --private-projects takes none alone" "${start[@]}" --private-projects ACME,BETA
 identity_refused "start --reuse-copy with the list behind an equals sign" 'start takes no --private-projects (see cluster.sh --help)' "${start[@]}" --private-projects=ACME,BETA
 identity_refused "start --reuse-copy with a list that a space splits" 'start takes no positional arguments (got 1 arguments: not printed)' "${start[@]}" --private-projects ACME, BETA
-identity_refused "copy with a lowercase key" "copy: --private-projects is not a comma-separated list of project keys" copy --namespace "$ns" --multiple 1 --private-projects ACME,beta
-identity_controls "start --reuse-copy" "${start[@]}" --private-projects ACME,BETA
-run_cluster "${start[@]}" --private-projects BETA,ACME,BETA
-((RC == 0)) || fail "start --reuse-copy with the same projects in another order exited $RC: $(tail -n 4 "$tmp/out")"
-pass "start --reuse-copy is refused with no list of private projects, a newly private project or other rules before it scales a server, and goes on with the same projects in another order"
+identity_refused "copy with a project's key" "copy: --private-projects takes none alone" copy --namespace "$ns" --multiple 1 --private-projects ACME
+start+=(--private-projects none --public-projects "$public_projects")
+rm -f -- "$fake/kubectl.log"
+public_projects_refused "start --reuse-copy" "$reuse_file" "${start[@]}"
+[ ! -e "$fake/guard-runs" ] || fail "start --reuse-copy went on to the copy before it read its flags: $(cat "$fake/guard-runs")"
+identity_controls "start --reuse-copy" "$cloudsql_instance" "${start[@]}"
+run_cluster "${start[@]}"
+((RC == 0)) || fail "start --reuse-copy with every project of the copy public exited $RC: $(tail -n 4 "$tmp/out")"
+pass "start --reuse-copy is refused with a project's key, with no list of the public projects or one that does not hold, with a project that turned private or with other rules, each before it scales a server, and goes on once every project of the copy is public"
 }
 
 part_scrub_identity_reuse() {
@@ -8336,28 +8420,28 @@ reuse=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-no-record "the test's day holds no delivery"
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfi)
-identity_refused "tenfold --reuse-copy with no list of private projects" 'tenfold: --private-projects <keys|none> is required' "${reuse[@]}"
-{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy with no list of private projects created something or took the lock"
-identity_controls "tenfold --reuse-copy" "${reuse[@]}" --private-projects ACME,BETA
-run_cluster_override 'replay_mix_run() { note "the window runs"; }' "${reuse[@]}" --private-projects BETA,ACME,BETA
-{ ((RC == 0)) && grep -qF 'the window runs' "$tmp/out"; } || fail "tenfold --reuse-copy with the same projects in another order exited $RC or ran no window: $(tail -n 4 "$tmp/out")"
-pass "tenfold --reuse-copy is refused with no list of private projects before it creates anything and with a newly private project or other rules before it scales a server, and runs its window with the same projects in another order"
+reuse+=(--private-projects none --public-projects "$public_projects")
+public_projects_refused "tenfold --reuse-copy" "$reuse_file" "${reuse[@]}"
+[ ! -f "$fake/lock.json" ] || fail "tenfold --reuse-copy took the lock before its list of the public projects held"
+identity_controls "tenfold --reuse-copy" "$cloudsql_instance" "${reuse[@]}"
+run_cluster_override 'replay_mix_run() { note "the window runs"; }' "${reuse[@]}"
+{ ((RC == 0)) && grep -qF 'the window runs' "$tmp/out"; } || fail "tenfold --reuse-copy with every project of the copy public exited $RC or ran no window: $(tail -n 4 "$tmp/out")"
+pass "tenfold --reuse-copy is refused before it creates anything by a list of the public projects that does not hold or lacks a project of the copy's record, and before it scales a server by the copy's own projects or other rules, and runs its window once every project of the copy is public"
 }
 
 part_scrub_identity_shape() {
 
-local shape i
+local shape
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-shape
 shape=(shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours)
-for ((i = 0; i < ${#shape[@]}; i++)); do [ "${shape[i]}" != --private-projects ] || break; done
-identity_refused "shape with no list of private projects" 'shape: --private-projects <keys|none> is required' "${shape[@]:0:i}" "${shape[@]:i+2}"
-{ no_create && [ ! -s "$fake/scratch-sql-calls" ]; } || fail "shape with no list of private projects created something or ran the tool"
-identity_controls "shape" "${shape[@]}"
-run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${shape[@]/ACME,BETA/BETA,ACME,BETA}"
-{ ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out"; } || fail "shape with the same projects in another order exited $RC or started no copy: $(tail -n 4 "$tmp/out")"
-pass "shape is refused with no list of private projects before it makes a clone and with a newly private project or other rules before it scales a server, and starts the clone with the same projects in another order"
+public_projects_refused "shape" "$reuse" "${shape[@]}"
+[ ! -s "$fake/scratch-sql-calls" ] || fail "shape ran the tool before its list of the public projects held"
+identity_controls "shape" "$prep" "${shape[@]}"
+run_cluster_override 'shape_drop_neighbours() { note "the copy is up"; exit 0; }' "${shape[@]}"
+{ ((RC == 0)) && grep -qF 'the copy is up' "$tmp/out"; } || fail "shape with every project of the copy public exited $RC or started no copy: $(tail -n 4 "$tmp/out")"
+pass "shape is refused before it makes a clone by a list of the public projects that does not hold or lacks a project of the copy's record, and before it scales a server by the copy's own projects or other rules, naming the prepared copy to delete, and starts the clone once every project of the copy is public"
 }
 
 identity_state() {
@@ -8375,10 +8459,13 @@ roll_refused() {
 identity_rolls() {
   local command=$1 commit_next=dddddddddddddddddddddddddddddddddddddddd roll source
   shift
-  roll=("$command" --namespace "$ns" "$@" "$commit_next")
+  roll=("$command" --namespace "$ns" --public-projects "$public_projects" "$@" "$commit_next")
   reuse_up "$tmp/root-scrub-identity-$command"
-  run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects BETA,ACME
+  export FAKE_COPY_PROJECTS=ACME,BETA
+  run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
   ((RC == 0)) || fail "start --reuse-copy exited $RC: $(tail -n 4 "$tmp/out")"
+  FAKE_COPY_PROJECTS=ACME,ZULU roll_refused "$command on a copy with a project that turned private" 'not public in production, as read at' "${roll[@]}"
+  roll_refused "$command with no list of the public projects" '-public-projects FILE is required' "$command" --namespace "$ns" "$@" "$commit_next"
   FAKE_REUSE=foreign roll_refused "$command on a copy that stopped" "$command: copy copy-20261201T040000Z-m10 is not a complete copy" "${roll[@]}"
   FAKE_SCRUB_RULES_CHANGED=1 roll_refused "$command on a copy that other rules scrubbed" 'other privacy rules' "${roll[@]}"
   identity_state 'del(.checked_copy)'
@@ -8390,7 +8477,8 @@ identity_rolls() {
   { ((RC == 0)) && [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_next" ] && grep -q ' copy-20261201T040000Z-m10 *$' "$fake/reuse-checks"; } ||
     fail "$command on a complete copy exited $RC, or did not check the copy that the run started on: $(tail -n 4 "$tmp/out")"
   ! grep -qE 'ACME|BETA' "$run_dir/state.json" || fail "state.json names a private project"
-  pass "$command on production's data is refused before it starts or stops a server with no copy, a copy that stopped or other rules, and goes on with a complete copy; state.json names no private project"
+  pass "$command on production's data is refused before it starts or stops a server with no copy, a copy that stopped, other rules, a project that turned private or no list of the public projects, and goes on with a complete copy; state.json names no private project"
+  unset FAKE_COPY_PROJECTS
 
   pod_up "$tmp/root-scrub-identity-$command-made-up"
   for source in '.from_snapshot = "copy-of-another-run"' '.copy = {multiple: 7}'; do
@@ -8413,6 +8501,29 @@ identity_rolls redeploy --dispatch-commit
 part_scrub_identity_rollout() {
 
 identity_rolls rollout --to-commit
+}
+
+part_scrub_identity_roll_again() {
+
+local roll commit_next=dddddddddddddddddddddddddddddddddddddddd commit_later=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+export FAKE_MIGRATE=carries
+pod_up "$tmp/root-scrub-identity-roll-again" --source-size-gib 10 --claim-multiple 7
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
+((RC == 0)) || fail "restore exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" --multiple 7
+((RC == 0)) || fail "copy exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster rollout --namespace "$ns" --public-projects "$public_projects" --to-commit "$commit_next"
+{ ((RC == 0)) && jq -e --arg c "$commit_next" '.dispatch_commit == $c and .image_migrations.dispatch.image == .images.dispatch' "$run_dir/state.json" >/dev/null; } ||
+  fail "the first rollout on a restored and copied dump exited $RC or did not migrate it: $(tail -n 4 "$tmp/out")"
+export FAKE_LEDGER_LATER=1
+for roll in "rollout --to-commit $commit_later" "redeploy --dispatch-commit $commit_next"; do
+  rm -f -- "$fake/reuse-checks"
+  # shellcheck disable=SC2086 # the command, its flag and its commit
+  run_cluster $roll --namespace "$ns" --public-projects "$public_projects"
+  { ((RC == 0)) && [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "${roll##* }" ] && [ "$(grep -c -- '-check-complete' "$fake/reuse-checks")" = 1 ]; } ||
+    fail "$roll on a dump that a later build has migrated exited $RC or did not check the copy once: $(tail -n 4 "$tmp/out")"
+done
+pass "on a restored and copied dump that a first rollout has brought to a later build, a second rollout and a redeploy check the copy and go on"
 }
 
 part_scrub_identity_replay() {
@@ -8496,9 +8607,11 @@ replay_mix_setup "$tmp/root-scrub-identity-replay-mix"
 identity_state 'del(.checked_copy)'
 roll_refused "replay-mix on production's data that no copy has scrubbed" "replay-mix none: run $run holds production's data and no copy" replay-mix --namespace "$ns" none "${mix[@]}"
 identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
+FAKE_COPY_PROJECTS=ACME,BETA roll_refused "replay-mix with no list of the public projects" '-public-projects FILE is required' replay-mix --namespace "$ns" unread "${mix[@]}"
 FAKE_REUSE=foreign roll_refused "replay-mix on a copy that stopped" "replay-mix stopped: copy copy-20261201T040000Z-m10 is not a complete copy" replay-mix --namespace "$ns" stopped "${mix[@]}"
+FAKE_COPY_PROJECTS=ACME,ZULU roll_refused "replay-mix on a copy with a project that turned private" 'not public in production, as read at' replay-mix --namespace "$ns" closed --public-projects "$public_projects" "${mix[@]}"
 [ ! -e "$run_dir/steps" ] || [ -z "$(ls "$run_dir/steps")" ] || fail "a refused replay-mix made its step directory: $(ls "$run_dir/steps")"
-pass "replay-mix starts no window on production's data with no copy or a copy that stopped"
+pass "replay-mix starts no window on production's data with no copy, a copy that stopped, a copy with a project that turned private or no list of the public projects"
 }
 
 part_scrub_identity_replay_mix_window() {
@@ -8507,7 +8620,7 @@ local mix
 mix=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}")
 replay_mix_setup "$tmp/root-scrub-identity-replay-mix-window"
 rm -f -- "$fake/reuse-checks"
-run_cluster replay-mix --namespace "$ns" whole "${mix[@]}"
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster replay-mix --namespace "$ns" whole --public-projects "$public_projects" "${mix[@]}"
 { ((RC == 0)) && [ "$(grep -c ' copy-20261201T040000Z-m10 *$' "$fake/reuse-checks")" = 1 ]; } ||
   fail "replay-mix on a complete copy exited $RC or did not check it once: $(tail -n 4 "$tmp/out")"
 FAKE_SCRUB_RULES_CHANGED=1 roll_refused "replay-mix after a window on the same copy, with other rules," 'other privacy rules' replay-mix --namespace "$ns" other "${mix[@]}"
@@ -8515,9 +8628,26 @@ FAKE_SCRUB_RULES_CHANGED=1 roll_refused "replay-mix after a window on the same c
 pass "replay-mix checks a complete copy of production's data once before its window, and checks it again before the next, which other rules stop"
 }
 
+part_scrub_identity_replay_mix_rolled() {
+
+local mix commit_next=dddddddddddddddddddddddddddddddddddddddd
+export FAKE_MIGRATE=carries
+mix=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}")
+replay_mix_setup "$tmp/root-scrub-identity-replay-mix-rolled"
+identity_state ".restore = {dump_prefix: \"$restore_prefix\"}"
+run_cluster rollout --namespace "$ns" --public-projects "$public_projects" --to-commit "$commit_next"
+{ ((RC == 0)) && jq -e '.image_migrations.dispatch.image == .images.dispatch' "$run_dir/state.json" >/dev/null; } ||
+  fail "the rollout before replay-mix exited $RC or did not migrate the dump: $(tail -n 4 "$tmp/out")"
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_LEDGER_LATER=1 run_cluster replay-mix --namespace "$ns" rolled --public-projects "$public_projects" "${mix[@]}"
+{ ((RC == 0)) && [ -d "$run_dir/steps/rolled" ] && [ -n "$(rline '/work/loadgen copy -check-visibility public ')" ]; } ||
+  fail "replay-mix on a dump that a rollout brought to a later build exited $RC or did not check the copy's visibility: $(tail -n 4 "$tmp/out")"
+pass "replay-mix checks the visibility of a restored and copied dump that one rollout has brought to a later build, and opens its window"
+}
+
 part_scrub_identity_run_job() {
 
-local image job list flags
+local image job list flags inner record=$tmp/run-job-copy.json
 reset_fake
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 job=(run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- tenfold --namespace dispatch-scratch)
@@ -8530,11 +8660,23 @@ done
 identity_refused "run-job with a list inside a command line" 'run-job: a manifest takes --private-projects none alone, and none was printed' "${job[@]}" "loadgen copy -private-projects ACME,BETA -multiple 1"
 ! grep -q '"kind"' "$tmp/out" || fail "run-job printed a manifest with a list inside a command line"
 grep -qF 'restore from a newer recovery point' "$tmp/out" || fail "run-job's refusal does not say what to do: $(cat "$tmp/out")"
-run_cluster "${job[@]}" --private-projects none --multiple 1
+jq -n '{schema: 1, copy_id: "c", source: {kind: "dump"}}' >"$record"
+for inner in tenfold prepare shape start failover derive; do
+  flags=(--reuse-copy "$record")
+  case $inner in prepare | derive) flags=() ;; esac
+  public_projects_refused "run-job -- $inner" "${flags[1]:-}" "${job[@]:0:${#job[@]}-3}" "$inner" --namespace dispatch-scratch --private-projects none --public-projects "$public_projects" "${flags[@]}"
+done
+jq '.source.kind = "seed"' "$record" >"$record.seed"
+run_cluster "${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch --reuse-copy "$record.seed"
+((RC == 0)) || fail "run-job refused a copy of a seed for want of a list of the public projects: $(cat "$tmp/out")"
+run_cluster "${job[@]}" --private-projects none --public-projects "$public_projects" --multiple 1
 ((RC == 0)) || fail "run-job with --private-projects none exited $RC: $(cat "$tmp/out")"
+jq -e --slurpfile file "$public_projects" '([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args | index("--public-projects") as $i | .[$i + 1] == "/etc/loadtest-run-job/public-projects/public-projects.json")
+  and ([.items[] | select(.kind == "ConfigMap")][0].data["public-projects"] | fromjson) == $file[0]' "$tmp/out" >/dev/null ||
+  fail "run-job's Job does not carry the list of the public projects: $(cat "$tmp/out")"
 jq -e '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index("--private-projects") as $i | .[$i + 1] == "none"' "$tmp/out" >/dev/null ||
   fail "run-job's Job does not carry --private-projects none: $(cat "$tmp/out")"
-pass "run-job refuses a project's key before it prints a manifest and names none, and carries --private-projects none"
+pass "run-job refuses a project's key, a list of the public projects that does not hold and a copy whose record holds a project that the list lacks before it prints a manifest and names none, and carries --private-projects none and the list"
 }
 
 tenfold_case() {
@@ -8543,7 +8685,7 @@ tenfold_case() {
   export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
   export "${pod_dsn_env[@]}"
   mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
-  dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
+  dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects")
   fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
   fake_args=(--github-fake sample --github-fake-image "$fimg"
     --merge-window-no-record "the test's merge window worker has no record of the day"
@@ -8559,13 +8701,14 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[
   fail "tenfold on production's data without --github-fake did not refuse naming --github-fake: exit $RC: $(cat "$tmp/out")"
 { [ ! -s "$fake/kubectl.log" ] && [ ! -s "$fake/gh.log" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
   fail "tenfold on production's data without --github-fake reached Kubernetes, GitHub or created its run directory"
-for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
-  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded" \
-  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --build-start $copy_build_start|--build-start is for a source no restore loaded" \
+for bad in "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --github-fake sample --github-fake-image $fimg|tenfold: --public-projects FILE is required" \
+  "--private-projects none|--dump-bucket <bucket> is required" \
+  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --public-projects $public_projects --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded" \
+  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --public-projects $public_projects --build-start $copy_build_start|--build-start is for a source no restore loaded" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --reuse-copy $replay_mix_file|--reuse-copy reuses a finished copy on a database outside the pod" \
-  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --merges-per-day 1450|--merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake" \
-  "${cloudsql_args[*]} --dump-bucket $restore_bucket --private-projects ACME,BETA --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded; the copy reads" \
-  "${cloudsql_args[*]} --github-fake sample --github-fake-image $fimg --private-projects ACME,BETA --recovery-point $copy_recovery|--build-start <RFC3339 UTC> is required" \
+  "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --public-projects $public_projects --merges-per-day 1450|--merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake" \
+  "${cloudsql_args[*]} --dump-bucket $restore_bucket --private-projects none --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded; the copy reads" \
+  "${cloudsql_args[*]} --github-fake sample --github-fake-image $fimg --private-projects none --public-projects $public_projects --recovery-point $copy_recovery|--build-start <RFC3339 UTC> is required" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg --multiple 5 --background-multiple 10 --phase-duration 5m --embed-pending 1500|tenfold: --background-multiple 10 is above the copy's multiple 5 (--multiple)" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
   "${dump_args[*]} ${fake_args[*]:0:4} --webhook-no-record none --merge-window-no-record none --background-multiple 10 --phase-duration 3h --embed-pending 1500 --nats-volume 40Gi|tenfold: --nats-volume 40Gi is below 47Gi: its window of" \
@@ -8583,13 +8726,13 @@ no_create || fail "tenfold created something before refusing a sample of another
 
 local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 14h --probe both --name tf "${embed_args[@]}")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA "${fake_args[@]}" "${big_args[@]}"
+  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${big_args[@]}"
 { ((RC != 0)) && grep -qF "is 6426Gi, more than the 6390Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 214Gi take 642Gi); its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 14 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 export FAKE_LOADGEN_FAIL=schedule-check
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
+  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen schedule-check refused --schedule '$replay_schedule_file'; nothing was started: fake loadgen: schedule-check failed" "$tmp/out"; } ||
   fail "tenfold went on past its loadgen's refusal of the schedule: exit $RC: $(tail -n 3 "$tmp/out")"
@@ -8606,7 +8749,7 @@ tenfold_case "$tmp/root-tenfold"
 local before=0 from
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}"
+  --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 from=$(awk -v b="$before" 'NR > b && index($0, "scale deployment listener --replicas 0") { print NR; exit }' "$fake/kubectl.log")
 [ -n "$from" ] || fail "tenfold's restore did not stop the listener: $(listener_lines "$before")"
@@ -8616,7 +8759,7 @@ listener_up_before_dispatch "$from" ||
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump: $(cat "$fake/restore-runs" 2>/dev/null)"
-grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects none -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply does not choose its multiple from the default counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold did not run the copy's ranking"
 grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "tenfold did not run replay-mix"
@@ -8660,7 +8803,7 @@ grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-min
 grep -qF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-start-minute 39 -duration 2m -mix $replay_mix_file -mix-hour peak -copy " "$fake/loadgen.log" ||
   fail "tenfold did not have loadgen replay-plan check its schedule against the new copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 [ ! -s "$fake/restore-job.log" ] || fail "tenfold on a database outside the pod created the restore Job"
-grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA .* -recovery-point $copy_recovery -build-start $copy_build_start -write-targets-from " "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects none .* -recovery-point $copy_recovery -build-start $copy_build_start -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply on the outside database lacks -multiple 10, -recovery-point and -build-start: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "tenfold on a database outside the pod ran loadgen pod-cpu"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --database cloudsql did not run down"
@@ -8952,13 +9095,13 @@ local reuse5=$tmp/tenfold-reuse-copy-m5.json phase_args=(--background-multiple 1
 jq '. + {multiple: 5}' "$reuse_file" >"$reuse5"
 for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple, which --background-multiple is held to" \
   "$reuse5|tenfold: --background-multiple 10 is above the copy's multiple 5 (--reuse-copy '$reuse5')"; do
-  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" --private-projects ACME,BETA "${phase_args[@]}" \
+  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" --private-projects none --public-projects "$public_projects" "${phase_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold --reuse-copy took a phase it cannot hold to the copy's multiple: $(tail -n 3 "$tmp/out")"
   no_create || fail "tenfold created something before refusing a phase above the reused copy's multiple"
 done
 export FAKE_LOADGEN_FAIL=replay-plan
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects ACME,BETA \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr --schedule "$replay_schedule_file"
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen replay-plan -source mix refused --schedule '$replay_schedule_file' with the copy's record $reuse_file; nothing was started: fake loadgen: replay-plan failed" "$tmp/out"; } ||
@@ -8967,13 +9110,13 @@ grep -qxF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-
   fail "tenfold --reuse-copy did not give loadgen replay-plan the reused copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its schedule"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" \
-  --reuse-copy "$reuse_file" --private-projects ACME,BETA \
+  --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
-grep -qE -- '-private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 ACME,BETA$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id and the call's private projects: $(cat "$fake/reuse-checks")"
+grep -qE -- '-public-projects /work/public-projects.json -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
@@ -10095,31 +10238,32 @@ pass "all's synopsis in cluster.sh --help names each of up's flags that all refu
 
 part_run_job_files_sum() {
 
-local image mix=$tmp/sum-mix.json chat=$tmp/sum-chat.json schedule=$tmp/sum-schedule.json total
+local image mix=$tmp/sum-mix.json chat=$tmp/sum-chat.json schedule=$tmp/sum-schedule.json total public_bytes
+public_bytes=$(wc -c <"$public_projects")
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
 head -c 600000 /dev/zero | tr '\0' x >"$mix"
 head -c 600000 /dev/zero | tr '\0' x >"$chat"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
-((RC != 0)) || fail "run-job carried --mix and --reuse-copy files of 1200000 bytes together"
-grep -qF "the files the cluster.sh args name are 1200000 bytes together (--mix '$mix' 600000 bytes, --reuse-copy '$chat' 600000 bytes), over the 1 MiB (1048576 bytes)" "$tmp/out" ||
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
+((RC != 0)) || fail "run-job carried --public-projects, --mix and --reuse-copy files of $((1200000 + public_bytes)) bytes together"
+grep -qF "the files the cluster.sh args name are $((1200000 + public_bytes)) bytes together (--public-projects '$public_projects' $public_bytes bytes, --mix '$mix' 600000 bytes, --reuse-copy '$chat' 600000 bytes), over the 1 MiB (1048576 bytes)" "$tmp/out" ||
   fail "run-job's refusal of files over 1 MiB together does not name each file and the sum: $(cat "$tmp/out")"
 head -c 524288 /dev/zero | tr '\0' x >"$mix"
-head -c 524288 /dev/zero | tr '\0' x >"$chat"
+head -c $((524288 - public_bytes)) /dev/zero | tr '\0' x >"$chat"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job refused files of exactly 1048576 bytes together: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
-[ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the two files' 1048576 bytes: $total"
+[ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the files' 1048576 bytes: $total"
 printf x >"$schedule"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 { ((RC != 0)) && grep -qF '1048577 bytes together' "$tmp/out" && grep -qF -- "--schedule '$schedule' 1 bytes" "$tmp/out"; } ||
   fail "run-job omitted the schedule from the combined 1 MiB bound"
-head -c 524287 /dev/zero | tr '\0' x >"$chat"
+head -c $((524287 - public_bytes)) /dev/zero | tr '\0' x >"$chat"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 ((RC == 0)) || fail "run-job refused an exact 1 MiB total including the schedule: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
 [ "$total" = 1048576 ] || fail "run-job lost bytes from the exact-limit files including the schedule: $total"
@@ -10729,19 +10873,19 @@ local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1
 restore_cloudsql_setup "$tmp/root-restore-cloudsql-tenfold"
 export FAKE_FAST_SLEEP='70 30' FAKE_MIGRATE=carries
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA --recovery-point "$copy_recovery" "${mix_args[@]}"
+  --private-projects none --public-projects "$public_projects" --recovery-point "$copy_recovery" "${mix_args[@]}"
 { ((RC != 0)) && grep -qF -- '--recovery-point is for a source no restore loaded' "$tmp/out"; } ||
   fail "tenfold took --recovery-point beside the dump: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing --recovery-point beside the dump"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
-  --private-projects ACME,BETA "${mix_args[@]}" --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" \
+  --private-projects none --public-projects "$public_projects" "${mix_args[@]}" --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" \
   --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "tenfold --database cloudsql with the dump exited $RC: $(cat "$tmp/out")"
 grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump: $(cat "$fake/restore-runs" 2>/dev/null)"
 restore_at=$(kline 'exec restore-q8x4m -c restore')
 runner_guard_at=$(kline "-c runner -- sh -c DSN_DBNAME=")
 in_order "restore=$restore_at" "runner-guard=$runner_guard_at"
-grep -qE "/work/loadgen copy -target cloudsql .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target cloudsql .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -private-projects none -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply on the restored instance is not from the dump's snapshot at the default counts: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 ! grep -q -- '-recovery-point' "$fake/runner-starts" || fail "a call on the restored instance carries -recovery-point"
 grep -q -- '-warmup 45s ' "$fake/runner-starts" || fail "tenfold --warmup 45s did not reach loadgen run: $(grep -- 'run -source mix' "$fake/runner-starts")"
@@ -10762,7 +10906,7 @@ prepare_setup() {
   printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$mark"
   printf -- '-- the guard: the marked copy alone\n' >"$guard"
   prep_core=(--instance-part "$part" --delete-after "$da" --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000
-    --flag max_connections=1000 --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects ACME,BETA --multiple 10
+    --flag max_connections=1000 --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects" --multiple 10
     --before-multiply-sql "$before" --before-multiply-sql "$fill" --before-multiply-sql "$index" "${tool_args[@]}"
     --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
   prep_base=("${prep_core[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema")
@@ -10810,13 +10954,14 @@ run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_core[
 { ((RC != 0)) && grep -qF -- '--neighbour-schema belongs to --neighbour-profile' "$tmp/out"; } || fail "prepare took --neighbour-schema without --neighbour-profile: $(cat "$tmp/out")"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_core[@]}" --prod-address "$cloudsql_prod_addr" --neighbour-profile "$nprofile" --neighbour-schema "$tmp/no-schema.json"
 { ((RC != 0)) && grep -qF -- "--neighbour-schema '$tmp/no-schema.json' is not a file" "$tmp/out"; } || fail "prepare took a --neighbour-schema that is no file: $(cat "$tmp/out")"
+public_projects_refused prepare "" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 write_lock lt-20261201t000000-beef "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 { ((RC != 0)) && grep -qF 'holds the lock of run lt-20261201t000000-beef' "$tmp/out"; } || fail "prepare created an instance while another run held the namespace: $(cat "$tmp/out")"
 rm -f -- "$fake/lock.json"
 no_create || fail "a refused prepare created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused prepare ran the tool: $(cat "$fake/scratch-sql-calls")"
-pass "prepare refuses no --prod-address, each flag it does not take, a malformed --graph-build-timeout, a --flag of a setting Cloud SQL keeps, no --mark-sql, --guard-sql, --neighbour-prefix or --production-flags, --neighbour-profile and --neighbour-schema without each other, a schema that is no file and another run's lock, each before the tool runs or anything is created"
+pass "prepare refuses no --prod-address, each flag it does not take, a malformed --graph-build-timeout, a --flag of a setting Cloud SQL keeps, no --mark-sql, --guard-sql, --neighbour-prefix or --production-flags, --neighbour-profile and --neighbour-schema without each other, a schema that is no file, a list of the public projects that does not hold and another run's lock, each before the tool runs or anything is created"
 }
 
 part_prepare() {
@@ -10825,7 +10970,7 @@ local verbs clone_at m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 4500
 migrate-probe.yaml 3600
@@ -10880,6 +11025,8 @@ in_order "clone=$clone_at" "m1-guard=$(kline "DSN_INSTANCE=$m1inst")" \
   "m1-down=$(kline 'scale deployment dispatch-m1 --replicas 0')" "m1-deleted=$(kline 'delete deployment/dispatch-m1')" \
   "m1=$(kline '-out /work/copy/hnsw-m1.json')" "m1-delete=$m1_delete_at" "m10=$(kline '-out /work/copy/hnsw-m10.json')"
 in_order "m1=$(kline '-out /work/copy/hnsw-m1.json')" "copy-last-step=$(kline 'copy-rank-copy')" "m1-delete=$m1_delete_at"
+grep -qE '/work/loadgen copy -check-visibility public .* -image-migrated ' "$fake/kubectl.log" ||
+  fail "prepare did not hold the dump's migrations to the builds that a dump may come from before its freeze: $(grep -F -- '-check-visibility' "$fake/kubectl.log")"
 # shellcheck disable=SC2016
 grep -qF '/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -image-migrated -timeout 18h' "$fake/runner-starts" &&
   grep -A1 -- '^prepare-m1-seed-finish ' "$fake/runner-starts" | grep -qxF 'DSN_HOST=10.9.8.11' ||
@@ -11612,7 +11759,7 @@ shape_setup() {
   bounds=(--graph-bound 'ask_part>10000' --graph-bound 'comment_block>10000' --graph-bound 'document_block>10000'
     --graph-bound 'issue>=5100' --graph-bound 'message_block>10000')
   bound_flags="-bound 'ask_part>10000' -bound 'comment_block>10000' -bound 'document_block>10000' -bound 'issue>=5100' -bound 'message_block>10000'"
-  shape_unbound=(--prepared "$prep" --instance-part "$part" --delete-after "$da" --reuse-copy "$reuse" --private-projects ACME,BETA --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+  shape_unbound=(--prepared "$prep" --instance-part "$part" --delete-after "$da" --reuse-copy "$reuse" --private-projects none --public-projects "$public_projects" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}" --production-flags "$prod_flags")
   shape_core=("${shape_unbound[@]}" "${bounds[@]}" --graph-kinds "$graph_kinds")
   shape_base=("${shape_core[@]}" --wave 1 --run-kind first)
@@ -12461,7 +12608,7 @@ local part=base1 inst prep=${cloudsql_prefix}prep1-a1b2c3 reuse=$tmp/base-copy.j
 inst=$(scratch_full "$part")
 da=$(delete_after 6)
 jq -n '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z"}' >"$reuse"
-local base_args=(--prepared "$prep" --instance-part "$part" --delete-after "$da" --reuse-copy "$reuse" --private-projects ACME,BETA --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+local base_args=(--prepared "$prep" --instance-part "$part" --delete-after "$da" --reuse-copy "$reuse" --private-projects none --public-projects "$public_projects" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}" --drop-neighbours
   --base-build --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --wave 2 --run-kind control --production-flags "$prod_flags")
 reset_fake
@@ -12572,6 +12719,7 @@ part_shape_after_hour_lost() {
 
 local started up snap
 shape_start_by_setup
+start_args=("${start_args[@]/#$public_projects/$clock_public_projects}")
 snap=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ)
 jq -n --arg s "$snap" --arg r "$fready" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
   source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
@@ -12701,7 +12849,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@
 local bpart=base2 binst breuse=$tmp/base-copy.json
 binst=$(scratch_full "$bpart")
 jq -n '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z"}' >"$breuse"
-local base_args=(--prepared "$prep" --instance-part "$bpart" --delete-after "$da" --reuse-copy "$breuse" --private-projects ACME,BETA --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+local base_args=(--prepared "$prep" --instance-part "$bpart" --delete-after "$da" --reuse-copy "$breuse" --private-projects none --public-projects "$public_projects" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}" --drop-neighbours
   --base-build --wave 2 --run-kind control --production-flags "$prod_flags")
 scratch_env "$binst"
@@ -12780,6 +12928,7 @@ part_shape_swap_index_first() {
 
 local up rec
 swap_setup
+start_args=("${start_args[@]/#$public_projects/$clock_public_projects}")
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index-first
 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --swap-index first-commands
 ((RC == 0)) || fail "shape with the swap's first commands exited $RC: $(cat "$tmp/out")"
@@ -12953,7 +13102,7 @@ shape_start_by_setup() {
   inst=$(scratch_full "$part")
   local start_kinds=$tmp/start-graph-kinds.json
   printf '{"bounds":{"issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = '"'"'issue'"'"'","bound":5100,"large_when":">="}}}\n' >"$start_kinds"
-  start_args=(--prepared "$prep" --instance-part "$part" --reuse-copy "$reuse" --private-projects ACME,BETA --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+  start_args=(--prepared "$prep" --instance-part "$part" --reuse-copy "$reuse" --private-projects none --public-projects "$public_projects" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}"
     --graph-bound 'ask_part>10000' --graph-bound 'comment_block>10000' --graph-bound 'document_block>10000' --graph-bound 'issue>=5100'
     --graph-bound 'message_block>10000' --graph-kinds "$start_kinds" --wave 1 --run-kind first --drop-neighbours --production-flags "$prod_flags")
@@ -13077,7 +13226,7 @@ part_derive() {
 local part=hyper1 inst prep=${cloudsql_prefix}prep1-a1b2c3 run_dir bad flags da
 inst=$(scratch_full "$part")
 da=$(delete_after 30)
-local derive_core=(--prepared "$prep" --instance-part "$part" --delete-after "$da" "${tool_args[@]}" --production-flags "$prod_flags")
+local derive_core=(--prepared "$prep" --instance-part "$part" --delete-after "$da" "${tool_args[@]}" --production-flags "$prod_flags" --public-projects "$public_projects")
 local derive_base=("${derive_core[@]}" --shapes n4-48,n4-48-pd)
 local derive_args=("${derive_base[@]}" --prod-address "$cloudsql_prod_addr" --tier db-custom-N4-48-393216 --storage-type HYPERDISK_BALANCED
   --iops 60000 --throughput 1200)
@@ -13115,10 +13264,11 @@ for bad in "$tmp/prepare-failed.json|the copy $prep's prepare.json ($tmp/prepare
 done
 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --search-index-fix dispatch://example/comment/search-index-fix
 { ((RC != 0)) && grep -qF -- '--search-index-fix belongs to --prepare-record' "$tmp/out"; } || fail "derive took --search-index-fix with no --prepare-record: $(cat "$tmp/out")"
+public_projects_refused "derive" "" derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}"
 no_create || fail "a refused derive created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused derive ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
@@ -13133,7 +13283,7 @@ jq -e --arg h "$scratch_addr" --arg i "$inst" '.cloudsql.host == $h and .cloudsq
   fail "up did not name the clone by the tool's answer: $(jq -c .cloudsql "$run_dir/state.json")"
 in_order "clone=$(awk '$2 == "clone" { print $1 }' "$fake/scratch-sql-calls")" "set=$(awk '$2 == "set" { print $1 }' "$fake/scratch-sql-calls")" \
   "up=$(kline 'apply --server-side')" "guard=$(kline "-c runner -- sh -c DSN_DBNAME=")" \
-  "snapshot=$(kline "select record->>'snapshot_time' from loadtest_restore.source")" "flags=$(kline 'json_object_agg(name')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" \
+  "snapshot=$(kline "select record->>'snapshot_time' from loadtest_restore.source")" "public=$(kline 'copy -check-complete')" "flags=$(kline 'json_object_agg(name')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" \
   "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
   "job-files=$(kline 'shift 2; exec /work/loadgen job-files')" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 [ "$(grep -c 'VACUUM (FREEZE, ANALYZE)\|CHECKPOINT' "$fake/pod-calls")" = 2 ] || fail "derive did not freeze and checkpoint dispatch once each: $(cat "$fake/pod-calls")"
@@ -13158,6 +13308,12 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-flags
 FAKE_SCRATCH_FLAGS='{"max_wal_size": "4096"}' FAKE_MAX_WAL_SIZE=4096 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 ((RC == 1)) && grep -qE "$inst.*max_wal_size[^;]*16384[^;]*4096" "$tmp/out" && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" ||
   fail "derive froze a clone that has a wrong flag from its source, or did not name the flag: exit $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-closed
+FAKE_COPY_PROJECTS=ACME,ZULU identity_refused "derive of a copy with a project that turned private" 'not public in production, as read at' derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+{ grep -qF " delete $prep" "$tmp/out" && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls"; } ||
+  fail "derive of a copy with a project that turned private does not name the command that deletes $prep, or froze another copy of it: $(cat "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-failed
@@ -13600,7 +13756,8 @@ for flag in "${!files[@]}"; do
   printf 'the %s file\n' "$flag" >"${files[$flag]}"
   args+=("--$flag" "${files[$flag]}")
 done
-run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- shape "${args[@]}"
+run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- shape \
+  --private-projects none --public-projects "$public_projects" "${args[@]}"
 ((RC == 0)) || fail "run-job -- shape exited $RC: $(cat "$tmp/out")"
 run_job_doc
 for flag in "${!files[@]}"; do
@@ -13617,7 +13774,7 @@ printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
   prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
-  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql"
+  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --public-projects "$public_projects"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
@@ -13635,8 +13792,8 @@ cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
 [ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
   fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
-  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql")]' <<<"$job" >/dev/null ||
-  fail "the Job's --before-multiply-sql, neighbour, mark and guard args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
+  fail "the Job's --before-multiply-sql, neighbour, mark, guard and public projects args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 printf '{"name": "example-scratch-r1"}\n' >"$tmp/rj-instance.json"
 mkdir -p "$tmp/rj-check" "$tmp/rj-inputs"
 printf 'echo recall\n' >"$tmp/rj-check/meaning-recall-check.sh"
