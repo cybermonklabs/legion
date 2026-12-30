@@ -14,6 +14,7 @@ const (
 	TupleAnswer      = "answer"
 	TupleSelected    = "selected"
 	TupleAnsweredAt  = "answered_at"
+	TupleAnswerAct   = "answer_act"
 	TupleResolution  = "resolution"
 	TupleAnsweredBy  = "answered_by"
 	TupleDecidedBy   = "decided_by"
