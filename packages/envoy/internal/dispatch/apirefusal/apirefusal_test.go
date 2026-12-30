@@ -125,7 +125,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		{"v2 only", apicode.NoRoute, answer{500, "INTERNAL"}, answer{404, "NO_ROUTE"}, apicode.NoRoute.String()},
 		{"v1 only", apicode.APIV1Ended, answer{410, "API_V1_ENDED"}, answer{500, "INTERNAL"}, apicode.APIV1Ended.String()},
 		{"server", apicode.SigninFailed, answer{502, "SIGNIN_FAILED"}, answer{502, "SIGNIN_FAILED"}, ""},
-		{"server beside a v1 name", apicode.TestHookTimeout, answer{504, "TEST_HOOK_TIMEOUT"}, answer{504, "TEST_HOOK_TIMEOUT"}, ""},
+		{"server at another status", apicode.MethodNotAllowed, answer{405, "METHOD_NOT_ALLOWED"}, answer{405, "METHOD_NOT_ALLOWED"}, ""},
 		{"frame", apicode.InvalidFrame, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, apicode.InvalidFrame.String()},
 		{"zero", zero, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, "no code"},
 		{"call status without a call status", apicode.AnswerNotKept, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, apicode.AnswerNotKept.String()},
@@ -461,9 +461,9 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 	})
 	t.Run("a server code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.TestHookTimeout, "m")
-		if status != http.StatusGatewayTimeout || string(body) != `{"code":"TEST_HOOK_TIMEOUT","error":"m"}` {
-			t.Errorf("Render = %d %q, want 504 TEST_HOOK_TIMEOUT", status, body)
+		status, body := apirefusal.Render(apirefusal.V2, apicode.SigninFailed, "m")
+		if status != http.StatusBadGateway || string(body) != `{"code":"SIGNIN_FAILED","error":"m"}` {
+			t.Errorf("Render = %d %q, want 502 SIGNIN_FAILED", status, body)
 		}
 	})
 	t.Run("a code the version does not answer", func(t *testing.T) {

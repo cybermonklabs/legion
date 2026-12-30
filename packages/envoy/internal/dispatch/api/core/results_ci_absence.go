@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
-
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -17,6 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func (d Deps) StoredCIEvidence() bool {
+	switch d.CIEvidence.(type) {
+	case nil, cievents.StoreReader, *cievents.StoreReader:
+		return true
+	}
+	return false
+}
 
 func HasOrdinaryResult(results []displaymodel.CheckResult) bool {
 	for i := range results {
@@ -239,16 +246,24 @@ type HeadCIRecords struct {
 	ReadErr error `json:"-" dispatch:"private"`
 }
 
-func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head CheckStateHead) HeadCIRecords {
+func CiRecordReadInput(records delivery.CIRecords, head CheckStateHead) (owner, repo, problem string) {
 	if records == nil {
-		return HeadCIRecords{Problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
+		return "", "", "Dispatch runs with no CI bucket, so it holds no verified listener record."
 	}
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return HeadCIRecords{Problem: err.Error()}
+		return "", "", err.Error()
 	}
 	if len(head.PullRequests) == 0 {
-		return HeadCIRecords{Problem: "Dispatch knows no pull request at this head."}
+		return "", "", "Dispatch knows no pull request at this head."
+	}
+	return owner, repo, ""
+}
+
+func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head CheckStateHead) HeadCIRecords {
+	owner, repo, problem := CiRecordReadInput(records, head)
+	if problem != "" {
+		return HeadCIRecords{Problem: problem}
 	}
 	var numbers []int
 	for _, pr := range head.PullRequests {

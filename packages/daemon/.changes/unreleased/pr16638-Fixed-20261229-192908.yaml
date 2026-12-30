@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    The daemon's test skip message gives `${XDG_DATA_HOME:-$HOME/.local/share}/testpg` as the data
+    directory of the pod's own server, so the line it gives also works where `XDG_DATA_HOME` is
+    unset or empty. The bare `$XDG_DATA_HOME` it gave before expanded to the root path `/testpg`
+    there, so `legion-testpg ensure` could not create its directory and started no server. The line
+    sets `LEGION_TEST_PG_DSN` before `ensure` runs, so a database-backed test run in the same shell
+    then failed with `connection refused`.
+time: 2026-12-29T19:29:08Z
+custom:
+    Issue: pr16638

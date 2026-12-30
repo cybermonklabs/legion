@@ -3,10 +3,11 @@
 package apitest
 
 import (
+	"encoding/json"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
+	"testing"
 )
 
 type TourUpload struct {
@@ -25,28 +26,39 @@ func WithQueryValue(query url.Values, key, value string) url.Values {
 	return with
 }
 
-func DeclaredQueryKeys(query any, noSession bool) []string {
-	keys := []string{}
-	if !noSession {
-		keys = append(keys, "session")
+func WithoutMembers(t *testing.T, body []byte, paths []string) json.RawMessage {
+	t.Helper()
+	if len(paths) == 0 {
+		return body
 	}
-	var collect func(typ reflect.Type)
-	collect = func(typ reflect.Type) {
-		for index := range typ.NumField() {
-			field := typ.Field(index)
-			tag, tagged := field.Tag.Lookup("query")
-			if field.Anonymous && !tagged && field.Type.Kind() == reflect.Struct {
-				collect(field.Type)
-				continue
-			}
-			if key, _, _ := strings.Cut(tag, ","); tagged {
-				keys = append(keys, key)
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		t.Fatalf("decode the answer %s: %v", body, err)
+	}
+	for _, path := range paths {
+		value = withoutMember(value, strings.Split(path, "."))
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+	return encoded
+}
+
+func withoutMember(value any, path []string) any {
+	switch node := value.(type) {
+	case map[string]any:
+		if len(path) == 1 {
+			delete(node, path[0])
+		} else if child, held := node[path[0]]; held {
+			node[path[0]] = withoutMember(child, path[1:])
+		}
+	case []any:
+		if path[0] == "*" && len(path) > 1 {
+			for index := range node {
+				node[index] = withoutMember(node[index], path[1:])
 			}
 		}
 	}
-	if query != nil {
-		collect(reflect.TypeOf(query))
-	}
-	slices.Sort(keys)
-	return keys
+	return value
 }

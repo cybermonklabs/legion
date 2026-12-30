@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -58,9 +63,12 @@ func requireDeploysTokenRefusal(t *testing.T, method, path string, response *htt
 
 func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{DeploysRefusal: "deploy token cannot use this route"})
-	for _, allowed := range []bool{false, true} {
-		route := core.ApiRouteForTest{Method: http.MethodPost, DeploysScope: allowed}
-		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
+	for _, route := range []core.ApiRouteForTest{
+		{Method: http.MethodPost},
+		{Method: http.MethodPost, DeploysScope: true},
+		{Method: http.MethodPost, CallerIntrospection: true},
+	} {
+		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
 			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
 		}))
@@ -68,7 +76,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 		api.ServerWriteNeedsASignedInPersonForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})(res, req)
-		if allowed {
+		if route.DeploysScope || route.CallerIntrospection {
 			if res.Code != http.StatusNoContent {
 				t.Fatalf("marked route answered %d, want 204", res.Code)
 			}
@@ -91,35 +99,43 @@ func deploysLimitedToken() testserver.LimitedToken {
 		me       = "GET /api/v2/me"
 	)
 	return testserver.LimitedToken{
-		Kind:   "a deploys token",
-		Answer: apitest.DeploysOnlyToken,
-		Listed: func(route core.ApiRouteForTest) bool {
-			switch route.Method + " " + route.Pattern {
-			case v1Deploy, v2Deploy, whoami, me:
-				return true
-			}
-			return false
-		},
+		Kind:    "a deploys token",
+		Answer:  apitest.DeploysOnlyToken,
+		Listed:  func(route core.ApiRouteForTest) bool { return route.DeploysScope || route.CallerIntrospection },
 		Refusal: apicode.DeploysOnlyToken.Name(),
 		ListAnswers: map[string]apitest.LimitedAnswer{
-			v1Deploy: {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
-			v2Deploy: {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
-			whoami:   {Status: http.StatusOK, Code: ""},
-			me:       {Status: http.StatusOK, Code: ""},
+			v1Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
+			v2Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
+			whoami:                          {Status: http.StatusOK, Code: ""},
+			me:                              {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionDocument:   {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionCheck:      {Status: http.StatusOK, Code: ""},
+			apitest.IntrospectionInvocation: {Status: http.StatusOK, Code: ""},
 		},
 	}
 }
 
-// Dispatch lets a deploys token reach only POST /api/v1/deploys, POST /api/v2/deploys,
-// GET /api/v1/whoami and GET /api/v2/me. Neither socket admits it.
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
+	var declared []string
+	for _, route := range testserver.ReadOnlyTable() {
+		if route.DeploysScope {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	want := []string{
+		"GET /api/v1/whoami",
+		"GET /api/v2/me",
+		"POST /api/v1/deploys",
+		"POST /api/v2/deploys",
+	}
+	if !slices.Equal(declared, want) {
+		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
+	}
 	testserver.WalkEveryChainWith(t, deploysLimitedToken())
 }
 
-// TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone: the mounted server answers a
-// deploys token 403 DEPLOYS_ONLY_TOKEN on every row but POST /api/v1/deploys,
-// POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	testserver.WalkTheMountedServerWith(t, deploysLimitedToken())
@@ -200,6 +216,202 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 			post(v1, frontendSession, repo, frontendProgram, http.StatusCreated)
 			post(v2, databaseSession, repo, databaseProgram, http.StatusCreated)
 			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
+		})
+	}
+}
+
+func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
+	t.Parallel()
+	const (
+		repo         = "acme/widgets"
+		grantMessage = "the deploy token cannot record this repository and program"
+		buildMessage = "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"
+		wrongService = "acme/widgets/.github/workflows/other.yaml@refs/heads/main"
+		wrongSession = "another-deploy-session"
+	)
+	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{repo: true}, map[string]bool{apitest.AfterMergeC1: true}, "main",
+		func(string, string) (int, string) { return http.StatusOK, "ahead" })
+	clock := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
+	options.Clock = clock
+	options.DeployRecorderRows = testserver.MustDeployRecorderRows(t, apitest.DeploysTokenService+"="+apitest.DeploysTokenSession+"="+repo+"=worker")
+	rig := testserver.NewBrokerTokenRigOn(t, options)
+	presenter := testserver.NewBrokerCaller(t)
+	for _, identity := range []struct{ token, service, session string }{
+		{"granted", apitest.DeploysTokenService, apitest.DeploysTokenSession},
+		{"wrong-service", wrongService, apitest.DeploysTokenSession},
+		{"wrong-session", apitest.DeploysTokenService, wrongSession},
+	} {
+		answer := apitest.DeploysOnlyToken(presenter.Jkt)
+		answer.Service, answer.Session = identity.service, identity.session
+		rig.Broker.Says(identity.token, answer)
+	}
+	var route *core.ApiRouteForTest
+	for _, mounted := range api.ServerRoutesForTest(rig.Served) {
+		if mounted.Method == http.MethodPost && mounted.Pattern == "/api/v2/deploys" {
+			route = &mounted
+			break
+		}
+	}
+	if route == nil {
+		t.Fatal("POST /api/v2/deploys is not mounted")
+	}
+	countRows := func() int {
+		t.Helper()
+		var count int
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	for _, each := range []struct {
+		name, token, service, session string
+		fields                        map[string]any
+		status                        int
+		code, message                 string
+		mountedAdvice                 bool
+	}{
+		{name: "ungranted-program", fields: map[string]any{"program": "scheduler"}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage, mountedAdvice: true},
+		{name: "ungranted-repository", fields: map[string]any{"repo": "acme/other"}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "wrong-service", token: "wrong-service", service: wrongService, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "wrong-session", token: "wrong-session", session: wrongSession, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "repository-before-build-and-grant", fields: map[string]any{"repo": "not-a-repository", "program": "Worker", "commit": "bad"},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "repo must be owner/repo"},
+		{name: "program-before-grant", fields: map[string]any{"program": "Worker"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: buildMessage},
+		{name: "commit-before-grant", fields: map[string]any{"program": "scheduler", "commit": "bad"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: buildMessage},
+		{name: "grant-before-later-inputs", fields: map[string]any{"program": "scheduler", "generation": 0, "image_digest": "bad",
+			"config_fingerprint": "", "deployed_at": clock.Now().Add(time.Hour)}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "generation-before-image", fields: map[string]any{"generation": 0, "image_digest": "bad"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: "generation must be an integer of 1 or more"},
+		{name: "image-before-fingerprint", fields: map[string]any{"image_digest": "bad", "config_fingerprint": ""}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: "image_digest must be sha256: and 64 lowercase hexadecimal characters"},
+		{name: "fingerprint-before-time", fields: map[string]any{"config_fingerprint": "", "deployed_at": clock.Now().Add(time.Hour)},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "config_fingerprint must be 1 to 128 characters"},
+		{name: "future-time-before-github", fields: map[string]any{"deployed_at": clock.Now().Add(5*time.Minute + time.Microsecond)},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "deployed_at must not be more than five minutes in the future"},
+		{name: "granted-normalized-repository", fields: map[string]any{"repo": "Acme/Widgets"}, status: http.StatusCreated, mountedAdvice: true},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			token, service, session := each.token, each.service, each.session
+			if token == "" {
+				token = "granted"
+			}
+			if service == "" {
+				service = apitest.DeploysTokenService
+			}
+			if session == "" {
+				session = apitest.DeploysTokenSession
+			}
+			body := apitest.DeployBody("worker", apitest.AfterMergeC1)
+			for key, value := range each.fields {
+				body[key] = value
+			}
+			beforeRows, beforeGitHub := countRows(), len(github.Requests())
+			var mounted *apitest.CapabilityStepForTest
+			if each.mountedAdvice {
+				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
+					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: body}))
+				if response.Code != http.StatusOK {
+					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
+				}
+				answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
+				step := apitest.OneStep(t, each.name, answer)
+				wantDecision := "denied"
+				if each.status == http.StatusCreated {
+					wantDecision = "at-call"
+				}
+				if answer.Decision != wantDecision || len(answer.Gaps) != 0 ||
+					step.Method != http.MethodPost || step.Route != "/api/v2/deploys" || step.Path != "/api/v2/deploys" {
+					t.Errorf("mounted capability advice = %+v, want %s on POST /api/v2/deploys with no gap", answer, wantDecision)
+				}
+				mounted = &step
+			}
+			request := presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token, nil)
+			api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, versioned *http.Request) { request = versioned })(httptest.NewRecorder(), request)
+			advice := func() core.CapabilityStepAnswerForTest {
+				tx, err := rig.Database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(t.Context()) }()
+				caller, err := testserver.CheckCaller(rig.Served, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !core.RuleCallerBrokerForTest(&caller) || !core.RuleCallerActorForTest(&caller).Proven || core.RuleCallerActorForTest(&caller).Kind != "session" || core.RuleCallerActorForTest(&caller).ID != session ||
+					core.RuleCallerActorForTest(&caller).Service == nil || *core.RuleCallerActorForTest(&caller).Service != service || core.RuleCallerCredentialForTest(&caller) == nil || !core.RuleCallerCredentialForTest(&caller).DeploysOnly {
+					t.Fatalf("resolved caller = %+v, want verified deploy recorder %s for %s", caller, session, service)
+				}
+				caller, err = core.RuleCallerWithViewerForTest(caller, t.Context(), tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				judged, err := api.ServerJudgeStepForTest(rig.Served, t.Context(), tx, request, caller,
+					*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return judged
+			}()
+			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != string(advice.Reason) ||
+				mounted.Code != advice.Code || mounted.Message != advice.Message) {
+				t.Errorf("mounted advice %+v differs from the shared-predicate judgment %+v", *mounted, advice)
+			}
+			if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
+				t.Fatal("step advice wrote a deploy or looked up GitHub")
+			}
+			if each.status == http.StatusCreated {
+				if advice.Verdict != "at-call" || advice.Reason != "RULE_AT_CALL" || advice.Code != "DEPLOY_COMMIT_UNKNOWN" ||
+					advice.Message != "GitHub answers whether the repository holds the commit, which only the call asks" {
+					t.Errorf("step advice = %+v, want GitHub-only at-call DEPLOY_COMMIT_UNKNOWN", advice)
+				}
+			} else if advice.Verdict != "denied" || advice.Reason != "" || advice.Code != each.code || advice.Message != each.message {
+				t.Errorf("step advice = %+v, want denied %s %q before GitHub", advice, each.code, each.message)
+			}
+			response := rig.Serve(presenter.Presenting(t, http.MethodPost, "/api/v2/deploys", token, body))
+			if response.Code != each.status {
+				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
+			}
+			if each.status != http.StatusCreated {
+				if refusal := apitest.GateRefusalOf(response); refusal.Code != each.code || refusal.Error != each.message {
+					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
+				}
+				if mounted != nil {
+					refusal := apitest.GateRefusalOf(response)
+					if mounted.Code != refusal.Code || mounted.Message != refusal.Error || mounted.Message == *api.ServerDeploysRefusalForTest(rig.Served) {
+						t.Errorf("mounted advice %+v, twin write %s; want the distinct recorder refusal", *mounted, response.Body)
+					}
+				}
+				if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
+					t.Fatal("refused deploy wrote a row or looked up GitHub")
+				}
+				return
+			}
+			deploy := apitest.DecodeBody[displaymodel.Deploy](t, response)
+			if deploy.Repo != repo || deploy.Program != "worker" || deploy.Commit != apitest.AfterMergeC1 ||
+				deploy.RecordedBy.Kind != "session" || deploy.RecordedBy.ID != session || deploy.RecordedBy.Service == nil ||
+				*deploy.RecordedBy.Service != service || countRows() != beforeRows+1 {
+				t.Fatalf("mounted deploy = %+v, want one deploy bound to recorder %s for %s", deploy, session, service)
+			}
+			commitReads := 0
+			for _, read := range github.Requests()[beforeGitHub:] {
+				if read.Method == http.MethodGet && read.Path == "/repos/acme/widgets/commits/"+apitest.AfterMergeC1 {
+					commitReads++
+				}
+			}
+			if commitReads != 1 {
+				t.Fatalf("granted write made %d commit lookups, want one real GitHub lookup; requests = %+v", commitReads, github.Requests()[beforeGitHub:])
+			}
 		})
 	}
 }

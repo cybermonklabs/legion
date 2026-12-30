@@ -17,15 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -137,7 +136,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 	"the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry."
 
 var (
-	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
+	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
 type issueListV2Query struct {
@@ -163,7 +162,7 @@ type issueReadV2 struct {
 	CommentCount         *int                      `json:"comment_count,omitempty"`
 	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
 	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]core.AskV2             `json:"open_asks,omitempty"`
+	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild       `json:"children,omitempty"`
 	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
 	Reach                *issueReachV2             `json:"reach,omitempty"`
@@ -196,6 +195,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 		}
 	}
 	return false
+}
+
+func (body patchIssueV2Input) designGates(warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+	if body.DesignGates == nil {
+		return nil, nil
+	}
+	if body.FoldedInto != nil || body.FoldReason != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates")
+	}
+	return designGatesOf(*body.DesignGates, warn)
 }
 
 func (s *server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
@@ -264,8 +273,8 @@ type issueDecisionsV2Query struct {
 
 type issueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string       `json:"document"`
-	OpenQuestions                    *[]core.AskV2 `json:"open_questions,omitempty"`
+	Document                         *string               `json:"document"`
+	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -345,7 +354,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
@@ -535,29 +544,19 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parts.issue.Components.Mode == "none" {
-		reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 		reader.TextOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.Resolve()
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]core.AskV2, error) {
-	who := s.RequestReader(r)
-	read := core.AskV2Read{Order: "a.created_at, a.id", ScopeFor: &who}
-	read.Where("a.issue_key = " + read.Argument(key))
-	read.Where(core.AskStateCondition("open", false))
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
+	open := asks.OfIssue(key, asks.StateOpen, nil)
 	if inDocument != "" {
-		read.Where("a.block_artifact_id = " + read.Argument(inDocument) + "::uuid")
+		open = asks.OpenInDocument(key, inDocument)
 	}
-	rows, err := s.AskV2Rows(ctx, s.Deps.Store.Pool, read, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.CompleteAsksV2(ctx, r, who, rows, false); err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return s.askRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
 }
 
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
@@ -574,18 +573,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.changeIssueStatusFrom(w, r, input)
 		return
 	}
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		if body.FoldedInto != nil || body.FoldReason != nil {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
-			return
-		}
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		gates = valid
+	gates, err := body.designGates(apiform.LoneCRWarner(r.Context()))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
 }
@@ -647,7 +638,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -668,7 +659,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	_, decisions, err := s.decisionEntries(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -682,7 +673,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	reader.Resolve()
 	answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
-		questions := []core.AskV2{}
+		questions := []displaymodel.AskV2{}
 		if specFound {
 			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -725,8 +716,8 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if kept := decision.Kept; kept != nil {
 		present := body
 		present.TextSHA256 = kept.TextSHA256
-		keeper := core.SetBy(core.ActorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if core.PutChangesNothing(body, present, keeper, core.ActorIdentity(actor)) {
+		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
 			core.WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
@@ -767,7 +758,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := core.PageOf(links, query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, core.WantsDisplayTrees(r))
+	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -798,7 +789,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -844,7 +835,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -874,8 +865,10 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
+
+const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -887,18 +880,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
-	if body.Reason == "" {
-		core.WriteError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	body.Reason = retractionReason(body.Reason)
+	if err := retractionReasonRefusal(body.Reason); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	unchanged := func(standing model.CheckResultRetracted) bool {
-		present := body
-		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return core.PutChangesNothing(body, present, core.SetBy(core.ActorIdentity(standing.Actor)), core.ActorIdentity(actor))
-	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, retractionUnchangedBy(body, actor)); !ok {
 		return
 	}
 	result, err := core.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), core.CheckResultSelect+` where id = $1`, id))
@@ -959,7 +946,7 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
-		return core.PutChangesNothing(body, held, core.NoSetterRecorded, "")
+		return apiform.ChangesNothing(body, held, apiform.NoSetterRecorded, "")
 	})
 }
 
@@ -1030,7 +1017,7 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 	body := core.V2Body[stepRatingInput](r)
 	body.RatingReason = core.LineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return core.PutChangesNothing(body, ratingHeld(body, stored), core.NoSetterRecorded, "")
+		return apiform.ChangesNothing(body, ratingHeld(body, stored), apiform.NoSetterRecorded, "")
 	})
 }
 
@@ -1051,7 +1038,7 @@ func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 	}
 	body := core.V2Body[stepExperimentInput](r)
 	s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return core.PutChangesNothing(body, experimentHeld(body, stored), core.NoSetterRecorded, "")
+		return apiform.ChangesNothing(body, experimentHeld(body, stored), apiform.NoSetterRecorded, "")
 	})
 }
 
@@ -1085,6 +1072,6 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return false
 		}
-		return core.PutChangesNothing(body, core.PlanHeld(body, stored), core.NoSetterRecorded, "")
+		return apiform.ChangesNothing(body, core.PlanHeld(body, stored), apiform.NoSetterRecorded, "")
 	})
 }

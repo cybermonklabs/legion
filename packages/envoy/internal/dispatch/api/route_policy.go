@@ -34,6 +34,9 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
+	if facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller) {
+		codes = append(codes, apicode.StaleEpoch)
+	}
 	if namesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
@@ -44,15 +47,14 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	if route.RefusalFormForAPI() != apirefusal.V2Problem {
 		return nil
 	}
-	p, facts := mountedPolicy(route), routeFactsOf(route, false)
+	p, facts := mountedPolicy(route), routeFactsOf(route)
 	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
-			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
-			apicode.DatabaseUnavailable,
-		})...),
+			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
 		Report:     routePolicyReport,
 	}

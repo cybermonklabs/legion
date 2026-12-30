@@ -51,6 +51,19 @@ func holdV2RefusalBody(method, pattern string, status int, header http.Header, b
 	HeldV2Refusals.Bodies[refusal]++
 }
 
+func TakeHeldV2RefusalsOf(method, pattern string) map[HeldV2Refusal]int {
+	HeldV2Refusals.Lock()
+	defer HeldV2Refusals.Unlock()
+	taken := map[HeldV2Refusal]int{}
+	for refusal, count := range HeldV2Refusals.Bodies {
+		if refusal.Method == method && refusal.Pattern == pattern {
+			taken[refusal] = count
+			delete(HeldV2Refusals.Bodies, refusal)
+		}
+	}
+	return taken
+}
+
 func (refusal HeldV2Refusal) plain() ([]byte, error) {
 	body := []byte(refusal.Body)
 	if refusal.encoding != core.CompressedEncodingForTest {

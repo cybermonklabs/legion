@@ -684,7 +684,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		}
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
-		}} rateLimit{cost}}`, map[string]any{"id": d.Node}, &data, cost); err != nil {
+		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
 			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
 			continue
 		}

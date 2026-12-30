@@ -191,7 +191,7 @@ func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 	for _, route := range routes {
 		if route.Version == core.ApiV2 && slices.Contains(route.Refusals, core.BrokerUnconfiguredRefusal) {
 			declared[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] =
-				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route))
 			brokerRoutes[route.Method+" "+route.Pattern] = true
 		}
 	}
@@ -202,7 +202,7 @@ func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 			continue
 		}
 		brokerRoutes[route.Method+" "+route.Pattern] = true
-		codes := operationCodes(mountedPolicy(*route), routeFactsOf(*route, false))
+		codes := operationCodes(mountedPolicy(*route), routeFactsOf(*route))
 		if route.Version == core.ApiV1 {
 			codes = append(codes, successorCodes...)
 		}

@@ -61,6 +61,12 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
+FROM bun AS workspace-manifests
+RUN --network=none --mount=type=bind,target=/context \
+    cd /context \
+    && bun install --frozen-lockfile --ignore-scripts --lockfile-only \
+    && bun packages/daemon/docker/workspace-manifests.mjs /context /out
+
 FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
@@ -68,25 +74,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
-COPY packages/contracts/package.json packages/contracts/package.json
-COPY packages/cipher-client/package.json packages/cipher-client/package.json
-COPY packages/envoy-client/package.json packages/envoy-client/package.json
-COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
-COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
-COPY packages/pi-legion/package.json packages/pi-legion/package.json
-COPY packages/pi-shared/package.json packages/pi-shared/package.json
-COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
-COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
-COPY plugins/host-abi/package.json plugins/host-abi/package.json
-COPY packages/proof-editor/package.json packages/proof-editor/package.json
+COPY --from=workspace-manifests /out/ ./
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
-COPY packages/design/package.json packages/design/package.json
-COPY packages/dispatch/package.json packages/dispatch/package.json
-COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
-COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
-COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
-COPY docs/site/package.json docs/site/package.json
-COPY scripts/package.json scripts/package.json
 RUN start=$(date +%s); \
     BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
       status=$?; \
@@ -95,6 +84,14 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+RUN set -eu; \
+    biome_pkg="$(bun -e "console.log(require('path').dirname(require.resolve('@biomejs/biome/package.json')))")"; \
+    biome_bin="$(bun -e "const p=require('path');console.log(require.resolve('@biomejs/cli-linux-x64/biome',{paths:[p.dirname(require.resolve('@biomejs/biome/package.json'))]}))")"; \
+    mkdir -p /out; \
+    cp -L "$biome_bin" /out/biome && chmod +x /out/biome; \
+    cp -L "$biome_pkg/LICENSE-MIT" /out/biome-LICENSE-MIT; \
+    version="$(/out/biome --version)"; echo "biome: $version"; \
+    test "$version" = "Version: 2.5.15"
 
 FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
@@ -331,8 +328,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
-COPY tools/moves/cmd tools/moves/cmd
-COPY tools/moves/internal tools/moves/internal
+COPY tools tools
 WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices
@@ -854,6 +850,7 @@ COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/cla
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/acp-sdk-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md /in/claude-agent-sdk-LICENSE.md
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
+COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -882,6 +879,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
+      "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
@@ -1215,6 +1213,7 @@ COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
+COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1335,6 +1334,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
+    biome="$(command -v biome)"; echo "biome: $biome"; test "$biome" = /opt/legion/bin/biome; \
+    biome_version="$(biome --version)"; echo "biome --version: $biome_version"; test "$biome_version" = "Version: 2.5.15"; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \

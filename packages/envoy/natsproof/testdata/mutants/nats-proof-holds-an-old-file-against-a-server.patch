@@ -1,0 +1,14 @@
+# nats-proof-holds-an-old-file-against-a-server: a server that names the changed file of the hub in a reading that fails is said to run another file.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -135,7 +135,7 @@
+ 			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
+ 		}
+ 		now, err := hub.File(ctx)
+-		if err == nil && !bytes.Equal(now, file) {
++		if err == nil && failure == nil && !bytes.Equal(now, file) {
+ 			return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+ 		}
+ 		if err != nil && !cutOff {

@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +26,7 @@ func (s *server) refuseOwnerlessComment(route core.ApiRoute, handler http.Handle
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if refusal := s.OwnerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
+		if refusal := s.OwnerlessRefusal(r.Context(), s.Database(), r.PathValue("id")); refusal != nil {
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
@@ -76,7 +78,7 @@ func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		requested := r.PathValue("id")
-		id, ok := core.PostgresUUID(requested)
+		id, ok := access.CanonicalID(requested)
 		if !ok {
 			handler(w, r)
 			return

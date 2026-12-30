@@ -18,7 +18,7 @@ import (
 
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
-	ShapeBuilt(WantsDisplayTrees(r), func(reader *DisplayTreeReader) {
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
 				reader.FirstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
@@ -39,15 +39,31 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
+func namesDirectMessage(candidate refs.Candidate, err error) bool {
+	if err == nil {
+		return candidate.IssueKey == ""
+	}
+	var ambiguous *refs.ErrPrefixAmbiguous
+	return errors.As(err, &ambiguous) && slices.ContainsFunc(ambiguous.Candidates, func(candidate refs.Candidate) bool {
+		return candidate.IssueKey == ""
+	})
+}
+
 func (s *Server) WholeID(
 	ctx context.Context,
+	q Queryer,
 	kind string,
 	scope refs.Scope,
 	prefix string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.Deps.Store.Pool, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer)
+	if kind == "message" && !viewer.Human && viewer.Session != "" && !caller.Credential.Holds(model.ScopePerson) && namesDirectMessage(candidate, err) {
+		if err := s.RefuseNamedConversationSession(ctx, q, caller, viewer.Session); err != nil {
+			return "", err
+		}
+	}
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -55,13 +71,4 @@ func (s *Server) WholeID(
 		return "", nil
 	}
 	return "", err
-}
-
-func (s *Server) WriteIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
-	}
-	s.WriteHandlerError(w, r, err)
 }

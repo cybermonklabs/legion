@@ -6,6 +6,7 @@ go_library(
         "agent.go",
         "apirefusal.go",
         "callersite.go",
+        "live.go",
         "logfields.go",
         "policy.go",
     ],
@@ -26,6 +27,7 @@ go_test(
         "agent_test.go",
         "apirefusal_test.go",
         "callersite_test.go",
+        "live_test.go",
         "logfields_test.go",
         "policy_test.go",
     ],
@@ -36,6 +38,7 @@ go_test(
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,22 +28,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
 			"INVALID_QUERY). " + core.AskRowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -. " + core.IncludedPageLimitText(core.V2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
+			"first), each reversed after a -. " + core.IncludedPageLimitText(core.V2AskList, askroutes.AskListV2Query{}) + " {items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
 			"count the rows among " +
 			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
 			"among them), and as_of the database time the read was made at.",
-		Handler:  (&server{Server: s}).listAsksV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
+		},
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,
-		Query:        askListV2Query{},
+		Query:        askroutes.AskListV2Query{},
 		List:         core.V2AskList,
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: askListV2{},
-			NoETag: "Its as_of is the read's statement_timestamp() (listAsksV2).",
+			Status: http.StatusOK, Response: askroutes.AskListV2{},
+			NoETag: "Its as_of is the read's statement_timestamp() (asking.Asks.List).",
 		},
 		Authorities: []core.AuthorityRuleForAPI{askWaitingOnMeAuthority, core.AskMarkAuthority},
 		Refusals: core.ListRefusals(

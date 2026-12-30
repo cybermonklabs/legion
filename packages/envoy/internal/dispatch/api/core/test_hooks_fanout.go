@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package core
 
 import (
@@ -24,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -90,7 +91,7 @@ func (f *TestHookFanout) Dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.Partial)
 	f.mu.Unlock()
-	conn, err := f.Server.Deps.Store.Pool.Dedicated(ctx, store.TestHooksListenerApplicationName)
+	conn, err := f.Server.Deps.Store.Pool.TestHooksListener(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -355,10 +356,10 @@ type TestHookOK struct {
 func (s *Server) RunTestHookEverywhere(w http.ResponseWriter, r *http.Request, call TestHookCall) {
 	var status int
 	var body []byte
-	if s.TestHooks == nil {
+	if s.Hooks.Fanout == nil {
 		status, body = s.runTestHook(r.Context(), call)
 	} else {
-		status, body = s.TestHooks.call(r.Context(), call)
+		status, body = s.Hooks.Fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, TestHookOK{OK: true})

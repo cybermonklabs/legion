@@ -24,6 +24,8 @@ type CheckStateCIFieldsForTest struct {
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
+const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
+
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
@@ -38,21 +40,14 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 
 func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
 
+const KindComputationForTest = KindComputationForAPI
+
 var LoadMessageDeliveryAttemptForTest = LoadMessageDeliveryAttempt
 
 type GoingMutationKeyForTest = goingMutationKey
 
-type GoingRouteMutationFieldsForTest struct {
-	Item     string
-	Sequence *int
-}
-
 func NewCheckStateCIForTest(f CheckStateCIFieldsForTest) *CheckStateCI {
 	return &CheckStateCI{Ci: f.Ci, Result: f.Result}
-}
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{Item: f.Item, Sequence: f.Sequence}
 }
 
 var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
@@ -68,3 +63,5 @@ const ViewMaxWaitForTest = viewMaxWait
 const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
+
+const RaiseOutcomeRefusedForTest = raiseOutcomeRefused

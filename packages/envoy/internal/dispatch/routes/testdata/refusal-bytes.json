@@ -486,7 +486,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body of GET /repos/{owner}/{repo}/pulls/{id} exceeds the 1048576-byte limit\"}\n"
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body exceeds the 1048576-byte limit\"}\n"
   },
   "github-upstream-undecodable": {
     "status": 502,

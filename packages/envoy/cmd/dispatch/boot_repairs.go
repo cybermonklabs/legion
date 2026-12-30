@@ -24,7 +24,6 @@ const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
 	core.Deps
-	documents            *docs.Service
 	people               *peoplestore.PgPeopleStore
 	canRevoke            bool
 	issueLeases          duty.Leases
@@ -53,11 +52,6 @@ var bootRepairJobs = [...]bootRepairJob{
 	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
-	}},
-	{name: "restore-decided-wordings", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		restored, copies, err := deps.documents.RestoreDecidedWordings(ctx)
-		return logBootRepair(ctx, "dispatch: restore decided asks' wordings", "dispatch: restored decided asks' wordings",
-			err, "restored", restored, "copies", copies)
 	}},
 	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)

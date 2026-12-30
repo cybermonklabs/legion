@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       issueCommentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ShapedComment]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}

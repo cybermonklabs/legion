@@ -19,38 +19,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type PageQuery struct {
-	Limit  int `query:"limit"`
-	Offset int `query:"offset"`
-}
+type PageQuery = routing.PageQuery
 
 const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200
 )
 
-type QueryFilter[T any] struct {
-	Set   bool
-	None  bool
-	Value T
-}
+type QueryFilter[T any] = routing.QueryFilter[T]
 
 const QueryNone = "none"
-
-func (filter *QueryFilter[T]) FilterParts() (set, none *bool, value reflect.Value) {
-	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
-}
 
 type queryFilterParts interface {
 	FilterParts() (set, none *bool, value reflect.Value)
 }
 
-type QuerySort struct {
-	Field      string
-	Descending bool
-}
+type QuerySort = routing.QuerySort
 
 type UploadFile struct {
 	Name        string
@@ -134,12 +122,16 @@ func RequestSession(r *http.Request) string {
 
 func RequestSessionSent(r *http.Request) string {
 	if request, decoded := DecodedV2(r); decoded {
-		if values := request.Values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.SessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+func (request *V2Request) SessionSent() string {
+	if values := request.Values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (route ApiRoute) v2Bound() bool {
@@ -256,7 +248,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !PublicWireField(field) {
+		if !apiform.OnWire(field) {
 			continue
 		}
 		if !tagged {
@@ -526,7 +518,7 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
 			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
-		limit.SetInt(int64(includedPageDefault(bounds)))
+		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
 	return nil
 }
@@ -590,7 +582,7 @@ func PatternNames(pattern, name string) bool {
 	return slices.Contains(PatternWildcards(pattern), name)
 }
 
-func JsonContentTypeRefusal(r *http.Request) *ApiError {
+func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || (contentType != "application/json" && !strings.HasSuffix(contentType, "+json")) {
 		return Errorf(apicode.JSONContentType, "JSON mutations require Content-Type application/json")

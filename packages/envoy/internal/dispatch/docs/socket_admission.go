@@ -189,9 +189,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connection.issue = issue
-	if s.beforeSocketIssueRecord != nil {
-		s.beforeSocketIssueRecord(room)
-	}
+	s.issueSeams.beforeSocketRecord(room)
 	held := connection.held
 	held.mu.Lock()
 	held.recordIssueLocked(issue)
@@ -259,13 +257,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, room) {
 		return
 	}
+	connection.page = &pageAwareness{relay: s.awarenessRelay, room: room}
 	writer := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end,
-		sockets: &s.metered.sockets, received: &connection.received}
+		sockets: &s.metered.sockets, received: &connection.received, page: connection.page}
 	defer func() {
 		if writer.hijacked {
 			s.metered.sockets.Add(-1)
 		}
 	}()
+	defer connection.page.leave()
 	s.srv.ServeHTTP(writer, r.WithContext(ctx))
 }
 
@@ -326,7 +326,7 @@ func (w *upgradeHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &upgradeHeaderConn{Conn: conn, line: w.line}, buffered, nil
+	return UpgradeLineConn(conn, w.line), buffered, nil
 }
 
 func (w *upgradeHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -360,6 +360,14 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 		written -= len(line)
 	}
 	return written, err
+}
+
+// UpgradeLineConn is conn with line, one header line ending in "\r\n", added after the status line
+// of the websocket upgrade's answer, which is the first write made on it. It is for a writer whose
+// Hijack hands the connection to an upgrader that reads no header of the writer's
+// (upgradeHeaderWriter here, and the caller header's in internal/dispatch/api).
+func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
+	return &upgradeHeaderConn{Conn: conn, line: line}
 }
 
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
@@ -450,9 +458,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		if err != nil {
 			return websocket.ConnectionConfig{}, false
 		}
-		if s.beforeSocketIssueRecord != nil {
-			s.beforeSocketIssueRecord(room)
-		}
+		s.issueSeams.beforeSocketRecord(room)
 	}
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
@@ -470,22 +476,25 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
-	return websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}, true
+	config := websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}
+	connection.page.admits(config)
+	return config, true
 }
 
 func sharesPresenceReadOnly(connection *connectionState) bool {
 	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
-func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
+func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (config websocket.ConnectionConfig, err error) {
 	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
 	admission := socketAdmissionOf(ctx)
 	if admission == nil {
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
-	s.socketPause(ctx, room, SocketPauseBeforeToken)
+	defer func() { connection.page.admits(config) }()
+	s.pauseBeforeToken(ctx, room)
 	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
-	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+	s.pauseAfterTokenRead(ctx, room)
 	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
 		admission.closeFor(cause)
 		s.schemaAdmissions.answered(admission, false)

@@ -1264,7 +1264,7 @@ def record_restore_time(spec, record, scratch, publish, *, public=None):
     totals = [row["seconds"] for row in record.get("copy_ready", ())]
     parts = {row["part"]: row["seconds"] for row in restore
              if row["kind"] == "timing" and row["status"] == 0}
-    required = RESTORE_PARTS
+    required = RESTORE_PARTS + (("version_texts",) if "version_texts" in parts else ())
     if len(totals) != 1 or not record["export_night"] or not all(part in parts for part in required):
         raise Refused("copy restore report lacks its selected night or restore timings")
     if public is not None:

@@ -81,7 +81,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	// The edits of the items, each a step held to main's rows once it is written: an edit of each
 	// kind that has one, and a delete of a comment and of a message, whose rows main's read
 	// answers with the mark of the delete (deleted_at, deleted_by). A decline is never resolved
-	// again (api's transitionAskTx refuses an ask that is resolved), so it has no step of its own.
+	// again (the answer and the close refuse an ask that is resolved), so it has no step of its own.
 	minutes := func(n int) time.Time { return f.now.Add(-time.Duration(n) * time.Minute) }
 	toReader := agentTopic(answersReader)
 	items := f.items

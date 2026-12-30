@@ -536,7 +536,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-link-complete-ended", "GITHUB_LINK_ENDED", 409, <-done)
 
 	fault := commitfaulttest.New()
-	faulted := newLinkCompletionRigOn(t, &linkGitHub{}, faultedDial(fault))
+	faulted := newLinkCompletionRigOn(t, &linkGitHub{}, faultedDial(fault), nil)
 	fault.Arm(commitfaulttest.Unsent, "insert into github_pending_links")
 	rows.record(t, "github-link-start-not-recorded", "GITHUB_LINK_START_FAILED", 500, startLink(faulted.handler, http.MethodPost, linkOrigin, faulted.cookies, nil))
 	for _, row := range []struct {

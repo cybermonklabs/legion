@@ -121,6 +121,10 @@ func (p plantedCIEvidence) Read(context.Context, string, string) (cievents.Head,
 	return cievents.Head{}, errors.New("the CI record did not answer: " + p.canary)
 }
 
+func (p plantedCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
+	return nil, errors.New("the CI record did not answer: " + p.canary)
+}
+
 // A result of a check CI proves, whose CI record cannot be read, is refused 409
 // CHECK_PROVED_BY_CI in Dispatch's own words on /api/v1 and /api/v2. The record's error reaches
 // neither the answer nor the API's log, and the log records the code, the operation and the

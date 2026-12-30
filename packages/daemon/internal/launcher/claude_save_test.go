@@ -713,18 +713,55 @@ func TestClaudeKeeperMapsSourceOffsetsAcrossMonotonePadding(t *testing.T) {
 func TestClaudeKeeperMissingResumeRemainsGoneAfterReservation(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_missing_resume")
+	for _, owned := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owned %t", owned), func(t *testing.T) {
+			c := keeperRigWithOwnership(t, dsnFile, owned)
+			for _, generation := range []uint64{2, 3} {
+				k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if owned {
+					k.own(c.k.fence.Claim, generation, claudelaunch.NewSessionID())
+				}
+				err = k.open(context.Background(), nil)
+				k.close()
+				if !errors.Is(err, shimwire.SessionGone) {
+					t.Fatalf("missing resume at generation %d = %v", generation, err)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeKeeperRetriesBindingUntilBothSavedRowsAreReadable(t *testing.T) {
+	t.Parallel()
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_bind_sources_read")
+	ctx := context.Background()
 	c := newKeeperRig(t, dsnFile)
-	env := []string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
-		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	for _, generation := range []uint64{2, 3} {
-		k, err := newClaudeKeeper(env, c.transcript, "", c.log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		k.own(c.k.fence.Claim, generation, claudelaunch.NewSessionID())
-		if err := k.open(context.Background(), nil); !errors.Is(err, shimwire.SessionGone) {
-			t.Fatalf("missing resume at generation %d = %v", generation, err)
-		}
-		k.close()
+	const list = "{\"session\":\"first\",\"complete\":true,\"sources\":[]}\n"
+	write(t, c.sources, list, time.Now())
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	if err := ompsessions.BindKeeperTranscript(ctx, c.k.conn, *c.k.fence, c.transcript); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close(context.Background()) })
+	if _, err := raw.Exec(ctx, "UPDATE public.omp_session_files SET byte_len = byte_len + 1 WHERE path = $1", c.sources); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.wantConversation("while the saved source row is unreadable")
+	if _, err := raw.Exec(ctx, "UPDATE public.omp_session_files SET byte_len = byte_len - 1 WHERE path = $1", c.sources); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.wantConversation("after the binding can read both rows", `{"n":1}`)
+	sources, _, err := ompsessions.Read(ctx, c.conn, c.sources)
+	if err != nil || semanticTranscript(string(sources)) != semanticTranscript(list) {
+		t.Fatalf("the recovered binding lost its complete source list: %q, %v", sources, err)
 	}
 }

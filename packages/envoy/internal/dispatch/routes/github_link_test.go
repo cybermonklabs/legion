@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -24,6 +25,7 @@ import (
 type linkPrincipals struct {
 	email, run string
 	principal  auth.Principal
+	err        error
 }
 
 func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string, auth.Principal) (string, error) {
@@ -35,6 +37,9 @@ func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, 
 }
 
 func (s linkPrincipals) BoundPrincipal(_ context.Context, email, run string) (auth.Principal, bool, error) {
+	if s.err != nil {
+		return auth.Principal{}, false, s.err
+	}
 	if email != s.email || run != s.run {
 		return auth.Principal{}, false, nil
 	}
@@ -304,5 +309,31 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	}
 	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
 		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))
+	}
+}
+
+func TestGitHubLinkPrincipalFailureKeepsTheSignedInCaller(t *testing.T) {
+	t.Parallel()
+	rig := newLinkCompletionRigOn(t, &linkGitHub{}, nil, errors.New("the principal store is unavailable"))
+	for _, path := range []string{githubLinkStartPath, githubLinkCompletePath} {
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, linkOrigin+path, nil)
+			request.Header.Set("Origin", linkOrigin)
+			for _, cookie := range rig.cookies {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			if response.Code != http.StatusInternalServerError || errorCodeOf(t, response) != "IDENTITY_ERROR" {
+				t.Fatalf("the principal lookup failure answered %d %s, want 500 IDENTITY_ERROR", response.Code, response.Body.String())
+			}
+			want := map[string]any{
+				"kind": "user", "person": linkEmail, "scopes": []any{"person", "approve", "p0", "settings", "issue-create"},
+				"sign_in_required": false,
+			}
+			if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), want); problem != "" {
+				t.Error(problem)
+			}
+		})
 	}
 }

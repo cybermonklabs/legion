@@ -860,7 +860,7 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 		body               any
 	}{
 		{"v1/deploys-only-token", http.MethodGet, "/api/v1/issues/NOPE-1", nil},
-		{"v2/deploys-only-token", http.MethodGet, "/api/v2/openapi", nil},
+		{"v2/deploys-only-token", http.MethodGet, "/api/v2/issues/NOPE-1", nil},
 		{"ws/deploys-only-token", http.MethodGet, "/ws/live", nil},
 		{"v1/deploys-recorder-ownership", http.MethodPost, "/api/v1/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
 		{"v2/deploys-recorder-ownership", http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},

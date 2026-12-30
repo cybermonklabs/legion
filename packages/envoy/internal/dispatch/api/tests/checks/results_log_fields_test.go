@@ -218,7 +218,7 @@ func withMergedHead(base, merge string, plant failedReadPlant) failedReadPlant {
 
 func withLanding(plant failedReadPlant) failedReadPlant {
 	return withMergedHead("integration/x", apitest.IntegrationCommit, func(t *testing.T, rig failedReadRig) planted {
-		writeKnownBranchLanding(t, rig.database, 143, "integration/x", "main", strayCommit, apitest.MergeCommit)
+		writeKnownBranchLanding(t, rig.database, 143, "integration/x", "main", apitest.StrayCommit, apitest.MergeCommit)
 		return plant(t, rig)
 	})
 }
@@ -262,7 +262,7 @@ func plantFailedInsert(table string) failedReadPlant {
 }
 
 func plantFailedHeadsOfIssue(t *testing.T, rig failedReadRig) planted {
-	writeHeadOf(t, rig.database, failedReadRepo, 70, rig.issue, prEventOf("opened", apitest.NewHeadCommit, 0))
+	apitest.WriteHeadOf(t, rig.database, failedReadRepo, 70, rig.issue, apitest.PrEventOf("opened", apitest.NewHeadCommit, 0))
 	const what = "a failing read of the heads of an issue"
 	apitest.SeedExec(t, rig.database, what, fmt.Sprintf(`
 		create sequence planted_heads_of_issue_fired;

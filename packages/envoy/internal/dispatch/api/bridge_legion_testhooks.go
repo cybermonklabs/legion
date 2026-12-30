@@ -46,6 +46,8 @@ func CheckStatesSettlerEventsForTest(v *checkStatesSettler) *events.Broker { ret
 
 func CheckStatesSettlerTaskGateForTest(v *checkStatesSettler) **GateReader { return &v.taskGate }
 
+var DelegationBodyRefusalForTest = delegationBodyRefusal
+
 var GateReaderOrdinaryTaskHeadForTest = (*GateReader).ordinaryTaskHead
 
 var GateReaderReturnTaskHeadForTest = (*GateReader).returnTaskHead
@@ -59,6 +61,8 @@ func HeadStatesPullChecksForTest(v *headStates) *[]workflowstore.PullCheckScope 
 var IsReportAcceptanceKeyForTest = isReportAcceptanceKey
 
 var IsReportRefusalKeyForTest = isReportRefusalKey
+
+type IssueDesignGateInputForTest = issueDesignGateInput
 
 type LegionAdmissionBlocksResponseForTest = legionAdmissionBlocksResponse
 
@@ -86,7 +90,7 @@ var ServerQueueApprovalReviewsForTest = (*server).QueueApprovalReviews
 
 var ServerReadLegionBoardForTest = (*server).ReadLegionBoard
 
-func ServerSlowWritesForTest(v *server) *sync.Map { return &v.SlowWrites }
+func ServerSlowWritesForTest(v *server) *sync.Map { return &v.Hooks.SlowWrites }
 
 type SlowWriteArmFieldsForTest struct {
 	Delay    time.Duration
@@ -104,3 +108,29 @@ var TaskReportDecisionForTest = taskReportDecision
 var UncarriedTaskProducerForTest = uncarriedTaskProducer
 
 var UpsertCheckStateForTest = upsertCheckState
+
+var AnswerLegionFenceForTest = answerLegionFence
+
+const FenceCheckTransactionForTest = fenceCheckTransaction
+
+type LegionFenceAnswerForTest = legionFenceAnswer
+
+const LegionFenceChecksMetricForTest = legionFenceChecksMetric
+
+const LegionFenceRaisesMetricForTest = legionFenceRaisesMetric
+
+const LegionFenceRefusedMessageForTest = legionFenceRefusedMessage
+
+var ParseLegionEpochForTest = parseLegionEpoch
+
+const RaiseOutcomeBusyForTest = raiseOutcomeBusy
+
+const RaiseOutcomeInputForTest = raiseOutcomeInput
+
+const RaiseOutcomeNotCheckedForTest = raiseOutcomeNotChecked
+
+const RaiseOutcomeRaisedForTest = raiseOutcomeRaised
+
+const RaiseOutcomeUnchangedForTest = raiseOutcomeUnchanged
+
+var ServerRouteLayersForTest = (*server).routeLayers

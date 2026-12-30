@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
@@ -83,7 +83,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -143,29 +143,12 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	return false
 }
 
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
-}
-
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	return core.ViewerReads(viewer, project), nil
-}
-
-func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return false, err
-	}
-	project, _, err := core.IssueProject(asof.WithoutCut(ctx), pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
-	}
-	return s.callerReads(ctx, caller, project)
+	return viewer.Reads(project), nil
 }
 
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
@@ -189,7 +172,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !core.ViewerReads(reads, object.Project) {
+		if !reads.Reads(object.Project) {
 			hidden[object.Key] = true
 		}
 	}

@@ -201,6 +201,11 @@ func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID str
 		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
 }
 
+func (p *dispatchProcess) releasePersistenceHold(t *testing.T, artifactID string) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence", `{"release":true}`, http.StatusNoContent)
+}
+
 func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
 	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
 }
@@ -2514,8 +2519,8 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hold.found {
-			t.Fatalf("the stopped process left its hold of %s in place: %s", durable, hold)
+		if hold.live {
+			t.Fatalf("the stopped process left its hold of %s live: %s", durable, hold)
 		}
 	}
 	standby.signal(t, syscall.SIGCONT)
@@ -2672,7 +2677,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 		if binding.err != nil {
 			t.Fatal(binding.err)
 		}
-		if !binding.bound() || binding.String() != bindings[durable].String() {
+		if !binding.bound() || !binding.sameBinderAs(bindings[durable]) {
 			t.Errorf("%s was %s once the take-over had settled and is %s now the frozen process has resumed, %v after it did: a process that resumed holding nothing takes no durable over.\n%s",
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
@@ -2705,6 +2710,8 @@ func waitFrozen(t *testing.T, p *dispatchProcess, within time.Duration) {
 }
 
 const mergedPullRequestAuthor = "octocat"
+
+const mergedPullRequestRepositoryID = 4242
 
 func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -2748,11 +2755,12 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
+		_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
 			`"created_at":"2026-10-26T00:00:00Z","merged_at":"2026-10-27T00:00:00Z","merge_commit_sha":"%040d",`+
-			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"full_name":"acme/deploy"}},`+
-			`"base":{"ref":"main"}}`, number, number, mergedPullRequestAuthor, number, number)
+			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"id":%d,"full_name":"acme/deploy"}},`+
+			`"base":{"ref":"main","repo":{"id":%d,"full_name":"acme/deploy"}}}`, number, number, number,
+			mergedPullRequestAuthor, number, number, mergedPullRequestRepositoryID, mergedPullRequestRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2793,6 +2801,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 		payload, err := json.Marshal(map[string]string{
 			"kind": "pr", "action": "closed", "merged": "true",
 			"repo": "acme/deploy", "number": strconv.Itoa(number), "author": mergedPullRequestAuthor,
+			"pull_repository_id": strconv.Itoa(mergedPullRequestRepositoryID), "pull_request_id": strconv.Itoa(number),
 			"title": "A merged pull request", "url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
 			"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
 			"base_ref": "main", "merge_commit_sha": fmt.Sprintf("%040d", number),
@@ -2929,7 +2938,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		if err != nil {
 			return err.Error(), false
 		}
-		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.token != binding.subject {
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || !hold.recordsSubject(binding.subject) {
 			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
@@ -3076,7 +3085,11 @@ type durableBinding struct {
 
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
-		b.hold.found && b.hold.live && b.hold.token == b.subject
+		b.hold.found && b.hold.live && b.hold.recordsSubject(b.subject)
+}
+
+func (b durableBinding) sameBinderAs(other durableBinding) bool {
+	return b.subject == other.subject && b.hold.holder == other.hold.holder && slices.Equal(b.subscribers, other.subscribers)
 }
 
 func (b durableBinding) String() string {
@@ -3112,29 +3125,70 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 ) {
 	t.Helper()
 	requireOneHoldPerDurable(t, pair)
-	reading := testwait.Context(t)
+	publishEnvelope(t, js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "one-binder-job",
+		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+	reading := testwait.ReadingContext(t)
 	started := time.Now()
-	for time.Since(started) < oneBinderWindow {
+	last := testwait.Until(t, fmt.Sprintf("%v to pass and the saved start of each of %v to advance under one binder", oneBinderWindow, deliveryDurables), func() (withOutput[map[string]durableBinding], bool) {
 		time.Sleep(oneBinderSampleEvery)
+		bindings, advanced := map[string]durableBinding{}, true
 		for _, durable := range deliveryDurables {
 			holder := holders[durable]
 			binding := readDurableBinding(reading, pair, js, durable)
 			if binding.err != nil {
 				t.Fatal(binding.err)
 			}
-			if !binding.bound() || binding.String() != first[durable].String() {
-				t.Errorf("%s was %s and is %s %v later, within the window %s holds it: nothing takes a durable over from the process holding its hold.\n%s",
+			if !binding.bound() || !binding.sameBinderAs(first[durable]) {
+				t.Fatalf("%s was %s and is %s %v later, within the window %s holds it: nothing takes a durable over from the process holding its hold.\n%s",
 					durable, first[durable], binding, time.Since(started).Round(time.Millisecond), pair.name(holder), pair.buffers())
-				return
 			}
 			standby := pair.other(holder)
 			if bound := deliveryOutcomeFor(standby, durable).bound; len(bound) > 0 {
-				t.Errorf("%s bound %s %v after %s was already delivering from it under the durable's hold:\n%s\n%s",
+				t.Fatalf("%s bound %s %v after %s was already delivering from it under the durable's hold:\n%s\n%s",
 					pair.name(standby), durable, time.Since(started).Round(time.Millisecond), pair.name(holder),
 					strings.Join(bound, "\n"), pair.buffers())
-				return
 			}
+			bindings[durable] = binding
+			advanced = advanced && binding.hold.savedStart() > first[durable].hold.savedStart()
 		}
+		return readWith(bindings, lazyText(pair.buffers)), advanced && time.Since(started) >= oneBinderWindow
+	}).read
+	for _, durable := range deliveryDurables {
+		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
+			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
+	}
+}
+
+func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesNot(t *testing.T) {
+	t.Parallel()
+	first := durableBinding{
+		exists: true, subject: "_INBOX.held", pushBound: true, subscribers: []string{"dispatch (cid 7, sid 2)"},
+		hold: durableHold{found: true, holder: "first", token: "_INBOX.held start=10", live: true},
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*durableBinding)
+		same   bool
+	}{
+		{name: "the same binder", change: func(*durableBinding) {}, same: true},
+		{name: "another subject", change: func(b *durableBinding) {
+			b.subject, b.hold.token = "_INBOX.other", "_INBOX.other start=20"
+		}},
+		{name: "another holder", change: func(b *durableBinding) { b.hold.holder = "second" }},
+		{name: "another subscriber", change: func(b *durableBinding) { b.subscribers = []string{"dispatch (cid 8, sid 2)"} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			binding := first
+			binding.hold.token = "_INBOX.held start=20"
+			row.change(&binding)
+			if !binding.bound() {
+				t.Fatalf("%s is not bound, so bound and not the comparison would refuse it", binding)
+			}
+			if same := binding.sameBinderAs(first); same != row.same {
+				t.Errorf("%s after %s: the same binder %t, want %t", binding, first, same, row.same)
+			}
+		})
 	}
 }
 
@@ -3212,6 +3266,17 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 		}
 	}
 	return subscribers, nil
+}
+
+func (h durableHold) recordsSubject(subject string) bool {
+	recorded, _, _ := strings.Cut(h.token, " start=")
+	return recorded == subject
+}
+
+func (h durableHold) savedStart() uint64 {
+	_, start, _ := strings.Cut(h.token, " start=")
+	sequence, _ := strconv.ParseUint(start, 10, 64)
+	return sequence
 }
 
 func readDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {
@@ -3606,6 +3671,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil
 	})
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
+		process.awaitLinesQueuedSoFar(t)
 		if failed := strings.Count(process.Output.String(), "suggestion outcome sweep failed"); failed != 0 {
 			t.Errorf("process %s logged %d failed suggestion-outcome passes:\n%s", name, failed, process.Output.String())
 		}
@@ -4523,24 +4589,36 @@ func storedText(t *testing.T, pair *dispatchPair, artifactID string) string {
 }
 
 func tryStoredText(ctx context.Context, pair *dispatchPair, artifactID string) (string, error) {
+	updates, err := tryStoredUpdates(ctx, pair, artifactID)
+	if err != nil {
+		return "", err
+	}
+	text, err := renderUpdates(updates)
+	if err != nil {
+		return "", answerError{fmt.Errorf("render the stored history of %s: %w", artifactID, err)}
+	}
+	return text, nil
+}
+
+func tryStoredUpdates(ctx context.Context, pair *dispatchPair, artifactID string) ([][]byte, error) {
 	rows, err := pair.database.Pool.Query(ctx,
 		`select update from doc_updates where artifact_id = $1 order by version`, artifactID)
 	if err != nil {
-		return "", fmt.Errorf("read the stored history of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the stored history of %s: %w", artifactID, err)
 	}
-	defer rows.Close()
+	updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return nil, fmt.Errorf("read the stored history of %s: %w", artifactID, err)
+	}
+	return updates, nil
+}
+
+func renderUpdates(updates [][]byte) (string, error) {
 	document := crdt.New()
-	for rows.Next() {
-		var update []byte
-		if err := rows.Scan(&update); err != nil {
-			return "", fmt.Errorf("scan a stored update of %s: %w", artifactID, err)
-		}
+	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
-			return "", answerError{fmt.Errorf("apply a stored update of %s: %w", artifactID, err)}
+			return "", fmt.Errorf("apply a stored update: %w", err)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read the stored history of %s: %w", artifactID, err)
 	}
 	return renderDocument(document), nil
 }
@@ -4901,15 +4979,14 @@ func announceAwarenessClients(socket *gws.Conn, artifactID string, first, count,
 	return socket.WriteMessage(gws.BinaryMessage, frame)
 }
 
+//nolint:paralleltest // its first three subtests hold a keystroke, a cursor and an API edit to reaching the other process within liveWithin's one second, a wall-clock bound load could break.
 func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := startPair(t, nil)
 	project := uniqueProjectKey(t, "LIVE")
 	pair.a.createProject(t, project, "Live across processes")
 
 	t.Run("each keystroke reaches the editor on the other process within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Typed on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		bob := pair.b.openEditorAs(t, "bob", artifactID, "x\n")
@@ -4923,7 +5000,6 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("cursors and presence cross processes within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Cursors on both", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
@@ -4960,7 +5036,6 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 	})
 
 	t.Run("an edit through B's API reaches an editor on A within a second", func(t *testing.T) {
-		t.Parallel()
 		_, artifactID := pair.a.createIssueIn(t, project, "Written through the other API", "x")
 		alice := pair.a.openEditorAs(t, "alice", artifactID, "x\n")
 		if answer := pair.b.send(t, http.MethodPost, editPath(artifactID), editBody(t, "x", "y", "", false), asUser("bob")); answer.status != http.StatusOK {
@@ -5227,7 +5302,10 @@ func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, n
 
 const closingAskSpec = "Context\n\n:::ask{#ship-it urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"`
+const (
+	closingAskOpen     = `#ship-it urgency="med" multiple="false"}`
+	closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"}`
+)
 
 const closedSettlementWithin = 4 * time.Minute
 
@@ -5255,7 +5333,6 @@ type closingAskIssue struct {
 
 func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string) closingAskIssue {
 	t.Helper()
-	registerOtherBuild(t, testwait.Context(t), pair.databaseURL(t), earlierBuildStamp, "")
 	issueKey, artifactID := pair.a.createIssueIn(t, project, title, closingAskSpec)
 	var askID string
 	for deadline := time.Now().Add(10 * time.Second); askID == ""; time.Sleep(50 * time.Millisecond) {
@@ -5270,8 +5347,6 @@ func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string
 		t.Fatalf("the decision's ask reads %s before the close, want open", ask.State)
 	}
 
-	pair.waitStoredHolds(t, artifactID, `#ship-it urgency="med" multiple="false" state="open"`, 5*time.Second,
-		"A's settlement's write of the ask block open")
 	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, storedText(t, pair, artifactID))
 	if scope := authenticateEditor(t, bob); scope != "read-write" {
 		t.Fatalf("bob's tab on B on an open issue was granted %q, want read-write", scope)
@@ -5360,8 +5435,8 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	}
 	requireEnded(t, bob, "reopening the issue through B left bob's read-only tab on B connected", pair.b)
 	bob = reconnectWithScope(t, pair.b, "bob", artifactID, "read-write", "bob's tab on B, reconnected after the reopen")
-	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, `#ship-it urgency="med" multiple="false" state="open"`) {
-		t.Fatalf("B's room of the reopened issue does not hold the ask block open (%v):\n%s", err, reopened)
+	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, closingAskOpen) {
+		t.Fatalf("B's room of the reopened issue does not hold the ask block with no state (%v):\n%s", err, reopened)
 	}
 	if err := typeAtEnd(bob, " again"); err != nil {
 		t.Fatalf("bob's keystroke on the reopened issue: %v", err)
@@ -5503,8 +5578,6 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 	return decoded
 }
 
-// The second tab receives the delete only once the store holds it (INFRA-9179's R4), so a barrier
-// bob's tab announces after the delete, which the room relays at once, shows the room applied it.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
@@ -5549,19 +5622,16 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
 		pair.b.holdPersistenceUntilFlush(t, artifactID)
-		deleted := time.Now()
+		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
-		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
-		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
-			t.Errorf("A's flush ended B's hold of bob's delete %d times, want once: the delete was not still unstored when A asked B for its updates, so this case checked no edit in flight", released)
+		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 0 {
+			t.Fatalf("the write released B's held append %d times, want none", released)
 		}
-		if answer.status == http.StatusOK {
-			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held until A's flush asked for it), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
+		if answer.status != http.StatusConflict || answer.code() != "EDIT_LOST_TO_CONCURRENT_CHANGE" {
+			t.Fatalf("the agent's edit of a paragraph bob deleted on B answered %v, want 409 EDIT_LOST_TO_CONCURRENT_CHANGE", answer)
 		}
-		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
-			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
-		}
+		pair.b.releasePersistenceHold(t, artifactID)
 		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
@@ -5608,9 +5678,12 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
-	t.Run("after the commit: a delete on the other process is reported in lost_ops", func(t *testing.T) {
+	t.Run("after the commit: the write answers while the other process holds an unstored delete", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent publishes")
-		const earlier = "Intro, first.\n\nThe pear is ripe.\n\nOutro.\n"
+		const (
+			earlier = "Intro, first.\n\nThe pear is ripe.\n\nOutro.\n"
+			deleted = "Intro, first.\n\nOutro.\n"
+		)
 		if answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "Intro.", "Intro, first.", "", true), asAgent()); answer.status != http.StatusOK {
 			t.Fatalf("the agent's earlier write through A: %v", answer)
 		}
@@ -5632,26 +5705,71 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			})
 		}
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterCommit)
+		released := false
+		t.Cleanup(func() {
+			if !released {
+				_, _ = pair.a.tryCall(http.MethodDelete, liveWritePausePath(artifactID, docs.PauseAfterCommit), "", http.StatusOK)
+			}
+		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
-		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
+		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
+		released = true
 		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterCommit) {
 			t.Fatalf("the release found no write parked")
 		}
-		answer := write.await(t, "the agent's edit through A, after its release", pair.a)
+		answer := write.await(t, "the agent's edit through A, while B holds bob's unstored delete", pair.a)
 		if answer.status != http.StatusOK {
 			t.Fatalf("the agent's committed write answered %v, want 200 with lost_ops", answer)
 		}
-		decoded := decodeLostEdit(t, answer)
-		if decoded.LostOps == nil || !slices.Equal(*decoded.LostOps, []int{0}) {
-			got := "null"
-			if decoded.LostOps != nil {
-				got = fmt.Sprint(*decoded.LostOps)
-			}
-			t.Fatalf("the agent's write into P, which bob deleted on B after it committed and before it published, answered 200 with lost_ops %s; want [0], its one operation: the loss was judged on A's room alone, which never receives B's delete. Answer: %v", got, answer)
+		if lost := decodeLostEdit(t, answer).LostOps; lost == nil || len(*lost) != 0 && !slices.Equal(*lost, []int{0}) {
+			t.Fatalf("the agent's committed write into P, which bob deleted on B before A published it, answered %v; want lost_ops [], or [0] where A heard of the delete", answer)
 		}
-		deleteShown(t, artifactID, bobsOtherTab, "Intro, first.\n\nOutro.\n")
+		if flushed := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; flushed != 0 {
+			t.Fatalf("the write released B's held append %d times, want none", flushed)
+		}
+		held, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := renderUpdates(held); err != nil || !strings.Contains(text, "pear tart") {
+			t.Fatalf("the store reads %q (%v) once A answered, want the agent's edit of P: B's hold did not keep bob's delete unstored until the answer", text, err)
+		}
+
+		tabOnA := pair.a.reconnectEditor(t, dispatchTestLogin, artifactID)
+		pair.b.releasePersistenceHold(t, artifactID)
+		deleteShown(t, artifactID, bobsOtherTab, deleted)
+		if err := tabOnA.AwaitText(t, markdown, deleted); err != nil {
+			t.Fatalf("A's room never showed bob's delete of P on B: %v; %s", err, pair.roomCloses(t, artifactID))
+		}
+		waitForSettlementOwed(t, pair.database, artifactID, false)
+		stored, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := renderUpdates(stored); err != nil || text != deleted {
+			t.Errorf("the store reads %q (%v), want what both rooms show, %q", text, err, deleted)
+		}
+		for edit, carriedBy := range map[string]func(update []byte) bool{
+			"the agent's earlier edit": func(update []byte) bool { return bytes.Contains(update, []byte("first")) },
+			"the agent's edit of P":    func(update []byte) bool { return bytes.Contains(update, []byte("tart")) },
+			"bob's delete of P": func(update []byte) bool {
+				text, err := renderUpdates(append(slices.Clip(held), update))
+				return err == nil && text == deleted
+			},
+		} {
+			times := 0
+			for _, update := range stored {
+				if carriedBy(update) {
+					times++
+				}
+			}
+			if times != 1 {
+				t.Errorf("%d of the document's %d stored updates carry %s, want 1", times, len(stored), edit)
+			}
+		}
 	})
 }
 

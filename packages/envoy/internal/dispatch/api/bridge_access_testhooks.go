@@ -4,15 +4,15 @@ package api
 
 import (
 	"context"
-
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const AnswerEndedQueryForTest = answerEndedQuery
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
@@ -22,11 +22,15 @@ func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Co
 	return v.run
 }
 
+var DeploysOnlyRefusalForTest = deploysOnlyRefusal
+
 func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
 
 type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
+
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 
@@ -56,8 +60,6 @@ var ReplayedBrokerBodyForTest = replayedBrokerBody
 
 var RouteFactsOfForTest = routeFactsOf
 
-var ServerAllowedProjectLoginForTest = (*server).AllowedProjectLogin
-
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
 var ServerBrokerReplayForTest = (*server).brokerReplay
@@ -66,23 +68,23 @@ func ServerBrokerRoutesForTest(v *server) *map[string]bool { return &v.BrokerRou
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 
-var ServerDecideBrokerTokenForTest = (*server).decideBrokerToken
-
 var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
 
-var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
-
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
+
+var ServerJudgeSignInForTest = (*server).judgeSignIn
+
+var ServerJudgeV2AuthoritiesForTest = (*server).judgeV2Authorities
+
+var ServerJudgeV2BodyForTest = (*server).judgeV2Body
+
+var ServerListSessionAnswersForTest = (*server).listSessionAnswers
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
 
-func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
-
 var ServerMountBrokerReplaysForTest = (*server).mountBrokerReplays
-
-var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
 var ServerRelayBrokerRefusalV2ForTest = (*server).RelayBrokerRefusalV2
 
@@ -100,6 +102,8 @@ var ServerWriteBrokerUnansweredForTest = (*server).WriteBrokerUnanswered
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
 
+var ServerWriteMemberOwnsForTest = (*server).writeMemberOwns
+
 type SessionMoveAnswerForTest = sessionMoveAnswer
 
 type SessionMoveConsumedForTest = sessionMoveConsumed
@@ -115,7 +119,5 @@ const StoredOwnRefusalForTest = storedOwnRefusal
 const TextNotFoundMessageForTest = textNotFoundMessage
 
 var TokenScopesForTest = tokenScopes
-
-var VaryOnDisplayTreesForTest = varyOnDisplayTrees
 
 var WithDocumentSocketCallerForTest = withDocumentSocketCaller

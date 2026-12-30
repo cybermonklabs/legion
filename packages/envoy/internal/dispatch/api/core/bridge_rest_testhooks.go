@@ -12,13 +12,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ApproveOnlyRequestForTest = approveOnlyRequest
-
-const AskOwnerForTransitionQueryForTest = askOwnerForTransitionQuery
-
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
-
-const BodyUploadForTest = BodyUploadForAPI
 
 const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
 
@@ -28,7 +22,11 @@ const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
 
 const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
 
-type CliBindingForTest = cliBinding
+var ChooseGoingRouteForTest = ChooseGoingRoute
+
+type CliBindingForTest = CliBinding
+
+var CommandUUIDForTest = CommandUUID
 
 var CommentThreadPageQueryForTest = commentThreadPageQuery
 
@@ -67,6 +65,14 @@ func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
+
+type JudgedRouteForTest = judgedRoute
+
+func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
+
+var LensAddressForTest = LensAddress
+
+var LensKindNamedForTest = LensKindNamed
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -112,13 +118,9 @@ func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenAppr
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }
 
-func NewThreadPageForTest(f ThreadPageFieldsForTest) *ThreadPage {
-	return &ThreadPage{limit: f.Limit}
-}
-
 const NoRequirementsGapForTest = NoRequirementsGap
 
-var NoSetterRecordedForTest = NoSetterRecorded
+var OneFileOfEachKindForTest = oneFileOfEachKind
 
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
@@ -150,23 +152,15 @@ type PersonMarksLockForTest = personMarksLock
 
 const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
-func PutChangesNothingForTest[T any](sent, current T, setter PutSetter, caller string) bool {
-	return PutChangesNothing[T](sent, current, setter, caller)
-}
+type ProjectResolverForTest = ProjectResolver
 
-type PutSetterForTest = PutSetter
-
-var QueueLocalSettingForTest = QueueLocalSetting
+var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
 var ReadHeadCIRecordsForTest = ReadHeadCIRecords
 
 var ReadJSONBodyForTest = ReadJSONBody
-
-var ReadOnlyCredentialForTest = readOnlyCredential
-
-var ReaderArtifactAsksQueryOpenForTest = readerArtifactAsksQueryOpen
 
 type ReasoningEndForTest = ReasoningEnd
 
@@ -176,13 +170,25 @@ var RelatedRecordRetryableForTest = relatedRecordRetryable
 
 func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
 
+const ReplyChainQueryForTest = ReplyChainQuery
+
 var RequestSessionForTest = RequestSession
 
 var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
 
+var RuleAtCallOfForTest = RuleAtCallOf
+
+func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
+
+func RuleStepDecodedForTest(v *RuleStep) *V2Request { return v.Decoded }
+
+func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
+
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
+
+const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
 var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 
@@ -191,8 +197,6 @@ var SearchFailedForTest = SearchFailed
 const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
 
 const ServerTransactionBoundForTest = ServerTransactionBound
-
-var SetByForTest = SetBy
 
 var SocketRouteForTest = SocketRoute
 
@@ -212,10 +216,6 @@ type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
 
-type ThreadPageFieldsForTest struct {
-	Limit int
-}
-
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
@@ -226,10 +226,10 @@ var V2BodyArmForTest = V2BodyArm
 
 func V2BodyForTest[T any](r *http.Request) T { return V2Body[T](r) }
 
-func V2QueryForTest[T any](r *http.Request) T { return V2Query[T](r) }
-
 func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
 var V2UploadForTest = v2Upload
+
+var ArtifactKindForTest = artifactKind

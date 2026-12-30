@@ -50,7 +50,7 @@ func TestARouteOffersProblemContentOnlyInTheProblemForm(t *testing.T) {
 				routes[index].RefusalForm = core.RefusalProblem
 			}
 		}
-		rendered, err := api.RenderV2OpenAPIDocumentForTest(routes)
+		rendered, err := api.RenderV2OpenAPIDocumentForTest(routes, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,8 +115,12 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 		}
 		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
 			other++
-			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != "ErrorBody" || len(def) != 1 {
-				t.Errorf("%s is not in the problem form, and its default answer lists %v, want ErrorBody under application/json alone", name, def)
+			plain := "ErrorBody"
+			if core.KeyedMethodForTest(route) {
+				plain = "ErrorBodyWithInvocationSteps"
+			}
+			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != plain || len(def) != 1 {
+				t.Errorf("%s is not in the problem form, and its default answer lists %v, want %s under application/json alone", name, def, plain)
 			}
 			for _, status := range slices.Sorted(maps.Keys(responses)) {
 				if content := apitest.OpenAPIAt(responses, status, "content"); content[apirefusal.ProblemContentType] != nil {

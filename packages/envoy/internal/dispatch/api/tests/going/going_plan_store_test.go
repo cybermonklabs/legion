@@ -229,7 +229,7 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 						t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 					}
 					viewer, err := api.ServerViewerOfForTest(served, t.Context(), caller)
-					if err != nil || !core.ViewerReadsForTest(viewer, "OPEN") || core.ViewerReadsForTest(viewer, "VAULT") != (login == "alice") {
+					if err != nil || !viewer.Reads("OPEN") || viewer.Reads("VAULT") != (login == "alice") {
 						t.Fatalf("project access fixture for %s: %+v, %v; only Alice should see VAULT", login, viewer, err)
 					}
 				}
@@ -427,7 +427,7 @@ func e4RequireProjectAccess(t *testing.T, served *api.ServerForTest, login, proj
 		t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 	}
 	viewer, err := api.ServerViewerOfForTest(served, t.Context(), caller)
-	if err != nil || core.ViewerReadsForTest(viewer, project) != want {
+	if err != nil || viewer.Reads(project) != want {
 		t.Fatalf("%s access to %s: viewer=%+v err=%v, want readable=%t", login, project, viewer, err, want)
 	}
 }
@@ -833,8 +833,8 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 					t.Fatalf("resolve %s's sign-in: actor=%s human=%t err=%v", login, caller.ID, human, err)
 				}
 				viewer, err := api.ServerViewerOfForTest(served, ctx, caller)
-				if err != nil || !viewer.AnyPrivate || core.ViewerReadsForTest(viewer, project) != want {
-					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, core.ViewerReadsForTest(viewer, project), want, viewer, err)
+				if err != nil || !viewer.AnyPrivate || viewer.Reads(project) != want {
+					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, viewer.Reads(project), want, viewer, err)
 				}
 			}
 			ownerCookie, _ := signIn(owner, "Alice")

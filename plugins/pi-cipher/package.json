@@ -1,0 +1,24 @@
+{
+  "name": "@sjawhar/pi-cipher",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "description": "Cipher for Oh My Pi: the agent-secrets skill",
+  "type": "module",
+  "omp": {
+    "skills": [
+      "dist/skills"
+    ]
+  },
+  "files": [
+    "dist/skills",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "scripts": {
+    "prepack": "../../scripts/pi-plugin-prepack.sh",
+    "postpack": "rm -rf dist/skills"
+  }
+}

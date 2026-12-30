@@ -62,6 +62,17 @@ func (f Form) String() string {
 // ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
 const ProblemContentType = "application/problem+json"
 
+// InvocationStepsMember is the member under which the refusal of a keyed /api/v2 write in form f
+// carries the steps of the request's invocation: invocation_steps in a problem, whose own steps
+// member is the steps of a refused write of several (dispatchwire.ProblemStep), and steps in every
+// other form.
+func InvocationStepsMember(f Form) string {
+	if f == V2Problem {
+		return "invocation_steps"
+	}
+	return "steps"
+}
+
 // ErrorBody is the body of a plain refusal: the code's name for the version the refusal is
 // written under, and the message.
 type ErrorBody struct {

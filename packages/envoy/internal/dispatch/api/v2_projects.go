@@ -18,10 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,7 +74,7 @@ type projectV2 struct {
 	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
-const projectV2Query = `
+var projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
 		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
@@ -333,7 +336,7 @@ func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
 	return stored.Enabled &&
-		core.PutChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, core.NoSetterRecorded, "")
+		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
 type architectureSyncV2Input struct {
@@ -364,7 +367,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		synced, err := s.Deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, source.Repo))
 			return
 		case err != nil && synced.Project == "":
 			s.WriteHandlerError(w, r, err)
@@ -373,6 +376,17 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, synced)
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+}
+
+func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
+		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
+	}
+	if !held {
+		return projectSourceMissingError(key)
+	}
+	return nil
 }
 
 func namedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
@@ -619,7 +633,7 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 		slices.Reverse(acts)
 	}
 	page := core.PageOf(acts, query.PageQuery)
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, page)
@@ -674,7 +688,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := s.relatedChecksReportOf(r.Context(), &report, filter); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, filter); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

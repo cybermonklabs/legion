@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -27,12 +29,11 @@ import (
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select a.author->>'id', count(*)::int
-		from asks a
-		left join issues i on i.key = a.issue_key
-		where a.state = 'open'
+		from `+askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen)+` a
+		where a.row_open
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
-			and (i.key is null or i.closed_at is null)
+			and a.issue_open
 		group by a.author->>'id'
 	`, sessionIDs)
 	if err != nil {
@@ -147,7 +148,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 	for _, session := range sessions {
 		var lastActivity *string
 		if createdAt, ok := activity[session.SessionID]; ok {
-			lastActivity = core.TimestampPtr(&createdAt)
+			lastActivity = apiform.TimestampPtr(&createdAt)
 		}
 		session.Host = cmp.Or(session.Host, session.MachineID)
 		rows = append(rows, core.AgentResponse{

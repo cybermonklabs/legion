@@ -56,10 +56,6 @@ const siblingChecksRewordedAgain = ":::check{#k1 surface=\"cli\" run=\"go test .
 	"A sibling check nobody reworded.\n" +
 	":::\n"
 
-const (
-	strayCommit = "5555555555555555555555555555555555555555"
-)
-
 // Dispatch reads issue_role_session_holders, so a result the second session of a role records —
 // the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
 // per role, so a reader of the fold would store "" for the dropped session.
@@ -1133,7 +1129,7 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESM", "acme/widgets", "Merged results")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	onTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil)))
-	offTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	offTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 	before := calls.Load()
 	if before != 0 {
 		t.Fatalf("recording a result made %d compare calls, want none", before)
@@ -1166,7 +1162,7 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", 41, apitest.HeadCommit, issue.Key, "integration/x", apitest.IntegrationCommit)
 
 	onBase := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", apitest.IntegrationCommit, nil)))
-	offBase := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", strayCommit, nil)))
+	offBase := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", apitest.StrayCommit, nil)))
 	trunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k5", "pass", apitest.IntegrationCommit, nil)))
 
 	read := apitest.ReadResults(t, handler, issue.Key)
@@ -1265,7 +1261,7 @@ func TestAfterMergeResultWaitsWhenTheMergedRowNamesNoBaseBranch(t *testing.T) {
 	apitest.WriteHeadOnBase(t, database, "acme/widgets", 45, apitest.HeadCommit, "merged", issue.Key, "")
 
 	onTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil)))
-	offTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	offTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	if compared := apitest.CheckOf(t, read, "k2").ComparedWith; len(compared) != 1 || compared[0].Branch != "trunk" {
@@ -1330,7 +1326,7 @@ func TestAfterMergeResultUsesTheGitHubDefaultBranch(t *testing.T) {
 
 	onBase := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", apitest.IntegrationCommit, nil)))
 	onTrunk := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", apitest.MergeCommit, nil)))
-	onNeither := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", strayCommit, nil)))
+	onNeither := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k4", "pass", apitest.StrayCommit, nil)))
 	trunkCheck := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k5", "pass", apitest.IntegrationCommit, nil)))
 
 	read := apitest.ReadResults(t, handler, issue.Key)
@@ -1367,7 +1363,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", 47, apitest.HeadCommit, issue.Key, "main", apitest.MergeCommit)
 
 	landed := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil)))
-	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
 	before := calls.Load()
 	read := apitest.ReadResults(t, handler, issue.Key)
@@ -1398,7 +1394,7 @@ func TestDefaultBranchResultUsesTheLandingOfADeletedSideBranch(t *testing.T) {
 
 	onTrunk := testserver.RecordStored(t, handler, issue.Key, "k5", apitest.MergeCommit)
 	merge := testserver.RecordStored(t, handler, issue.Key, "k5", apitest.BaseMergeCommit)
-	onNeither := testserver.RecordStored(t, handler, issue.Key, "k5", strayCommit)
+	onNeither := testserver.RecordStored(t, handler, issue.Key, "k5", apitest.StrayCommit)
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.StandsAt(t, read, "k5", onTrunk.ID, "a result at the default-branch landing", model.CommitAtBasis, false)
@@ -1427,7 +1423,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	apitest.RecordMerge(t, database, "acme/widgets", 51, issue.Key, "main")
 
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
-	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
 	ctx := context.Background()
 	resolved := stamps.Now()
@@ -1473,7 +1469,7 @@ func TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed(t *testing.T) {
 	apitest.RecordMerge(t, database, "acme/hidden", 52, issue.Key, "integration/x")
 
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
-	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
@@ -1494,10 +1490,10 @@ func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "RESD5", "acme/widgets", "Merged, no App key")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	apitest.RecordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
-	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
+	writeBranchAnswer(t, database, "acme/widgets", "integration/x", apitest.StrayCommit, false)
 
 	merge := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.BaseMergeCommit, nil)))
-	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 	read := apitest.ReadResults(t, handler, issue.Key)
 	apitest.ComparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 	for _, result := range []apitest.RecordedResult{merge, stray} {
@@ -1521,7 +1517,7 @@ func TestAfterMergeResultIsUnknownWhenTheDefaultBranchCompareFails(t *testing.T)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", 49, apitest.HeadCommit, issue.Key, "main", apitest.MergeCommit)
 
-	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", strayCommit, nil)))
+	stray := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k2", "pass", apitest.StrayCommit, nil)))
 
 	before := compares.Load()
 	read := apitest.ReadResults(t, handler, issue.Key)
@@ -2988,7 +2984,7 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.Store, options.CiRecord = storetest.Open(t), apitest.NewCIRecordRig(t)
-	reads := &countingCIReader{reader: cievents.StoreReader{Queryer: options.Store.Pool}}
+	reads := &apitest.CountingCIReader{Reader: cievents.StoreReader{Queryer: options.Store.Pool}}
 	options.CiEvidence = reads
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
@@ -3004,7 +3000,7 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	assertDerived(t, apitest.CheckOf(t, read, "c1"), 51, apitest.CiCheckRun, "success", "pass", apitest.HeadCommit)
 	assertDerived(t, apitest.CheckOf(t, read, "c2"), 52, "lint", "failure", "fail", apitest.HeadCommit)
 	apitest.AssertCI(t, apitest.CheckOf(t, read, "c3"), "build", model.CIStateNoResult, "absent", apitest.CiUnconcludedLineOf("c3", "build", "absent"))
-	if got := reads.reads.Load(); got != 1 {
+	if got := reads.Reads.Load(); got != 1 {
 		t.Fatalf("one answer read the head's CI record %d times, want once for three checks", got)
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the read of three checks at one head")
@@ -3014,7 +3010,7 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, ordinary), "k1"); check.CI != nil {
 		t.Fatalf("an ordinary check carries ci %+v, want none", check.CI)
 	}
-	if got := reads.reads.Load(); got != 1 {
+	if got := reads.Reads.Load(); got != 1 {
 		t.Fatalf("an issue holding no check CI proves read the CI record %d times, want none", got-1)
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the read of an issue holding no check CI proves")

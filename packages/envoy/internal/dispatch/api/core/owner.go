@@ -57,6 +57,41 @@ const (
 	RefusesDeleted DeletedDocument = true
 )
 
+func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
+	artifact, err := s.LoadArtifact(ctx, q, id)
+	if err == nil && deleted == RefusesDeleted {
+		err = ArtifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, Owner{}, err
+	}
+	if err := RefuseNoProjectDocument(version, artifact); err != nil {
+		return model.Artifact{}, Owner{}, err
+	}
+	return artifact, DocumentOwner(artifact.ID), nil
+}
+
+// refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
+func RefuseNoProjectDocument(version ApiVersion, artifact model.Artifact) error {
+	if artifact.IssueKey != nil {
+		return Errorf(
+			apicode.ArtifactLinked,
+			"artifact belongs to issue %s; use %s/issues/%s/...",
+			*artifact.IssueKey,
+			VersionPrefix(version),
+			*artifact.IssueKey,
+		)
+	}
+	if artifact.SessionID != nil {
+		return Errorf(
+			apicode.ArtifactAgentOwned,
+			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
+			*artifact.SessionID,
+		)
+	}
+	return nil
+}
+
 func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
@@ -95,14 +130,28 @@ func (s *Server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Ow
 func (s *Server) LockOwnerForWrite(
 	ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite,
 ) (*string, error) {
-	status, open, err := OwnerStatus(ctx, owner, LockedOwnerRead(tx), RefusesDeleted)
+	_, status, err := HoldOwnerForWrite(ctx, tx, owner, write)
+	return status, err
+}
+
+func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite) (store.OwnerLock, *string, error) {
+	lock, status, open, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
 	if err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	if err := RefuseClosed(open, write); err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
-	return status, nil
+	return lock, status, nil
+}
+
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner, deleted DeletedDocument) (store.OwnerLock, *string, bool, error) {
+	var lock store.OwnerLock
+	status, open, err := OwnerStatus(ctx, owner, func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) (err error) {
+		lock, err = store.HoldOwnerAndRead(ctx, tx, owner, sql, args, dest...)
+		return err
+	}, deleted)
+	return lock, status, open, err
 }
 
 func OwnerInvalid() error {
@@ -166,12 +215,16 @@ func refuseMissingArtifact(err error) error {
 
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
-func (s *Server) RefuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
+func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
-	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(pool), RefusesDeleted)
+	return OpenOwnerRefusal(ctx, pool, owner, write)
+}
+
+func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {
+	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(q), RefusesDeleted)
 	if err != nil {
 		return err
 	}

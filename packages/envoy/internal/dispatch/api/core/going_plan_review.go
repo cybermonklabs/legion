@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"

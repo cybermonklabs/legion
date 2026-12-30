@@ -153,17 +153,21 @@ func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, er
 	WriteErrorWithFields(w, r, form, err, nil)
 }
 
+// ErrorFields includes the former host information in an identity error response.
+type ErrorFields struct {
+	Former  bool     `json:"former"`
+	Origins []string `json:"origins"`
+}
+
 // WriteErrorWithFields includes route-specific fields in the identity error response.
-// It takes ownership of fields so the refusal can reuse the same JSON object.
-func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error, fields map[string]any) {
-	if fields == nil {
-		fields = make(map[string]any, 2)
-	}
+func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
 	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
-		fields["code"] = name
-		fields["error"] = message
-		return fields
+		return struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+			*ErrorFields
+		}{Code: name, Error: message, ErrorFields: fields}
 	})
 }
 

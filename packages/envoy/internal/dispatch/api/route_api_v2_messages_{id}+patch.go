@@ -19,7 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"text. A message of a closed issue is edited too. A message " +
 			"of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. " +
 			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
-			"past a bound, 404 MESSAGE_NOT_FOUND.",
+			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
+			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
+			"that the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).editMessageV2,
 		Resource: "messages", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editMessageInput{}},

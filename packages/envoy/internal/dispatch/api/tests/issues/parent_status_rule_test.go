@@ -55,14 +55,6 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-func createUnder(parent, title string) apitest.RuleWrite {
-	body := map[string]any{"project": apitest.RuleProject, "title": title, "force": true}
-	if parent != "" {
-		body["parent"] = parent
-	}
-	return apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: body}
-}
-
 type ruleHolder struct {
 	key, title, status, relation, sentence string
 }
@@ -108,7 +100,7 @@ var reparentAndCreateBreaches = []ruleBreach{
 	}},
 	{"an issue filed under a done parent", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
 		parent := rig.File(t, "Shipped parent", "done", "")
-		return createUnder(parent, "Late child"), []ruleHolder{
+		return apitest.CreateUnder(parent, "Late child"), []ruleHolder{
 			{parent, "Shipped parent", "done", "parent", parent + " (done) is the parent of the new issue and is done"},
 		}
 	}},
@@ -185,7 +177,7 @@ func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	rig := testserver.NewRuleRig(t, true)
 	requireRuleRefusals(t, rig, reparentAndCreateBreaches)
 	parent := rig.File(t, "Parent still on the backlog", "backlog", "")
-	created := rig.Send(t, createUnder(parent, "Child of an unstarted parent"))
+	created := rig.Send(t, apitest.CreateUnder(parent, "Child of an unstarted parent"))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create under a parent on the backlog: status=%d body=%s, want 201", created.Code, created.Body.String())
 	}
@@ -319,7 +311,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 				t.Fatalf("run the close's update: %v", err)
 			}
 		}
-		create := createUnder(parent, "Child filed during the close")
+		create := apitest.CreateUnder(parent, "Child filed during the close")
 		requireRuleRefusal(t, create.String(), race(t, rig, first, create, closeFirst), []ruleHolder{
 			{parent, "Parent closed before the create", "done", "parent", parent + " (done) is the parent of the new issue and is done"},
 		})

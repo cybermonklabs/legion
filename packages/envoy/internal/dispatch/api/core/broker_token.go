@@ -19,21 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-func isDispatchJudge(r *http.Request) bool {
-	actor, ok := resolvedActor(r.Context())
-	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+func isDispatchJudge(actor model.Actor) bool {
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func judgeAdmits(admission *JudgeAdmission, r *http.Request) bool {
-	credential := ResolvedCredential(r.Context())
-	if admission == nil || r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
-		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+func hasDispatchJudgeShape(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly &&
+		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+}
+
+func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+	if admission == nil || method != http.MethodGet {
 		return false
 	}
-	return admission.Slug == "" || r.PathValue("slug") == admission.Slug
+	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
 type BrokerSocketKeptKey struct{}
@@ -55,7 +58,7 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
-func ErrNoBrokerConfigured() *ApiError {
+func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
@@ -105,7 +108,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
+	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
 }
 
@@ -184,7 +187,14 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	return actor
 }
 
-func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*ApiError, bool) {
+func notedSession(session string, credential *model.Credential) string {
+	if credential != nil && credential.Delegated {
+		return credential.ActingSession
+	}
+	return session
+}
+
+func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
@@ -219,7 +229,7 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
@@ -300,11 +310,11 @@ func (records *sessionRecords) Forget() {
 	records.forgotten++
 }
 
-func proofStoreFault(err error) string {
+func proofStoreFault(ctx context.Context, err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timeout"

@@ -102,6 +102,9 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues;
+SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
+WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
+\gexec
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
@@ -272,8 +275,8 @@ SEARCH_DELETION_IDS = {
     "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
 }
 RESTORE_PARTS = (
-    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
-    "rewrite", "indexes", "analyze", "restart", "textsearch",
+    "start", "download", "read_versions", "migrate", "prepare", "load", "version_texts", "sequences",
+    "keys", "labels", "projections", "state", "rewrite", "indexes", "analyze", "restart", "textsearch",
 )
 RESTORE_KINDS = (
     "account", "cascade", "deleted", "file", "ignored", "in_force", "key", "night", "refused",

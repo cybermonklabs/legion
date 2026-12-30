@@ -254,5 +254,3 @@
 ["TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers"]	300
 ["TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed"]	300
 ["TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs"]	300
-["TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent"]	300
-["TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent"]	300

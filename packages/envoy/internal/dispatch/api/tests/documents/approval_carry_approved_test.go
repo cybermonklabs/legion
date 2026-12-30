@@ -29,14 +29,14 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 			asks := apitest.SettledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
 			apitest.AnswerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
 
-			setLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.shown})
-			apitest.WhileTheReleaseBeforeServes(t, database, func() {
-				named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the " + tc.attribute + " other than the row's", "actor": apitest.SessionActor()})
-				if named.Code != http.StatusCreated {
-					t.Fatalf("name the version showing the %s other than the row's: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
-				}
-			})
+			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.shown})
+			live := apitest.LiveTree(t, documents, issue.PrimaryArtifactID)
+			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the " + tc.attribute + " other than the row's", "actor": apitest.SessionActor()})
+			if named.Code != http.StatusCreated {
+				t.Fatalf("name the version showing the %s other than the row's: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
+			}
 			apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
+			apitest.StoreAsTheLatestVersion(t, database, issue.PrimaryArtifactID, live)
 			shown := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2)
 			if !strings.Contains(shown, tc.rendered) {
 				t.Fatalf("version 2 = %s, want it to show the %s other than the row's on the block alice answered", shown, tc.attribute)

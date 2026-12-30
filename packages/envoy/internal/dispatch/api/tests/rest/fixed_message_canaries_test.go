@@ -110,7 +110,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	topic := "notifications.dispatch.issue." + key + ".>"
 	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
 	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport}}))
-	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic})
+	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
 	apitest.RequireCarries(t, "the listener client's unsubscribe", err, canary)
 
 	broker := events.NewBroker()

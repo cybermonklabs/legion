@@ -1,0 +1,216 @@
+package routes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
+)
+
+// MaxInstructions is the most characters of the instructions that a person gives a rewording.
+const MaxInstructions = 2_000
+
+const (
+	rewriteRoute    = "/api/v1/asks/{id}/rewrites"
+	instructedRoute = "/api/v1/asks/{id}/instructed-rewrites"
+)
+
+// AskRewriteInput are a person's instructions to the model that rewords an ask.
+type AskRewriteInput struct {
+	Instructions string `json:"instructions"`
+}
+
+// AskRewriteAnswer is what a request for a rewording came to.
+type AskRewriteAnswer struct {
+	AskID   string                      `json:"ask_id"`
+	Started bool                        `json:"started"`
+	Rewrite displaymodel.AskRewriteRead `json:"rewrite"`
+}
+
+// Rewrite has a model reword an ask.
+func (h *Routes) Rewrite(w http.ResponseWriter, r *http.Request) {
+	h.rewrite(w, r, rewriteRoute, func() (string, error) { return "", h.refuseBody(r) })
+}
+
+// RewriteWithInstructions has a model reword an ask as a person instructs it. body is the body that
+// input was read from, and undeclared are its members that input does not hold.
+func (h *Routes) RewriteWithInstructions(w http.ResponseWriter, r *http.Request, input AskRewriteInput, body []byte, undeclared []string) {
+	h.rewrite(w, r, instructedRoute, func() (string, error) { return instructionsOf(input, body, undeclared) })
+}
+
+func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, instructions func() (string, error)) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return
+	}
+	id, ok := h.askID(w, r)
+	if !ok {
+		return
+	}
+	run := asking.NewRun{AskID: id}
+	var err error
+	if run.Instructions, err = instructions(); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	if run.Viewer, ok = h.projectReader(w, r, caller, id); !ok {
+		return
+	}
+	with, hasModel, err := h.Kit.RewriteModel(r)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	run.HasModel = hasModel
+	requested, err := h.Asks.StartRun(r.Context(), run, person)
+	if requested.Found {
+		h.Kit.RunRewrite(r.Context(), person, route, requested, with)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	answer := AskRewriteAnswer{AskID: id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+		reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
+	})
+	h.Kit.Answer(w, http.StatusAccepted, answer)
+}
+
+func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string) (model.Viewer, bool) {
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return viewer, false
+	}
+	reads, err := h.Asks.Reads.InProjectOf(r.Context(), viewer, id)
+	switch {
+	case err != nil:
+		h.Kit.Refuse(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
+	case !reads:
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.NotFound, "no ask has the id %s", id))
+	}
+	return viewer, err == nil && reads
+}
+
+func (h *Routes) refuseBody(r *http.Request) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes))
+	if err != nil {
+		h.Kit.LogUnread(r, "the body of a plain rewrite", apicode.InvalidJSON, err)
+		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
+	}
+	if body = bytes.TrimSpace(body); len(body) == 0 {
+		return nil
+	}
+	return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one holds %s", jsonHeld(body))
+}
+
+func jsonHeld(body []byte) string {
+	var value any
+	if json.Unmarshal(body, &value) != nil {
+		return "bytes that are not JSON"
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		if len(value) == 0 {
+			return "an empty JSON object"
+		}
+		names := slices.Sorted(maps.Keys(value))
+		held := "the member " + quotedNames(names)
+		if len(names) > 1 {
+			held = "the members " + quotedNames(names)
+		}
+		if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
+			held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
+		}
+		return held
+	case []any:
+		return "a JSON array"
+	case string:
+		return "a JSON string"
+	case float64:
+		return "a JSON number"
+	case bool:
+		return "a JSON boolean"
+	}
+	return "JSON null"
+}
+
+func quotedNames(names []string) string {
+	quoted := make([]string, len(names))
+	for index, name := range names {
+		quoted[index] = strconv.Quote(name)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func instructionsOf(input AskRewriteInput, body []byte, undeclared []string) (string, error) {
+	if len(undeclared) > 0 {
+		return "", apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/instructed-rewrites takes instructions alone, and this body also holds %s",
+			quotedNames(undeclared))
+	}
+	if input.Instructions == "" {
+		var members map[string]*string
+		if json.Unmarshal(body, &members) == nil && slices.Contains(slices.Collect(maps.Values(members)), nil) {
+			return "", apicode.Refuse(apicode.InvalidJSON,
+				"instructions are null: a Rewrite's instructions are a string, and a Rewrite with none sends no body or {}")
+		}
+	}
+	instructions := strings.TrimSpace(input.Instructions)
+	if count := utf8.RuneCountInString(instructions); count > MaxInstructions {
+		return "", apicode.Refuse(apicode.RewriteInstructionsTooLong, "%s", message.NewPrinter(language.English).Sprintf(
+			"a Rewrite's instructions hold at most %d characters, and these hold %d", MaxInstructions, count))
+	}
+	return lineending.ToLF(instructions), nil
+}
+
+// StreamRewrite streams what a model wrote so far of the words of an ask.
+func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	id, ok := h.askID(w, r)
+	if !ok {
+		return
+	}
+	if _, ok := h.projectReader(w, r, caller, id); !ok {
+		return
+	}
+	person, _ := apiform.PersonLogin(caller.Actor)
+	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
+	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person)
+		if err != nil || draft == nil {
+			return nil, err == nil && !running, err
+		}
+		encoded, err := json.Marshal(struct {
+			Body string `json:"body"`
+		}{*draft})
+		return encoded, false, err
+	})
+}

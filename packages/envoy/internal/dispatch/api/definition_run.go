@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -29,7 +30,7 @@ const (
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
 
-	definitionClaimWait = core.RunHeartbeatLapse - 2*core.RunHeartbeat
+	definitionClaimWait = askrows.RewriteHeartbeatLapse - 2*core.RunHeartbeat
 )
 
 type definitionRun struct {
@@ -150,6 +151,10 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
+	projectToken := model.Actor{Kind: "session", Owner: &run.person, Credential: &model.Credential{Projects: []string{run.project}}}
+	if where.subject.Viewer, err = access.Resolve(ctx, s.Deps.Store.Pool, projectToken); err != nil {
+		return nil, err
+	}
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.subject)
 	return &record, err
 }
@@ -254,7 +259,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	options := draftstream.Options{Poll: core.DraftStreamPoll, Bound: s.defineBound(), Clock: s.Clock()}
+	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.Clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")

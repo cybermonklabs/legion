@@ -18,12 +18,16 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -282,6 +286,103 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil || text != want {
 		t.Fatalf("stored reply = %q, %v; want %q", text, err, want)
 	}
+}
+
+// TestAnAgentReadIsChargedToTheRunsPerson: an agent's read of a route is a request the server makes
+// for the run's person, whom the call already resolved, so its time is charged to that person and
+// none of it to the empty address of a request no client sent.
+func TestAnAgentReadIsChargedToTheRunsPerson(t *testing.T) {
+	t.Parallel()
+	shares := accesslog.NewShares(metrics.New(), nil)
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Shares: shares})
+	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	ctx := t.Context()
+	id := apitest.StartCommandBarRun(t, mux, "alice")
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s6-charge"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("claim = %+v, %v; want %s", claim.Run, err, id)
+	}
+	charged := apitest.ObserveCharges(shares)
+	answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"})
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("dispatch_whoami = %d %s, %v; want 200", answer.Status, answer.Body, err)
+	}
+	if got := charged.All(); len(got) != 1 || got[0].Kind != "person" || got[0].Key != "alice" {
+		t.Fatalf("the agent's read charged %+v, want one charge to person alice and none to address \"\"", got)
+	}
+}
+
+func TestAnApprovedCommandWriteAndUndoAreChargedToTheRunsPerson(t *testing.T) {
+	t.Parallel()
+	shares := accesslog.NewShares(metrics.New(), nil)
+	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Shares: shares})
+	asAlice := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(identity.UserHeader, apitest.CommandWitnessAlice)
+		mux.ServeHTTP(w, r)
+	})
+	w := testserver.CommandWitness{Db: db, Alice: asAlice, Handler: mux, Server: served}
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
+	path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve plan", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+
+	t.Run("approved_write", func(t *testing.T) {
+		charged := apitest.ObserveCharges(shares)
+		row := run.Rows[0]
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute,
+			Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments,
+		})
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
+			t.Fatalf("apply approved row: HTTP %d %s (%v)", answer.Status, answer.Body, err)
+		}
+		got := charged.All()
+		for _, c := range got {
+			if c.Kind == "address" {
+				t.Errorf("approved command write charged address %q (%s), want none", c.Key, c.Spent)
+			}
+		}
+		if len(got) != 1 || got[0].Kind != "person" || got[0].Key != apitest.CommandWitnessAlice || got[0].Spent <= 0 {
+			t.Fatalf("approved command write charged %+v, want one positive charge to person %q", got, apitest.CommandWitnessAlice)
+		}
+	})
+
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("routed_reversal", func(t *testing.T) {
+		const clientAddress = "198.51.100.42"
+		charged := apitest.ObserveCharges(shares)
+		req := httptest.NewRequestWithContext(auth.WithForwardedAddress(t.Context(), clientAddress), http.MethodPut, path+"/reversal", nil)
+		req.RemoteAddr = clientAddress + ":44321"
+		req.Header.Set(identity.UserHeader, apitest.CommandWitnessAlice)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		apitest.RequireCommandStatus(t, "reverse approved command write", res, http.StatusOK)
+		got := charged.All()
+		for _, c := range got {
+			if c.Kind == "address" {
+				t.Errorf("routed reversal charged address %q (%s), want none", c.Key, c.Spent)
+			}
+		}
+		if len(got) != 2 {
+			t.Fatalf("routed reversal charged %+v, want 2 positive charges to person %q", got, apitest.CommandWitnessAlice)
+		}
+		for i, c := range got {
+			if c.Kind != "person" || c.Key != apitest.CommandWitnessAlice || c.Spent <= 0 {
+				t.Errorf("routed reversal charge[%d] = %+v, want positive charge to person %q", i, c, apitest.CommandWitnessAlice)
+			}
+		}
+		apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+	})
 }
 
 func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {

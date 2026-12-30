@@ -25,6 +25,7 @@ var madeLines = []string{
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
 	"made stream KV_envoy_private_projects",
+	"made stream KV_envoy_privacy_answer",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	"made stream ENVOY_INTAKE_DELIVERIES",
@@ -49,6 +50,18 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
+	for _, cut := range []struct {
+		name         string
+		operatorMade bool
+	}{
+		{"step_10_operator_made_topology_updates_and_a_listener_cannot", true},
+		{"control_10_without_operator_made_a_listener_updates", false},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
+			t.Parallel()
+			stepOperatorMade(t, bin, cut.operatorMade)
+		})
+	}
 
 	t.Run("steps_01_to_07", func(t *testing.T) {
 		t.Parallel()
@@ -187,6 +200,11 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		}},
 		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+		}},
+		{"KV_envoy_privacy_answer", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_privacy_answer.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
 		}},
@@ -353,6 +371,30 @@ func stepDrift(t *testing.T, h *hub) {
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
 	h.topology(t, "check", service("topology")).want(t, 0)
+}
+
+func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
+	h := appliedHub(t, bin)
+	h.stopCallout(t)
+	var flags []string
+	if operatorMade {
+		flags = append(flags, "-streams-operator-made")
+	}
+	h.startCallout(t, false, flags...)
+	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 512 << 10 })
+	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
+	applied := h.topology(t, "apply", service("topology"))
+	reader := h.open(t, service("jsread"))
+	applied.want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
+	const listenerState = "KV_" + topology.ListenerStateBucket
+	config := reader.stream(t, listenerState).Config
+	listener := h.open(t, service("listener"))
+	if operatorMade {
+		listener.refused(t, jsAPI+"STREAM.UPDATE."+listenerState, config)
+	} else {
+		listener.api(t, jsAPI+"STREAM.UPDATE."+listenerState, config, nil)
+	}
 }
 
 func stepIsolation(t *testing.T, h *hub) {
