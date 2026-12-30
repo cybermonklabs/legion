@@ -33,9 +33,6 @@ func TestStepRecordsReadLive(t *testing.T) {
 	composedReviewPassSecond(t, "step-records-read-by-issue", true, true, (*composedOutside).readStepsByIssue)
 }
 
-// stepReaderGitHub answers the GitHub reads of the step-record read's daemon that the shared
-// stand-in does not serve: the rate reading's list of the installation's repositories, and the
-// workflow files of the CI results lane, which the fixture repositories do not have.
 func stepReaderGitHub(w http.ResponseWriter, req *http.Request) bool {
 	if req.Method != http.MethodGet {
 		return false
@@ -119,7 +116,6 @@ func (l *stepRecordsLive) writerRefused() {
 		t.Fatalf("PUT %s as %s = %d %s, want 403 %s", path, agent, status, answer, steprecord.CodeWriter)
 	}
 	message := string(answer)
-	// Accept both proof messages until #11599 lands and leaves one wording.
 	explainsProof := strings.Contains(message, "proves that session") ||
 		strings.Contains(message, "the credential must prove the daemon session")
 	if !strings.Contains(message, daemon) || !explainsProof {

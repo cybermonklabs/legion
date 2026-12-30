@@ -502,8 +502,6 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 			return stored
 		})
 	} else {
-		// The step-record read needs only Dispatch's record of the head. The daemon's own
-		// pull_requests row does not come today, and the wait above fails on main.
 		db, err := pgx.Connect(t.Context(), f.board.database)
 		if err != nil {
 			t.Fatal(err)
