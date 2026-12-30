@@ -1619,9 +1619,11 @@ sh_test rule //pkg/new:moved
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", select['env']['LEGION_BUILD_SERVICE'])
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
+        # The change selects no docs package, so only the workflow can list the docs labels.
         docs = 1 if build_service == 'true' else 0
         for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
-                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs), (f'//{store}:store_test', 1)):
+                              ('//docs/site:typecheck', docs), ('//docs/site:build', docs),
+                              ('//docs/site:build_keeps_no_remote_test', docs), (f'//{store}:store_test', 1)):
             self.assertEqual(count, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):

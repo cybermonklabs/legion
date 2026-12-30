@@ -17,8 +17,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change that removes or renames either of those two tests fails the check, as a demotion does.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
-  When the repository's `BUILD_SERVICE` secret is set, it also runs the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
-  The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the two checks to the docs workflow on `main`.
+  When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
+  GitHub gives no repository secret to a pull request from a fork or from Dependabot, so those do not run them.
+  The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
   `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.

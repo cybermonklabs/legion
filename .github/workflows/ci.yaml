@@ -529,10 +529,11 @@ jobs:
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               # The docs site's checks read sources from most of the repository, which their own package
-              # does not hold, so every pull request runs them, but only with the build service: its cache
-              # holds their inputs. On the runner alone the build of those inputs adds about 530 s.
+              # does not hold, so every pull request that gets the BUILD_SERVICE secret runs them: the build
+              # service's cache holds their inputs. On the runner alone the build of those inputs adds about
+              # 530 s. The tag test keeps :build off an executor whatever change dropped its no-remote.
               if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
-                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' >> "$selected"
+                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
               fi
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
