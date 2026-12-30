@@ -114,3 +114,4 @@
 20261229080759_staging_unknown_names.up.sql
 20261230030246_merge_bot_judgements_first_group_at.up.sql
 20261230030247_pull_request_heads_readiness_history_incomplete.up.sql
+20261230064514_asks_turn.up.sql
