@@ -237,18 +237,19 @@ func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t 
 		r.backlog(ownerChild)
 		r.stoppedBy("after the walk of the stop of "+ownerChild, stopOutside, ownerChild, before)
 	})
-	t.Run("a person's stop whose event does not show its own move applies with no claim", func(t *testing.T) {
+	t.Run("a person's edit that carries a backlog its event does not show moving stops nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newStopWalkRig(t)
 		recorded := issue(t, r.pool, ownerRoot)
 		r.applyEvent("backlog-unshown", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: recorded.Repo, Seq: recorded.LastDispatchSeq + 1,
 			Type: "issue.updated", Status: "backlog", Title: recorded.Title, Rank: recorded.Rank, HandedOver: true, PersonActor: "smoke"})
 		for _, key := range []string{ownerRoot, ownerChild, stopOutside} {
-			if got := issue(t, r.pool, key); got.StoppedBy != ownerRoot {
-				t.Fatalf("%s after a person's backlog of %s whose event does not show the move is stopped by %q; want %s", key, ownerRoot, got.StoppedBy, ownerRoot)
+			if got := issue(t, r.pool, key); got.StoppedBy != "" {
+				t.Fatalf("%s after a person's edit of %s that carries a backlog its event does not show moving is stopped by %q; want no stop: "+
+					"Dispatch stops work only at the move into the park, and this edit shows no move and no sequence of one", key, ownerRoot, got.StoppedBy)
 			}
 			if got := r.seen(key); len(got) != 0 {
-				t.Fatalf("the stops seen of %s after a stop with no known sequence = %v; want none", key, got)
+				t.Fatalf("the stops seen of %s after an edit that carries a backlog = %v; want none", key, got)
 			}
 		}
 	})

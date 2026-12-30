@@ -337,17 +337,20 @@ func TestAListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *testing.T
 }
 
 // TestAStopWithNoSequenceStillStopsAReadmittedRun shows the readmission rule refuses only a stop it
-// can order. A stop G takes itself with no sequence to compare, a status event with no move sequence
-// of its own or a label removal seen through a listing, stops the readmitted run as before; so does
-// a notice with no sequence of G's own (settleStopReached's Seq == 0 branch).
+// can order. A label removal seen through a listing, a stop G takes itself with no sequence to
+// compare, stops the readmitted run as before; so does a notice with no sequence of G's own
+// (settleStopReached's Seq == 0 branch). A status event with no move sequence of its own ends the
+// readmitted run too, as G leaves the workflow at the parked status it carries, but it marks no stop:
+// Dispatch stops work only at the move into a park, and this event shows no move.
 func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 	ownBacklog := intake.DispatchIssue{Key: stopDescendant, Seq: 1, StatusMoveSeq: 1, Type: "issue.updated", Status: "backlog",
 		Title: stopDescendant, Rank: "A", ResolvedRepo: stopRepo, StatusChanged: true, HandedOver: true, PersonActor: "alice"}
 	for _, tc := range []struct {
-		name string
-		stop func(t *testing.T, r *duplicateStopRig)
+		name     string
+		unmarked bool
+		stop     func(t *testing.T, r *duplicateStopRig)
 	}{
-		{name: "status_event_without_a_move_sequence", stop: func(t *testing.T, r *duplicateStopRig) {
+		{name: "status_event_without_a_move_sequence", unmarked: true, stop: func(t *testing.T, r *duplicateStopRig) {
 			r.deliver(laterEvent, intake.DispatchIssue{Key: stopDescendant, Seq: laterNoticeSeq, Type: "issue.updated", Status: "backlog",
 				TaskRootHistory: &intake.TaskRootHistoryRead{After: resumeSeq, Through: laterNoticeSeq},
 				Title:           stopDescendant, Rank: "B", ResolvedRepo: stopRepo, HandedOver: true, PersonActor: "alice"}, false)
@@ -396,9 +399,14 @@ func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 			tc.stop(t, r)
 			r.admissionPass()
 			r.drainEnds(before.lastEnd)
-			if got := r.snapshot(); got.inWorkflow || got.flow != 0 || got.generation != before.generation {
+			got := r.snapshot()
+			if got.inWorkflow || got.flow != 0 || got.generation != before.generation {
 				t.Errorf("after the stop with no sequence, G stands %+v; want the readmitted generation %d out of the workflow with no open flow",
 					got, before.generation)
+			}
+			if tc.unmarked && got.stoppedBy != "" {
+				t.Errorf("after a status event that shows no move, G is stopped by %q; want no stop: the event carries the park, it does not make it",
+					got.stoppedBy)
 			}
 		})
 	}

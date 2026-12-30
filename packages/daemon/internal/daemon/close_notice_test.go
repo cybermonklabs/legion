@@ -154,7 +154,7 @@ func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue,
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
-		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, PersonActor: "alice"}
+		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, PersonActor: "alice", StatusChanged: status != record.DoneStatus}
 	if status == record.DoneStatus {
 		fact.Type = "issue.closed"
 	}

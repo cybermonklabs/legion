@@ -106,6 +106,53 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	return newest, nil
 }
 
+// NewestParkUpTo is the newest status change up to upTo that moved the issue into a parked status
+// (TaskIssueParked) from a status outside them, with prior as the status the issue stood at before
+// the first of events. It is nil where the issue stands outside the parked statuses by upTo, or
+// where each change into one up to upTo came from another parked status: Dispatch's stop rule stops
+// work only at a move into a parked status from outside them (api/core issue_stop_fanout.go
+// stopCauseOf), so a later move between two of them names neither the park nor its mover.
+func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*StatusChange, error) {
+	var park *StatusChange
+	parked := TaskIssueParked(prior)
+	for i, raw := range events {
+		change, err := StatusChangeOf(raw)
+		var moved struct {
+			Payload struct {
+				Status string `json:"status"`
+			} `json:"payload"`
+		}
+		if err == nil && change.Changed {
+			err = json.Unmarshal(raw, &moved)
+		}
+		if err != nil {
+			var event struct {
+				Seq int64 `json:"seq"`
+			}
+			_ = json.Unmarshal(raw, &event)
+			if event.Seq > upTo {
+				break
+			}
+			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if change.Seq > upTo {
+			break
+		}
+		if !change.Changed {
+			continue
+		}
+		now := TaskIssueParked(moved.Payload.Status)
+		switch {
+		case !now:
+			park = nil
+		case !parked:
+			park = &change
+		}
+		parked = now
+	}
+	return park, nil
+}
+
 type StatusChangeTo struct {
 	StatusChange
 	Status string
