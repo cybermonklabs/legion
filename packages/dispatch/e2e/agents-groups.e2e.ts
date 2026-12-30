@@ -467,7 +467,7 @@ test("an agent row stands at the height recorded for its width @phone", async ({
   }
 });
 
-// SLOW(>=2s): three sessions seeded and one page load on a phone.
+// SLOW(>=2s): four sessions seeded, one page load on a phone, and nine rows measured.
 test("on a phone the copy buttons of an agent row stand beside a short name, and no press area covers another control @phone @phone-only", async ({
   browser,
 }) => {
@@ -475,24 +475,35 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
     [TALKER, "Talker"],
     [SILENT, "Planner"],
     [DOZING, "Reviewer"],
+    [SLEEPER, "Implementer"],
   ] as const;
   await setLiveSessions(named.map(([id, title]) => session(id, title)));
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto("/agents");
-    for (const [id, title] of named) {
-      const row = agentRow(page, id);
-      await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
-      const name = await boxOf(row.locator("[data-agent-toggle]"));
-      for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
-        const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
-        expect.soft(button.top, `"${copy}" is on a line under the name`).toBeLessThan(name.bottom);
-        expect.soft(button.height, `"${copy}" is lower than a finger`).toBeGreaterThanOrEqual(44);
+    for (const [width, fitting] of [
+      [390, 4],
+      [375, 3],
+      [360, 2],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      for (const [id, title] of named.slice(0, fitting)) {
+        const row = agentRow(page, id);
+        await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        const name = await boxOf(row.locator("[data-agent-toggle]"));
+        const said = `at ${width} px, in the row of ${title}`;
+        for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+          const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
+          expect
+            .soft(button.top, `${said}, "${copy}" is on a line under the name`)
+            .toBeLessThan(name.bottom);
+          expect
+            .soft(button.height, `${said}, "${copy}" is lower than a finger`)
+            .toBeGreaterThanOrEqual(44);
+        }
+        expect.soft(await coveredPresses(page, `[data-agent-row="${id}"]`), said).toEqual([]);
       }
-      expect
-        .soft(await coveredPresses(page, `[data-agent-row="${id}"]`), `the row of ${title}`)
-        .toEqual([]);
     }
   } finally {
     await context.close();

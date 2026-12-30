@@ -686,7 +686,7 @@ function AgentRow({
               The name takes what it needs up to a ceiling, so a long one shortens rather than
               squeezing the directory beside it to nothing. */}
           <AgentName
-            className="contents"
+            className="contents max-md:any-pointer-coarse:*:ml-0"
             control={(name) => (
               <h2
                 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
@@ -711,7 +711,7 @@ function AgentRow({
             sessionId={agent.session_id}
             storedTitle={agent.title}
           />
-          <span className="flex items-center gap-x-2 xl:any-pointer-coarse:min-h-11">
+          <span className="flex items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:min-h-11">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
               text={agent.session_id}
