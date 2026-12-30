@@ -39,7 +39,8 @@ Events, delivery and requests
   write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL: The offered writes
       whose answer outside 2xx carried each refusal code in its JSON code: 429 OVERLOADED
       (admission), 503 DATABASE_BUSY (a pool's acquire bound), 503 REQUEST_TIMEOUT (a read's
-      deadline), 429 EDIT_QUEUE_FULL (a document's writer gate). The other answers outside 2xx are
+      deadline), 429 EDIT_QUEUE_FULL (a write's wait
+      for its turn on an issue, a document or a project). The other answers outside 2xx are
       events.refusals.other_non_2xx. [count; events.refusals.codes]
   write connect timeout / refused / reset / response timeout: The offered writes with no complete
       response, by connection failure (the connection failures, below). [count;
