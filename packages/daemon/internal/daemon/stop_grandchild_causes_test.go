@@ -748,6 +748,8 @@ type gcBoard struct {
 	issues map[string]*gcBoardIssue
 	events map[gcEventKey]json.RawMessage
 	nextID int64
+	people map[string]*dispatch.WorkflowPeople
+	pages  map[string]int
 }
 
 type gcBoardIssue struct {
@@ -842,6 +844,10 @@ func (b *gcBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawM
 func (b *gcBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.pages == nil {
+		b.pages = map[string]int{}
+	}
+	b.pages[key]++
 	var stored []json.RawMessage
 	for at, raw := range b.events {
 		if at.issue == key {
@@ -893,7 +899,7 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 	}
 	project, _, _ := strings.Cut(key, "-")
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: project, Revision: issue.seq, Open: issue.status != record.DoneStatus,
-		Status: issue.status, Labeled: issue.labeled}
+		Status: issue.status, Labeled: issue.labeled, People: b.people[key]}
 	if issue.taskParent {
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
