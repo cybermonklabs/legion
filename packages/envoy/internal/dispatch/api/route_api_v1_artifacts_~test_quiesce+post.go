@@ -2,16 +2,20 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/_test/quiesce",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightDeployment,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: close every live document on every process and finish the settlements in flight.",
-	Handler:     (*server).quiesceDocuments,
-	TestHook:    true,
-	WriteClass:  scopeDeployment,
-	Shape:       routeShape{Status: http.StatusOK, Response: testHookOK{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).quiesceDocuments(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeDeploymentForAPI,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.TestHookOK{}},
 })
