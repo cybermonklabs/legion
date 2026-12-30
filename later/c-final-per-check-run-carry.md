@@ -1,8 +1,8 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `494bfce5935286f6ec32d9869982ad473ed686ef` (not pushed yet). It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `9dea277526ff6831b10d85a10530e1ffc3b9bba8` (not pushed yet). It is `494bfce5`, for which this list was first made, with three changed lines in `copiedFollows` that skip a check which a missing value always failed. No row's decision changes by them. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
-- Driver: `2e1c6ac66d7a76b88cc0a46aa5005644fd8d03d0`.
+- Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
 - No whole check passes at this merge. A carry here is the carry of one row's result.
 - If the pushed head is another commit, this list is made again from that diff.
@@ -24,8 +24,6 @@
 | --- | --- | --- | --- | --- |
 | `stop/own-picture-returned-card` | file, sql | run | plain | Stop of a typed message; steer and aside, submitted and never submitted |
 | `stop/own-picture-stop` | file, sql | run | plain | Stop of a typed message; steer and aside, submitted and never submitted |
-| `lost-record/pi-child-save` | file, sql | run | plain | no result yet: the driver refused at b409 |
-| `lost-record/pi-ended-child` | file, sql | run | observer | no result yet: at b409 it refused, since it needs a build that writes down which messages one notice holds |
 | `lost-record/pi-fork-upgraded` | file, sql | run | fork | the fork; as a part of `pi-fork` it failed in both stores (52620850327). `pi-fork` runs this row and the next in one, so it is not run beside them |
 | `lost-record/pi-fork-fresh` | file, sql | run | fork | the fork; the same |
 | `handled/after-answer` | file, sql | run | plain | Retry of a typed message |
@@ -47,13 +45,9 @@
 | `stop/still-in-envoy` | file, sql | run | plain | Stop of a typed message |
 | `receipt-time/requested-save` | sql | run | private | SQL: run once with the disk witness, on the private runner. File: carry (p99 15 ms), since the diff changes how a journal is read at a start and no save |
 | `rollback/new-old-new`, `handled/answer-behind-a-proxy` | pods | run | kind | run in kind pods; no result yet |
-| `repeat/killed-after-the-note` | file | run | plain | no result yet: its fixture cut the file wrongly |
-| `repeat/killed-before-the-note` | file | run | plain | no result yet: its fixture cut the file wrongly |
 | `lost-record/pi-fork-written-by-main` | file, sql | run | fork | the bar's point 6: a card that today's release wrote in the fork, after the upgrade. No other row drives it. Its fixture is being written |
 | `expiry/reconnect-losses` | file, sql | run | plain | the b409 run used the listener of main `3395b1b2`, which did not hold #2404. That change rewrote the expiry walk that this row drives. On the candidate's own listener |
 | `expiry/unread-losses` | file, sql | run | plain | the same |
-| `handled/burst-admission` | sql | run | held | no result yet: the b409 job failed before its host started |
-| `lost-record/pi-child-repeat` | file, sql | run | plain | no result yet; its fixture is not in the driver yet |
 
 "held" is the candidate with the observation patch `b40986ef..39c0f763`, which applies to the candidate without a conflict. "observer" is that build with one more line of evidence in `ended-subagent-mail.ts`. `repeat/killed-*-the-note` in files uses the corrected fixture `1be3a1ec...`. The driver of the runs is made by `compose-c-driver.sh` on `2e1c6ac6`; it adds that fixture, the child rows and the rows of the repairs.
 
@@ -125,6 +119,12 @@ A carry keeps the result and the controls of its run. "plain pass" marks one of 
 | `follows/role-claim-refused` | file, sql | carry | 52618213561 | no typed message of a person |
 | `follows/access-changed` | file, sql | carry | 52618213561 | no typed message of a person |
 | `follows/access-changed-role-moved` | file, sql | carry | 52618213561 | no typed message of a person |
+| `lost-record/pi-ended-child` | file, sql | carry | 52657257060 | the main agent's own notice; no Stop, no Retry, and no other session's record |
+| `lost-record/pi-child-repeat` | file, sql | carry | 52657198664 | a second copy for a subagent; its path and its repeat line have no changed line |
+| `lost-record/pi-child-save` | file, sql | carry | 52660406792 | its path has no changed line. The row is red: the mail came once, with two known faults that go into the small change after part C (dispatch://INFRA-8612/comment/04f03b3c-385a-41b3-80bd-63dd440c46bd) |
+| `repeat/killed-after-the-note` | file | carry | 52657198664 | only the same attempt comes back, as a card that had its line at b409 already; no Stop |
+| `repeat/killed-before-the-note` | file | carry | 52657198664 | no note is saved at the kill, so nothing counts as a possible repeat; no Stop |
+| `handled/burst-admission` | sql | carry | 52657311481 | no typed message of a person, no restart |
 | `origin/session-dispatch-collision` | file, sql | carry + plain pass (file) | 52618213561 | the typed message reaches one process only, with no Stop, Retry or restart while it is open |
 | `gap/told-on-return` | file, sql | carry + plain pass (file) | 52618213561 | no typed message of a person |
 | `expiry/two-losses-quiet-control` | file, sql | carry + plain pass (file) | 52618213561 | no typed message of a person |

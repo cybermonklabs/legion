@@ -1,0 +1,4 @@
+repair-read|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stopped-while-read|
+repair-retry|pi|||HOST_RECORDS_PI_STORAGE=sql|repeat/retry-after-an-unsaved-card|
+repair-refused|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/refused-stop-answer|
+repair-killed|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stopped-retry-killed|

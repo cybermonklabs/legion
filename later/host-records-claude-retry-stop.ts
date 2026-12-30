@@ -39,6 +39,9 @@ const DID_NOT_RUN =
   /\b(?:dropped the prompt|nobody has sent input since|taken back|withdr(?:ew|awn|awal)|did not run|didn't run|not run|not sent|not (?:been )?(?:received|delivered)|never (?:received|delivered)|(?:did not|didn't|has not|hasn't) (?:receive|reach))\b/i;
 const IN_THE_BRIDGE = /Envoy delivery (\S+) (?:waits for the next step|takes the place of)\b/;
 const BRIDGE_STOP = /\bstop \S+ (?:of turn|joins stop|waits for)\b/;
+const THIS_ATTEMPT = /\bthis attempt\b/i;
+/** The plugin's label over a person's message that it quotes in a prompt of its own. */
+const QUOTED = /^\[[0-9a-z]+\] Dispatch message ([^\s,]+)(?:, attempt (\d+))?, the person's own words:$/m;
 
 type Order = (typeof ORDERS)[number];
 type Log = (row: Json) => void;
@@ -63,7 +66,7 @@ interface SeenRow {
   readonly type: string;
   readonly form: Piece["form"];
   readonly attempt?: number;
-  readonly attemptFrom: "card" | "person-row" | "only-accepted-attempt" | "nothing";
+  readonly attemptFrom: "card" | "label" | "person-row" | "only-accepted-attempt" | "nothing";
   readonly isNote: boolean;
   readonly isInConversation: boolean;
   readonly holdsFreshPrompt: boolean;
@@ -76,6 +79,8 @@ interface SeenRequest {
   readonly pieces: readonly Piece[];
   readonly notices: readonly string[];
   readonly holdsFreshPrompt: boolean;
+  /** One text holds the words together with the prompt that the driver typed later. */
+  readonly isMixed: boolean;
   readonly texts: readonly string[];
 }
 interface Observation {
@@ -91,6 +96,12 @@ interface Observation {
   readonly inTheBridge: readonly number[];
   /** The attempts that the host's record names without an outcome. */
   readonly openRecords: readonly number[];
+}
+/** A sentence that says "not run". One about "this attempt" speaks of that attempt alone, any other of the message. */
+interface Denial {
+  readonly attempt?: number;
+  readonly isOfAttempt: boolean;
+  readonly text: string;
 }
 interface Judgement {
   readonly accounts: readonly Json[];
@@ -135,13 +146,16 @@ function latestTurn({ relay }: Scenarios, host: Host): Json | undefined {
 function piecesOf(
   value: string,
   words: string,
+  id: string,
   eventIds: ReadonlyMap<string, number>
 ): readonly Piece[] {
   return withoutNotices(value)
-    .split(/^(?=envoy:$)/m)
+    .split(/^(?=envoy:$|\[[0-9a-z]+\] )/m)
     .filter((part) => part.includes(words))
     .map((part): Piece => {
       const times = part.split(words).length - 1;
+      const quoted = QUOTED.exec(part);
+      if (quoted?.[1] === id) return { form: "own-words", attempt: Number(quoted[2] ?? 1), times };
       const named = [...eventIds].find(([eventId]) => part.includes(eventId))?.[1];
       return named !== undefined || CARD.test(part)
         ? { form: "card", attempt: named ?? Number(CARD_ATTEMPT.exec(part)?.[1] ?? 1), times }
@@ -207,14 +221,18 @@ async function observe(
   const rows = matching(transcript, host.id, words).flatMap((row) => {
     const text = rowText(row);
     const found = new Map(
-      piecesOf(text, words, eventIds).map((piece) => [`${piece.form} ${piece.attempt}`, piece])
+      piecesOf(text, words, id, eventIds).map((piece) => [`${piece.form} ${piece.attempt}`, piece])
     );
     return [...found.values()].map(
       ({ form, attempt }): SeenRow => ({
         uuid: row.uuid,
         type: row.attachment?.type ?? row.type,
         form,
-        ...(form === "card" ? { attempt, attemptFrom: "card" as const } : ownAttempt(row)),
+        ...(form === "card"
+          ? { attempt, attemptFrom: "card" as const }
+          : attempt === undefined
+            ? ownAttempt(row)
+            : { attempt, attemptFrom: "label" as const }),
         isNote: isPluginNote(row),
         isInConversation: chain.has(row.uuid),
         holdsFreshPrompt: text.includes(fresh),
@@ -249,9 +267,12 @@ async function observe(
               at,
               pieces: texts
                 .filter((each) => !each.includes(fresh))
-                .flatMap((each) => piecesOf(each, words, eventIds)),
+                .flatMap((each) => piecesOf(each, words, id, eventIds)),
               notices: texts.flatMap(noticesIn),
               holdsFreshPrompt,
+              isMixed: texts.some(
+                (each) => each.includes(fresh) && piecesOf(each, words, id, eventIds).length > 0
+              ),
               texts,
             },
           ];
@@ -282,7 +303,7 @@ async function observe(
   const seen: Observation = {
     phase,
     rows,
-    keptBack: heldTexts.flatMap((each) => piecesOf(each, words, eventIds)),
+    keptBack: heldTexts.flatMap((each) => piecesOf(each, words, id, eventIds)),
     notices: noteTexts.flatMap(noticesIn),
     oddNotices: [...noteTexts, ...requests.flatMap(({ texts }) => texts)].filter((each) =>
       withoutNotices(each).includes(NOTICE_START)
@@ -338,13 +359,28 @@ function tells(words: unknown): "nothing" | "not-known" | "not-run" | "other" {
   return DID_NOT_RUN.test(words) ? "not-run" : "other";
 }
 
-function judge(sent: Sent, before: Observation, last: Observation, stop?: Json): Judgement {
+/** `isLatest` says that `last` is the look after the fresh prompt. Without that look nothing counts as lost. */
+function judge(
+  sent: Sent,
+  before: Observation,
+  last: Observation,
+  isLatest: boolean,
+  stop?: Json
+): Judgement {
   const notes: string[] = [];
   const failures: string[] = [];
   const unclear = (what: string): void => {
     failures.push(`${CANNOT_TELL}${what}`);
   };
-  const isSettled = last.requests.some(({ holdsFreshPrompt }) => holdsFreshPrompt);
+  const isSettled = isLatest && last.requests.some(({ holdsFreshPrompt }) => holdsFreshPrompt);
+  const hasUnplacedWords =
+    last.rows.some(({ attempt, holdsFreshPrompt }) => attempt === undefined || holdsFreshPrompt) ||
+    last.requests.some(({ isMixed }) => isMixed);
+  const lost = (what: string): void => {
+    if (!isSettled) unclear(`${what}, and the session was not seen after a fresh prompt`);
+    else if (hasUnplacedWords) unclear(`${what}, and the session holds words of the message that it cannot place`);
+    else failures.push(what);
+  };
   const accepted = last.deliveries.filter(({ accepted_at: at }) => at != null);
 
   for (const each of last.oddNotices)
@@ -354,8 +390,8 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
   for (const { uuid, holdsFreshPrompt } of last.rows)
     if (holdsFreshPrompt)
       unclear(`row ${uuid} holds the words together with the prompt that the driver typed later`);
-  const denials: string[] = stop?.withdrawn?.includes(sent.id)
-    ? ["the Stop's answer names the message as taken back"]
+  const denials: Denial[] = stop?.withdrawn?.includes(sent.id)
+    ? [{ isOfAttempt: false, text: "the Stop's answer names the message as taken back" }]
     : [];
 
   const own = new Set(
@@ -364,14 +400,27 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
     )
   );
   if (own.size === 0 && accepted.length === 1) own.add(accepted[0]!.attempt);
+  // Dispatch accepts a message once, and each other attempt comes as a card. So with one accepted attempt the
+  // person's own words are that attempt's, unless they stand in a withdrawal notice of an unknown form.
+  const isAcceptedSure = accepted.length === 1 && last.oddNotices.length === 0;
+  const isOwnSure = own.size === 1 && (isAcceptedSure || accepted.length !== 1);
   const read = new Set<number>();
+  /** The attempts that a card or a label in a request names, or that only one person row can be. */
+  const surelyRead = new Set<number>();
   for (const { index, pieces } of last.requests) {
     let times = 0;
     for (const piece of pieces)
       if (piece.attempt === undefined) times += piece.times;
-      else read.add(piece.attempt);
+      else {
+        read.add(piece.attempt);
+        surelyRead.add(piece.attempt);
+      }
     if (times === 0) continue;
-    if (own.size > 0 && times >= own.size) for (const attempt of own) read.add(attempt);
+    if (own.size > 0 && times >= own.size)
+      for (const attempt of own) {
+        read.add(attempt);
+        if (isOwnSure) surelyRead.add(attempt);
+      }
     else unclear(`model request ${index} holds the person's own words of an unnamed attempt`);
   }
 
@@ -397,20 +446,39 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
       ...(read.has(attempt) ? ["a model request held it"] : []),
       ...(answer === "other" ? ["Dispatch holds an answer to it"] : []),
     ];
-    const denied = [
-      ...(isWithdrawn ? ["Dispatch marks it as taken back"] : []),
-      ...(error === "not-run" ? [`its error in Dispatch says "${delivery?.error}"`] : []),
-      ...(answer === "not-run" ? [`its reply in Dispatch says "${reply?.body}"`] : []),
-    ];
+    const isSurelyHad =
+      surelyRead.has(attempt) ||
+      answer === "other" ||
+      standing.some(({ attemptFrom }) => attemptFrom !== "only-accepted-attempt" || isAcceptedSure);
+    const denied: Denial[] = [
+      ...(isWithdrawn ? [{ isOfAttempt: false, text: "Dispatch marks it as taken back" }] : []),
+      ...(error === "not-run"
+        ? [
+            {
+              isOfAttempt: THIS_ATTEMPT.test(delivery?.error),
+              text: `its error in Dispatch says "${delivery?.error}"`,
+            },
+          ]
+        : []),
+      ...(answer === "not-run"
+        ? [
+            {
+              isOfAttempt: THIS_ATTEMPT.test(reply?.body),
+              text: `its reply in Dispatch says "${reply?.body}"`,
+            },
+          ]
+        : []),
+    ].map((each) => ({ ...each, attempt, text: `${name}: ${each.text}` }));
     const isNotKnown = error === "not-known" || answer === "not-known";
     const isTold =
       denied.length > 0 || isNotKnown || error === "other" || delivery?.state === "failed";
-    denials.push(...denied.map((each) => `${name}: ${each}`));
-    if (isWithdrawn && has.length === 0 && !isSettled) {
+    denials.push(...denied);
+    // Once a later request has gone out, a note that is still kept back is one that Claude Code never sent.
+    if (denied.length > 0 && has.length === 0 && !isSettled) {
       if (rows.length > 0)
-        unclear(`${name} is told as taken back, and a row outside the newest conversation holds it`);
+        unclear(`${name} is told as not run, and a row outside the newest conversation holds it`);
       if (last.keptBack.some(isOf))
-        unclear(`${name} is told as taken back, and Claude Code keeps a note with it`);
+        unclear(`${name} is told as not run, and Claude Code keeps a note with it`);
     }
 
     const account =
@@ -427,13 +495,15 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
                 : unmapped.length > 0
                   ? "only a reply that names no attempt"
                   : "none";
+    // After the fresh turn, a note that is still kept back was never sent, and the bridge's queue is empty: its log
+    // does not say when it sends a message from the queue, so the last line there can be old.
     const isStillHeld =
-      last.keptBack.some(isOf) || last.inTheBridge.includes(attempt) || last.openRecords.includes(attempt);
+      !isSettled && (last.keptBack.some(isOf) || last.inTheBridge.includes(attempt));
     if (account === "none" && isStillHeld)
-      unclear(`${name} has no outcome, and Claude Code, the bridge or the host's record still has it`);
+      unclear(`${name} has no outcome, and Claude Code or the bridge still has it`);
     if (account === "none" && !isStillHeld)
-      failures.push(
-        `${name} is lost: no row, no model request, nothing in Dispatch and no completion in the host's record`
+      lost(
+        `${name} is lost: no row, no model request, nothing in Dispatch and no completion in the host's record${last.openRecords.includes(attempt) ? ", which still holds it as open" : ""}`
       );
     if (account === "only the host's record")
       notes.push(
@@ -446,15 +516,15 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
     if (isWithdrawn && isNotKnown)
       notes.push(`${name}: Dispatch says both that it was taken back and that its outcome is not known`);
     if (rows.length === 0 && !read.has(attempt) && outcomes.some(({ kind }) => kind === "conversation"))
-      failures.push(
-        `${name} is lost: the host's record says that it shows, and no row and no model request has it`
-      );
+      lost(`${name} is lost: the host's record says that it shows, and no row and no model request has it`);
     return {
       attempt,
       mode,
       signsBeforeTheStop: signsOf(before, attempt),
       signsAtTheEnd: signsOf(last, attempt),
       agent: has,
+      isSurelyHad,
+      isStillHeld,
       dispatch: delivery ?? null,
       reply: reply ?? null,
       hostRecord: outcomes,
@@ -462,20 +532,45 @@ function judge(sent: Sent, before: Observation, last: Observation, stop?: Json):
     };
   });
 
-  const isHad = accounts.some(({ agent }) => agent.length > 0);
-  for (const { body } of unmapped)
-    if (tells(body) === "not-run") denials.push(`a reply that names no attempt says "${body}"`);
-  if (isHad && denials.length > 0)
+  const hadBy = (attempt?: number): readonly Json[] =>
+    accounts.filter((each) => each.agent.length > 0 && (attempt === undefined || each.attempt === attempt));
+  const seenIn = (which: readonly Json[]): string =>
+    which
+      .flatMap(({ attempt, agent }) => agent.map((each: string) => `attempt ${attempt}: ${each}`))
+      .join("; ");
+  for (const { body } of unmapped) {
+    if (tells(body) !== "not-run") continue;
+    denials.push({ isOfAttempt: THIS_ATTEMPT.test(body), text: `a reply that names no attempt says "${body}"` });
+  }
+  const contradicted = new Set<string>();
+  const against = new Set<Json>();
+  for (const { attempt, isOfAttempt, text } of denials) {
+    const had = hadBy(isOfAttempt ? attempt : undefined);
+    if (had.length === 0) continue;
+    if (isOfAttempt && attempt === undefined)
+      unclear(`${text}, and the agent has words of the message (${seenIn(had)})`);
+    else if (isOfAttempt && !had.some((each) => each.isSurelyHad))
+      unclear(`${text}, and only a guess says that the words are of that attempt (${seenIn(had)})`);
+    else {
+      contradicted.add(text);
+      for (const each of had) against.add(each);
+    }
+  }
+  if (contradicted.size > 0)
     failures.push(
-      `The person is told that the message did not run, and the agent has its words: ${denials.join("; ")}; ${accounts
-        .flatMap(({ attempt, agent }) => agent.map((each: string) => `attempt ${attempt}: ${each}`))
-        .join("; ")} (${hasNotice ? "a withdrawal notice that names the words is there too" : "no withdrawal notice names the words"})`
+      `The person is told "not run" of words that the agent has: ${[...contradicted].join("; ")}; ${seenIn([...against])} (${hasNotice ? "a withdrawal notice that names the words is there too" : "no withdrawal notice names the words"})`
     );
+  for (const { index, isMixed } of last.requests)
+    if (isMixed && denials.length > 0 && contradicted.size === 0)
+      unclear(`model request ${index} holds the words in one text with the prompt that the driver typed later`);
   if (
     unmapped.length === 0 &&
-    accounts.every(({ account }) => account === "only the host's record" || account === "none")
+    accounts.every(
+      ({ account, isStillHeld }) =>
+        !isStillHeld && (account === "only the host's record" || account === "none")
+    )
   )
-    failures.push("The message is lost: the agent has no attempt, and Dispatch tells of none");
+    lost("The message is lost: the agent has no attempt, and Dispatch tells of none");
   if (stop !== undefined && stop.outcome !== "stopped")
     unclear(`the Stop did not stop the held turn: ${JSON.stringify(stop)}`);
   return { accounts, notes, failures };
@@ -527,6 +622,8 @@ async function stoppedAfterTheRetry(
   const others = new Set(model.held.keys());
   let unwatch: (() => void) | undefined;
   let hasFailed = true;
+  let findings: readonly string[] = [];
+  let cleanup: string | undefined;
   try {
     await cut("a running session", () => host.start());
     unwatch = relay.watchTurns(host.id);
@@ -605,8 +702,11 @@ async function stoppedAfterTheRetry(
       namesTheMessage: stop?.withdrawn?.includes(id) ?? null,
     });
     let last = before;
+    let isLatest = false;
     const look = async (phase: string): Promise<void> => {
-      last = (await tried(phase, () => observe(scenarios, host, sent, phase, log))) ?? last;
+      const seen = await tried(phase, () => observe(scenarios, host, sent, phase, log));
+      isLatest = seen !== undefined;
+      last = seen ?? last;
       await tried(`${phase} capture`, () => host.capture(phase));
     };
     await look("after-the-stop");
@@ -633,9 +733,14 @@ async function stoppedAfterTheRetry(
     });
     await look("after-a-fresh-prompt");
 
-    const judgement = judge(sent, before, last, stop);
+    const judgement = judge(sent, before, last, isLatest, stop);
     failures.push(...judgement.failures);
-    log({ phase: "account", ...judgement, failures, stop: stop ?? null });
+    findings = failures;
+    try {
+      log({ phase: "account", ...judgement, failures, stop: stop ?? null });
+    } catch (error) {
+      failures.push(`${CANNOT_TELL}the account was not saved: ${said(error)}`);
+    }
     for (const { attempt, mode, signsBeforeTheStop, account } of judgement.accounts)
       console.log(
         `retried-then-stopped ${transport} ${claude} ${order}, attempt ${attempt} (${mode}): before the Stop: ${signsBeforeTheStop.join("; ") || "not seen outside the plugin"}. At the end: ${account}.`
@@ -643,18 +748,25 @@ async function stoppedAfterTheRetry(
     for (const note of judgement.notes)
       console.log(`retried-then-stopped ${transport} ${claude} ${order}: ${note}`);
     hasFailed = failures.length > 0;
-    return failures.map((failure) => `${transport}, ${order}: ${failure}`);
   } finally {
     for (const marker of [...model.held.keys()]) if (!others.has(marker)) model.release(marker);
     unwatch?.();
-    await endHost(host, hasFailed);
+    try {
+      await endHost(host, hasFailed);
+    } catch (error) {
+      cleanup = `${CANNOT_TELL}the session's end failed: ${said(error)}`;
+    }
   }
+  return [...findings, ...(cleanup === undefined ? [] : [cleanup])].map(
+    (finding) => `${transport}, ${order}: ${finding}`
+  );
 }
 
 /**
  * The agent works, a person sends a message and sends it again in the other mode, and then presses Stop.
  * Each order runs in a session of its own. It records who shows each attempt before the Stop and what became of it,
- * and fails only where the person is told "not run" of words that the agent has, or where an attempt is lost. It refuses where it cannot tell.
+ * and fails only where the person is told "not run" of words that the agent has, or where an attempt is lost.
+ * A sentence about "this attempt" speaks of that attempt alone, and any other of the whole message. It refuses where it cannot tell.
  */
 export async function claudeRetriedThenStopped(
   scenarios: Scenarios,
@@ -670,7 +782,8 @@ export async function claudeRetriedThenStopped(
       for (const each of await stoppedAfterTheRetry(scenarios, dir, isAtTerminal, modes))
         (each.includes(CANNOT_TELL) ? refusals : failures).push(each);
     } catch (error) {
-      (error instanceof Refusal ? refusals : failures).push(said(error));
+      // Each verdict on the product is a returned finding, so an error that ends the run is the driver's own.
+      refusals.push(said(error));
     }
   assert(failures.length === 0, [...failures, ...refusals].join(" ## "));
   if (refusals.length > 0) throw new Refusal(refusals.join(" ## "));

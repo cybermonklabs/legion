@@ -1,0 +1,18 @@
+## Part C at b409: the rows that had no result
+
+Product `b40986ef56c578e16e561fb891a7f379b04260d6`, driver `ed04b675a2f7655dae63dadaf852d90b52e1b7ed`. Each job type-checked the driver first, with a type error of its own as the control.
+
+|Run|Row|Store|Result|What the raw evidence shows|
+|---|---|---|---|---|
+|[52656531978](https://github.com/cybermonklabs/legion/actions/runs/52656531978)|`lost-record/pi-fork-written-by-main`|files, database|fails as intended in both|The control for the fork repair. Today's release (`3395b1b2`) wrote the card in the fork. After the upgrade, the fork's conversation holds that card and a second one of the same message. The fork's own records held no completion of the message before the further copy, and one after it.|
+|[52657311481](https://github.com/cybermonklabs/legion/actions/runs/52657311481)|`handled/burst-admission`|database, on held build `39c0f763`|pass|All 16 messages stand in order in the conversation, and in order in the one request that followed the busy reply.|
+|[52657257060](https://github.com/cybermonklabs/legion/actions/runs/52657257060)|`lost-record/pi-ended-child`|files, database, on observer build `f01bc221`|pass|The program was killed after the main agent's notice of the first message was saved and before that message's record was. After the restart, the later message got one notice of its own, and the first one did not show again.|
+|[52657198664](https://github.com/cybermonklabs/legion/actions/runs/52657198664)|`repeat/killed-before-the-note`|files|pass|The kill came before the line was written, and left the conversation file unchanged. The message then ran once, with no line about a repeat. A message of another session and a person's message.|
+|same run|`repeat/killed-after-the-note`|files|pass|As above, but the note of the hand-over was saved. The message ran once, with the line that it may be a repeat.|
+|same run|`lost-record/pi-child-repeat`|files, database|pass|The subagent got two copies. Only the second says that it may be a repeat. Neither the main agent nor the other subagent got one.|
+|same run|`lost-record/pi-child-save`|files, database|**fail**|Two faults, [reported](dispatch://INFRA-8612/comment/8e96d147-434f-4165-a7ca-1071b0b902b5): a second copy of a topic post is answered `done` before the first copy is saved, and the outage notice starts a turn in an idle subagent. The row stopped at the second one.|
+|[52660406792](https://github.com/cybermonklabs/legion/actions/runs/52660406792)|`lost-record/pi-child-save`, driver `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d`|files, database|**fail**, by the two known faults alone|The row now notes both faults and goes on to its end. Each message came once, also after a minute in which the store gave no answer, and the mail of the main agent and of the other subagent went on meanwhile. The notice that the store answers again starts a turn too. The architect decided that neither fault fails part C.|
+|[52657833646](https://github.com/cybermonklabs/legion/actions/runs/52657833646)|`stop/stopped-while-read`|database|fails as intended|The control: the Stop's answer says "not run" of a message that the agent had already read.|
+|same run|`repeat/retry-after-an-unsaved-card`|database|fails as intended|The control: the Retry of a card that the agent had read came without the repeat line.|
+|same run|`stop/refused-stop-answer`|database|fails as intended|The control: later mail waits while Dispatch refuses the Stop's answer.|
+|same run|`stop/stopped-retry-killed`|database|fails as intended|The control: a Retry that a Stop had taken back shows again after a kill.|

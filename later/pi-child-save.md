@@ -228,6 +228,11 @@ Setup refusals: the store answered, refused or confirmed while the driver held i
 With the confirmation held and no notice in the journal after the next real turn, the verdict is a product failure.
 The long stage adds more than a minute for each route to the time of this schedule.
 
+A new copy that is answered done too early, and a notice that starts a turn, are noted and do not end the run.
+So one run also shows whether the mail of the later stages comes once.
+The row still fails at its end: a verdict that starts with "The mail came once, but:" says that nothing else was wrong.
+A later failure is reported behind the noted ones, after " && ".
+
 ### No-save-wait control
 
 ```bash

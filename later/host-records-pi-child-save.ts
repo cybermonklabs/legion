@@ -429,10 +429,12 @@ function assertNobodyElseTold({ parent, sibling }: Notices): void {
 }
 
 /** A notice waits for the child's next turn, so until then its model has read only the earlier ones. */
-function assertNoTurnForANotice({ script }: Run, before: Notices, when: string): void {
-  const verdict = `${NOTICE_STARTED_A_TURN} (${when})`;
-  assert(script.heard(UNAVAILABLE) <= before.child.length, verdict);
-  assert(script.heard(RESTORED) <= before.childRestored.length, verdict);
+function noticeTurns({ script }: Run, before: Notices, route: string): string[] {
+  const read = [
+    ["unavailable", script.heard(UNAVAILABLE) > before.child.length],
+    ["restored", script.heard(RESTORED) > before.childRestored.length],
+  ] as const;
+  return read.flatMap(([kind, isRead]) => (isRead ? [`${NOTICE_STARTED_A_TURN} (${kind}, ${route})`] : []));
 }
 
 /** After a real turn, one request of the child's model holds each stored notice once. */
@@ -636,8 +638,11 @@ function assertOthersSaved({ parent, sibling }: OtherMail): void {
   }
 }
 
-/** Adds to `earlyCopies` each route whose new copy was answered done before the first one's save. */
-async function withoutASave(run: Run, stage: Stage, earlyCopies: string[]): Promise<Mail[]> {
+/**
+ * Adds to `faults` each new copy that was answered done before the first one's save, and each notice that started a
+ * turn. Neither ends the run, so one run also shows whether the mail then comes once.
+ */
+async function withoutASave(run: Run, stage: Stage, faults: Set<string>): Promise<Mail[]> {
   const { scenarios, host, dir } = run;
   const isLong = stage.name === "unanswered-for-long";
   const mails: Mail[] = [];
@@ -792,7 +797,7 @@ async function withoutASave(run: Run, stage: Stage, earlyCopies: string[]): Prom
         "The faulted message's stored row count changed after its new copy"
       );
       assert.equal(early, undefined, `${DONE_BEFORE_THE_SAVE} (${stage.name})`);
-      if (earlyCopy !== undefined) earlyCopies.push(`${stage.name}, ${route}`);
+      if (earlyCopy !== undefined) faults.add(`${COPY_DONE_BEFORE_THE_SAVE} (${stage.name}, ${route})`);
       assertOthersSaved(others);
       assert.equal(exposures.length, 1, "The task child was exposed to the unanswered message twice");
       assert(run.script.heard(words) <= 1, "The task child's model received the unanswered message twice");
@@ -814,7 +819,7 @@ async function withoutASave(run: Run, stage: Stage, earlyCopies: string[]): Prom
           throw new Refusal(
             "Pi child save setup not reached: the message's own turn had not ended within a minute"
           );
-        assertNoTurnForANotice(run, noticesBefore, "while its store gave no answer");
+        for (const turn of noticeTurns(run, noticesBefore, route)) faults.add(turn);
       }
     } finally {
       endedAt = Date.now();
@@ -856,7 +861,7 @@ async function withoutASave(run: Run, stage: Stage, earlyCopies: string[]): Prom
     });
     assert.equal(rows.length, 1, "The task child's message came again after its store answered");
     assertNobodyElseTold(newNotices);
-    if (isLong) assertNoTurnForANotice(run, noticesBefore, "after its store answered");
+    if (isLong) for (const turn of noticeTurns(run, noticesBefore, route)) faults.add(turn);
     // The child's next real turn. Both notices may have waited for it, so only now are they judged.
     const next = await post(
       run,
@@ -1118,6 +1123,7 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
   });
   const topic = teamTopic("subagent-save");
   const { run, before } = await openChild(scenarios, host, dir, topic);
+  const faults = new Set<string>();
   try {
     const noticesAtStart = await storedNotices(run);
     const direct = `notifications.agent.${run.child.address}`;
@@ -1127,19 +1133,9 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
       { name: "unanswered-for-long", topics: [direct, topic], quietMs: LONG_MS },
     ];
     const mails = [...before];
-    const earlyCopies: string[] = [];
     for (const stage of stages) {
-      const sent = await withoutASave(run, stage, earlyCopies).catch((error: unknown) => {
-        if (earlyCopies.length === 0) throw error;
-        // The copy's verdict waits for the later stages, so one run can show it with another failure.
-        throw new AggregateError(
-          [error],
-          `${COPY_DONE_BEFORE_THE_SAVE} (${earlyCopies.join("; ")}) && ${error}`
-        );
-      });
-      mails.push(...sent);
+      mails.push(...(await withoutASave(run, stage, faults)));
     }
-    assert.deepEqual(earlyCopies, [], `${COPY_DONE_BEFORE_THE_SAVE} (${earlyCopies.join("; ")})`);
     const noticesOfTheStages = await storedNotices(run);
     for (const mail of mails) await completedChildAnswer(run, mail);
     for (const mail of mails) await copied(run, mail);
@@ -1169,9 +1165,13 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
       "The task child was told of its store again after the last stage"
     );
     assertNobodyElseTold(noticesSince(noticesAtStart, told));
+  } catch (error) {
+    if (faults.size === 0) throw error;
+    throw new AggregateError([error], `${[...faults].join("; ")} && ${error}`);
   } finally {
     await capture(run);
   }
+  assert.equal(faults.size, 0, `The mail came once, but: ${[...faults].join("; ")}`);
 }
 
 /**
