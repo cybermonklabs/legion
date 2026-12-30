@@ -37,7 +37,7 @@ The side that defines a shape holds its source; the other side is generated from
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
-- The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
+- `listenerwire/native.DeliveryMode`, which the listener and the role service use, and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
@@ -86,7 +86,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
-  The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
+  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
