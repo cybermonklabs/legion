@@ -164,13 +164,24 @@ func MakeLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email, madeB
 
 // Link reads the hashed token's state without locking it. EnrollTx checks it again under lock.
 func (p *PgPasskeys) Link(ctx context.Context, tokenHash [32]byte) (PasskeyLink, error) {
-	return readPasskeyLink(ctx, p.pool, tokenHash, "")
+	return readPasskeyLink(ctx, p.pool, tokenHash)
 }
 
-func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte, lock string) (PasskeyLink, error) {
+// lockPasskeyLinkTx locks the hashed token's link row and then reads it. It takes the lock as a
+// lock wait (ExecLockWait): an access write that withdraws the email's unused links holds their
+// rows through its whole transaction, whose own lock waits wait past the role's default
+// statement_timeout. A token that no row holds is ErrInvitationUnknown, as for readPasskeyLink.
+func lockPasskeyLinkTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte) (PasskeyLink, error) {
+	if err := ExecLockWait(ctx, tx, `select 1 from passkey_links where token_sha256 = $1 for update`, tokenHash[:]); err != nil {
+		return PasskeyLink{}, fmt.Errorf("lock the passkey link: %w", err)
+	}
+	return readPasskeyLink(ctx, tx, tokenHash)
+}
+
+func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte) (PasskeyLink, error) {
 	var link PasskeyLink
 	err := q.QueryRow(ctx, `select email, used_at is not null, expires_at <= now(), withdrawn
-		from passkey_links where token_sha256 = $1 `+lock, tokenHash[:]).Scan(&link.Email, &link.Used, &link.Expired, &link.Withdrawn)
+		from passkey_links where token_sha256 = $1`, tokenHash[:]).Scan(&link.Email, &link.Used, &link.Expired, &link.Withdrawn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PasskeyLink{}, ErrInvitationUnknown
 	}
@@ -238,7 +249,7 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte
 	if err != nil {
 		return 0, err
 	}
-	link, err := readPasskeyLink(ctx, tx, tokenHash, "for update")
+	link, err := lockPasskeyLinkTx(ctx, tx, tokenHash)
 	if err != nil {
 		return 0, err
 	}
