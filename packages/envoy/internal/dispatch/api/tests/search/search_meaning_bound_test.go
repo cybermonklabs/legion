@@ -646,16 +646,23 @@ func requireTheFallbacksCallerReported(t *testing.T, hedgeAfter time.Duration) {
 		if record.Status != status || written != httpStatus {
 			t.Errorf("the search of %s records %s and the HTTP status %d, want %s and %d", words, record.Status, written, status, httpStatus)
 		}
+		fallbackParts := []string{"bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest}
 		var last []core.SearchStepForTest
-		for _, step := range record.Steps[max(0, len(record.Steps)-2):] {
-			last = append(last, core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome})
+		for _, step := range slices.Backward(record.Steps) {
+			if len(last) == 1 && slices.Contains(fallbackParts, step.Name) {
+				continue
+			}
+			if last = append(last, core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}); len(last) == 2 {
+				break
+			}
 		}
+		slices.Reverse(last)
 		want := []core.SearchStepForTest{
 			{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOutForTest},
 			{Name: core.SearchStepKeywordFallbackForTest, Outcome: status},
 		}
 		if !slices.EqualFunc(last, want, func(a, b core.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
-			t.Errorf("the search of %s ends with the steps %+v, want %+v", words, last, want)
+			t.Errorf("the search of %s ends with the steps %+v beside the fallback's parts, want %+v; all steps: %+v", words, last, want, record.Steps)
 		}
 	}
 
