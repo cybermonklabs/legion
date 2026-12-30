@@ -84,10 +84,11 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 }
 
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
-// lock of the access lists, beside other such writes (NoteChange), then the
 // machine-login approval lock of the person a removal takes off the list
-// (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
-// lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
+// (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the owner lock of each
+// project it writes (store.LockOwner), then the sessions of the people it can take a project from
+// (accessrule.LockSessionOwners), then the lock of the access lists, beside other such writes
+// (NoteChange), then the rows a write appends events on. A removal of a person takes that
 // person's approval lock before any of the others, since it may wait there for an approve the
 // secrets broker has not answered, and so holds no project's lock while it does; an approval of the
 // person's takes that lock alone, so no cycle forms through it. It takes it only where a read that
@@ -106,9 +107,11 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // NoteChange notes, in tx, a change of an owner, an access list or a group that no numbered list of who
 // may see which project holds yet, and takes the lock of those lists for the rest of tx, beside other
 // such writes, so the pass that numbers the lists (accesslist) reads the change whole or not at all.
-// Each such write calls it first, also one that finds nothing to change: whoever follows the lists then
-// sees by the number that the write counts. A switch of a project's visibility and a new project are no
-// such change. tx ends once it has been idle for a minute (access_list_bound_idle).
+// Each such write calls it before its first row, also one that finds nothing to change: whoever follows
+// the lists then sees by the number that the write counts. And it calls it after every other lock it
+// waits for, those of each project that tx will write included: while tx holds the lock of the lists, no
+// change of any project gets a number. A switch of a project's visibility and a new project are no such
+// change. tx ends once it has been idle for a minute (access_list_bound_idle).
 func NoteChange(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select access_list_note_change()`); err != nil {
 		return fmt.Errorf("note a change of access: %w", err)
@@ -131,8 +134,8 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // none), then the project's owner lock, the advisory lock every writer of a project takes
 // (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
-// with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
-// group are sound only after it. A write that NoteChange notes calls that before it. The record of a removal's machine-login revocation
+// with none, and ErrProjectNotFound for an unknown key. The write itself notes its change after it
+// (NoteChange). The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
@@ -278,9 +281,6 @@ func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string)
 // every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if err := NoteChange(ctx, tx); err != nil {
-		return model.ProjectAccess{}, model.Event{}, err
-	}
 	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
 	// takes them in, and the previous owner is read under it, the lock updateProject takes before
 	// the row, so it is the owner the write replaces.
@@ -294,6 +294,14 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 	var previous string
 	if err := tx.QueryRow(ctx, `select coalesce(owner, '') from projects where key = $1`, key).Scan(&previous); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read the owner of project %s: %w", key, err)
+	}
+	if previous != "" && previous != login {
+		if err := accessrule.LockSessionOwners(ctx, tx, []string{previous}); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous == login {
 		access, err := readProjectWritten(ctx, tx, key)
@@ -321,16 +329,13 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 // project_access_changes record an operator's `envoy-dispatch project-owner` writes. It answers
 // that event, the zero event where it wrote nothing, for the caller to record once tx commits.
 func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.Event, error) {
-	if err := NoteChange(ctx, tx); err != nil {
-		return model.Event{}, err
-	}
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.Event{}, err
 	}
 	var owned bool
 	err := tx.QueryRow(ctx, `select owner is not null from projects where key = $1`, key).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && owned {
-		return model.Event{}, nil
+		return model.Event{}, NoteChange(ctx, tx)
 	}
 	if err != nil {
 		return model.Event{}, fmt.Errorf("read whether project %s has an owner: %w", key, err)
@@ -588,10 +593,10 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	by = by.Recorded()
-	if err := NoteChange(ctx, tx); err != nil {
+	if err := lockListing(ctx, tx, key, kind, name); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := lockProject(ctx, tx, key); err != nil {
+	if err := NoteChange(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	// One statement, after the project's lock, reads the project, the group and the list's size,
@@ -645,10 +650,19 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := NoteChange(ctx, tx); err != nil {
+	if err := lockListing(ctx, tx, key, kind, name); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := lockProject(ctx, tx, key); err != nil {
+	losing := []string{name}
+	if kind == PrincipalGroup {
+		if losing, err = admittedGroupMembers(ctx, tx, name); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
+	if err := accessrule.LockSessionOwners(ctx, tx, losing); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := NoteChange(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var project bool
@@ -683,6 +697,23 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
+}
+
+func lockListing(ctx context.Context, tx pgx.Tx, key, kind, name string) error {
+	if kind == PrincipalGroup {
+		if err := LockGroupName(ctx, tx, name); err != nil {
+			return err
+		}
+	}
+	return lockProject(ctx, tx, key)
+}
+
+func admittedGroupMembers(ctx context.Context, tx pgx.Tx, name string) ([]string, error) {
+	var admitted []string
+	if err := tx.QueryRow(ctx, `select `+admittedGroupMembersSQL("$1"), name).Scan(&admitted); err != nil {
+		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
+	}
+	return admitted, nil
 }
 
 func admittedGroupMembersSQL(nameExpr string) string {
@@ -957,9 +988,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
-	if err := NoteChange(ctx, tx); err != nil {
-		return model.AccessGroup{}, model.Event{}, err
-	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
@@ -990,6 +1018,17 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		if err := roomForAGroup(ctx, tx, ownerLogin); err != nil {
 			return model.AccessGroup{}, model.Event{}, err
 		}
+	}
+	leaving, err := admittedGroupMembers(ctx, tx, name)
+	if err != nil {
+		return model.AccessGroup{}, model.Event{}, err
+	}
+	leaving = slices.DeleteFunc(leaving, func(person string) bool { return slices.Contains(people, person) })
+	if err := accessrule.LockSessionOwners(ctx, tx, leaving); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
+	}
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	var created bool
 	if err := tx.QueryRow(ctx, `
@@ -1062,23 +1101,39 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 
 // DeleteGroup deletes group name and takes it off every access list that named it, so a later
 // group of the same name inherits no project. It takes the owner lock of each such project
-// (store.LockOwners) before it appends there, so the record of each change it writes beside the
+// (store.LockOwners) before it deletes, so the record of each change it writes beside the
 // event (recordProjectChanges: the project's owner and visibility) carries every write the lock
-// ordered first, and appends one project.access_changed for each project, in key order, and then
+// ordered first. AddPrincipal takes the group's name before it lists the group, so no project joins
+// them meanwhile, but one that a statement by hand adds, whose lock the delete takes when it finds it.
+// It appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
 // member the group admitted to those projects who no longer sees one leaves it on every session
 // tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
 // before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
-	if err := NoteChange(ctx, tx); err != nil {
-		return nil, err
-	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
-	var admitted []string
-	if err := tx.QueryRow(ctx, `select `+admittedGroupMembersSQL("$1"), name).Scan(&admitted); err != nil {
-		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
+	rows, err := tx.Query(ctx, `select project_key from project_access where principal_kind = 'group' and principal = $1`, name)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects that list group %s: %w", name, err)
+	}
+	listing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects that list group %s: %w", name, err)
+	}
+	if err := lockProjectsListing(ctx, tx, name, listing); err != nil {
+		return nil, err
+	}
+	admitted, err := admittedGroupMembers(ctx, tx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := accessrule.LockSessionOwners(ctx, tx, admitted); err != nil {
+		return nil, err
+	}
+	if err := NoteChange(ctx, tx); err != nil {
+		return nil, err
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)
 	if err != nil {
@@ -1087,7 +1142,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if tag.RowsAffected() == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrGroupNotFound, name)
 	}
-	rows, err := tx.Query(ctx, `
+	rows, err = tx.Query(ctx, `
 		delete from project_access where principal_kind = 'group' and principal = $1 returning project_key
 	`, name)
 	if err != nil {
@@ -1098,12 +1153,8 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, fmt.Errorf("take group %s off its lists: %w", name, err)
 	}
 	slices.Sort(projects)
-	owners := make([]store.Owner, len(projects))
-	for index, project := range projects {
-		owners[index] = store.ProjectOwner(project)
-	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
+	if err := lockProjectsListing(ctx, tx, name, projects); err != nil {
+		return nil, err
 	}
 	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
 	visibilities := make(map[string]string, len(projects))
@@ -1148,4 +1199,15 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, err
 	}
 	return appended, nil
+}
+
+func lockProjectsListing(ctx context.Context, tx pgx.Tx, group string, projects []string) error {
+	owners := make([]store.Owner, len(projects))
+	for index, project := range projects {
+		owners[index] = store.ProjectOwner(project)
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock the projects that list group %s: %w", group, err)
+	}
+	return nil
 }

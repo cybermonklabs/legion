@@ -10,9 +10,10 @@
 -- pass that gives the change a number takes the rows away.
 --
 -- access_list_note_change takes the lock of the lists beside other such writes, and notes one change. The pass takes
--- the same lock alone, so it reads no change that is half written. access calls the function first in each write of an
--- owner, an access list or a group. The triggers of the migrations after this one call it for every other statement
--- that writes one of the four, whoever makes it: a person with psql, a command, or a server of the release before.
+-- the same lock alone, so it reads no change that is half written. access calls the function in each write of an owner,
+-- an access list or a group, before the first row and after every other lock the write waits for. The triggers of the
+-- migrations after this one call it for every other statement that writes one of the four, whoever makes it: a person
+-- with psql, a command, or a server of the release before.
 --
 -- access_list_bound_idle keeps a transaction that was left open from holding up the services that follow the list: the
 -- database ends it once it has been idle for a minute. A shorter bound that the session has stays.

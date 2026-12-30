@@ -537,23 +537,15 @@ func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilit
 
 func unreadableStateHide(t *testing.T, rig *testserver.BrokerTokenRig, projects []string) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 	for _, project := range projects {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
-			t.Fatalf("give %s to %s: %v", project, apitest.BrokerTestPerson, err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
+		apitest.AccessWrite(t, rig.Database, "keep "+project+" to "+apitest.BrokerTestPerson, func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, project, model.ProjectPrivate, by)
+			return err
+		})
 	}
 }
 

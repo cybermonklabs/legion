@@ -14,6 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,6 +112,56 @@ func TestATransactionLeftOpenHoldsUpNobodyAndIsEnded(t *testing.T) {
 	require.True(t, follower.list.Sees(pavel, "KITE"))
 	require.Contains(t, server.logs.String(), "a change of access has no number yet")
 	require.NotContains(t, server.logs.String(), "example.test", "a line names a person")
+}
+
+func TestARemovalIsNumberedWhileAnotherWriteWaitsForALock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, waits string
+		hold        func(context.Context, pgx.Tx) error
+		write       func(context.Context, pgx.Tx, *events.Broker) error
+	}{
+		{"of its project", "%owner_lock%", func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockOwner(ctx, tx, store.ProjectOwner("LARK"))
+		}, list("LARK", nora)},
+		{"of a person's sessions", "%" + accessrule.SessionOwnerLock + "%", func(ctx context.Context, tx pgx.Tx) error {
+			return accessrule.LockSessionOwners(ctx, tx, []string{quinn})
+		}, unlist("LARK", quinn)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, list("KITE", ana))
+			r.write(t, list("LARK", quinn))
+			server, follower := r.newServer(t, nil), r.follower(t)
+			server.run(t)
+			follower.ask(t, server)
+			require.True(t, follower.list.Sees(ana, "KITE"))
+			before := follower.record.Number()
+
+			holder, err := r.database.Pool.Begin(t.Context())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			require.NoError(t, row.hold(t.Context(), holder))
+			written := make(chan error, 1)
+			go func() { written <- writeOn(context.Background(), r.database, row.write) }()
+			testwait.Eventually(t, "the write on LARK to wait for the held lock", func() bool {
+				waiting, err := storetest.CountLockWaits(t.Context(), r.database, row.waits)
+				require.NoError(t, err)
+				return waiting == 1
+			})
+
+			r.write(t, unlist("KITE", ana))
+			require.Equal(t, accesswire.NewList, follower.ask(t, server))
+			require.False(t, follower.list.Sees(ana, "KITE"), "the removal on KITE")
+			require.Greater(t, follower.record.Number(), before)
+			require.Empty(t, written, "the write on LARK ended while the lock was held")
+
+			require.NoError(t, holder.Rollback(t.Context()))
+			require.NoError(t, testwait.Receive(t, "the write on LARK once the lock is free", written))
+			require.Equal(t, accesswire.NewList, follower.ask(t, server))
+		})
+	}
 }
 
 type halt struct {

@@ -30,12 +30,26 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 
 const SessionOwnerLock = "dispatch-session-owner"
 
+// LockSessionOwners takes, for the rest of tx, the lock that orders the ties of the people's sessions
+// (access.TieSession) with the writes that can take a project from them. RecordReachedProjects takes it
+// itself; a write that must not wait after its first row calls this before that row, with everybody whom
+// it will name there.
+func LockSessionOwners(ctx context.Context, tx pgx.Tx, people []string) error {
+	if len(people) == 0 {
+		return nil
+	}
+	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+		return fmt.Errorf("lock the sessions of the people who can lose a project: %w", err)
+	}
+	return nil
+}
+
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
-		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
+	if err := LockSessionOwners(ctx, tx, people); err != nil {
+		return err
 	}
 	lost := lostProjectSQL(`
 		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")

@@ -642,8 +642,8 @@ var (
 	}
 	AccessLists = Row{
 		Name: "access-lists", Key: pair(hashName("dispatch-access-lists"), literal(0)), Modes: Shared | Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of an owner, an access list or a group: each takes it shared, first in its transaction in access and at its statement for any other writer (the triggers of 20261230095001 to 20261230095004), and accesslist's pass takes it alone while it reads who may see what and gives that a number.",
-		Why:           "One list holds every project, so its number has to come after every write that began before it. The pass only tries, since a waiting one would hold up every write that comes after it.",
+		Guards:        "Every write of an owner, an access list or a group: each takes it shared, in access after every other lock that the write waits for and before its first row, and at its statement for any other writer (the triggers of 20261230095001 to 20261230095004), and accesslist's pass takes it alone while it reads who may see what and gives that a number.",
+		Why:           "One list holds every project, so its number has to come after every write that began before it. The pass only tries, since a waiting one would hold up every write that comes after it. A write that waited with it in hand would hold up the numbers of every other project.",
 		KeyCapturedAt: "084df742",
 		Statements:    []Statement{{Tried, Transaction, accessListsTry}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "access_list_note_change", KeyCapturedAt: "084df742"}},

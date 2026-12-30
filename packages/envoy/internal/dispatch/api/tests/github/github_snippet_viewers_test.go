@@ -40,14 +40,12 @@ func TestASnippetIsTheSameForAViewerOfOneOrOfAllOfTheProjectsThatNameItsReposito
 	}, seesEveryProject); created.Code != http.StatusCreated {
 		t.Fatalf("create an issue naming %s: %d %s", snippetRepository, created.Code, created.Body.String())
 	}
-	apitest.AccessWrite(t, rig.database, "show each project to one more person", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: seesEveryProject}
-		if _, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, namedByItsDefault, access.PrincipalPerson, seesDefaultRepo, by); err != nil {
+	for _, shown := range []struct{ project, person string }{{namedByItsDefault, seesDefaultRepo}, {namedByAnIssue, seesIssueRepo}} {
+		apitest.AccessWrite(t, rig.database, "show "+shown.project+" to one more person", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, shown.project, access.PrincipalPerson, shown.person, model.Actor{Kind: "user", ID: seesEveryProject})
 			return err
-		}
-		_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, namedByAnIssue, access.PrincipalPerson, seesIssueRepo, by)
-		return err
-	})
+		})
+	}
 
 	for _, read := range []struct {
 		viewer, body string

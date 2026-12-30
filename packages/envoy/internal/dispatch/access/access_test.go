@@ -52,6 +52,36 @@ func seedAccess(t *testing.T) *store.Store {
 	return database
 }
 
+func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return nil
+}
+
+func withoutRankRevision(t *testing.T, database *store.Store, payload model.ProjectAccessEventPayload) model.ProjectAccessEventPayload {
+	t.Helper()
+	var stored int64
+	if err := database.Pool.QueryRow(context.Background(), `select `+store.ProjectRankRevisionOf("$1"), payload.Project).Scan(&stored); err != nil {
+		t.Fatalf("read %s's rank revision: %v", payload.Project, err)
+	}
+	if payload.RankRevision == nil || *payload.RankRevision != stored {
+		t.Fatalf("%s's access event carries rank revision %v, want the %d the project holds", payload.Project, payload.RankRevision, stored)
+	}
+	payload.RankRevision = nil
+	return payload
+}
+
 type seededCaller struct {
 	name  string
 	actor model.Actor

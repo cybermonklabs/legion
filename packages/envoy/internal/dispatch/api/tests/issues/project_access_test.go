@@ -34,18 +34,20 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 	const pending, group, channel = "pending@example.com", "operators", "C0123456789"
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: apitest.AccessOwner}
-	apitest.AccessWrite(t, f.Database, "set SHARED's access list and channel", func(tx pgx.Tx) error {
-		if _, _, err := access.PutGroup(ctx, tx, f.Deps.Events, group, apitest.AccessOwner, []string{apitest.AccessFull}, by); err != nil {
-			return err
-		}
+	apitest.AccessWrite(t, f.Database, "create the group", func(tx pgx.Tx) error {
+		_, _, err := access.PutGroup(ctx, tx, f.Deps.Events, group, apitest.AccessOwner, []string{apitest.AccessFull}, by)
+		return err
+	})
+	apitest.AccessWrite(t, f.Database, "set SHARED's access list", func(tx pgx.Tx) error {
 		for _, person := range []string{apitest.AccessOwner, apitest.AccessRestricted, apitest.AccessFull, pending} {
 			if _, _, err := access.AddPrincipal(ctx, tx, f.Deps.Events, "SHARED", "person", person, by); err != nil {
 				return err
 			}
 		}
-		if _, _, err := access.AddPrincipal(ctx, tx, f.Deps.Events, "SHARED", "group", group, by); err != nil {
-			return err
-		}
+		_, _, err := access.AddPrincipal(ctx, tx, f.Deps.Events, "SHARED", "group", group, by)
+		return err
+	})
+	apitest.AccessWrite(t, f.Database, "set SHARED's channel", func(tx pgx.Tx) error {
 		_, _, err := access.SetSlackChannels(ctx, tx, f.Deps.Events, "SHARED", []string{channel}, by, model.ServerViewer)
 		return err
 	})

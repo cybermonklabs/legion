@@ -25,16 +25,14 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 		http.MethodPost, "/api/v1/projects", map[string]string{"key": "VISIBLE", "name": "Visible"}, "alice"), http.StatusCreated)
 	apitest.NamedPersonStatus(t, "create an unseen project", apitest.DispatchRequest(t, tree.Handler,
 		http.MethodPost, "/api/v1/projects", map[string]string{"key": "UNSEEN", "name": "Unseen"}, "alice"), http.StatusCreated)
-	apitest.AccessWrite(t, tree.Database, "list a limited member", func(tx pgx.Tx) error {
-		for _, project := range []string{"ACME", "VISIBLE"} {
-			if _, _, err := access.AddPrincipal(t.Context(), tx, tree.Deps.Events, project, access.PrincipalPerson,
-				apitest.AccessRestricted, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private' where key in ('VISIBLE', 'UNSEEN')`)
-		return err
-	})
+	for _, project := range []string{"ACME", "VISIBLE"} {
+		apitest.AccessWrite(t, tree.Database, "list a limited member on "+project, func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(t.Context(), tx, tree.Deps.Events, project, access.PrincipalPerson,
+				apitest.AccessRestricted, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	apitest.SeedExec(t, tree.Database, "two private projects", `update projects set visibility = 'private' where key in ('VISIBLE', 'UNSEEN')`)
 	for _, row := range []struct {
 		name, answerer, statement string
 		want                      []int

@@ -98,7 +98,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `deployment-issue-dependencies`
 - `person-marks`
 - `access-list-pass`
-- `access-lists`
 - `machine-login-approvals`
 - `access-group-name`
 - `group-owner`
@@ -118,6 +117,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-rank`
 - `slack-channels`
 - `session-owner`
+- `access-lists`
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`

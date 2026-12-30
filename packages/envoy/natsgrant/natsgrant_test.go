@@ -1190,6 +1190,8 @@ func operatorHeld() []string {
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",
+		"$JS.API.STREAM.CREATE.KV_envoy_access_list",
+		"$JS.API.STREAM.DELETE.KV_envoy_access_list",
 	)
 }
 

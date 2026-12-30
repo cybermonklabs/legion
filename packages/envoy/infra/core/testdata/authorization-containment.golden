@@ -406,6 +406,16 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_privacy_answer"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_privacy_answer.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_access_list.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_access_list"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_access_list"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_access_list.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_access_list.*"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_access_list.*"}
+      {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_access_list.*"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_access_list"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_access_list"}
+      {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_access_list.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.ENVOY_CI_EVENTS.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}
@@ -446,6 +456,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_privacy_answer.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_access_list.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
@@ -716,6 +727,16 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_privacy_answer"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_privacy_answer.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_access_list.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_access_list"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_access_list"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_access_list.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_access_list.*"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_access_list.*"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_access_list.*"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_access_list"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_access_list"}}
+      {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_access_list.>"}}
       {"service": {"account": "STORE", "subject": "$JS.FC.ENVOY_CI_EVENTS.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}}
@@ -791,6 +812,7 @@ accounts {
       {"service": {"account": "REDELIVERY", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "CISTATE", "subject": "$KV.envoy_private_projects.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_privacy_answer.>"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_access_list.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}

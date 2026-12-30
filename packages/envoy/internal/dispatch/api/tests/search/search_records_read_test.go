@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -350,30 +351,24 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	apitest.SeedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
 	apitest.SeedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
-		State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
-	}); err != nil {
-		t.Fatalf("keep alice's comment to herself: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+	apitest.AccessWrite(t, database, "name carol on SEEN's access list", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by)
+		return err
+	})
+	apitest.AccessWrite(t, database, "keep HIDDEN to alice", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by)
+		return err
+	})
+	apitest.AccessWrite(t, database, "keep alice's comment to herself", func(tx pgx.Tx) error {
+		return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+			Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+			State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
+		})
+	})
 
 	const client = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=marrowquill", "alice", client))
@@ -482,24 +477,18 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Lanternwick ledger", "Notes on the ledger.")
 	apitest.SeedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+	apitest.AccessWrite(t, database, "name carol on SEEN's access list", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by)
+		return err
+	})
+	apitest.AccessWrite(t, database, "keep HIDDEN to alice", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by)
+		return err
+	})
 	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, database, "a session that acted in HIDDEN",
 		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
@@ -564,25 +553,19 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	apitest.SeedExec(t, database, "alice and erin, full members, and frank, a restricted member",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, frank)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-		t.Fatalf("give VAULT to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make VAULT private: %v", err)
-	}
-	for _, key := range rosters {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
-			t.Fatalf("name frank on %s's access list: %v", key, err)
+	apitest.AccessWrite(t, database, "keep VAULT to alice", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+			return err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	for _, key := range rosters {
+		apitest.AccessWrite(t, database, "name frank on "+key+"'s access list", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by)
+			return err
+		})
 	}
 
 	named := url.Values{"q": {"vaultkeeper"}, "project": append(slices.Clone(rosters), "VAULT")}
@@ -633,18 +616,11 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "DAVE")
 	apitest.SeedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	for _, listed := range []struct{ project, person string }{{"ROSTER", carol}, {"DAVE", dave}} {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, listed.project, access.PrincipalPerson, listed.person, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-			t.Fatalf("name %s on %s's access list: %v", listed.person, listed.project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
+		apitest.AccessWrite(t, database, "name "+listed.person+" on "+listed.project+"'s access list", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(ctx, tx, deps.Events, listed.project, access.PrincipalPerson, listed.person, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
 	}
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
 		map[string]any{"name": "dave's agent", "projects": []string{"DAVE"}}, dave)

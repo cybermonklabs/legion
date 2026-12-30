@@ -1370,8 +1370,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list's number rises with each change, so a follower can tell a newer list from an older one.
   The copy in the bucket does not undo a restore of the database: the next change gives the restored access a number above that copy's, and a follower takes it.
 
-- Each write of an owner, an access list or a group calls `access.NoteChange` first in its transaction.
+- Each write of an owner, an access list or a group calls `access.NoteChange` before its first row and after every other lock that it waits for.
   It takes the lock of the lists beside other such writes and notes the change in a row of its own.
+  A write that waited with that lock in hand would keep the change of every other project without a number.
   A statement trigger on each of the four tables does the same for a writer that does not call it, such as a person with `psql`.
   A new table that decides who sees a project needs that trigger, or a change of it gets its number only by the list's content.
 

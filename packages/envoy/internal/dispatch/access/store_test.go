@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -14,24 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// inTx runs write in one transaction of database, committed when it answers no error.
-func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return nil
-}
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
 // appends one project.access_changed on that project, carrying the project, the change and the
@@ -160,22 +144,6 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	}
 }
 
-// withoutRankRevision is payload with its delivery-rank revision taken out, after it checks that
-// the payload carries the revision the project holds: a number, so no reader learns an email, a
-// group or a channel from it.
-func withoutRankRevision(t *testing.T, database *store.Store, payload model.ProjectAccessEventPayload) model.ProjectAccessEventPayload {
-	t.Helper()
-	var stored int64
-	if err := database.Pool.QueryRow(context.Background(), `select `+store.ProjectRankRevisionOf("$1"), payload.Project).Scan(&stored); err != nil {
-		t.Fatalf("read %s's rank revision: %v", payload.Project, err)
-	}
-	if payload.RankRevision == nil || *payload.RankRevision != stored {
-		t.Fatalf("%s's access event carries rank revision %v, want the %d the project holds", payload.Project, payload.RankRevision, stored)
-	}
-	payload.RankRevision = nil
-	return payload
-}
-
 func groupChange(t *testing.T, appended []model.Event, name, change string) {
 	t.Helper()
 	if len(appended) != 1 {
@@ -210,15 +178,17 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 			if err := inTx(t, database, func(tx pgx.Tx) error {
 				var err error
 				group, event, err = PutGroup(ctx, tx, broker, test.group, olga, []string{dave, " Bob@Other.Example ", bob}, by)
-				if err != nil {
-					return err
-				}
-				if test.change == model.AccessGroupCreated {
-					_, _, err = AddPrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, test.group, by)
-				}
 				return err
 			}); err != nil {
 				t.Fatalf("write a group with a limited member: %v", err)
+			}
+			if test.change == model.AccessGroupCreated {
+				if err := inTx(t, database, func(tx pgx.Tx) error {
+					_, _, err := AddPrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, test.group, by)
+					return err
+				}); err != nil {
+					t.Fatalf("list the group on OTHER: %v", err)
+				}
 			}
 			groupChange(t, []model.Event{event}, test.group, test.change)
 			if group.Name != test.group || group.Owner != olga || !slices.Equal(group.Members, []string{bob, dave}) {

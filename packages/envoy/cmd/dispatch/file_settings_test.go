@@ -163,6 +163,25 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		accessListKeySetting: {
+			inMode:         signInEnvironment,
+			outOfMode:      signInEnvironment,
+			alwaysRead:     true,
+			validFileValue: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+			validBareValue: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+			checkFileWins: func(t *testing.T, boot bootConfig) {
+				t.Helper()
+				if boot.AccessList.key == nil || boot.AccessList.key.D.Cmp(big.NewInt(0).SetBytes(bytes.Repeat([]byte{1}, 32))) != 0 {
+					t.Fatalf("AccessList.key = %v, want the file's key to win over the bare one", boot.AccessList.key)
+				}
+			},
+			checkNeitherSet: func(t *testing.T, boot bootConfig, err error) {
+				t.Helper()
+				if err != nil || boot.AccessList.key != nil {
+					t.Fatalf("neither %s_FILE nor %s set: err = %v, key set %t; want a start without the list", accessListKeySetting, accessListKeySetting, err, boot.AccessList.key != nil)
+				}
+			},
+		},
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(clickHouseSettings, o))

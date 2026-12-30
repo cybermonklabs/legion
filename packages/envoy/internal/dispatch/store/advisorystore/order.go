@@ -435,9 +435,11 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // edges. The recorded edges decide where a row that they name stands; a
 // row that no recorded edge names stands where the code of its writers takes it: a pass of accesslist
 // tries its own lock and then, on a second connection, the access lists' lock; an access write
-// takes the access lists' lock, shared (access.NoteChange), then the approval lock of the person it removes, a group's name and then that group's owner
-// before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
+// takes the approval lock of the person it removes, a group's name and then that group's owner
+// before a project's owner lock (access.LockForAccessWrite, access.PutGroup), then the session
+// owners' lock (accessrule.LockSessionOwners), and last, before its first row, the access lists'
+// lock, shared (access.NoteChange), so it waits for none of the others with that one in hand; a
+// pull request's head write takes its
 // link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
@@ -500,7 +502,6 @@ var Order = []string{
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,
 	AccessListPass.Name,
-	AccessLists.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,
 	GroupOwner.Name,
@@ -520,6 +521,7 @@ var Order = []string{
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,
+	AccessLists.Name,
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,

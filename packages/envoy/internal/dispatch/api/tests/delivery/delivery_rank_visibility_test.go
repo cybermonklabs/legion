@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -36,25 +38,20 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 		insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind
 	`, stranger, groupMember, restricted)
-	tx, err := rig.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.PutGroup(t.Context(), tx, rig.Deps.Events, "rank-readers", apitest.BrokerTestPerson, []string{groupMember}, by); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, access.PrincipalGroup, "rank-readers", by); err != nil {
-		t.Fatal(err)
-	}
-	for _, project := range []string{apitest.BrokerTestProject, otherTestProject} {
-		if _, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, project, access.PrincipalPerson, restricted, by); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	apitest.AccessWrite(t, rig.Database, "a group of readers", func(tx pgx.Tx) error {
+		_, _, err := access.PutGroup(t.Context(), tx, rig.Deps.Events, "rank-readers", apitest.BrokerTestPerson, []string{groupMember}, by)
+		return err
+	})
+	for _, listed := range []struct{ project, kind, principal string }{
+		{apitest.PrivateTestProject, access.PrincipalGroup, "rank-readers"},
+		{apitest.BrokerTestProject, access.PrincipalPerson, restricted},
+		{otherTestProject, access.PrincipalPerson, restricted},
+	} {
+		apitest.AccessWrite(t, rig.Database, "list "+listed.principal+" on "+listed.project, func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(t.Context(), tx, rig.Deps.Events, listed.project, listed.kind, listed.principal, by)
+			return err
+		})
 	}
 	const strangerToken, ownerToken, listedToken = "rank-person-without-project-access", "rank-owner-without-listed-projects", "rank-owner-listing-the-private-project"
 	for token, person := range map[string]string{strangerToken: stranger, ownerToken: apitest.BrokerTestPerson, listedToken: apitest.BrokerTestPerson} {

@@ -45,6 +45,8 @@ api.acceptDeliveryStateInput actor.proven none
 api.acceptDeliveryStateInput actor.service none
 api.acceptDeliveryStateInput first_handling none
 api.acceptDeliveryStateInput state none
+api.accessListQuestion challenge none
+api.accessListQuestion record none
 core.ActorInput actor.act.agent none
 core.ActorInput actor.act.run none
 core.ActorInput actor.act.scopes[] none
