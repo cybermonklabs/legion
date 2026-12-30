@@ -282,7 +282,7 @@ func mayHaveStored(err error) bool {
 }
 
 func notSent(err error) bool {
-	return errors.Is(err, bus.ErrSubjectNotDeployed) && !mayHaveStored(err)
+	return (errors.Is(err, bus.ErrSubjectNotDeployed) || errors.Is(err, errListenerStopping)) && !mayHaveStored(err)
 }
 
 func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, holderEpoch uint64, err error) {
@@ -553,7 +553,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
-		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+		if contracts.TakeoverTarget(targetSession) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
 			return
 		}
@@ -670,6 +670,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if aliasSource {
 			chargeItem.SourceSession = senderSession
 		}
+		ended, admitted := admitReports(w, d, record)
+		if !admitted {
+			return
+		}
+		defer ended()
 		charge, admitted := d.senderLimit.admit(w, r, record, chargeItem)
 		if !admitted {
 			return
@@ -1084,7 +1089,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, bus.ListTopicPrefix, native.ProgramTopicPrefix, bus.RefusedMessageEndSubjectPrefix}
+var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, native.SessionListPrefix, native.ProgramTopicPrefix, bus.RefusedMessageEndSubjectPrefix}
 
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
@@ -1285,6 +1290,11 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 			"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
 		return
 	}
+	ended, admitted := admitReports(w, d, record)
+	if !admitted {
+		return
+	}
+	defer ended()
 	charge, admitted := d.senderLimit.admit(w, r, record, item)
 	if !admitted {
 		return

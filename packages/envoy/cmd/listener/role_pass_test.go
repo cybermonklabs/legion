@@ -856,6 +856,30 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	}
 }
 
+func TestAHandOverThatTheStopsLastWaitFindsIsNotSentAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	kept := newKeptRig(t, rig.harness.client)
+	rig.deps.wakes, rig.deps.delivery.reports = kept.deps.wakes, kept.keeper
+	caller := passSession(passSender, "INFRA")
+	before := passOf(t, caller, passEnvelope(passRole, "agent", passSender, "before-"+id.New(), "before the last wait"))
+	rig.send(t, before).require(t, "a send before the stop's last wait", http.StatusAccepted)
+
+	kept.keeper.raising.CloseAdmission()
+	late := passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the last wait began"))
+	answer := rig.send(t, late).require(t, "a send after the stop's last wait began", http.StatusServiceUnavailable)
+	if want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error(); answer.refusal.Error != want || answer.refusal.Code != "" || answer.retryAfterMS != 1000 {
+		t.Errorf("the late send answered %s, again after %d ms; want %q without a code and 1000 ms", answer.body, answer.retryAfterMS, want)
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 1 || copies[0].DedupeKey != before.PublicationID {
+		t.Errorf("the role's kept messages are %+v, want the first send's alone", copies)
+	}
+	testwait.Eventually(t, "the late send's line, with its caller and its id", func() bool {
+		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": string(outcomeListenerStopping),
+			"principal": "session/" + passSender, "publication_id": late.PublicationID})) == 1
+	})
+}
+
 func TestAHandOverFromAPushConsumerIsIgnored(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)

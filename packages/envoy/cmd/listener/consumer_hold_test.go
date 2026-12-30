@@ -174,7 +174,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != r.target || reports[0].EventID != r.item.EventID {
 		t.Fatalf("want one INFO wake line naming %s and event %s, got %+v", r.target, r.item.EventID, reports)
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+	requireNoWake(t, newTestWakeReporter(t, r.harness.client), r.wakes, wakeKindAgent, r.target)
 }
 
 func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
@@ -246,7 +246,7 @@ func (r *holdRig) requireNoConsumerRead(t *testing.T) {
 
 func (r *holdRig) requireNoWake(t *testing.T) {
 	t.Helper()
-	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
+	requireNoWake(t, newTestWakeReporter(t, r.harness.client), r.wakes, wakeKindAgent, r.target)
 	if reports := deliveryRecords(t, r.harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("want no wake line for %s, got %+v", r.target, reports)
 	}

@@ -20,12 +20,13 @@ import (
 
 const freshSubscriptionGrace = 2 * time.Minute
 
-func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {
+func (s *Sender) reconcile(ctx context.Context) ([]WaitingPair, error) {
 	var pairs []WaitingPair
 	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := pushstore.LockWaits(ctx, tx); err != nil {
 			return err
 		}
+		now := s.cfg.Clock.Now()
 		logins, err := pushstore.Logins(ctx, tx)
 		if err != nil {
 			return err
@@ -170,18 +171,26 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		var created time.Time
 		var attempts int
 		err := tx.QueryRow(ctx, `
-			select s.p256dh, s.auth, s.origin, s.session_generation, s.created_at, s.last_success_at,
-			       p.last_request_at, d.attempts
-			from push_deliveries d join push_subscriptions s on s.endpoint = d.endpoint and s.login = d.login
-			join people p on p.email = s.login
-			where d.ask_id = $1 and d.login = $2 and d.endpoint = $3 and d.found_at = $4 and d.sent_at is null
+			select s.p256dh, s.auth, s.origin, s.session_generation, s.created_at, s.last_success_at, p.last_request_at
+			from push_subscriptions s join people p on p.email = s.login
+			where s.endpoint = $1 and s.login = $2
 			for no key update of s
-		`, d.ask, d.login, d.endpoint, d.found).Scan(&p256dh, &auth, &origin, &generation, &created, &lastSuccess, &lastRequest, &attempts)
+		`, d.endpoint, d.login).Scan(&p256dh, &auth, &origin, &generation, &created, &lastSuccess, &lastRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read push delivery's subscription: %w", err)
+		}
+		err = tx.QueryRow(ctx, `
+			select attempts from push_deliveries
+			where `+oneDelivery+` and sent_at is null and next_attempt_at <= $5
+		`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now()).Scan(&attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read push delivery: %w", err)
 		}
 		err = tx.QueryRow(ctx, `select generation from user_sessions where login = $1 for share`, d.login).Scan(&current)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

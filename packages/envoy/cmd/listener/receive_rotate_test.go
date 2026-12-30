@@ -462,7 +462,14 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 			relay := startListenerRelay(t, uri)
 			old := startReleasedBuild(t, relay.relayed, bus.ListenerDurable(row.machineID), "outstanding")
 			rolled := startRolledSession(t, uri, relay.relayed)
-			handle, received := recordingHandler()
+			record, received := recordingHandler()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if msg.Subject == bus.SessionResumeSubject(rolled.id) {
+					deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+					return
+				}
+				record(ctx, msg)
+			}
 			next := newReceiverRig(t, uri, row.machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming())
 			next.lease.now = clocktest.New(time.Now()).Now
 			next.receiver.relays = rolled.next.relays

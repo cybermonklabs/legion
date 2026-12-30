@@ -116,11 +116,8 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	if reads, ok := kv.legacy.(StoredKeyReads); ok {
 		return reads.StoredKeys(ctx, keys, through)
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
-		defer cancel()
-	}
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
 		return kv.subjectsPageAt(ctx, keys, offset)
 	})
@@ -151,12 +148,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		return subjectsPage{}, err
 	}
 	for range 2 {
-		var answer *nats.Msg
-		if kv.owner != nil {
-			answer, err = kv.owner.requestConfirmed(ctx, subject, request)
-		} else {
-			answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-		}
+		answer, err := kv.requestStream(ctx, subject, request)
 		if err != nil {
 			return subjectsPage{}, err
 		}
@@ -178,6 +170,13 @@ func SubjectContainsAll(pattern string, listed map[string]uint64) bool {
 		}
 	}
 	return true
+}
+
+func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
+	if kv.owner != nil {
+		return kv.owner.requestConfirmed(ctx, subject, request)
+	}
+	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {

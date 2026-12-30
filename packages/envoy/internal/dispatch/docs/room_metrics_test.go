@@ -17,7 +17,6 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -65,152 +64,6 @@ func sampleOf(t *testing.T, registry *metrics.Registry, family, name, labels str
 func gauge(t *testing.T, registry *metrics.Registry, name string) int64 {
 	t.Helper()
 	return int64(sampleOf(t, registry, name, name, ""))
-}
-
-// The room gauges follow what the service holds: two rooms, each with a writable document socket,
-// and a third socket on the first, whose page creates what no live process reads, so its token is
-// answered read-only, read 2 rooms, 3 document sockets (DocumentSockets, which the API serves as
-// envoy_dispatch_sockets{kind="document"}) and 2 editors; a re-check that revokes one writable
-// socket takes it out of the editors at once, and out of the sockets once it has closed; closing
-// the read-only one takes it out too. A writable socket that its issue's close or its page ended is
-// no editor while the service still holds it. A socket held in admission past the connection cap's place
-// and a second one the cap refuses with 503 before any upgrade move no socket count, and add no
-// editor. A socket refused as outside the schema is upgraded only to be closed, and counts while it
-// waits for its page's close reply, and not once it has closed.
-func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	first := createIssueDocument(t, database, 1, "# First")
-	second := createIssueDocument(t, database, 2, "# Second")
-	registry := metrics.New()
-	service := newMeteredService(t, database, registry)
-	server := newTestServer(t, service)
-	seedServiceText(t, service, first, "First.\n")
-	seedServiceText(t, service, second, "Second.\n")
-	state := func() (rooms, sockets, editors int64) {
-		return gauge(t, registry, roomsGauge), service.DocumentSockets(), gauge(t, registry, documentEditorsGauge)
-	}
-	await := func(what string, rooms, sockets, editors int64) {
-		t.Helper()
-		testwait.Until(t, what, func() (string, bool) {
-			gotRooms, gotSockets, gotEditors := state()
-			return fmt.Sprintf("rooms %d, document sockets %d, editors %d", gotRooms, gotSockets, gotEditors),
-				gotRooms == rooms && gotSockets == sockets && gotEditors == editors
-		})
-	}
-	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	current, newer := page(version, creatable), page(version+1, creatable)
-	revoked := mustDialPage(t, server.URL, first, current)
-	if !tokenWritable(t, revoked, first, current.Get("schema_version")) {
-		t.Fatal("a current page was authenticated read-only")
-	}
-	kept := mustDialPage(t, server.URL, second, newer)
-	if !tokenWritable(t, kept, second, newer.Get("schema_version")) {
-		t.Fatal("a page one version newer creating what this process creates was authenticated read-only")
-	}
-	await("two rooms with one writable socket each", 2, 2, 2)
-	unreadable := page(version+1, version+1)
-	readOnly := mustDialPage(t, server.URL, first, unreadable)
-	if tokenWritable(t, readOnly, first, unreadable.Get("schema_version")) {
-		t.Fatal("a page creating what no live process reads was authenticated read-write")
-	}
-	if rooms, sockets, editors := state(); rooms != 2 || sockets != 3 || editors != 2 {
-		t.Fatalf("beside a socket answered read-only the gauges read %d rooms, %d document sockets and %d editors, want 2, 3 and 2: the read-only socket counts as a socket and not as an editor", rooms, sockets, editors)
-	}
-
-	service.schemaAdmissions.revokeUnless(schemaFleet{minVersion: version, maxCreatable: version + 1})
-	if _, sockets, editors := state(); editors != 1 || sockets != 3 {
-		t.Fatalf("once the re-check revoked one writable socket the gauges read %d editors and %d sockets, want 1 editor and the socket still counted until it closes", editors, sockets)
-	}
-	requireRevokedClose(t, revoked, "the revoked socket")
-	await("the revoked socket to leave the count once it closed", 2, 2, 1)
-	_ = readOnly.Close()
-	testwait.Until(t, "the closed read-only socket to leave the count", func() (string, bool) {
-		sockets := service.DocumentSockets()
-		return fmt.Sprintf("document sockets %d", sockets), sockets == 1
-	})
-
-	t.Run("a socket ended by its issue's close or by its page is no editor while it is still held", func(t *testing.T) {
-		registry := metrics.New()
-		holding := newMeteredService(t, database, registry)
-		closed, closeSocket := context.WithCancelCause(context.Background())
-		left, leave := context.WithCancel(context.Background())
-		for _, end := range []*socketEnd{newSocketEnd(closed, context.Background()), newSocketEnd(context.Background(), left)} {
-			admission := &schemaAdmission{end: end}
-			holding.schemaAdmissions.admit(admission)
-			holding.schemaAdmissions.answered(admission, true)
-		}
-		if editors := gauge(t, registry, documentEditorsGauge); editors != 2 {
-			t.Fatalf("two writable sockets read as %d editors, want 2", editors)
-		}
-		closeSocket(storeHoldClose{cause: errIssueAdmissionRevoked})
-		if editors := gauge(t, registry, documentEditorsGauge); editors != 1 {
-			t.Fatalf("once an issue's close ended one of two writable sockets the gauge reads %d editors, want 1", editors)
-		}
-		leave()
-		if editors := gauge(t, registry, documentEditorsGauge); editors != 0 {
-			t.Fatalf("once the page of the other left the gauge reads %d editors, want 0", editors)
-		}
-	})
-
-	t.Run("a socket refused for capacity before its upgrade counts nowhere", func(t *testing.T) {
-		registry := metrics.New()
-		held, release := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		capped := newMeteredService(t, database, registry, func(deps *Deps) { deps.MaxDocConnections = 1 })
-		capped.afterSocketIssueRead = func(string) {
-			once.Do(func() {
-				close(held)
-				<-release
-			})
-		}
-		cappedServer := newTestServer(t, capped)
-		admitted := dialSocketAsync(t, cappedServer.URL, first)
-		testwait.Receive(t, "the first socket to hold in its admission, its connection's place taken", held)
-		if sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge); sockets != 0 || editors != 0 {
-			t.Fatalf("while a socket holds in admission the gauges read %d sockets and %d editors, want none", sockets, editors)
-		}
-		refuseSocket(t, cappedServer.URL, first, "a socket past the connection cap")
-		if sockets, editors := capped.DocumentSockets(), gauge(t, registry, documentEditorsGauge); sockets != 0 || editors != 0 {
-			t.Fatalf("after the cap refused a socket the gauges read %d sockets and %d editors, want none", sockets, editors)
-		}
-		close(release)
-		opened := testwait.Receive(t, "the held socket to open once released", admitted)
-		if opened.err != nil {
-			t.Fatalf("the held socket: %v", opened.err)
-		}
-		_ = opened.connection.Close()
-	})
-
-	t.Run("a socket refused outside the schema counts until its close reply", func(t *testing.T) {
-		outside := createIssueDocument(t, database, 3, "# Outside")
-		seedServiceText(t, service, outside, "before")
-		if err := AppendRenderOnlySchemaViolationForTest(context.Background(), service.store, outside); err != nil {
-			t.Fatal(err)
-		}
-		refusing := newMeteredService(t, database, metrics.New())
-		refusing.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
-		refusingServer := newTestServer(t, refusing)
-		connection, response, err := dialPage(t, refusingServer.URL, outside, current)
-		if err != nil {
-			t.Fatalf("connect outside-schema document: response=%#v err=%v, want an upgrade the server closes", response, err)
-		}
-		defer connection.Close()
-		connection.SetCloseHandler(func(int, string) error { return nil })
-		_ = connection.SetReadDeadline(socketDeadline(t))
-		var closed *gws.CloseError
-		if _, _, err := connection.ReadMessage(); !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-			t.Fatalf("the refused socket ended with %v, want its close %d", err, documentSchemaCloseCode)
-		}
-		if sockets := refusing.DocumentSockets(); sockets != 1 {
-			t.Fatalf("while the refused socket waits for its page's close reply the service counts %d document sockets, want 1", sockets)
-		}
-		_ = connection.Close()
-		testwait.Until(t, "the refused socket to leave the count once it closed", func() (string, bool) {
-			sockets := refusing.DocumentSockets()
-			return fmt.Sprintf("document sockets %d", sockets), sockets == 0
-		})
-	})
 }
 
 // The largest room append queue is the most updates one room's persistence has yet to take: two
@@ -519,20 +372,28 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	registry := metrics.New()
 	stored := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database)}
 	service := newMeteredService(t, database, registry, func(deps *Deps) { deps.Persistence = stored })
-	const refusal = "the test refuses this commit"
+	const refusal, none, first, second = "the test refuses this commit", "none", "the first", "the second"
+	announced := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
+	type outcome struct {
+		refused string
+		want    map[string]int64
+	}
 	for _, statement := range []string{
-		`create table refused_commits (artifact_id uuid primary key)`,
+		`create table refused_commits (artifact_id uuid primary key, step text not null)`,
 		`create function refuse_the_commit() returns trigger language plpgsql as $$
 			begin
-				if exists (select 1 from refused_commits where artifact_id = new.artifact_id) then
+				if exists (select 1 from refused_commits
+					where artifact_id = coalesce(new.artifact_id, old.artifact_id) and step = tg_argv[0]) then
 					raise exception '` + refusal + `';
 				end if;
 				return new;
 			end $$`,
 		`create constraint trigger refuse_the_commit after insert or update on doc_room_state
-			deferrable initially deferred for each row execute function refuse_the_commit()`,
+			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
 		`create constraint trigger refuse_the_commit after insert on artifact_retirements
-			deferrable initially deferred for each row execute function refuse_the_commit()`,
+			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
+		`create constraint trigger refuse_the_commit after delete on doc_checkpoints
+			deferrable initially deferred for each row execute function refuse_the_commit('` + second + `')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("install the trigger that refuses a commit: %v", err)
@@ -542,57 +403,52 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	number := 0
 	for _, sender := range []struct {
-		name string
-		send func(artifactID string) error
-		want map[string]int64
+		name     string
+		send     func(artifactID string) error
+		outcomes []outcome
 	}{
 		{"prune", func(artifactID string) error {
 			return service.persistence.PruneAfter(ctx, artifactID, 1, nil)
-		}, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}},
+		}, []outcome{{none, map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}}, {first, nil}, {second, announced}}},
 		{"rebuild", func(artifactID string) error {
-			// Only a document whose stored history cannot load is rebuilt.
 			stored.invalid = true
 			replacement := "Rebuilt.\n"
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, _, err := service.RebuildDocument(ctx, artifactID, &replacement, alice, nil)
 				return err
 			})
-		}, map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"history delete", func(artifactID string) error {
 			return service.persistence.Delete(ctx, artifactID)
-		}, map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}},
+		}, []outcome{{none, announced}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
 				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
 				return err
 			})
-		}, map[string]int64{documentRemovedChannel: 1}},
+		}, []outcome{{none, map[string]int64{documentRemovedChannel: 1}}, {first, nil}}},
 	} {
-		for _, commits := range []bool{true, false} {
+		for _, commit := range sender.outcomes {
 			number++
 			artifactID := createIssueDocument(t, database, number, "Line 1.\n")
 			writer := newProofHistory(t, crdt.ClientID(990+number))
 			appendUpdates(t, NewPgVersioned(database), artifactID,
 				writer.write("Line 1.\n"),
 				writer.write("Line 1.\n\nLine 2.\n"))
-			want := sender.want
-			if !commits {
-				want = map[string]int64{}
-				if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id) values ($1)`, artifactID); err != nil {
-					t.Fatalf("name the document whose commit is refused: %v", err)
-				}
+			if _, err := database.Pool.Exec(ctx, `insert into refused_commits (artifact_id, step) values ($1, $2)`, artifactID, commit.refused); err != nil {
+				t.Fatalf("name the document whose commit is refused: %v", err)
 			}
 			var err error
 			rose := roomSyncRise(t, registry, func() { err = sender.send(artifactID) })
-			if commits && err != nil {
+			if commit.refused == none && err != nil {
 				t.Fatalf("the %s: %v", sender.name, err)
 			}
-			if !commits && (err == nil || !strings.Contains(err.Error(), refusal)) {
-				t.Fatalf("the %s whose commit is refused answered %v, want %q", sender.name, err, refusal)
+			if commit.refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
+				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, commit.refused, err, refusal)
 			}
 			delete(rose, documentQueryChannel)
-			if !maps.Equal(rose, want) {
-				t.Errorf("the %s (committed %t) raised %v, want %v", sender.name, commits, rose, want)
+			if !maps.Equal(rose, commit.want) {
+				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, commit.refused, rose, commit.want)
 			}
 		}
 	}

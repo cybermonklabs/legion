@@ -116,17 +116,23 @@ func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 
 func (h *hub) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js)
-	require.NoError(t, err)
-	return record
+	return h.awaitRecord(t, "an answer to the read of the service's record", func(presence.ServiceRecord) bool { return true })
 }
 
 func (h *hub) awaitRecord(t *testing.T, what string, holds func(presence.ServiceRecord) bool) presence.ServiceRecord {
 	t.Helper()
-	return testwait.Until(t, what, func() (presence.ServiceRecord, bool) {
-		record := h.record(t)
-		return record, holds(record)
+	var record presence.ServiceRecord
+	testwait.Until(t, what, func() (string, bool) {
+		ctx, cancel := context.WithTimeout(testnats.Context(t), storeTimeout)
+		defer cancel()
+		var err error
+		if record, err = presence.ReadServiceRecord(ctx, h.js); errors.Is(err, context.DeadlineExceeded) {
+			return err.Error(), false
+		}
+		require.NoError(t, err)
+		return fmt.Sprintf("%+v", record), holds(record)
 	})
+	return record
 }
 
 func (h *hub) instances(t *testing.T, sid sessionID) []string {

@@ -237,22 +237,28 @@ type LastRevisionReads interface {
 	LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error)
 }
 
+// LastRevisionFromLeader is the revision of the newest message under keys, or 0 where the stream's
+// leader lists none of them. Keys that it lists and whose newest message it does not find answer
+// ErrUnreadableSubject, by the rule of GetListedFromLeader.
 func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
 	if reads, ok := kv.legacy.(LastRevisionReads); ok {
 		return reads.LastRevisionFromLeader(ctx, keys)
 	}
-	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
-		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
-		return message, err
+	newest, err := pastMiss(ctx, kv, keys, func() (uint64, error) {
+		message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+			message, err := js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+			eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
+			return message, err
+		})
+		if err != nil {
+			return 0, err
+		}
+		return message.Sequence, nil
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, nil
 	}
-	if err != nil {
-		return 0, err
-	}
-	return message.Sequence, nil
+	return newest, err
 }
 
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {

@@ -56,6 +56,8 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
+	BoxRequesterRoles   map[identity.Account]string
+	PodRequesterRoles   map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -650,11 +652,6 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
-	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
-	// for Google access-token profiles. Each profile must have a target in
-	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
-	// target's token. Unlisted profiles mint with the broker's default Google credentials.
-	GoogleMintSources map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -1081,10 +1078,10 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
-	// BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS,
-	// BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
-	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
+	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1234,14 +1231,26 @@ type Config struct {
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
 	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
-	// natscallout Start); unset, no JWT is admitted. All unset, or
-	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
-	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
+	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
+	// auth service, and it refuses to start where a seed file, one of the two audiences,
+	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
+	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
 	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator until a row that verifies is written.
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
+	// answers every client but the operator and the topology service without a stream create, update,
+	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
+	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
+	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
+	// sends; true, only the operator and the topology Job, which keeps the create and update of the
+	// topology table's streams by name (natsgrant.Topology), make or change a stream, and only the
+	// operator removes one, for a hub whose every other program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
+	// them does and the hub holds every store they need: the operator's grant holds those calls only
+	// while the writer hold is held.
 	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
@@ -1279,7 +1288,9 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no grant for a
 	// session on native or no install line, where new sessions get native and it is not offered to
 	// every session, and where session ids are named and native is not offered; with restore, only
-	// a value that is wrong on its own is refused.
+	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
+	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
+	// values, since a new session's token names a path before the hub has stored one.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1505,6 +1516,7 @@ type NATSCallout struct {
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
+	StreamsOperatorMade                    bool
 	HoldSigningKeys                        []ed25519.PublicKey
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
@@ -2017,6 +2029,61 @@ func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAcc
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+const requesterPlacementsSetting = "BROKER_REQUESTER_PLACEMENTS"
+
+func (cfg *Config) loadRequesterPlacements(raw string) error {
+	entries := strings.Fields(raw)
+	if len(entries) == 0 {
+		return nil
+	}
+	cfg.BoxRequesterRoles = map[identity.Account]string{}
+	cfg.PodRequesterRoles = map[[2]string]string{}
+	form := func() error {
+		return fmt.Errorf("%s takes space-separated role=box=account or role=pod=issuer-url=service-account-subject entries", requesterPlacementsSetting)
+	}
+	for _, entry := range entries {
+		parts := strings.SplitN(entry, "=", 3)
+		if len(parts) != 3 || !policy.ValidRequesterRole(parts[0]) {
+			return form()
+		}
+		role, kind, address := parts[0], parts[1], parts[2]
+		switch kind {
+		case "box":
+			if err := google.AccountRefusal(requesterPlacementsSetting, entry, address); err != nil {
+				return err
+			}
+			account := identity.Account{Kind: google.Kind, Address: address}
+			if _, duplicate := cfg.BoxRequesterRoles[account]; duplicate {
+				return fmt.Errorf("%s gives one box account more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.BoxRequesterRoles[account] = role
+		case "pod":
+			separator := strings.LastIndexByte(address, '=')
+			if separator < 0 {
+				return form()
+			}
+			issuer, subject := address[:separator], address[separator+1:]
+			if err := httpURLSetting(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if err := oidc.IssuerRefusal(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if _, err := boot.ParseServiceAccount(requesterPlacementsSetting, entry, subject); err != nil {
+				return err
+			}
+			pair := [2]string{issuer, subject}
+			if _, duplicate := cfg.PodRequesterRoles[pair]; duplicate {
+				return fmt.Errorf("%s gives one Pod issuer and subject pair more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.PodRequesterRoles[pair] = role
+		default:
+			return form()
+		}
+	}
+	return nil
 }
 
 func ParseAccount(setting, text, account string) (identity.Account, error) {
@@ -3050,6 +3117,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
+	if err := cfg.loadRequesterPlacements(getenv(requesterPlacementsSetting)); err != nil {
+		return Config{}, err
+	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
 	var testSwitchErr error
@@ -3235,19 +3305,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
-	}
-	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
-	if cfg.GoogleMintSources, err = parseServiceAccountSecrets(googleMintSourceSetting, getenv(googleMintSourceSetting)); err != nil {
-		return Config{}, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.GoogleMintSources)) {
-		target, ok := inputs.ServiceAccounts[name]
-		if !ok {
-			return Config{}, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
-		}
-		if cfg.GoogleMintSources[name] == target {
-			return Config{}, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
-		}
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")

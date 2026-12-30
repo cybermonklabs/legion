@@ -103,14 +103,7 @@ import {
   NATS_SUBSCRIPTION_ID_MAX_DIGITS,
   SUBJECT_MAX_BYTES,
 } from "../src/subject";
-import { goRegexp, goWord } from "./gen-go-words";
-
-function constBlock(comment: string, entries: readonly (readonly [string, string | number])[]) {
-  const lines = entries.map(
-    ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
-  );
-  return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
-}
+import { goConstBlock as constBlock, goRegexp, goWord } from "./gen-go-words";
 
 function words(prefix: string, values: readonly string[]): [string, string][] {
   return values.map((value) => [`${prefix}${goWord(value)}`, value]);

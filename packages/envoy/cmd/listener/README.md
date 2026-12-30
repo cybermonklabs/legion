@@ -32,7 +32,7 @@ Every pod of a machine id, active or standby:
 
 - reports the Legion wakes the routes it serves raise
   — a role send with no live holder, a send to a session that is gone
-  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it (`wake.go`).
+  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it, except while its last one still waits for NATS (`wake.go`).
   Every pod reports, because every pod serves those routes and one request reaches one of them;
   the report an agent delivery raises when it gives up is the holder's, off the durable path.
   Each report carries a fresh event id (`wake.go`), so the two pods share none;
@@ -289,7 +289,7 @@ lease lost: another listener holds it`, `listener lease released: the receive co
 
 On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
-1. the self-health monitor and wake reports stop, and role handovers started by requests are cancelled and accept no new work;
+1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and role handovers started by requests are cancelled and accept no new work;
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, the handler takes no more messages, and the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled.
@@ -300,7 +300,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
    the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
-   Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
+   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
    `client.Drain` ends the subscription of a hand-back still draining.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
@@ -309,9 +309,16 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains while the lease's own connection closes (13 s for both);
+5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
 
-6. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
+6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
+
+7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+   All of these share 13 s.
+   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+
+8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
+   No report's line begins once it writes that queue.
 
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.
@@ -390,9 +397,10 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
 An answer to the CI copies stream's identity read from a copy that is not the stream's leader (`bus.ErrNotFromLeader`) follows the same WARN and retry rule.
 That answer supplies no epoch; the start waits for the leader's answer.
 
-Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.
+Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
-ECS replaces an `aws:WebhookListener` task whose health check keeps failing.
+ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
@@ -469,7 +477,7 @@ A pod that was ready stays at `200 degraded` during these failures.
 After 135 s, an affected pod logs the alarm line at ERROR and repeats it every five minutes, with the failure in `reason` (and the pod name for a lease failure).
 A standby behind a live holder does not report its own unread copies.
 A lease failure on a standby can still raise the alarm while another pod delivers, and the standby names no active holder once its observed record has stopped advancing for the TTL.
-The self-health monitor still ends a pod whose copies stay unread after about 90 s.
+The self-health monitor still ends a pod whose copies stay unread after about 90 s while its NATS connection stands.
 Before that exit, it logs the same alarm with the standing failure's reason, even before 135 s, unless this pod delivers with both copies read or another holder's record advances.
 
 A probe contract that fits these answers:
@@ -625,8 +633,8 @@ The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
-That registration creates the consumer after the session's resume point, so the messages stored meanwhile arrive late.
-A session that registers without a resume point can lose them, and a message below the resume point that never reached the session is lost.
+Before that delete this build stores where the consumer stopped (`docs/architecture.md`), so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
+An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
 The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.

@@ -29,10 +29,7 @@ func WarnLoneCR(ctx context.Context, field string, values ...string) {
 // session is the person's word, and mayName refuses one that they may not name.
 func ActingSession(ctx context.Context, person model.Actor, supplied *model.Actor, mayName func(ctx context.Context, person model.Actor, session string) error) (model.Actor, error) {
 	WarnActingSession(ctx, person, supplied)
-	named := ""
-	if supplied != nil && supplied.Kind == "session" {
-		named = strings.TrimSpace(supplied.ID)
-	}
+	named := NamedSession(supplied)
 	if person.Act == nil || named == "" {
 		return person, nil
 	}
@@ -50,6 +47,30 @@ func ActingSession(ctx context.Context, person model.Actor, supplied *model.Acto
 	act.Session = named
 	person.Act = &act
 	return person, nil
+}
+
+// UnchangedActingSession is the session that a write which changes nothing names in supplied and acts
+// through, or "" for none. mayName refuses it as in ActingSession. Such a write records no act, so a body
+// that names another session than the credential proved is no refusal: it names none.
+func UnchangedActingSession(ctx context.Context, person model.Actor, supplied *model.Actor, mayName func(ctx context.Context, person model.Actor, session string) error) (string, error) {
+	named := NamedSession(supplied)
+	if person.Act == nil || named == "" || person.Act.Session != "" && person.Act.Session != named {
+		return "", nil
+	}
+	if person.Act.Session == "" {
+		if err := mayName(ctx, person, named); err != nil {
+			return "", err
+		}
+	}
+	return named, nil
+}
+
+// NamedSession is the session that a body names in supplied, or "" where it names none.
+func NamedSession(supplied *model.Actor) string {
+	if supplied == nil || supplied.Kind != "session" {
+		return ""
+	}
+	return strings.TrimSpace(supplied.ID)
 }
 
 // WarnActingSession is the warning of ActingSession alone, for a write that changes nothing.

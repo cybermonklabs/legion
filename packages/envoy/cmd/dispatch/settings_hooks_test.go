@@ -37,6 +37,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_HOOKS": func(t *testing.T) {
+		t.Parallel()
 		unset := resolveWith(t, map[string]string{})
 		for _, value := range []string{"1", "0"} {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}); !reflect.DeepEqual(boot, unset) {
@@ -248,6 +249,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
 		}

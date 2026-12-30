@@ -34,10 +34,12 @@ Both `bazel build` and `bazel test` use the runner's disk under Bazel's output b
 This lets a cold `bazel test` unpack the Go modules and the Bun install together without filling a shared memory filesystem.
 The sandbox's `TEST_TMPDIR` and private `/tmp` remain on a different filesystem from `/dev/shm`, so tests can exercise cross-filesystem operations.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, run the sandbox canaries with the CI options:
+On Linux with unprivileged user namespaces, generate the Bazel options with `sandbox-rc.sh` and give them to Bazel, rather than reading `sandbox.bazelrc` directly: the mount of the committed `/etc/hosts` file exists only in the generated output, and its bytes go into the test cache key.
 
 ```sh
-bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+sandbox_rc=$(mktemp)
+bash .github/actions/setup-bazel/sandbox-rc.sh > "$sandbox_rc" &&
+  bazel --bazelrc="$sandbox_rc" test --config=ci //tools/testservices/sandboxcanary:all
 ```
 
 One canary asks for a separate network namespace; the other checks that the default gives it one.

@@ -24,10 +24,11 @@ type natsStart struct {
 	refusal atomic.Pointer[string]
 	clock   clock.Clock
 	extra   []bus.ConnectOption
+	exit    func(code int)
 }
 
 func newNATSStart(wait time.Duration) *natsStart {
-	return &natsStart{wait: wait, clock: clock.Real()}
+	return &natsStart{wait: wait, clock: clock.Real(), exit: exitListener}
 }
 
 func (s *natsStart) options() []bus.ConnectOption {

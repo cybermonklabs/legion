@@ -134,6 +134,8 @@ func startChangedService(t *testing.T, values Values, left func(context.Context,
 	return s
 }
 
+const askAgainAfter = 5 * time.Second
+
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
 	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
@@ -144,9 +146,17 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 	}
 	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
-	answer, err := conn.RequestMsgWithContext(testwait.Context(t), message)
-	require.NoError(t, err, s.logs.String())
-	return answer.Data
+	whole := testwait.Context(t)
+	for {
+		try, done := context.WithTimeout(whole, askAgainAfter)
+		answer, err := conn.RequestMsgWithContext(try, message)
+		done()
+		if errors.Is(err, context.DeadlineExceeded) && whole.Err() == nil {
+			continue
+		}
+		require.NoError(t, err, s.logs.String())
+		return answer.Data
+	}
 }
 
 func (s *service) call(t *testing.T, verb, session string, inSubject native.CanonicalScope, stated *native.CanonicalScope, request []byte) []byte {
@@ -400,19 +410,29 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
 	by := rolelease.Caller{Kind: rolelease.CallerSession, Session: sender, Projects: []string{"ACME"}}
+	ctx := testwait.Context(t)
 	var sends errgroup.Group
 	sends.SetLimit(32)
 	for i := range messages {
 		id, topic := fmt.Sprintf("waits.%d", i), "notifications.role.ACME."+role
 		body := envelope(t, id, map[string]any{"topic": topic})
 		sends.Go(func() error {
-			answer, err := engine.Send(testwait.Context(t), by, roleservice.SendRequest{
-				Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
-			})
-			if err == nil && answer.Result != native.RoleSendOutcomeStored {
-				err = fmt.Errorf("the send of %s hears %+v", id, answer)
+			for {
+				answer, err := engine.Send(ctx, by, roleservice.SendRequest{
+					Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+				})
+				if err != nil || answer.Result == native.RoleSendOutcomeStored {
+					return err
+				}
+				if answer.Result != native.RoleSendOutcomeUnavailable {
+					return fmt.Errorf("the send of %s hears %+v", id, answer)
+				}
+				select {
+				case <-time.After(time.Duration(answer.RetryAfterMs) * time.Millisecond):
+				case <-ctx.Done():
+					return fmt.Errorf("the send of %s hears %+v: %w", id, answer, ctx.Err())
+				}
 			}
-			return err
 		})
 	}
 	require.NoError(t, sends.Wait())

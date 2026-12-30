@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Search coverage recount transactions apply their server-side timeouts in the same message that starts them, so a process stopped before its next statement leaves no unbounded transaction.
+time: 2026-12-23T17:24:00Z
+custom:
+    Issue: INFRA-7301

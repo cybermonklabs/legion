@@ -4,6 +4,7 @@ import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-nativ
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
   compareUtf8,
+  isRandomId,
   isWellFormedText,
   isWholeNumber,
   type NativeJsonSource,
@@ -182,6 +183,11 @@ export class RecordReader {
   object(key: string): RecordReader {
     return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
   }
+}
+
+/** The id of a request, which its answer names, in a heartbeat and in the calls of a session. */
+export function requestId(reader: RecordReader): string {
+  return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
 }
 
 export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {

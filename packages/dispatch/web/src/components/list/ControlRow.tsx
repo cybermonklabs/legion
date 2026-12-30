@@ -1,4 +1,4 @@
-import { ToolbarButton } from "@legion/design/ui";
+import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -39,6 +39,8 @@ const FILTER_WORD = "Filter";
 
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 
+const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
+
 const SLACK_PX = 0.5;
 
 function Slot({
@@ -51,7 +53,7 @@ function Slot({
   if (children === undefined || children === null) return null;
   return (
     <div
-      className={`flex shrink-0 gap-2 ${stacked ? "flex-col items-start" : "flex-nowrap items-center"}`}
+      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2"}`}
       data-row-slot=""
     >
       {children}
@@ -736,7 +738,7 @@ export function ControlRow<TData = unknown>({
         >
           {children?.("lead")}
           {}
-          <div className="flex flex-col items-start gap-2" ref={lineRef}>
+          <div className={STACK} ref={lineRef}>
             {switchSlot}
             {triggerSlot}
             <Slot stacked>{endControls}</Slot>

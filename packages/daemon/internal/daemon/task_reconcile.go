@@ -360,13 +360,13 @@ type provenHold struct {
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
 // event (a move to a parked status or the removal of the Legion label) where key holds itself, else
-// key's newest issue.stopped notice of the stop of the issue that holds it. Where key holds itself
-// and the log read shows no such event, the record applied its own stop at or before its own cursor
-// (LastDispatchSeq, read here before the todo is applied), unless the stop is an own move to a
-// parked status that is not Parked (the daemon's own write) and that the record has not read yet.
-// The hold's sequence is then the later of that cursor and key's newest own move to a parked status
-// by any actor. A zero sequence says none of these shows one: the hold stays, and its notice
-// records the sequence when it is applied.
+// key's newest issue.stopped notice of the stop of the issue that holds it, or one that names no
+// source where that issue is of another project. Where key holds itself and the log read shows no
+// such event, the record applied its own stop at or before its own cursor (LastDispatchSeq, read here
+// before the todo is applied), unless the stop is an own move to a parked status that is not Parked
+// (the daemon's own write) and that the record has not read yet. The hold's sequence is then the later
+// of that cursor and key's newest own move to a parked status by any actor. A zero sequence says none
+// of these shows one: the hold stays, and its notice records the sequence when it is applied.
 func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
@@ -1720,7 +1720,7 @@ func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source stri
 		if err != nil {
 			return err
 		}
-		if issue != nil && issue.StoppedBy != source {
+		if issue != nil && (issue.StoppedBy != source || source == record.HiddenAncestor) {
 			q.wakeLifecycleIssue(ctx, member)
 		}
 	}
