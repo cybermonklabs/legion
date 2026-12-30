@@ -20,8 +20,8 @@ import {
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
+import { approvalDocuments } from "../doc/approval-documents";
 import {
-  approvalDocuments,
   type FormRefusalPress,
   pressOfKeptRetry,
   pressOn,
