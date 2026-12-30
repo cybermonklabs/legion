@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: read durable GitHub authority without changing it. Visibility and proof answer validated_at_ms as epoch milliseconds. Generation answers a decimal string, or zero before any invalidation. Missing visibility or proof answers 404 NOT_FOUND.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getGitHubAuthority(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getGitHubAuthority(arg0, arg1)
 	},
 	TestHook: true,
 	Read:     core.ReadNoHistory,

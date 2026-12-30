@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -272,20 +272,20 @@ func snippetTarget(repository, ref, path string, from, to int) string {
 	return "/api/v2/repositories/" + repository + "/snippet?" + query.Encode()
 }
 
-func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
+func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (apigithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	return snippetAnswer(t, apitest.DispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(repository, ref, path, from, to), nil, login))
 }
 
-func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
+func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apigithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the snippet route answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[apiMoveGithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
+	return apitest.DecodeBody[apigithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
 }
 
-func requireLines(t *testing.T, answer apiMoveGithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
+func requireLines(t *testing.T, answer apigithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
 		t.Fatalf("the answer holds no snippet, want lines %d to %d at %s", from, to, commit)
@@ -299,7 +299,7 @@ func requireLines(t *testing.T, answer apiMoveGithub.GitHubSnippetAnswerForTest,
 	}
 }
 
-func requireNoSnippet(t *testing.T, what string, answer apiMoveGithub.GitHubSnippetAnswerForTest, body string) {
+func requireNoSnippet(t *testing.T, what string, answer apigithub.GitHubSnippetAnswerForTest, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
 		t.Fatalf("%s: the answer is %s, want {\"snippet\":null} with no line", what, body)

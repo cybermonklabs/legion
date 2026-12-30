@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,17 +16,17 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("PATCH /api/v2/asks/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeAskEdit(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/asks/{id}", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeAskEdit(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/state", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeAskState(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/state", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeAskState(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/asks/{id}/followers/{session_id}", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeAskFollower(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeAskFollower(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeAskFollower(arg0, arg1, arg2, arg3)
 	})
 )
 

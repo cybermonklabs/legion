@@ -12,8 +12,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Recent broadcasts, newest first, with their recipient and reply counts.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listBroadcasts(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listBroadcasts(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/broadcasts"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

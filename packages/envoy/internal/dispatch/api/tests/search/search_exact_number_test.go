@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,7 +97,7 @@ func (w runIDWorld) searchV2(t *testing.T, query url.Values) displaymodel.Search
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/search-results?%s: status=%d body=%s", query.Encode(), response.Code, response.Body)
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 	if answer.Degraded != "" {
 		t.Fatalf("%v answered degraded %q, so its meaning list decides nothing", query, answer.Degraded)
 	}

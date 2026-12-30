@@ -13,8 +13,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Sessions subscribed to a document's topics, and each session with an open unsubscribe request on the document that Envoy still knows, for every authenticated caller that sees the document's project; a document that does not exist, or is of a project the caller does not see, is 404 ARTIFACT_NOT_FOUND.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listArtifactSubscribers(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listArtifactSubscribers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/subscribers"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

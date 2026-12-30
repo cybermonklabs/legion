@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Read one message with its deliveries and replies.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getMessage(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getMessage(arg0, arg1)
 	},
 	Successor:    core.DeletedFor(http.MethodGet, "/messages/{id}"),
 	ID:           &core.IdRoute{Kind: "message", WithinIssue: true, NotFound: apicode.NotFound},

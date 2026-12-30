@@ -33,12 +33,12 @@ var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
-var ServerChangeIssueStatusForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
-	(&apiissues.Server{Server: apiMoveServer.Server}).ChangeIssueStatus(arg0, arg1)
+var ServerChangeIssueStatusForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&apiissues.Server{Server: s.Server}).ChangeIssueStatus(arg0, arg1)
 }
 
-var ServerDocumentSocketStillReadsRoomForTest = func(apiMoveServer *server, arg0 *http.Request) error {
-	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillReadsRoom(arg0)
+var ServerDocumentSocketStillReadsRoomForTest = func(s *server, arg0 *http.Request) error {
+	return (&documents.Server{Server: s.Server}).DocumentSocketStillReadsRoom(arg0)
 }
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
@@ -49,8 +49,8 @@ var ServerJudgeV2AuthoritiesForTest = (*server).judgeV2Authorities
 
 var ServerJudgeV2BodyForTest = (*server).judgeV2Body
 
-var ServerListSessionAnswersForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
-	(&conversations.Server{Server: apiMoveServer.Server}).ListSessionAnswers(arg0, arg1)
+var ServerListSessionAnswersForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
+	(&conversations.Server{Server: s.Server}).ListSessionAnswers(arg0, arg1)
 }
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
@@ -65,12 +65,12 @@ var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
-var ServerWriteMeInboxForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
-	(&apiinbox.Server{Server: apiMoveServer.Server}).WriteMeInbox(arg0, arg1, arg2)
+var ServerWriteMeInboxForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
+	(&apiinbox.Server{Server: s.Server}).WriteMeInbox(arg0, arg1, arg2)
 }
 
-var ServerWriteMemberOwnsForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 *access.MemberOwns) {
-	(&apiaccess.Server{Server: apiMoveServer.Server}).WriteMemberOwns(arg0, arg1, arg2)
+var ServerWriteMemberOwnsForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 *access.MemberOwns) {
+	(&apiaccess.Server{Server: s.Server}).WriteMemberOwns(arg0, arg1, arg2)
 }
 
 var SightClassRefusalsForTest = sightClassRefusals
