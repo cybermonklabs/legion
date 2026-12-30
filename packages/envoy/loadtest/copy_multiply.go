@@ -53,6 +53,7 @@ const (
 	copyStepTexts       = "texts"
 	copyStepSpans       = "number spans"
 	copyStepPause       = "pause triggers"
+	copyStepIssueHashes = "issue hashes"
 	copyStepResume      = "resume triggers"
 	copyStepReplicate   = "replicate"
 	copyStepBulk        = "bulk"
@@ -824,6 +825,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		}
 	}
 	if mp.rec.Multiple > 1 {
+		if err := mp.hashIssueTexts(ctx); err != nil {
+			return err
+		}
 		if err := mp.resumeQuietTriggers(ctx); err != nil {
 			return err
 		}
@@ -961,6 +965,41 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 		return false, err
 	}
 	return true, nil
+}
+
+const copyIssueHash = `encode(sha256(convert_to(%s, 'UTF8')), 'hex')`
+
+const copyIssueText = `public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key))`
+
+var copyIssueHashes = `with sources as materialized (
+	select i.key from public.issues i join public.embeddings e on e.kind = 'issue' and e.id = i.key
+	where exists (select from loadtest_copy.issue_map m where m.old_key = i.key)
+	  and e.embedding is not null and not e.dead and e.embedded_hash = e.content_hash
+	  and e.content_hash = ` + fmt.Sprintf(copyIssueHash, copyIssueText) + `
+)
+update public.embeddings e set text_snapshot = own.text, content_hash = own.hash, embedded_hash = own.hash
+from sources s
+join loadtest_copy.issue_map m on m.old_key = s.key
+join public.issues i on i.key = m.new_key
+cross join lateral (
+	select t.text, ` + fmt.Sprintf(copyIssueHash, "t.text") + ` as hash
+	from (select ` + copyIssueText + ` as text offset 0) t offset 0
+) own
+where e.kind = 'issue' and e.id = m.new_key and own.hash <> e.content_hash`
+
+// hashIssueTexts gives the replicas of an issue whose vector is of its present text the hash of their
+// own text, which names their own keys, addresses and ids. With their source's hash the server would
+// make a new vector of each such replica. A replica whose source owes a vector keeps owing it. The
+// step runs before the vector indexes are built, since content_hash and embedded_hash stand in their
+// predicates, so each row would enter them again.
+func (mp *copyMultiplier) hashIssueTexts(ctx context.Context) error {
+	if _, err := mp.runStep(ctx, copyStepIssueHashes, "", 0, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, copyIssueHashes)
+		return err
+	}); err != nil {
+		return fmt.Errorf("give the replicas' issues the hash of their own text: %w", err)
+	}
+	return nil
 }
 
 const copyRepeatRanges = 256
