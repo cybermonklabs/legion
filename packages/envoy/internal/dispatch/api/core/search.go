@@ -328,6 +328,8 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
+                                                     and not exists (select 1 from artifact_deletions ad
+                                                                      where ad.artifact_id = a.id and ad.deleted_at is not null)
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
                            search_document_text(coalesce(txt.text, ''))

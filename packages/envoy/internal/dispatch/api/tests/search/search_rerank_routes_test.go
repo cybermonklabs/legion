@@ -647,3 +647,41 @@ func TestASearchWhosePageStartsAfterItsLastHitReranksNothing(t *testing.T) {
 		t.Errorf("the page after the last hit answered %d of %d hits, want none of %d", len(past.Results), past.Total, first.Total)
 	}
 }
+
+func TestTheRerankerGetsNoTextOfAnIssuesDeletedSpecification(t *testing.T) {
+	t.Parallel()
+	const title, kept, gone = "Petrel ledger", "petrel", "fennelquay"
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "DELSPEC", title, "The "+gone+" survey of each "+kept+".")
+	var sent []rerank.Input
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, q, inputs)
+	})}
+	issueText := func(t *testing.T) string {
+		t.Helper()
+		sent = nil
+		apitest.SearchResponse(t, handler, url.Values{"q": {kept}}.Encode())
+		for _, input := range sent {
+			if input.Kind == "issue" && input.OwnerKey == issue.Key {
+				return input.Text + "\n" + input.Passage
+			}
+		}
+		t.Fatalf("the reranker got no input for %s: %+v", issue.Key, sent)
+		return ""
+	}
+	if text := issueText(t); !strings.Contains(text, gone) {
+		t.Fatalf("control: the issue's text %q lacks its specification's %q", text, gone)
+	}
+	var primary string
+	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key).Scan(&primary); err != nil {
+		t.Fatalf("read the primary document of %s: %v", issue.Key, err)
+	}
+	if removal := apitest.RemoveDocument(t, handler, primary); removal.Code != http.StatusConflict || !strings.Contains(removal.Body.String(), "it is the issue's spec") {
+		t.Fatalf("the removal of %s's specification answered %d %s, want the 409 that keeps every specification", issue.Key, removal.Code, removal.Body.String())
+	}
+	apitest.MarkDeleted(t, database, primary, 1)
+	if text := issueText(t); strings.Contains(text, gone) {
+		t.Errorf("the reranker got the text of %s's deleted specification: %q", issue.Key, text)
+	}
+}
