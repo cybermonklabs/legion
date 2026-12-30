@@ -70,7 +70,8 @@ read -r -d '' RECALL_READY_SH <<'SH' || true
 slept=0 start=$(date +%s)
 sql=$(
   cat <<'SQL'
-select 'fill', coalesce(bool_and(done), false)::text, null, null, null from public.search_items_fill
+select 'fill', case when to_regclass('public.search_items_fill') is null then 'true'
+  else coalesce((xpath('/row/done/text()', query_to_xml('select bool_and(done) as done from public.search_items_fill', false, true, '')))[1]::text, 'false') end, null, null, null
 union all
 select 'key', r.relname::text, x.relname::text, k.n, pg_get_indexdef(i.indexrelid, k.n, true)
 from pg_index i
