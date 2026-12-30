@@ -1621,7 +1621,8 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testserver.SeeingPublicProjects(t, t.Context(), tour)
+	ctx := core.WithHeldViewer(testserver.SeeingPublicProjects(t, t.Context(), tour),
+		model.Viewer{Open: true, Sees: []string{core.LegionProjectOfForTest(source.Issue.Key)}})
 	tx, err := api.ServerDepsForTest(limited.Served).Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
