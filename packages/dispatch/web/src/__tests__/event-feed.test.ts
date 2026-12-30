@@ -2321,7 +2321,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
   ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
-  "child.removed": event("child.removed", { child_key: "CORE-2" }),
+  "child.removed": event("child.removed", { ancestors: [], child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
   "comment.anchor_refreshed": event("comment.anchor_refreshed", { anchor: null, id: "comment-1" }),
   "comment.answered": event("comment.answered", { anchor: null, id: "comment-1" }),
