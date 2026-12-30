@@ -144,6 +144,7 @@ The three share one module, which pins their dependency versions, and one image;
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
+  `asks/followrows` holds the select of the followers' rows alone and imports nothing, because the append of an event reads them too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone, as the text of their route says.
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.

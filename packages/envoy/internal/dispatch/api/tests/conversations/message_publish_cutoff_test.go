@@ -288,8 +288,8 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 
 // A session that answers its pending attempt while the relay's queued publish waits moves the
 // attempt out of pending, so its reply records the receipt that move owes, the attempt's one sent
-// receipt. The publish then ends with no answer from the stream, and the relay's settle follows
-// that receipt and appends none.
+// receipt. The publish then ends with no answer, at the exit cutoff or unacknowledged, and the
+// relay's settle follows that receipt and appends none.
 func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

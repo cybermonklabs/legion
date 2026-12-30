@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/followrows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -379,7 +380,7 @@ func Sight(viewer string) string {
 }
 
 const (
-	FollowersUnchecked = `(select ask_id, session_id, since from ask_followers)`
+	FollowersUnchecked = followrows.Unchecked
 	SnoozedUnchecked   = `(select login, ask_id, snoozed_until from user_ask_snooze)`
 )
 
