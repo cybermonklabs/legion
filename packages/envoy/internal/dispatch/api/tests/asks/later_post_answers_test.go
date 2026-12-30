@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -38,7 +39,7 @@ import (
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: statements})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: statements, Register: apptest.RegisterModules})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of a comment", nil)
 	apitest.LaterBuildComments(t, rig.Database)
 	const (

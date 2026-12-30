@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -80,7 +81,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 // GET /api/v1/whoami and GET /api/v2/me. Neither socket admits it.
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	testserver.WalkEveryChainWith(t, deploysLimitedToken())
+	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.Table(true))
 }
 
 // TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone: the mounted server answers a
@@ -88,7 +89,7 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 // POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken())
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.Table(true))
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {

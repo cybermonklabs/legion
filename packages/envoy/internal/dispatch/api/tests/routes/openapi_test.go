@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -55,7 +56,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, document := testserver.ReadOpenAPITreeOf(t, version)
+		tree, document := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -85,7 +86,7 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 
 func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, core.ApiV2ForTest)
 	root := tree.(map[string]any)
 	for name, fields := range map[string][]string{
 		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
@@ -129,12 +130,12 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	documents := map[core.ApiVersionForTest]map[string]any{}
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
 	plain := routing.SchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
+	for _, route := range composedTable(true) {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range core.ApiRouteRichRefusalsForTest(route, shape) {
@@ -187,7 +188,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	unknown, plain := routing.SchemaPrefix+"QueryKeyUnknownBody", routing.SchemaPrefix+"ErrorBody"
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
 		checked := 0
 		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
@@ -229,7 +230,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		read := 0
 		var misplaced []string
 		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
@@ -281,7 +282,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -626,13 +627,13 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 
 func TestSignedRetroRatingOpenAPI(t *testing.T) {
 	t.Parallel()
-	_, legacy := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
+	_, legacy := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV1ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		if _, exists := legacy.Components.Schemas[name]; exists {
 			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
 		}
 	}
-	_, signed := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, signed := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV2ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		var schema struct {
 			Properties map[string]struct {

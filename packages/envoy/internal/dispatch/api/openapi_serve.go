@@ -20,6 +20,7 @@ type openAPIRepresentation struct {
 
 type ServedOpenAPI struct {
 	routes []core.ApiRoute
+	join   func(rendered []byte) ([]byte, error)
 	once   sync.Once
 	plain  openAPIRepresentation
 	gzip   openAPIRepresentation
@@ -30,7 +31,10 @@ func (document *ServedOpenAPI) load() error {
 	document.once.Do(func() {
 		started := time.Now()
 		plain, err := renderV2OpenAPIDocument(document.routes)
-		document.routes = nil
+		if err == nil && document.join != nil {
+			plain, err = document.join(plain)
+		}
+		document.routes, document.join = nil, nil
 		if err != nil {
 			document.err = err
 			return
