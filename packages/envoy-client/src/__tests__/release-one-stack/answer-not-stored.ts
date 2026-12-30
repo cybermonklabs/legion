@@ -16,7 +16,6 @@ import {
 import { running, type StackHarness } from "./stack-harness";
 
 export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
-export const ANSWER_THAT_WAITS_ROW_BUDGET_MS = 45_000;
 
 export type UnstoredPost = "btw" | "typed";
 

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe } from "bun:test";
 import { shellStep, startOmpSession } from "../../../test/release-one-stack";
 import { shellQuote } from "../../shell-quote";
-import { ANSWER_THAT_WAITS_ROW_BUDGET_MS, storesWhatWaited } from "./answer-not-stored";
+import { ANSWER_NOT_STORED_ROW_BUDGET_MS, storesWhatWaited } from "./answer-not-stored";
 import { createStackHarness, LEGION_TEST_OMP, running, stackEnabled } from "./stack-harness";
 
 const harness = createStackHarness("answer-not-stored-omp");
@@ -27,6 +27,6 @@ describe.skipIf(!stackEnabled)("an answer the older build did not store, on a lo
           dispatch: (args) => shellStep("omp", ["dispatch", ...args].map(shellQuote).join(" ")),
         };
       }),
-    ANSWER_THAT_WAITS_ROW_BUDGET_MS
+    ANSWER_NOT_STORED_ROW_BUDGET_MS
   );
 });

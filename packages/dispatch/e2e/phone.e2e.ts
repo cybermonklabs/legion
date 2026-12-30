@@ -593,7 +593,7 @@ test("an inline link keeps its line and grows its hit box without covering its n
       range.selectNodeContents(upper);
       const upperText = range.getBoundingClientRect();
       const x = upperText.x + upperText.width / 2;
-      const probeY = upperText.bottom + 1;
+      const probeY = Math.floor(upperText.bottom) + 1;
       const box = upper.getBoundingClientRect();
       const style = getComputedStyle(upper);
       const padTop = box.top + Number.parseFloat(style.borderTopWidth);
