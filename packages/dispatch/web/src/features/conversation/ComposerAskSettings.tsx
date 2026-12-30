@@ -1,12 +1,11 @@
-import { Button, Checkbox } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { heldField } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
 export function ComposerAskSettings({
   children,
@@ -44,17 +43,11 @@ export function ComposerAskSettings({
           ))}
         </div>
       </fieldset>
-      <div className="flex">
-        <Checkbox
-          aria-disabled={sending || undefined}
-          checked={multiple}
-          label="Allow multiple"
-          onCheckedChange={onMultipleChange}
-          onKeyDown={(event) => submitOnModifiedEnter(event)}
-          onKeyDownCapture={heldField(sending).onKeyDownCapture}
-          weight="medium"
-        />
-      </div>
+      <ComposerAllowMultiple
+        multiple={multiple}
+        onMultipleChange={onMultipleChange}
+        sending={sending}
+      />
       <section aria-label="Options" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>

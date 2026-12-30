@@ -1,0 +1,56 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
+
+import { focusableIn, landFirstInSight, useFocusLossOwner } from "../../components/focus-place";
+import { heldField } from "../../components/held-press";
+import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
+import { QueryError } from "../../components/QueryError";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+
+export function ComposerAllowMultiple({
+  multiple,
+  onMultipleChange,
+  sending,
+}: {
+  readonly multiple: boolean;
+  readonly onMultipleChange: (multiple: boolean) => void;
+  readonly sending: boolean;
+}): ReactNode {
+  const parts = usePanelParts();
+  const place = useRef<HTMLDivElement>(null);
+  const [load, setLoad] = useState<"first" | "failed" | "again">("first");
+  useFocusLossOwner(
+    place,
+    () => place.current !== null && landFirstInSight(focusableIn(place.current)) !== null
+  );
+  useEffect(() => {
+    if (parts !== undefined || load === "failed") return;
+    let drawn = true;
+    loadPanelParts().catch(() => {
+      if (drawn) setLoad("failed");
+    });
+    return () => {
+      drawn = false;
+    };
+  }, [load, parts]);
+  return (
+    <div className="flex min-h-9 items-center md:min-h-7 touch-floor:min-h-[44px]" ref={place}>
+      {parts !== undefined ? (
+        <parts.Checkbox
+          aria-disabled={sending || undefined}
+          checked={multiple}
+          label="Allow multiple"
+          onCheckedChange={onMultipleChange}
+          onKeyDown={(event) => submitOnModifiedEnter(event)}
+          onKeyDownCapture={heldField(sending).onKeyDownCapture}
+          weight="medium"
+        />
+      ) : load === "first" ? null : (
+        <QueryError
+          message="Could not load Allow multiple."
+          onRetry={() => setLoad("again")}
+          retrying={load === "again"}
+        />
+      )}
+    </div>
+  );
+}
