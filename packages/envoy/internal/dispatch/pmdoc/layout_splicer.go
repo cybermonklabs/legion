@@ -138,7 +138,9 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	r.otherListMarker = other
 	spans := r.spanBudget
 	r.breakLineHTML = htmlOnBreakLines(node, written)
+	start := r.b.Len()
 	r.block(written, "")
+	countBlockWork(r.b.Len() - start)
 	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
 		return false
 	}
