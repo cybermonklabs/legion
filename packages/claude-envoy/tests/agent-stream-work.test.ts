@@ -739,6 +739,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
             startedAt: 1_798_493_189_132,
             state,
             title: "notes_checker",
+            toolCallId: "spawn_1",
             ...(state === "completed" && { endedAt: 1_798_493_189_484 }),
           },
         ],
@@ -964,6 +965,7 @@ test("a Codex host that stops, or that binds another session, sends each subagen
           startedAt: 1_798_493_189_132,
           state: "incomplete",
           title: "notes_checker",
+          toolCallId: "spawn_1",
         },
       ])
     } finally {
