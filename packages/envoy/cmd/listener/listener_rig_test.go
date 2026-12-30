@@ -111,6 +111,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		reports:                newTestReportKeeper(t, d.delivery.clk()),
 		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
