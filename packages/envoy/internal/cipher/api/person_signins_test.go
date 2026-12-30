@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -166,6 +168,26 @@ func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	}
 	if grace := ts.personSignIns(t, signInGrace); len(grace) != 1 {
 		t.Fatalf("after the revoke %s holds %+v, want their sign-in untouched", signInGrace, grace)
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap).
+func TestEachRevokeOfASignInLogsItsKey(t *testing.T) {
+	ts := newTestServer(t)
+	ts.signIn(t, signInAda, adaBoxOne, signInFleetOne)
+	target := ts.personSignIns(t, signInAda)[0].SignInID
+	for _, revoke := range []string{"the first revoke", "a revoke of a sign-in that was revoked before"} {
+		var logs logtest.Buffer
+		restore := logtest.Swap(t, slog.NewJSONHandler(&logs, nil))
+		status, body := ts.ui(t, http.MethodPost, "/v1/person-signins/"+target+"/revoke", map[string]any{"person": signInAda})
+		restore()
+		if status != http.StatusOK {
+			t.Fatalf("%s = %d: %s", revoke, status, body)
+		}
+		line, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool { return line["signin"] == target })
+		if !logged || line["person"] != signInAda || line["thumbprint"] != adaBoxOne {
+			t.Errorf("%s logged %v, want the key %s of %s: a restored database can lack the sign-in, and the key alone names it there", revoke, line, adaBoxOne, signInAda)
+		}
 	}
 }
 

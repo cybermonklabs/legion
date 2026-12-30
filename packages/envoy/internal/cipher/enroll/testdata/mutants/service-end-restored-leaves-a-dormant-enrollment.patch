@@ -1,0 +1,15 @@
+# service-end-restored-leaves-a-dormant-enrollment: an enrollment whose approved secret waits for its session's next process is left as it is.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+# must fail: TestARestoredBackupGivesNoRight/the_next_process_of_a_dormant_session_gets_no_secret
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -120,7 +120,7 @@
+ }
+ 
+ func (s *Service) endRestoredEnrollments(ctx context.Context, tx pgx.Tx, ended *RestoredRights) error {
+-	rows, err := tx.Query(ctx, `select id::text from enrollments where revoked_at is null or dormant_since is not null order by id`)
++	rows, err := tx.Query(ctx, `select id::text from enrollments where revoked_at is null order by id`)
+ 	if err != nil {
+ 		return err
+ 	}

@@ -127,26 +127,30 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 		return fmt.Errorf("end the actor binding: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	db := tx
-	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
+	if _, err := tx.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
 		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
 		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
 		return err
 	}
+	if err := endLiveActorBinding(ctx, tx, b); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func endLiveActorBinding(ctx context.Context, tx pgx.Tx, b ActorBinding) error {
 	var id string
-	err = db.QueryRow(ctx, `update oauth_actor_bindings set ended_at = now() where session = $1 and actor_uid = $2
+	err := tx.QueryRow(ctx, `update oauth_actor_bindings set ended_at = now() where session = $1 and actor_uid = $2
 		and generation = $3 and registrar = $4 and owner = $5 and ended_at is null returning id::text`,
 		b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return tx.Commit(ctx)
+		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(ctx, `update oauth_access_tokens set active = false where signature in (
+	_, err = tx.Exec(ctx, `update oauth_access_tokens set active = false where signature in (
 		select signature from oauth_actor_access_tokens where binding_id = $1
-	)`, id); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	)`, id)
+	return err
 }

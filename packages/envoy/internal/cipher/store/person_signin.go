@@ -142,32 +142,49 @@ func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account Iss
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (string, int, error) {
-	var found int
-	var thumbprint *string
+// RevokedSignIn is what RevokePersonSignInTx met.
+type RevokedSignIn struct {
+	Thumbprint string
+	// Now is false for a sign-in that was revoked before.
+	Now bool
+	// Tokens is how many live tokens ended with it.
+	Tokens int
+}
+
+// RevokePersonSignInTx revokes person's sign-in id in tx and ends its tokens. A sign-in of anyone else is
+// ErrNoSignIn.
+func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (RevokedSignIn, error) {
+	var revoked RevokedSignIn
 	err := tx.QueryRow(ctx, `with target as (
-			select id from person_signins where id = $1 and person = $2 for no key update
+			select id, thumbprint from person_signins where id = $1 and person = $2 for no key update
 		), revoked as (
 			update person_signins set revoked_at = clock_timestamp()
 			where id in (select id from target) and revoked_at is null
-			returning thumbprint
+			returning id
 		)
-		select (select count(*) from target), (select thumbprint from revoked)`, id, person).Scan(&found, &thumbprint)
-	if err != nil {
-		return "", 0, err
+		select thumbprint, exists (select 1 from revoked) from target`, id, person).Scan(&revoked.Thumbprint, &revoked.Now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RevokedSignIn{}, ErrNoSignIn
 	}
-	if found == 0 {
-		return "", 0, ErrNoSignIn
+	if err != nil || !revoked.Now {
+		return revoked, err
 	}
-	if thumbprint == nil {
-		return "", 0, nil
-	}
-	var ended int
 	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
 		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n
 			join launcher_credentials credential on credential.id = n.credential_id
-			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, *thumbprint).Scan(&ended); err != nil {
-		return "", 0, err
+			where credential.key_thumbprint = $2 and `+oauthstore.NarrowedLive+`)`, person, revoked.Thumbprint).Scan(&revoked.Tokens); err != nil {
+		return RevokedSignIn{}, err
 	}
-	return *thumbprint, ended, nil
+	return revoked, nil
+}
+
+const restoredMachine = "restored"
+
+// StoreRevokedSignInTx stores the key thumbprint of person as a revoked sign-in in tx, and answers false and
+// changes nothing where the database knows that key already. The machine that held it is unknown, and no trade
+// reads the machine of a revoked sign-in.
+func StoreRevokedSignInTx(ctx context.Context, tx pgx.Tx, person, thumbprint string) (stored bool, err error) {
+	tag, err := tx.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account, created_at, revoked_at)
+		values ($1, $2, $3, now(), now()) on conflict (person, thumbprint) do nothing`, person, thumbprint, restoredMachine)
+	return tag.RowsAffected() == 1, err
 }

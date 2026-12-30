@@ -1,0 +1,15 @@
+# service-end-restored-runs-beside-a-serving-copy: the end of a restored database runs while a broker serves on it.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/beside_a_serving_copy_it_changes_nothing
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -68,9 +68,6 @@
+ // running broker takes them, so that the two cannot wait for each other. While a broker serves on the database it
+ // changes nothing and returns a StillServingError.
+ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey) (RestoredRights, error) {
+-	if err := refuseBesideServing(ctx, tx); err != nil {
+-		return RestoredRights{}, err
+-	}
+ 	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
+ 	}

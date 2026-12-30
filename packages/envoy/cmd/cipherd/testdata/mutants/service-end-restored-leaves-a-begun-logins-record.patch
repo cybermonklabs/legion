@@ -1,0 +1,15 @@
+# service-end-restored-leaves-a-begun-logins-record: the record of a machine login that had begun can still be approved.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+# must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -110,7 +110,7 @@
+ 		if ended, err = enrollments.EndRestoredRights(ctx, tx, revoked); err != nil {
+ 			return err
+ 		}
+-		return requests.RecordWriter{}.ExpireLogins(ctx, tx, time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC))
++		return nil
+ 	})
+ 	return ended, err
+ }

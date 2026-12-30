@@ -1,0 +1,14 @@
+# service-end-restored-leaves-the-logins: the machine logins stay live.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -153,7 +153,7 @@
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	for _, l := range logins {
++	for _, l := range logins[:0] {
+ 		if err := s.endLogin(ctx, tx, l.ID, l.Host, l.Service, RestoredActor, restoredReason); err != nil {
+ 			return 0, err
+ 		}

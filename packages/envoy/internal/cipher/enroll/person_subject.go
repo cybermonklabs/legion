@@ -46,13 +46,13 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		return SubjectRevoked{}, err
 	}
 	for _, id := range signIns {
-		ended, tokens, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
+		signIn, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
-		if ended {
+		if signIn.Now {
 			revoked.SignIns++
-			revoked.Tokens += tokens
+			revoked.Tokens += signIn.Tokens
 		}
 	}
 	logins, err := subjectMachineLogins(ctx, tx, person, account)

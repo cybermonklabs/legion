@@ -1656,29 +1656,30 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (store.RevokedSignIn, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return store.RevokedSignIn{}, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	revoked, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
-		return 0, err
+		return store.RevokedSignIn{}, err
 	}
-	return ended, tx.Commit(ctx)
+	return revoked, tx.Commit(ctx)
 }
 
-func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
-	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
-	if err != nil || thumbprint == "" {
-		return false, 0, err
+func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (store.RevokedSignIn, error) {
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, id, person)
+	if err != nil || !revoked.Now {
+		return revoked, err
 	}
-	more, err := s.endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
+	more, err := s.endKeyCredential(ctx, tx, revoked.Thumbprint, nil, actor, reason)
 	if err != nil {
-		return false, 0, err
+		return store.RevokedSignIn{}, err
 	}
-	return true, ended + more, nil
+	revoked.Tokens += more
+	return revoked, nil
 }
 
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
@@ -1729,32 +1730,36 @@ func (s *Service) endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, r
 }
 
 func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) (int, error) {
-	if _, err := tx.Exec(ctx, `update launcher_credentials set revoked_at=now() where id=$1`, id); err != nil {
-		return 0, err
-	}
 	tokens, err := oauthstore.EndCredential(ctx, tx, id)
 	if err != nil {
 		return 0, err
 	}
+	return tokens, s.endLogin(ctx, tx, id, host, service, actor, reason)
+}
+
+func (s *Service) endLogin(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) error {
+	if _, err := tx.Exec(ctx, `update launcher_credentials set revoked_at=now() where id=$1`, id); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `select id from enrollments where launcher_credential_id=$1 and (revoked_at is null or dormant_since is not null) order by id for update`, id)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return 0, err
+		return err
 	}
 	for _, enrollment := range ended {
 		if _, err := s.endEnrollment(ctx, tx, enrollment, actor, "enrollment.revoked", reason, endTerminal); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.revoked',$1,
 		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text,'enrollments',coalesce(to_jsonb($5::text[]),'[]'::jsonb))))`,
 		actor, id, host, service, ended); err != nil {
-		return 0, err
+		return err
 	}
-	return tokens, nil
+	return nil
 }
 
 func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {

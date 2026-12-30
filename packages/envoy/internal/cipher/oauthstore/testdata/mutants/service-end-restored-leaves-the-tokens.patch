@@ -1,0 +1,14 @@
+# service-end-restored-leaves-the-tokens: the tokens stay live.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+# must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
+--- a/packages/envoy/internal/cipher/oauthstore/restored.go
++++ b/packages/envoy/internal/cipher/oauthstore/restored.go
+@@ -30,7 +30,6 @@
+ 		end  func(ctx context.Context, tx pgx.Tx) (int, error)
+ 		into *int
+ 	}{
+-		{"tokens", endAllTokens, &ended.Tokens},
+ 		{"begun machine logins", s.endAllDeviceCodes, &ended.DeviceCodes},
+ 		{"pod registrations", endAllPodSessions, &ended.PodSessions},
+ 		{"pane registrations", s.endAllPaneSessions, &ended.PaneSessions},
