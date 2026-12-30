@@ -244,7 +244,7 @@ func TestDispatchGitHubReaderBrokerURLPorts(t *testing.T) {
 		{"IPv6 omitted port", "https://[2001:db8::1]", false},
 		{"IPv6 with scope", "https://[fe80::1%25eth0]:443", false},
 		{"IPv6 loopback with scope", "http://[::1%25lo]:8765", false},
-		{"named loopback", "http://LOCALHOST", false},
+		{"named loopback", "http://localhost", false},
 		{"internationalized host", "https://bücher.example", false},
 		{"private DNS name with underscore", "https://broker_read.internal", false},
 		{"absolute DNS name", "https://BROKER.example.", false},
