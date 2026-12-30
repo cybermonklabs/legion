@@ -91,6 +91,7 @@ export interface HeadMore {
     | { readonly kind: "ask"; readonly ask: OwnedAsk }
     | { readonly kind: "label"; readonly label: string; readonly namesQuestion: boolean };
   readonly onNextChange?: () => void;
+  readonly onShowInDocument?: () => void;
   readonly onSkipToAnswer?: () => void;
   readonly openPage: string | undefined;
   readonly reference: DispatchReferenceRoute | undefined;

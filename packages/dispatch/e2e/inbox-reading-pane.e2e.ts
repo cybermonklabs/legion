@@ -127,7 +127,7 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     }
 
     await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Skip to the answer" })
+      .getByRole("menuitem", { name: "Show in the document" })
       .click();
     await expect
       .poll(async () => {
@@ -137,6 +137,13 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       .toBe(true);
 
     const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
+    const firstOption = card.getByRole("radio").first();
+    await expect(firstOption).not.toBeInViewport();
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
+    await expect(firstOption).toBeFocused();
+    await expect(firstOption).toBeInViewport({ ratio: 1 });
     const answerBox = card.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toHaveValue("");
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
@@ -868,10 +875,14 @@ test("on a phone the reading view answers a decision block, steps and approves a
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
     await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Skip to the answer" })
+      .getByRole("menuitem", { name: "Show in the document" })
       .click();
     await expect(block).toBeInViewport();
     const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
+    await expect(card.getByRole("radio").first()).toBeInViewport({ ratio: 1 });
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
@@ -1012,7 +1023,7 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
 });
 
 // SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
-test("on a phone Skip to the answer slides the strip away @phone @phone-only", async ({
+test("on a phone Show in the document slides the strip away @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -1029,7 +1040,7 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     const scroller = paneScroller(page);
     const start = await scroller.evaluate((element) => element.scrollTop);
     await (await openCardMore(await headControls(page)))
-      .getByRole("menuitem", { name: "Skip to the answer" })
+      .getByRole("menuitem", { name: "Show in the document" })
       .click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))

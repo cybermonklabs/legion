@@ -1114,7 +1114,7 @@
         "the first line of an answered ask stands above it in change mode @phone": 7.11,
         "the first line stands above the question on every surface @phone": 34.02,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 9.76,
-        "the reading pane keeps its approval view and the block draws the body without its question": 13.41,
+        "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 13.41,
         "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 16.21,
         "today's Decisions tab and the margin draw every decision with the one card": 16.15
       },
@@ -1791,7 +1791,7 @@
       },
       "inbox-pane-scroll.e2e.ts": {
         "Next change moves the column to the next changed block": 3.14,
-        "Skip to the answer pressed while the placement runs leaves the column at the answer": 6.71,
+        "Show in the document pressed while the placement runs leaves the column at the decision": 6.71,
         "a question far down its document opens with its section at the top of the column": 3.54,
         "a second question of the document the column shows opens at its own section": 3.34,
         "a second question with no heading above it opens at the start of the column": 3.5,
@@ -4348,7 +4348,7 @@
     "stub-phone": {
       "agent-name.stub.e2e.ts": {
         "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only": 2.31,
-        "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only": 2.49
+        "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only": 2.49
       },
       "inbox-drawer.stub.e2e.ts": {
         "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only": 2.16

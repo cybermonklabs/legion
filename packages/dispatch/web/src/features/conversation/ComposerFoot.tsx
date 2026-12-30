@@ -63,7 +63,7 @@ function renderComposerFoot(
       >
         {title}
       </RefusableButton>
-      {sentTone === undefined ? null : <ReplySent className={sentTone} />}
+      {sentTone === undefined ? null : <ReplySent className={`ps-2 ${sentTone}`} />}
       {hint}
       {pillsBeforeSend ? null : draftPills}
     </>

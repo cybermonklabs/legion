@@ -1229,6 +1229,10 @@ test("the five approval states of an issue", async ({ browser }) => {
     const approveRequest = head.getByRole("button", { exact: true, name: "Approve" });
     await expect(approveRequest).toBeVisible();
     await expect(approveRequest).toBeEnabled();
+    await expect(
+      head.getByRole("button", { exact: true, name: "Request changes" }),
+      "a request with one document still waiting offers Request changes"
+    ).toBeVisible();
 
     await expect(markOf(page, both.row)).toHaveText("Awaiting approval");
     await selectRow(page, both.row);

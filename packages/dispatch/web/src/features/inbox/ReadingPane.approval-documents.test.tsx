@@ -502,8 +502,8 @@ test("a read of the approved version that failed says the changes could not be r
   }
 });
 
-function readFailure(): HTMLElement {
-  const failure = screen.getByText(DOCUMENT_READ_FAILED).closest<HTMLElement>('[role="alert"]');
+function readFailure(words = DOCUMENT_READ_FAILED): HTMLElement {
+  const failure = screen.getByText(words).closest<HTMLElement>('[role="alert"]');
   if (failure === null) throw new Error("the card draws no read failure");
   return failure;
 }
@@ -551,31 +551,35 @@ test("a read of the request's document that failed says so with Retry, and Retry
   const { view } = renderApproval(specApproval());
 
   try {
-    expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+    expect(await screen.findByText("Could not open spec.md.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Document version 4")).toBeNull();
 
     refusing = false;
-    await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(readFailure("Could not open spec.md.")).getByRole("button", { name: "Retry" })
+    );
 
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
-    expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
+    expect(screen.queryByText("Could not open spec.md.")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-for (const [read, key, refuse] of [
+for (const [read, key, failed, refuse] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
+    "Could not open spec.md.",
     () => getArtifact.mockRejectedValue(new Error("the document is unread")),
   ],
   [
     "the drawn version",
     ["artifact", "artifact-1", "version", 4],
+    DOCUMENT_READ_FAILED,
     () => getArtifactVersion.mockRejectedValue(new Error("the version is unread")),
   ],
 ] as const) {
@@ -592,7 +596,7 @@ for (const [read, key, refuse] of [
       refuse();
       await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
 
-      expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+      expect(await screen.findByText(failed)).toBeInTheDocument();
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");
@@ -601,9 +605,9 @@ for (const [read, key, refuse] of [
       getArtifactVersion.mockImplementation(async (id: string, number: number) =>
         seededText(id, number)
       );
-      await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+      await user.click(within(readFailure(failed)).getByRole("button", { name: "Retry" }));
 
-      await waitFor(() => expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(failed)).toBeNull());
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
     } finally {
       view.unmount();

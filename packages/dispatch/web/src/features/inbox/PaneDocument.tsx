@@ -141,6 +141,7 @@ export interface DocumentAtBlock {
   readonly sectionBar: SectionBar | undefined;
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
+  readonly releasePlacement: () => void;
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
 }
@@ -264,6 +265,8 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
+  const releasePlacement = useCallback(() => placement.current?.hold.release(), []);
+
   return {
     artifact,
     blockFound,
@@ -271,6 +274,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
+    releasePlacement,
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,

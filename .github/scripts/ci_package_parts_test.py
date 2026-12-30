@@ -75,11 +75,23 @@ class RoutingTest(unittest.TestCase):
                           client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
                           other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
         packages = {listener, client, infra}
-        for package in packages:
+        for package in [listener, infra]:
             with self.subTest(package=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
         self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
         self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
+        self.assertEqual(ROUTER['plan']({'', *packages}), ['infra', 'client', 'tools', 'programs', 'other'])
+
+    def test_listener_with_infrastructure_without_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        infra = 'packages/envoy/infra/core'
+        self.assert_parts(infra=[f'//{infra}:test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        for packages in [{listener}, {infra}, {listener + '-old', infra},
+                         {listener, 'packages/envoy/infrastructure'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+        self.assertEqual(ROUTER['plan']({'', listener, infra}), ROUTER['plan']({'', listener}))
 
     def test_listener_with_both_plugins_and_client(self):
         listener = 'packages/envoy/cmd/listener'
@@ -120,6 +132,19 @@ class RoutingTest(unittest.TestCase):
         for package in packages:
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_root_and_listener_command(self):
+        listener = 'packages/envoy/cmd/listener'
+        root = '//:ci_required_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        command = f'//{listener}:listener_test'
+        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'], other=[command, bus])
+        self.assert_parts(tools=[root, '//packages/contracts:test'],
+                          other=[command, '//packages/envoy/infra/core:test', bus])
+        self.assertEqual(ROUTER['plan']({listener}), [])
+        self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
+        self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
+                         ['tools', 'programs', 'other'])
 
     def test_root_and_dispatch_command(self):
         self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],

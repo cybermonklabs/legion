@@ -4,11 +4,13 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
-const PANE_HEAD_LINE = "[data-pane-head-line]";
+const PANE_STUCK_LINES = "[data-pane-head-line], [data-pane-stuck-line]";
 
 function stuckHeadRoom(container: HTMLElement): number {
-  const line = container.querySelector(PANE_HEAD_LINE);
-  return line === null ? 0 : line.getBoundingClientRect().height;
+  return Array.from(container.querySelectorAll(PANE_STUCK_LINES)).reduce(
+    (room, line) => room + line.getBoundingClientRect().height,
+    0
+  );
 }
 
 export function scrollElementToTop(element: Element, container: HTMLElement): void {

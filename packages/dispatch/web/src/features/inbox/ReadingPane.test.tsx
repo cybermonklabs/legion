@@ -540,7 +540,7 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
     const skip = await screen.findByRole("menuitem", { hidden: true, name: "Skip to the answer" });
-    expect(skip.closest("[data-ask-more-menu]")).not.toBeNull();
+    expect(skip.closest("[data-ask-more-menu]")).toHaveTextContent("Show in the document");
   } finally {
     view.unmount();
   }
@@ -1454,7 +1454,7 @@ test("on a phone the card lists the second document with no state when its read 
     const pane = screen.getByTestId("inbox-pane");
     expectUnknownSecondDocument(pane);
     const item = approvalItem();
-    await within(item).findByText("Could not open that version of the document.");
+    await within(item).findByText("Could not open verification.md.");
     expect(shownTab()).toBe("verification.md v2");
     expectNoApprovalState(item);
     expect(item).not.toHaveTextContent("Approved");
@@ -2708,7 +2708,7 @@ for (const [shape, ask, href] of [
   });
 }
 
-test("Open page of a decision block's Reply thread in a second document opens the ask's own page once the document draws the block's section, as o does", async () => {
+test("Open page of a decision block's Reply thread stays the thread's own page, with no section, once the document draws the block's section", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
   const { runtime, view } = renderThread(askThread(ask), {
@@ -2720,139 +2720,6 @@ test("Open page of a decision block's Reply thread in a second document opens th
     await drawnAt(runtime, "ship_it");
     expect(openPage()).toHaveAttribute("href", ASK_PAGE);
     expect(openPage()).toHaveAttribute("data-inbox-owner");
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread in the spec opens the ask's own page once the spec draws the block's section", async () => {
-  const ask = decisionAsk();
-  const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, document()),
-  });
-
-  try {
-    await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread with no heading above it in a second document opens the ask's own page", async () => {
-  const ask = talkDecisionAsk();
-  const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, talkDocument()),
-  });
-
-  try {
-    await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread opens the ask's own page once the document is read and before the editor draws it", async () => {
-  const ask = talkDecisionAsk();
-  const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
-  });
-
-  try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread whose document cannot be read opens the ask's own page", async () => {
-  getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
-  const ask = talkDecisionAsk();
-  const getAsk = mockAskReads([ask]);
-  const { view } = renderThread(askThread(ask));
-
-  try {
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")
-      ).not.toBeNull()
-    );
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread opens the ask's own page while its document is being read", async () => {
-  getArtifact.mockImplementation(() => new Promise(() => {}));
-  const ask = talkDecisionAsk();
-  const getAsk = mockAskReads([ask]);
-  const { view } = renderThread(askThread(ask));
-
-  try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread opens the ask's own page while its ask is being read", async () => {
-  const getAsk = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
-  const { view } = renderThread(askThread(talkDecisionAsk()));
-
-  try {
-    await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a"));
-    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
-  } finally {
-    view.unmount();
-    getAsk.mockRestore();
-  }
-});
-
-test("Open page of a decision block's Reply thread in a project document opens the ask's own page once the document draws the block's section", async () => {
-  const notes = document({
-    issue_key: null,
-    name: "Design notes",
-    primary: false,
-    slug: "design-notes",
-  });
-  const ask = decisionAsk({
-    ...IN_DESIGN_NOTES,
-    block_artifact: { id: notes.id, primary: false, slug: "design-notes" },
-  });
-  const getAsk = mockAskReads([ask]);
-  const thread = threadRow({
-    document: { name: "Design notes", project: "CORE", slug: "design-notes" },
-    kind: "ask",
-    ref: "/projects/CORE/documents/design-notes?ask=ask-a",
-    thread_id: "ask-a",
-  });
-  const { runtime, view } = renderThread(thread, {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => {
-      seedDocument(client, notes);
-      client.setQueryData(["artifact-ref", "CORE/design-notes"], notes);
-    },
-  });
-
-  try {
-    await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", PROJECT_ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();

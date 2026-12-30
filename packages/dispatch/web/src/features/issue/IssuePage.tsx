@@ -654,6 +654,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           <React.Suspense fallback={null}>
             <ThreadsTab
               issueKey={issueKey}
+              priorities={{
+                priority: issue.data.priority,
+                priority_from: issue.data.priority_from ?? null,
+                resolved_priority: issue.data.resolved_priority ?? null,
+              }}
               record={route.kind === "threads" ? route.record : undefined}
               title={issue.data.title}
             />
