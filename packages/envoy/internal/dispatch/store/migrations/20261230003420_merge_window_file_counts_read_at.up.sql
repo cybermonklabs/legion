@@ -1,3 +1,7 @@
+-- Track when Dispatch observed the file counts so a base invalidation can make older
+-- counts replaceable. A count write without a new timestamp clears the old one
+-- when the head or counts change.
+
 alter table pull_request_window_facts add column file_counts_read_at timestamptz;
 
 do $$
@@ -10,7 +14,9 @@ $$;
 
 create function merge_window_clear_file_count_date() returns trigger language plpgsql as $$
 begin
-    if old.file_counts_read_at is not distinct from new.file_counts_read_at then
+    if old.file_counts_read_at is not distinct from new.file_counts_read_at
+        and (old.head_sha, old.changed_files, old.additions, old.deletions)
+            is distinct from (new.head_sha, new.changed_files, new.additions, new.deletions) then
         new.file_counts_read_at := null;
     end if;
     return new;

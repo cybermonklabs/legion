@@ -1425,8 +1425,27 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 		}
 	}
 	recordCounts(changed, 1)
+	var countReadAt time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select file_counts_read_at from pull_request_window_facts where repo = $1 and number = $2`,
+		repo, changed).Scan(&countReadAt); err != nil {
+		t.Fatal(err)
+	}
+	countFreeEvent := fmt.Sprintf(`{"kind":"pr","repo":"%s","action":"labeled","number":"%d","head_sha":"head-%d","base_ref":"main"}`, repo, changed, changed)
+	if wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, countFreeEvent); err != nil || !wrote {
+		t.Fatalf("record pull request #%d's event without counts: wrote=%t, err=%v", changed, wrote, err)
+	}
+	var afterCountFreeEvent *time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select file_counts_read_at from pull_request_window_facts where repo = $1 and number = $2`,
+		repo, changed).Scan(&afterCountFreeEvent); err != nil {
+		t.Fatal(err)
+	}
+	if afterCountFreeEvent == nil || !afterCountFreeEvent.Equal(countReadAt) {
+		t.Errorf("event without counts changed the count timestamp from %v to %v", countReadAt, afterCountFreeEvent)
+	}
 	if why == "bootstrap" {
-		recordCounts(legacy, 2)
+		recordCounts(legacy, 1)
 	}
 	var fileQueries atomic.Int32
 	g.mu.Lock()
@@ -1594,7 +1613,7 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 	for n := first; n <= last; n++ {
 		switch n {
 		case changed:
-			requireOwners(t, "two newly owned paths replace the old same-head count and owners", refreshed[n], rules, []mergewindow.CodeOwnerSet{
+			requireOwners(t, "two newly owned paths replace the counts preserved through the event without counts", refreshed[n], rules, []mergewindow.CodeOwnerSet{
 				{Path: changedPath, Owners: []string{"@reviewer"}, Members: []string{"reviewer"}},
 				{Path: secondPath, Owners: []string{"@editor"}, Members: []string{"editor"}},
 			}, false)
@@ -1632,6 +1651,22 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 			t.Fatal(err)
 		}
 		requireOwners(t, "the reopened allowance reads the rename source", codeOwnersPass(t, r)[renamed], rules, sjawharOwns(path), false)
+	}
+	if why == "force-push" {
+		newHeadEvent := fmt.Sprintf(`{"kind":"pr","repo":"%s","action":"synchronize","number":"%d","head_sha":"head-next","base_ref":"main"}`, repo, changed)
+		if wrote, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, newHeadEvent); err != nil || !wrote {
+			t.Fatalf("record the new head without counts: wrote=%t, err=%v", wrote, err)
+		}
+		var currentHead string
+		var countsCleared bool
+		if err := r.pool.QueryRow(t.Context(), `
+			select head_sha, changed_files is null and additions is null and deletions is null and file_counts_read_at is null
+			from pull_request_window_facts where repo = $1 and number = $2`, repo, changed).Scan(&currentHead, &countsCleared); err != nil {
+			t.Fatal(err)
+		}
+		if currentHead != "head-next" || !countsCleared {
+			t.Errorf("event without counts for head-next stored head %q, counts cleared=%t", currentHead, countsCleared)
+		}
 	}
 }
 
