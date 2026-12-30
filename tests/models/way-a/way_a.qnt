@@ -421,6 +421,7 @@ module wayA {
 
 
 
+
   type RSJudge = {
     backward: bool, wrongContext: bool, earlyOwn: bool, stranded: bool, expiredUntold: bool, lossUntold: bool,
     leaked: bool, givenMoved: bool, lostGap: bool, losses: Set[(str, str, int)], confirmed: Set[RSTold],
@@ -443,7 +444,7 @@ module wayA {
     readOut: Set[(str, int)], skipped: bool, hasty: bool,
     wholeSent: Set[(int, int)], undone: bool,
     signed: Set[(int, int, int, int, int, int)], listFirst: bool, signedIdle: bool,
-    recut: int,
+    recut: int, baseLost: Set[(str, str)],
   }
   type Tok = { gen: int, sees: Set[str] }
   type Priv = { closedAt: int, counted: bool }
@@ -2420,7 +2421,7 @@ module wayA {
     stopped: Set(), lateStart: false, wrongNext: false,
     rowsGone: Set(), rowsKept: Set(), claimed: Set(), uncaused: false, readOut: Set(), skipped: false, hasty: false,
     wholeSent: Set(), undone: false, signed: Set(), listFirst: false, signedIdle: false,
-    recut: -1,
+    recut: -1, baseLost: Set(),
   }
 
   pure def rsPlaceOf(c: Copy): RSPlace = { seq: c.at, logId: cLog(c), logSeq: cSeq(c) }
@@ -4109,6 +4110,10 @@ module wayA {
     else rsg.kept.filter(x => x._1 == "log" and x._3 == log.id
         and x._2 == rs.calls.get((r, k, "list")).request.ask.base.logId)
       .fold(unknown, (acc, x) => (x._4 * 5000, false))
+
+  def rsBaseLost(s: str, b: RSListId): bool =
+    b.seq >= log.first and rsg.vanished.contains((s, b.logId, b.seq, b.write))
+      and not(b.seq <= log.last and ent(b.seq).sess == s and ent(b.seq).firstWrite == b.write)
   action rsListLook(r: str, k: str): bool =
     val caller = RSPROGRAMS.contains(k)
     val call = if (caller) rs.calls.get((r, k, "list")) else RSCALL
@@ -4127,6 +4132,7 @@ module wayA {
     val notes = ahead.stage == "note"
     val added = if (notes) ahead.record.gaps.exclude(a.gaps) else Set()
     val listed = notes and ahead.cause._1 != "store"
+    val decides = caller and (draws or ahead.status == "changed")
     val found = if (notes) rsTells(rsg.tells, s, a, ahead.record, false) else rsg.tells
     val tells = if (not(listed)) found else added.fold(found, (m, g) => m.put(g.gapId, {
       ...found.get(g.gapId), causes: found.get(g.gapId).causes.union(Set(rsListCause(r, k, ahead))),
@@ -4142,6 +4148,9 @@ module wayA {
           false, if (listed) Set(rsListStart(r, k, ahead)) else Set()))),
         undone: rsg.undone or (caller and draws and call.request.ask.whole and rsg.wholeSent.exists(x =>
           x._1 == call.request.requestId and rs.copies.get(s).newest.entry.firstWrite > x._2)),
+        baseLost: if (not(decides)) rsg.baseLost
+          else if (rsBaseLost(s, call.request.ask.base)) rsg.baseLost.union(Set((r, k)))
+          else rsg.baseLost.exclude(Set((r, k))),
       },
       log' = log, mbox' = mbox, bkt' = bkt, backup' = backup, nodes' = nodes, wire' = wire,
       ses' = ses, priv' = priv, ghost' = ghost,
@@ -4301,11 +4310,10 @@ module wayA {
     val q = call.request
     val j = rs.lists.get((r, p))
     val s = j.session
-    val b = q.ask.base
     val listed = Set("stored", "changed").contains(j.status)
 
-    val lost = b.seq >= log.first and rsg.vanished.contains((s, b.logId, b.seq, b.write))
-      and not(b.seq <= log.last and ent(b.seq).sess == s and ent(b.seq).firstWrite == b.write)
+
+    val lost = if (FAULT == "base-judged-at-answer") rsBaseLost(s, q.ask.base) else rsg.baseLost.contains((r, p))
     val answer = {
       ...RSANSWER, requestId: q.requestId, status: j.status, mailboxId: mbox.id, logId: log.id, context: q.context,
       list: if (listed) j.list else NOLISTED, stay: rs.stays.get(s),
@@ -13708,6 +13716,18 @@ module wayAReadService {
     rsSameNumber.expect(rsListChecks and rs.last.answer.status == "changed" and rs.last.answer.gaps.size() == 1
         and rs.last.answer.list.entry.topics == Set("B"))
 
+
+  action rsBaseLostAfterLook: bool =
+    rsListAtThree("listLoss").then(rsListBegins("r1", "s1b", 2, rsSignsOn("s1b"))).then(logCut(0))
+      .then(rsListMake("r1", "s1b"))
+  run rsBaseLostAfterLookCaseTest =
+    rsBaseLostAfterLook.expect(rsListChecks and rs.last.answer.status == "changed" and rs.last.answer.gaps == Set())
+  run rsBaseLostNextCallCaseTest =
+    rsBaseLostAfterLook.then(rsReply("s1b", "list")).then(publish("A")).then(publish("A")).then(publish("A"))
+      .then(rsListCall("r1", "s1b", 3, rsSignsOn("s1b")))
+      .expect(rsListChecks and RSGapHasCause and RSGapStart and rs.last.answer.status == "unavailable"
+        and rs.records.get("s1").gaps.size() == 1 and rsLastEntry("s1").topics == Set("A"))
+
   action rsMovedBack: bool =
     initProfile("listStay").then(rsReturns("s1", Set("B"))).then(rsListCall("r1", "s1a", 1, rsSignsOn("s1a")))
   run rsListAfterMoveCaseTest =
@@ -13727,6 +13747,7 @@ module wayAReadService {
   run rsListGapByIdFaultControl = rsPageBeforeListAnswer.expect(not(RSHostNotices))
   run rsListGapNotSavedFaultControl = rsListThenPage.expect(not(RSHostNotices))
   run rsListNumberOnlyFaultControl = rsSameNumber.expect(not(RSListGapWithBase))
+  run rsBaseJudgedAtAnswerFaultControl = rsBaseLostAfterLook.expect(not(RSListGapWithBase))
   run rsHigherListUncheckedFaultControl = rsHigherNumber.expect(not(RSListGapWithBase))
   run rsReadAfterNoListFaultControl =
     rsEndedAfterLoss.expect(rs.last.answer.status == "no_list" and rs.records.get("s1").gaps == Set())

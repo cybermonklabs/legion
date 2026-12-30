@@ -1474,6 +1474,18 @@ module wayAReadService {
     rsSameNumber.expect(rsListChecks and rs.last.answer.status == "changed" and rs.last.answer.gaps.size() == 1
         and rs.last.answer.list.entry.topics == Set("B"))
 
+
+  action rsBaseLostAfterLook: bool =
+    rsListAtThree("listLoss").then(rsListBegins("r1", "s1b", 2, rsSignsOn("s1b"))).then(logCut(0))
+      .then(rsListMake("r1", "s1b"))
+  run rsBaseLostAfterLookCaseTest =
+    rsBaseLostAfterLook.expect(rsListChecks and rs.last.answer.status == "changed" and rs.last.answer.gaps == Set())
+  run rsBaseLostNextCallCaseTest =
+    rsBaseLostAfterLook.then(rsReply("s1b", "list")).then(publish("A")).then(publish("A")).then(publish("A"))
+      .then(rsListCall("r1", "s1b", 3, rsSignsOn("s1b")))
+      .expect(rsListChecks and RSGapHasCause and RSGapStart and rs.last.answer.status == "unavailable"
+        and rs.records.get("s1").gaps.size() == 1 and rsLastEntry("s1").topics == Set("A"))
+
   action rsMovedBack: bool =
     initProfile("listStay").then(rsReturns("s1", Set("B"))).then(rsListCall("r1", "s1a", 1, rsSignsOn("s1a")))
   run rsListAfterMoveCaseTest =
@@ -1493,6 +1505,7 @@ module wayAReadService {
   run rsListGapByIdFaultControl = rsPageBeforeListAnswer.expect(not(RSHostNotices))
   run rsListGapNotSavedFaultControl = rsListThenPage.expect(not(RSHostNotices))
   run rsListNumberOnlyFaultControl = rsSameNumber.expect(not(RSListGapWithBase))
+  run rsBaseJudgedAtAnswerFaultControl = rsBaseLostAfterLook.expect(not(RSListGapWithBase))
   run rsHigherListUncheckedFaultControl = rsHigherNumber.expect(not(RSListGapWithBase))
   run rsReadAfterNoListFaultControl =
     rsEndedAfterLoss.expect(rs.last.answer.status == "no_list" and rs.records.get("s1").gaps == Set())

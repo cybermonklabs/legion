@@ -55,3 +55,6 @@ recovery-from-now	rsTwoLossesLaterStartFaultControl	green
 list-beside-lost	rsNoListBesideLostCaseTest	red
 list-beside-lost	rsLostListBackFirstCaseTest	green
 list-beside-lost	rsListBesideLostFaultControl	green
+base-judged-at-answer	rsBaseLostAfterLookCaseTest	red
+base-judged-at-answer	rsBaseLostNextCallCaseTest	red
+base-judged-at-answer	rsBaseJudgedAtAnswerFaultControl	green
