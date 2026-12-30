@@ -405,9 +405,7 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
 // askForParts reads the ask askID for a plan of its parts, and answers found false for an ask that
 // is gone.
 func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
-	read, err = scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+` from asks a where a.id = $1::uuid
-	`, askID), askID)
+	read, err = scanAskForParts(q.QueryRow(ctx, askForPartsStatement(), askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return askRead{}, false, nil
@@ -415,6 +413,14 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 		return askRead{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
 	}
 	return read, true, nil
+}
+
+// askForPartsStatement is askForParts' read, $1 the ask's id, which WriteItemsWindows queues for
+// each ask of a batch.
+func askForPartsStatement() string {
+	return `
+		select ` + askPartColumns + ` from asks a where a.id = $1::uuid
+	`
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they

@@ -53,6 +53,8 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		followedBy := make([]graphstore.Tuple, 0, len(batch))
 		followed := map[string]struct{}{}
 		opened := make([][]any, 0, len(batch))
+		insertArguments := make([][]any, 0, len(batch))
+		seeded := make([]model.Ask, 0, len(batch))
 		for position, row := range batch {
 			ask, index := row.plan, row.index
 			var issueKey, blockID *string
@@ -87,16 +89,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				resolutionJSON = string(encoded)
 			}
 			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked[position])
-			if _, err := tx.Exec(ctx, `
-				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
-				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id,
-				                  node_kind, node_address)
-				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
-				        $14, $15)
-			`, ask.ID, issueKey, artifactID, seedActor, row.question, string(optionsJSON), row.anchor, ask.State,
-				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
-				return fmt.Errorf("ask %s: %w", ask.ID, err)
-			}
+			insertArguments = append(insertArguments, []any{ask.ID, issueKey, artifactID, seedActor, row.question,
+				string(optionsJSON), row.anchor, ask.State, answerJSON, resolutionJSON, ask.CreatedAt, blockID,
+				blockArtifact, nodeKind, nodeAddress})
 			// The ask's own references as the server's write reads them: an ask a document block
 			// holds writes none, its question being the document's to index
 			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
@@ -143,13 +138,18 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			}
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
-			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
-				return err
-			}
+			seeded = append(seeded, stored)
 			opened = append(opened, []any{
 				r.askOpenedEventID(index), issueKey, artifactID, nil, seqs[index],
 				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
 			})
+		}
+		write := writeAsksAtOnce
+		if r.sizes.perItem {
+			write = writeAsksOneByOne
+		}
+		if err := write(ctx, tx, insertArguments, seeded); err != nil {
+			return err
 		}
 		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
 			return err
@@ -306,24 +306,101 @@ func writeFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node,
 	return nil
 }
 
+const insertAsk = `
+	insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
+	                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id,
+	                  node_kind, node_address)
+	values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13,
+	        $14, $15)
+`
+
+// writeAsksOneByOne inserts each ask of a batch with insertAsk's arguments, indexes its parts and
+// writes its windows before it inserts the next: the per-item seed, which TestSeedAtASmallScale
+// compares writeAsksAtOnce with (sizes.perItem).
+func writeAsksOneByOne(ctx context.Context, tx pgx.Tx, arguments [][]any, asks []model.Ask) error {
+	for position, ask := range asks {
+		if _, err := tx.Exec(ctx, insertAsk, arguments[position]...); err != nil {
+			return fmt.Errorf("ask %s: %w", ask.ID, err)
+		}
+		if err := indexAskParts(ctx, tx, ask, ask.CreatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeAsksAtOnce writes what writeAsksOneByOne writes, sending each of its steps for the whole
+// batch in one round trip rather than one for each ask: the inserts; the read of each ask's block
+// state (refs.QueueItemIndex), which finds each never indexed, so its index is read no further;
+// the index of every ask's parts and of its question's references, planned as indexAskParts plans
+// them and queued on one write batch in the asks' order; and their windows (refs.WriteItemsWindows).
+//
+// Every ask is new, so each index is its ask's first and holds no block a reply could name: it
+// marks no reply's comment list (refs.ItemIndexing.Queue), and the one write batch marks nothing
+// the per-item writes did not.
+func writeAsksAtOnce(ctx context.Context, tx pgx.Tx, arguments [][]any, asks []model.Ask) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	first, last := asks[0].ID, asks[len(asks)-1].ID
+	inserts := &pgx.Batch{}
+	for _, values := range arguments {
+		inserts.Queue(insertAsk, values...)
+	}
+	if err := tx.SendBatch(ctx, inserts).Close(); err != nil {
+		return fmt.Errorf("asks %s to %s: %w", first, last, err)
+	}
+	reads := &pgx.Batch{}
+	indexReads := make([]*refs.ItemIndexRead, len(asks))
+	for position, ask := range asks {
+		read, err := refs.QueueItemIndex(reads, refs.ItemAsk, ask.ID)
+		if err != nil {
+			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		}
+		indexReads[position] = read
+	}
+	if err := tx.SendBatch(ctx, reads).Close(); err != nil {
+		return fmt.Errorf("read the part index of asks %s to %s: %w", first, last, err)
+	}
+	parts := make([]refs.ItemIndexing, len(asks))
+	questions := make([]refs.Replacement, len(asks))
+	for position, ask := range asks {
+		partIndex, err := indexReads[position].Index(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		}
+		if parts[position], questions[position], err = planAskParts(ctx, tx, ask, ask.CreatedAt, partIndex); err != nil {
+			return err
+		}
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for position := range asks {
+			parts[position].Queue(b)
+			questions[position].Queue(b)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("index the parts of asks %s to %s: %w", first, last, err)
+	}
+	ids := make([]string, len(asks))
+	for position, ask := range asks {
+		ids[position] = ask.ID
+	}
+	if _, err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, ids); err != nil {
+		return fmt.Errorf("write the windows of asks %s to %s: %w", first, last, err)
+	}
+	return nil
+}
+
 func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) error {
 	partIndex, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
-	// The seed writes no ask block, so no document block holds any ask of its own
-	// (writeAsks, refs.AskBlockHeld): each is read whole.
-	indexed := refs.AskIndexedText(ask, false)
-	parts, err := refs.PlanAskParts(partIndex, reader, ask, indexed, at)
+	parts, questionRefs, err := planAskParts(ctx, tx, ask, at, partIndex)
 	if err != nil {
 		return err
 	}
-	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
-	// nothing for an ask a document block holds, whose question the document indexes.
-	found := text.Refs(reader.Mentions(indexed.Question))
-	held, _ := partIndex.HeldRefs()
-	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		questionRefs.Queue(b)
@@ -335,6 +412,25 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 	}
 	return nil
+}
+
+// planAskParts plans the index of ask's parts against partIndex, what its part index holds, and
+// the reconciliation of its question's own references, both at `at`, which indexAskParts and
+// writeAsksAtOnce write.
+func planAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time, partIndex refs.ItemIndex) (refs.ItemIndexing, refs.Replacement, error) {
+	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
+	// The seed writes no ask block, so no document block holds any ask of its own
+	// (writeAsks, refs.AskBlockHeld): each is read whole.
+	indexed := refs.AskIndexedText(ask, false)
+	parts, err := refs.PlanAskParts(partIndex, reader, ask, indexed, at)
+	if err != nil {
+		return refs.ItemIndexing{}, refs.Replacement{}, err
+	}
+	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
+	// nothing for an ask a document block holds, whose question the document indexes.
+	found := text.Refs(reader.Mentions(indexed.Question))
+	held, _ := partIndex.HeldRefs()
+	return parts, refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms(), nil
 }
 
 func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {
@@ -400,73 +496,205 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
-		mentions := newMentionRows("comment")
+		batch := make([]seededComment, 0, to-from)
 		for index := from; index < to; index++ {
-			comment := r.plan.comments[index]
-			body, beforeEdit, anchor := r.drawComment(comment)
-			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt any
-			if comment.Issue >= 0 {
-				issueKey = &r.plan.issues[comment.Issue].Key
-			}
-			if comment.Document >= 0 {
-				artifactID = &r.plan.documents[comment.Document].ID
-			}
-			if comment.RepliesTo >= 0 {
-				node := "comment/" + r.plan.comments[comment.RepliesTo].ID + "#b1"
-				repliesTo = &node
-			}
-			if comment.Ask >= 0 {
-				askID = &r.plan.asks[comment.Ask].ID
-			}
-			if comment.AskPart {
-				node := "ask/" + r.plan.asks[comment.Ask].ID + "#" + askQuestionBlock
-				repliesTo = &node
-			}
-			var replyTo *string
-			if comment.ReplyTo >= 0 {
-				replyTo = &r.plan.comments[comment.ReplyTo].ID
-			}
-			answers := replyTo
-			if comment.RepliesTo >= 0 {
-				answers = &r.plan.comments[comment.RepliesTo].ID
-			}
-			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
-			}
-			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, editedAt}
-			if hasAnswers {
-				arguments = append(arguments, answers)
-			}
-			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
-				return fmt.Errorf("comment %s: %w", comment.ID, err)
-			}
-			if comment.Edited {
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
-					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
-				}
-			}
-			at := comment.CreatedAt
-			if comment.Edited {
-				at = comment.CreatedAt.Add(time.Hour)
-			}
-			// Every reference the seed's own texts write is an address, which the code rule keeps
-			// wherever it stands (text.Located.Address), so the scan is what the index holds.
-			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
-				located, nil); err != nil {
-				return fmt.Errorf("index comment %s: %w", comment.ID, err)
-			}
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
-				return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
-			}
-			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
+			batch = append(batch, r.drawSeededComment(index, author, hasAnswers))
+		}
+		write := writeCommentsAtOnce
+		if r.sizes.perItem {
+			write = writeCommentsOneByOne
+		}
+		if err := write(ctx, tx, insert, batch); err != nil {
+			return err
+		}
+		mentions := newMentionRows("comment")
+		for _, comment := range batch {
+			mentions.add(comment.plan.ID, text.Refs(comment.located), comment.plan.CreatedAt)
 		}
 		return mentions.write(ctx, tx)
 	})
+}
+
+// seededComment is one comment of a batch as the seed writes it: its plan, the arguments of its
+// insert, the body it holds and, for an edited comment, the body it held before the edit, the
+// time of its last write, and the references its body holds.
+type seededComment struct {
+	plan             commentPlan
+	arguments        []any
+	body, beforeEdit string
+	at               time.Time
+	located          []text.Located
+}
+
+func (r *seedRun) drawSeededComment(index int, author []byte, hasAnswers bool) seededComment {
+	comment := r.plan.comments[index]
+	body, beforeEdit, anchor := r.drawComment(comment)
+	var issueKey, artifactID, repliesTo, askID *string
+	var editedAt any
+	if comment.Issue >= 0 {
+		issueKey = &r.plan.issues[comment.Issue].Key
+	}
+	if comment.Document >= 0 {
+		artifactID = &r.plan.documents[comment.Document].ID
+	}
+	if comment.RepliesTo >= 0 {
+		node := "comment/" + r.plan.comments[comment.RepliesTo].ID + "#b1"
+		repliesTo = &node
+	}
+	if comment.Ask >= 0 {
+		askID = &r.plan.asks[comment.Ask].ID
+	}
+	if comment.AskPart {
+		node := "ask/" + r.plan.asks[comment.Ask].ID + "#" + askQuestionBlock
+		repliesTo = &node
+	}
+	var replyTo *string
+	if comment.ReplyTo >= 0 {
+		replyTo = &r.plan.comments[comment.ReplyTo].ID
+	}
+	answers := replyTo
+	if comment.RepliesTo >= 0 {
+		answers = &r.plan.comments[comment.RepliesTo].ID
+	}
+	at := comment.CreatedAt
+	if comment.Edited {
+		at = comment.CreatedAt.Add(time.Hour)
+		editedAt = at
+	}
+	arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
+		comment.CreatedAt, askID, repliesTo, editedAt}
+	if hasAnswers {
+		arguments = append(arguments, answers)
+	}
+	arguments = append(arguments, graphstore.KindComment, comment.ID)
+	// Every reference the seed's own texts write is an address, which the code rule keeps
+	// wherever it stands (text.Located.Address), so the scan is what the index holds.
+	return seededComment{plan: comment, arguments: arguments, body: body, beforeEdit: beforeEdit, at: at,
+		located: text.ExtractAt(body, seedOrigins)}
+}
+
+// writeCommentsOneByOne inserts each comment of a batch, indexes it - an edited one first as it
+// stood before its edit - and writes its windows before it inserts the next: the per-item seed,
+// which TestSeedAtASmallScale compares writeCommentsAtOnce with (sizes.perItem).
+func writeCommentsOneByOne(ctx context.Context, tx pgx.Tx, insert string, batch []seededComment) error {
+	for _, comment := range batch {
+		id := comment.plan.ID
+		if _, err := tx.Exec(ctx, insert, comment.arguments...); err != nil {
+			return fmt.Errorf("comment %s: %w", id, err)
+		}
+		if comment.plan.Edited {
+			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, comment.beforeEdit, seedOrigins,
+				comment.plan.CreatedAt, text.ExtractAt(comment.beforeEdit, seedOrigins), nil); err != nil {
+				return fmt.Errorf("index comment %s before its edit: %w", id, err)
+			}
+		}
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, comment.body, seedOrigins, comment.at,
+			comment.located, nil); err != nil {
+			return fmt.Errorf("index comment %s: %w", id, err)
+		}
+		if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, id); err != nil {
+			return fmt.Errorf("write the windows of comment %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// writeCommentsAtOnce writes what writeCommentsOneByOne writes, sending each of its steps for a run
+// of comments in one round trip rather than one for each comment: the inserts; the read of each
+// comment's block state (refs.QueueItemIndex), which finds each never indexed, so its index is read
+// no further; the indexes, planned as refs.IndexItem plans them - an edited comment's second
+// against what its first leaves (refs.ItemIndexing.Held) - and queued on one write batch in the
+// comments' order; and, once every run is written, the windows of the batch
+// (refs.WriteItemsWindows).
+//
+// A run ends with each comment indexed twice, which is the order that keeps the marks of reply
+// lists the per-item writes make. An index marks the comment lists of the replies naming a block
+// it changes or removes, in one statement at the end of its write batch, over the replies that
+// stand then (refs.ItemIndexing.Queue). A comment's first index holds no block yet, so it marks
+// nothing; an edited comment's second index removes the block its edit dropped, and marks every
+// reply standing then that names that comment's blocks. The per-item writes send that mark after
+// the comment's insert and before the next comment's; so does the run that the edited comment
+// ends, whose write batch is sent after the run's inserts and before the next run's, so the mark
+// reads the same replies and comes in the same place among the inserts that mark their own lists.
+func writeCommentsAtOnce(ctx context.Context, tx pgx.Tx, insert string, batch []seededComment) error {
+	for start := 0; start < len(batch); {
+		end := start
+		for end < len(batch)-1 && !batch[end].plan.Edited {
+			end++
+		}
+		if err := writeCommentRun(ctx, tx, insert, batch[start:end+1]); err != nil {
+			return err
+		}
+		start = end + 1
+	}
+	if len(batch) == 0 {
+		return nil
+	}
+	ids := make([]string, len(batch))
+	for position, comment := range batch {
+		ids[position] = comment.plan.ID
+	}
+	if _, err := refs.WriteItemsWindows(ctx, tx, refs.ItemComment, ids); err != nil {
+		return fmt.Errorf("write the windows of comments %s to %s: %w", ids[0], ids[len(ids)-1], err)
+	}
+	return nil
+}
+
+// writeCommentRun inserts and indexes run, comments of which only the last may be edited
+// (writeCommentsAtOnce).
+func writeCommentRun(ctx context.Context, tx pgx.Tx, insert string, run []seededComment) error {
+	first, last := run[0].plan.ID, run[len(run)-1].plan.ID
+	inserts := &pgx.Batch{}
+	for _, comment := range run {
+		inserts.Queue(insert, comment.arguments...)
+	}
+	if err := tx.SendBatch(ctx, inserts).Close(); err != nil {
+		return fmt.Errorf("comments %s to %s: %w", first, last, err)
+	}
+	reads := &pgx.Batch{}
+	indexReads := make([]*refs.ItemIndexRead, len(run))
+	for position, comment := range run {
+		read, err := refs.QueueItemIndex(reads, refs.ItemComment, comment.plan.ID)
+		if err != nil {
+			return fmt.Errorf("index comment %s: %w", comment.plan.ID, err)
+		}
+		indexReads[position] = read
+	}
+	if err := tx.SendBatch(ctx, reads).Close(); err != nil {
+		return fmt.Errorf("read the block index of comments %s to %s: %w", first, last, err)
+	}
+	indexings := make([]refs.ItemIndexing, 0, len(run)+1)
+	for position, comment := range run {
+		id := comment.plan.ID
+		index, err := indexReads[position].Index(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("index comment %s: %w", id, err)
+		}
+		if comment.plan.Edited {
+			beforeEdit, err := refs.PlanItemIndex(index, refs.ItemComment, id, comment.beforeEdit, seedOrigins,
+				comment.plan.CreatedAt, text.ExtractAt(comment.beforeEdit, seedOrigins), nil)
+			if err != nil {
+				return fmt.Errorf("index comment %s before its edit: %w", id, err)
+			}
+			indexings = append(indexings, beforeEdit)
+			index = beforeEdit.Held()
+		}
+		indexing, err := refs.PlanItemIndex(index, refs.ItemComment, id, comment.body, seedOrigins, comment.at,
+			comment.located, nil)
+		if err != nil {
+			return fmt.Errorf("index comment %s: %w", id, err)
+		}
+		indexings = append(indexings, indexing)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, indexing := range indexings {
+			indexing.Queue(b)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("index comments %s to %s: %w", first, last, err)
+	}
+	return nil
 }
 
 func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphstore.Tuple) {

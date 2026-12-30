@@ -293,17 +293,8 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 }
 
 func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
-	var query string
-	switch kind {
-	case "artifact":
-		query = `select issue_key, id::text from artifacts where id = $1::uuid`
-	case "ask":
-		query = `select issue_key, artifact_id::text from asks where id = $1::uuid`
-	case "comment":
-		query = `select issue_key, artifact_id::text from comments where id = $1::uuid`
-	case "message":
-		query = `select issue_key, null::text from messages where id = $1::uuid`
-	default:
+	query, ok := sourceOwnerQuery(kind)
+	if !ok {
 		return nil, false, fmt.Errorf("read the owner of %s %s: not a reference source", kind, id)
 	}
 	var issueKey, artifactID *string
@@ -314,6 +305,23 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 		return nil, false, fmt.Errorf("read the owner of %s %s: %w", kind, id, err)
 	}
 	return store.OwnerOf(issueKey, artifactID), true, nil
+}
+
+// sourceOwnerQuery is sourceOwner's read of the issue key and the artifact id of a source of
+// kind, $1 its id, and false for a kind that is no reference source. WriteItemsWindows queues
+// the same read for each item of a batch.
+func sourceOwnerQuery(kind string) (string, bool) {
+	switch kind {
+	case "artifact":
+		return `select issue_key, id::text from artifacts where id = $1::uuid`, true
+	case "ask":
+		return `select issue_key, artifact_id::text from asks where id = $1::uuid`, true
+	case "comment":
+		return `select issue_key, artifact_id::text from comments where id = $1::uuid`, true
+	case "message":
+		return `select issue_key, null::text from messages where id = $1::uuid`, true
+	}
+	return "", false
 }
 
 type OwedQueue struct {

@@ -69,6 +69,14 @@ func seedOutputFile(t *testing.T, seedIndex int) *os.File {
 
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
+	return seedEachAtOnce(t, func(int) sizes { return newSizes(scale) }, databases...)
+}
+
+// seedEachAtOnce is seedAtOnce with the sizes of each database's seed given by the database's
+// index, which TestSeedAtASmallScale gives to seed one of its pair one comment and one ask at a
+// time (sizes.perItem).
+func seedEachAtOnce(t *testing.T, sizesOf func(index int) sizes, databases ...*store.Store) []*seedRun {
+	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
@@ -80,15 +88,15 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range stores {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
-			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
+			runs[index], failures[index] = seed(context.Background(), database, sizesOf(index), outputs[index])
+			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), sizesOf(index).Scale,
 				time.Since(started).Round(time.Millisecond))
 		})
 	}
 	seeds.Wait()
 	for index, failure := range failures {
 		if failure != nil {
-			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), scale, failure)
+			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), sizesOf(index).Scale, failure)
 		}
 	}
 	return runs
@@ -111,16 +119,24 @@ const dropBeforeSearchTable = `
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests
 // in this shard. The pair is seeded concurrently and compared before either
-// database is changed.
+// database is changed. The first is seeded as every other test seeds, each
+// step of a batch of comments or asks sent for the whole batch; the second one
+// comment and one ask at a time (sizes.perItem), so the comparison holds the
+// batched writes to the per-item ones they replace, by the stable columns of
+// every table the seed writes (checksums).
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
-	runs := seedAtOnce(t, pairScale, first, second)
+	runs := seedEachAtOnce(t, func(index int) sizes {
+		pair := newSizes(pairScale)
+		pair.perItem = index == 1
+		return pair
+	}, first, second)
 	firstRun := runs[0]
 
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
 		checkSeededPairs(t, first)
 	})
-	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
+	t.Run("the batched seed and the per-item seed write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
@@ -1151,7 +1167,7 @@ var checksums = []struct {
 	{"artifact_version_forms", `version_id::text, text_form, delta_base, md5(delta::text), text_sha256, text_length, schema_version`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
 	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
-	{"document_block_versions", `artifact_id::text, version`},
+	{"document_block_versions", `artifact_id::text, version, windows_owed_at is null`},
 	{"document_indexed_versions", `artifact_id::text, version`},
 	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,
 		resolution::text, anchor::text, created_at, block_id, block_artifact_id::text, written_version,
@@ -1160,18 +1176,18 @@ var checksums = []struct {
 	{"ask_blocks", `ask_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, made_by::text, changed_revision, changed_at, removed_at`},
 	{"ask_block_texts", `ask_id::text, block_id, revision, md5(text)`},
-	{"ask_block_state", `ask_id::text, revision, next_block, body_sha256, owed_at`},
+	{"ask_block_state", `ask_id::text, revision, next_block, body_sha256, owed_at, windows_owed_at is null`},
 	{"ask_block_refs", `ask_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"comments", `id::text, issue_key, artifact_id::text, md5(body), anchor::text, reply_to::text, answers::text, resolved,
 		created_at, ask_id::text, replies_to_block, edited_at, written_version, md5(search::text)`},
 	{"comment_blocks", `comment_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
-	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
+	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at, windows_owed_at is null`},
 	{"messages", `id::text, issue_key, md5(body), created_at, in_reply_to::text, replies_to_block, md5(search::text)`},
 	{"message_blocks", `message_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, changed_at, removed_at`},
-	{"message_block_state", `message_id::text, body_sha256, owed_at`},
+	{"message_block_state", `message_id::text, body_sha256, owed_at, windows_owed_at is null`},
 	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
 	{"reference_excerpt_freshness", `artifact_id::text, version`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
@@ -1179,7 +1195,9 @@ var checksums = []struct {
 	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
-	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
+	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text),
+		md5(text_snapshot), covers::text, project_key`},
+	{"embedding_window_states", `kind, owner_key, block_state`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,

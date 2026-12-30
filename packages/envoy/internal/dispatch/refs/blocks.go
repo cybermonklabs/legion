@@ -1369,18 +1369,28 @@ type blockState struct {
 // is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
+	batch := &pgx.Batch{}
+	if err := queueWindowsWrite(batch, kind, ownerKey, windows, state); err != nil {
+		return err
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
+	}
+	return nil
+}
+
+// queueWindowsWrite queues on batch what writeWindows sends: the lock of the owner's windows with
+// the session's default statement_timeout lifted for it, and the statement that writes them under
+// windowsStatementTimeout. WriteItemsWindows queues it for each item of a batch on one pipeline.
+func queueWindowsWrite(batch *pgx.Batch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
 	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
 	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
 	batch.Queue(statement, args...)
 	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
-	}
 	return nil
 }
 

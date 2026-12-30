@@ -1549,7 +1549,9 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
 // else, in the caller's transaction: it is to an item what WriteDocumentWindows is to a
 // document. Two callers run it: the block-index tick's window arm, for an item whose text was
-// written, and the seed, which writes each item's windows with the item (cmd/dispatch-seed). It
+// written, and the seed, which writes each message's windows with the message (cmd/dispatch-seed)
+// and sends this function's statements for a whole batch of comments or asks at once
+// (WriteItemsWindows). It
 // takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
 // under it the text the item's blocks were split from - its stored body and its issue's title
 // in one statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's
@@ -1607,7 +1609,8 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment, message and ask write now that no write of
-// the text writes its own windows, and the seed pays it per item. Neither read takes a row
+// the text writes its own windows, and the seed pays it per message, and per batch of comments
+// or asks (WriteItemsWindows). Neither read takes a row
 // lock, which would give the transaction a transaction id to hold through everything it then
 // reads and plans: the caller holds the item's owner lock, which every writer of the item takes
 // (WriteItemWindows, LockItemOwner), and the reads come in the statements after it, so each
@@ -1629,17 +1632,23 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 		return AskParts(read.ask), read.ask.Question, true, nil
 	}
 	var body, title string
-	switch err := tx.QueryRow(ctx, `
-		select t.body, coalesce(i.title, '') from `+tables.items+` t
-		left join issues i on i.key = t.issue_key
-		where t.id = $1::uuid
-	`, itemID).Scan(&body, &title); {
+	switch err := tx.QueryRow(ctx, itemWindowTextStatement(tables), itemID).Scan(&body, &title); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, "", false, nil
 	case err != nil:
 		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
 	return itemblocks.Split(body), title, true, nil
+}
+
+// itemWindowTextStatement is itemWindowText's read of a comment's or a message's body and its
+// issue's title, $1 the item's id, which WriteItemsWindows queues for each item of a batch.
+func itemWindowTextStatement(tables itemTables) string {
+	return `
+		select t.body, coalesce(i.title, '') from ` + tables.items + ` t
+		left join issues i on i.key = t.issue_key
+		where t.id = $1::uuid
+	`
 }
 
 // currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
@@ -1652,29 +1661,42 @@ func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables i
 	if err != nil {
 		return nil, false, err
 	}
+	ids, aligned := alignedItemBlockIDs(stored, blocks)
+	return ids, aligned, nil
+}
+
+// alignedItemBlockIDs is currentItemBlockIDs' pairing of stored, the item's block rows as
+// storedItemBlocks reads them, with blocks, which reads nothing.
+func alignedItemBlockIDs(stored []itemblocks.Stored, blocks []itemblocks.Block) ([]string, bool) {
 	ids := make([]string, 0, len(blocks))
 	for index, block := range blocks {
 		if index >= len(stored) || stored[index].Position != index || stored[index].Hash != block.Hash {
-			return nil, false, nil
+			return nil, false
 		}
 		ids = append(ids, stored[index].ID)
 	}
 	// A block the text no longer holds, which storedItemBlocks lists after the current ones.
 	if len(stored) > len(blocks) && stored[len(blocks)].Position >= 0 {
-		return nil, false, nil
+		return nil, false
 	}
-	return ids, true, nil
+	return ids, true
 }
 
 // markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since
 // when it already is, so the owed arm takes it oldest first as it takes every other.
 func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) error {
-	if _, err := tx.Exec(ctx, `
-		update `+tables.state+` set owed_at = coalesce(owed_at, now()) where `+tables.item+` = $1::uuid
-	`, itemID); err != nil {
+	if _, err := tx.Exec(ctx, markItemBlocksOwedStatement(tables), itemID); err != nil {
 		return fmt.Errorf("mark %s %s owed a block index: %w", kind, itemID, err)
 	}
 	return nil
+}
+
+// markItemBlocksOwedStatement is markItemBlocksOwed's update, $1 the item's id, which
+// WriteItemsWindows queues for an item of a batch whose blocks do not pair with its text.
+func markItemBlocksOwedStatement(tables itemTables) string {
+	return `
+		update ` + tables.state + ` set owed_at = coalesce(owed_at, now()) where ` + tables.item + ` = $1::uuid
+	`
 }
 
 // ItemsOwedWindows lists the id of at most limit comments, messages or asks of kind whose

@@ -11,6 +11,12 @@ type sizes struct {
 
 	inboxReader string
 
+	// perItem writes each comment and each ask, its index and its windows before the next, as the
+	// seed wrote them before it sent each of those steps for a batch at once (writeCommentsAtOnce,
+	// writeAsksAtOnce). Only TestSeedAtASmallScale sets it, for the database it compares the
+	// batched seed's with.
+	perItem bool
+
 	expertPress       bool
 	TotalEvents       int
 	DocumentBlocks    int
