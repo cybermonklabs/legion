@@ -26,8 +26,8 @@ func TestANativeTaskRecoveryReplacementStartsOnlyForItsOwnRecordedNotice(t *test
 	f := newSecondDeathRepair(t)
 	starts := f.starts()
 	f.writes.arm(f.dead.Generation)
-	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("advance the claim's generation through a stopped launch write: %v, want %v", err, runtime.ErrProjectReleased)
+	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); !errors.Is(err, errTaskLaunchHeld) || errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("advance the claim's generation through a stopped launch write: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	f.stop("")
 	reserved, advanced := f.latest(), f.persisted()
