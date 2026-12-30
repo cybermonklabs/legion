@@ -17,14 +17,15 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/sjawhar/envoy/agentloop"
 )
+
+// stubGatewayRoute is the path of Anthropic's Messages API. The Anthropic provider that agentloop
+// uses posts each call to it, under the base URL of an endpoint of the kind AnthropicMessages.
+const stubGatewayRoute = "/v1/messages"
 
 const (
 	stubChatBase              = "/command-bar"
 	stubChatRoute             = stubChatBase + stubGatewayRoute
-	stubGatewayRoute          = agentloop.AnthropicMessagesPath
 	stubChatStepsMessage      = "going: the short answer's steps"
 	stubChatModelStep         = "model"
 	stubChatAnswer            = "The load test's stand-in model answered this question in place of production's model."
