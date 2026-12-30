@@ -317,6 +317,31 @@ func TestBuildWorkersWatchStopsOnConsumerError(t *testing.T) {
 	}
 }
 
+func TestBuildWorkersWatchOutlivesTheRequestTimeout(t *testing.T) {
+	t.Parallel()
+	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("watch") != "true" {
+			_, _ = io.WriteString(w, `{"metadata":{"resourceVersion":"list"},"items":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"first"}}}`+"\n")
+	})
+	k.client.Timeout = time.Nanosecond
+	query := mergebot.BuildWatchQuery{Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt"}
+	if _, err := k.ListWatch(t.Context(), query); err == nil {
+		t.Fatal("control: a list outlived a request timeout of one nanosecond")
+	}
+	var versions []string
+	err := k.Watch(t.Context(), query, "list", func(batch mergebot.BuildWatchBatch) error {
+		versions = append(versions, batch.Version)
+		return nil
+	})
+	if !errors.Is(err, io.EOF) || !slices.Equal(versions, []string{"first"}) {
+		t.Fatalf("a watch under a request timeout of one nanosecond delivered %v and returned %v; want the bookmark, then the stream's end", versions, err)
+	}
+}
+
 func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
 	t.Parallel()
 	query := mergebot.BuildWatchQuery{

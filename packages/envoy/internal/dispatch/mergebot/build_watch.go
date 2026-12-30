@@ -108,8 +108,9 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, source Buil
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrBuildWatchExpired) {
 			t.log().Warn("merge bot: the build-service watch lost its connection", "cluster", cluster, "resource", q.Resource, "error", err)
 		}
-		wait = 0
-		if !delivered {
+		if delivered {
+			wait = 0
+		} else {
 			wait = buildWatchWait(wait)
 		}
 	}

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 type fakeBuildJob struct {
@@ -314,6 +316,7 @@ type fakeWatchStream struct {
 	ack        int
 	lists      int
 	listErrors []error
+	endEmpty   int
 	expire     bool
 	lose       bool
 	active     int
@@ -405,6 +408,10 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 			s.lose = false
 			w.mu.Unlock()
 			return io.ErrUnexpectedEOF
+		case s.endEmpty > 0:
+			s.endEmpty--
+			w.mu.Unlock()
+			return nil
 		}
 		changed := w.changed
 		if cursor >= len(s.events) {
@@ -578,11 +585,13 @@ func newBuildRig(t *testing.T) *buildRig {
 		targets:   []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
 		baseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
 	}
+	watchClock := clocktest.New(r.now)
+	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Worker: rigWorker, Bucket: "bucket", Prefix: "out/legion/",
 			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
-		Manager: r.mgr, Worker: r.workers, Bucket: r.bkt, Journal: r.jr,
+		Manager: r.mgr, Worker: r.workers, Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
 		PublishTargetReports: r.publishTargetReports,
 	}
 	r.mgr.t, r.workers.t = t, t
@@ -623,7 +632,7 @@ func (r *buildRig) restart(edit func(*BuildTester)) {
 	r.stopWatch()
 	old := r.tester
 	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Worker: old.Worker, Bucket: old.Bucket,
-		Journal: old.Journal, PublishTargetReports: old.PublishTargetReports}
+		Journal: old.Journal, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports}
 	if edit != nil {
 		edit(r.tester)
 	}

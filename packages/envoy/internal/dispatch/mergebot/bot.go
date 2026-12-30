@@ -242,6 +242,13 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	b.nextEvaluation++
 	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
 	b.mu.Unlock()
+	b.Wake()
+}
+
+// Wake makes the bot's loop run a step, as a new evaluation does. The build tester's watch calls
+// it on a change of one of the bot's Jobs or pods.
+func (b *Bot) Wake() {
+	b.init()
 	select {
 	case b.wake <- struct{}{}:
 	default:

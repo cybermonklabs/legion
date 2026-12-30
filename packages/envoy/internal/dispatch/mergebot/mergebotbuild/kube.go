@@ -30,6 +30,8 @@ type Kube struct {
 	endpoint  Endpoint
 	namespace string
 	client    *http.Client
+	// stream carries watches, which stay open until the API server ends them.
+	stream *http.Client
 	// WorkloadAPIVersion is the served version of Kueue's Workload API, v1beta2 where unset.
 	WorkloadAPIVersion string
 }
@@ -49,11 +51,11 @@ func NewKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource) (*K
 	if !strings.HasPrefix(endpoint.Server, "https://") {
 		return nil, fmt.Errorf("mergebotbuild: the API server %q is not https", endpoint.Server)
 	}
-	base := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
-	return &Kube{endpoint: endpoint, namespace: namespace, client: &http.Client{
-		Timeout:   60 * time.Second,
-		Transport: &oauth2.Transport{Source: tokens, Base: base},
-	}}, nil
+	transport := &oauth2.Transport{Source: tokens, Base: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	return &Kube{endpoint: endpoint, namespace: namespace,
+		client: &http.Client{Timeout: 60 * time.Second, Transport: transport},
+		stream: &http.Client{Transport: transport},
+	}, nil
 }
 
 type statusError struct {
@@ -80,7 +82,7 @@ func (k *Kube) do(ctx context.Context, method, path string, body any, out any) e
 		}
 		reader = bytes.NewReader(data)
 	}
-	resp, err := k.request(ctx, method, path, reader)
+	resp, err := k.request(ctx, k.client, method, path, reader)
 	if err != nil {
 		return err
 	}
@@ -98,7 +100,7 @@ func (k *Kube) do(ctx context.Context, method, path string, body any, out any) e
 	return nil
 }
 
-func (k *Kube) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+func (k *Kube) request(ctx context.Context, client *http.Client, method, path string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, k.endpoint.Server+path, body)
 	if err != nil {
 		return nil, err
@@ -107,7 +109,7 @@ func (k *Kube) request(ctx context.Context, method, path string, body io.Reader)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return k.client.Do(req)
+	return client.Do(req)
 }
 
 func notFound(err error) bool {
@@ -390,7 +392,7 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 		"resourceVersion":     {version},
 		"allowWatchBookmarks": {"true"},
 	}
-	resp, err := k.request(ctx, http.MethodGet, path+"&"+params.Encode(), nil)
+	resp, err := k.request(ctx, k.stream, http.MethodGet, path+"&"+params.Encode(), nil)
 	if err != nil {
 		return err
 	}
@@ -405,17 +407,13 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 		}
 		return statusError{code: resp.StatusCode, body: string(bytes.TrimSpace(data))}
 	}
-	input := &io.LimitedReader{R: resp.Body, N: kubeResponseLimit}
-	decoder := json.NewDecoder(input)
+	decoder := json.NewDecoder(resp.Body)
 	for {
 		var event struct {
 			Type   string          `json:"type"`
 			Object json.RawMessage `json:"object"`
 		}
 		if err := decoder.Decode(&event); err != nil {
-			if input.N == 0 {
-				return errors.New("mergebotbuild: watch reached the response size limit")
-			}
 			return err
 		}
 		var batch mergebot.BuildWatchBatch

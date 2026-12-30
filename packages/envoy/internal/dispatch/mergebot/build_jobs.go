@@ -301,7 +301,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	setBuildMetadataValue(job, "labels", s.TokenLabel, req.Token)
+	setBuildLabel(job, s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
 		return nil, false, errors.New("build-service tester: the Job template has no spec")
@@ -313,7 +313,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 	if podSpec == nil {
 		return nil, false, errors.New("build-service tester: the Job template has no pod spec")
 	}
-	setBuildMetadataValue(podTemplate, "labels", s.TokenLabel, req.Token)
+	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
@@ -375,18 +375,18 @@ func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
 	}
 }
 
-func setBuildMetadataValue(object map[string]any, field, key, value string) {
+func setBuildLabel(object map[string]any, key, value string) {
 	meta, _ := object["metadata"].(map[string]any)
 	if meta == nil {
 		meta = map[string]any{}
 		object["metadata"] = meta
 	}
-	values, _ := meta[field].(map[string]any)
-	if values == nil {
-		values = map[string]any{}
-		meta[field] = values
+	labels, _ := meta["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+		meta["labels"] = labels
 	}
-	values[key] = value
+	labels[key] = value
 }
 
 func testContainer(job map[string]any) (map[string]any, error) {

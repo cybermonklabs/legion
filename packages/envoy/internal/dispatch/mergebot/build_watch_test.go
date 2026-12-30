@@ -145,33 +145,60 @@ func TestBuildWatchHoldsAPodSeenBeforeARestartsFirstRead(t *testing.T) {
 	}
 }
 
-func TestBuildWatchRetriesAFailedReadWithGrowingWaits(t *testing.T) {
+func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 	t.Parallel()
-	r := newBuildRig(t)
-	r.stopWatch()
-	listed := r.mgr.streamState(BuildWatchJobs).lists
-	fake := clocktest.New(r.now)
-	r.tester.Clock = fake
 	unreachable := errors.New("the manager's API server is unreachable")
-	r.mgr.fakeWatch.mu.Lock()
-	r.mgr.stream(BuildWatchJobs).listErrors = []error{unreachable, unreachable, unreachable}
-	r.mgr.fakeWatch.mu.Unlock()
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		r.tester.Watch(ctx, nil)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-stopped
-	})
-	for i, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
-		fake.AwaitArmedAt(t, "the wait after a failed read", fake.Now().Add(wait))
-		if lists := r.mgr.streamState(BuildWatchJobs).lists - listed; lists != i+1 {
-			t.Fatalf("before wait %d the manager was listed %d times; want %d", i+1, lists, i+1)
-		}
-		fake.Advance(wait)
+	for _, tc := range []struct {
+		name string
+		fail func(*fakeWatchStream)
+	}{
+		{"failed_read", func(s *fakeWatchStream) { s.listErrors = []error{unreachable, unreachable, unreachable} }},
+		{"watch_ends_with_nothing", func(s *fakeWatchStream) { s.endEmpty = 3 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.stopWatch()
+			listed := r.mgr.streamState(BuildWatchJobs).lists
+			fake := clocktest.New(r.now)
+			r.tester.Clock = fake
+			r.mgr.fakeWatch.mu.Lock()
+			tc.fail(r.mgr.stream(BuildWatchJobs))
+			r.mgr.fakeWatch.mu.Unlock()
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				r.tester.Watch(ctx, nil)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-stopped
+			})
+			for i, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+				fake.AwaitArmedAt(t, "the wait before the next read", fake.Now().Add(wait))
+				if lists := r.mgr.streamState(BuildWatchJobs).lists - listed; lists != i+1 {
+					t.Fatalf("before wait %d the manager was listed %d times; want %d", i+1, lists, i+1)
+				}
+				fake.Advance(wait)
+			}
+			r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == listed+4 && s.active == 1 })
+		})
 	}
-	r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == listed+4 && s.active == 1 })
+}
+
+func TestBotWakeNeverWaitsAndLeavesOneStep(t *testing.T) {
+	t.Parallel()
+	var b Bot
+	for range 3 {
+		b.Wake()
+	}
+	if len(b.wake) != 1 {
+		t.Fatalf("three wakes with no step between them left %d steps due; want one", len(b.wake))
+	}
+	<-b.wake
+	b.Wake()
+	if len(b.wake) != 1 {
+		t.Fatal("a wake after the step's start left no step due")
+	}
 }
