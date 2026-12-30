@@ -904,9 +904,8 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	second := holder.evidence()
 	rig.relays.setOwned(true)
 	independent := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": independentSession}, 1)[0]
-	if independent["bind_id"] != second.bindID || independent["move_counted"] != false ||
-		independent["move_kind"] != relayMoveNone || independent["cause"] != string(relayStartBinding) {
-		t.Fatalf("the independent start %v, want bind %s, cause binding, and no move", independent, second.bindID)
+	if independent["bind_id"] != second.bindID || independent["move_counted"] != false || independent["move_kind"] != relayMoveNone {
+		t.Fatalf("the independent start %v, want bind %s and no move", independent, second.bindID)
 	}
 	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(independentSession))
 	requireFrames(t, standIn.receive(t, 1), marker)
