@@ -1234,7 +1234,7 @@ func skipped(j ciJob) ciJob {
 func requireHeadWaits(t *testing.T, store *telemetrytest.Store, repository, since, until, required, want string) {
 	t.Helper()
 	sql := "SELECT concat(substring(head_sha, 1, 2), if(kind = 'merge_group', ' merge group', '')), state, runs, job_count, toString(first_run_at, 'UTC'), ifNull(toString(wait_seconds), 'null'), arrayStringConcat(mapValues(checks), ', ') " +
-		"FROM events.repository_ci_waits" + repositoryCIHeadArguments(repository, since, until, required) + " ORDER BY first_run_at"
+		"FROM events.repository_ci_waits" + repositoryCIHeadArguments(repository, since, until, required) + " ORDER BY first_run_at, head_sha"
 	if got := store.Query(t, telemetrytest.Admin, sql); got != want {
 		t.Errorf("the waits of %s's heads:\n%s\nwant:\n%s", repository, got, want)
 	}
@@ -1278,12 +1278,15 @@ const (
 // and f7 one made after it. A ci-ok that ran ends at its own end, however it ended: on f9 and in the second
 // run on fc a runner had it when its run was cancelled, and in the second run on fd it ended before that. On
 // fb the store holds its start and the end of its run alone. On fe ci-ok ended and the end of another job of
-// the completed run is not held. Nothing on fb and fe still runs, and ff's run does.
+// the completed run is not held. On g0 a runner had that other job, and its end is held and its start is not:
+// nothing shows that it ran to that end, and the wait does not end with ci-ok either. Nothing on fb, fe and
+// g0 still runs, and ff's run does.
 func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 	store := migratedStoreNoReader(t)
 	holdTimelineRefreshes(t, store)
 	const repository = "acme/producers"
 	run, job := headRun, headJob
+	unstarted := func(j ciJob) ciJob { j.started = ""; return j }
 	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
 		run(8000, "old", "f0", "10 09:00:00", "10 09:05:05", "success"),
 		run(8001, "old", "f1", "10 10:00:00", "10 10:10:05", "success"), run(8002, "old", "f1", "10 10:40:00", "10 10:45:00", "cancelled"),
@@ -1299,7 +1302,7 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 		run(8019, "old", "fb", "11 18:00:00", "11 18:05:00", "cancelled"),
 		run(8020, "old", "fc", "11 19:00:00", "11 19:05:00", "cancelled"), run(8021, "old", "fc", "11 19:05:00", "11 19:12:00", "cancelled"),
 		run(8022, "old", "fd", "11 20:00:00", "11 20:10:05", "success"), run(8023, "old", "fd", "11 20:40:00", "11 20:45:00", "cancelled"),
-		run(8024, "old", "fe", "11 21:00:00", "11 21:06:00", "success")),
+		run(8024, "old", "fe", "11 21:00:00", "11 21:06:00", "success"), run(8026, "old", "g0", "11 23:00:00", "11 23:20:05", "success")),
 		ciJobsCompleted(t, repository,
 			job(80001, 8000, "ci-ok", "f0", "10 09:00:05", "10 09:05:00"),
 			job(80011, 8001, "build", "f1", "10 10:00:05", "10 10:05:00"), job(80012, 8001, "ci-ok", "f1", "10 10:05:05", "10 10:10:00"),
@@ -1317,7 +1320,8 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 			job(80171, 8017, "other", "fa", "11 17:00:05", "11 17:04:50"), job(80181, 8018, "ci-ok", "fa", "11 17:00:35", "11 17:07:50"),
 			job(80201, 8020, "build", "fc", "11 19:00:05", "11 19:04:50"), stopped(job(80211, 8021, "ci-ok", "fc", "11 19:05:05", "11 19:11:55")),
 			job(80221, 8022, "ci-ok", "fd", "11 20:00:05", "11 20:10:00"), job(80231, 8023, "ci-ok", "fd", "11 20:40:05", "11 20:43:00"),
-			job(80241, 8024, "ci-ok", "fe", "11 21:00:05", "11 21:05:00"))...)...)
+			job(80241, 8024, "ci-ok", "fe", "11 21:00:05", "11 21:05:00"),
+			job(80261, 8026, "ci-ok", "g0", "11 23:00:05", "11 23:05:00"), unstarted(job(80262, 8026, "report", "g0", "11 23:05:05", "11 23:20:00")))...)...)
 	insertBusIn(t, store, job(80191, 8019, "ci-ok", "fb", "11 18:00:05", "").delivery(t, repository, "in_progress"),
 		job(80242, 8024, "report", "fe", "11 21:05:05", "").delivery(t, repository, "in_progress"),
 		run(8025, "old", "ff", "11 22:00:00", "", "").delivery(t, repository, "requested"),
@@ -1338,7 +1342,8 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 		"fc\tmeasured\t2\t1\t2026-12-11 19:00:00.000\t715\tmeasured\n"+
 		"fd\tmeasured\t2\t2\t2026-12-11 20:00:00.000\t2580\tmeasured\n"+
 		"fe\tnot measured\t1\t1\t2026-12-11 21:00:00.000\tnull\tmeasured\n"+
-		"ff\topen\t1\t0\t2026-12-11 22:00:00.000\tnull\topen")
+		"ff\topen\t1\t0\t2026-12-11 22:00:00.000\tnull\topen\n"+
+		"g0\tnot measured\t1\t2\t2026-12-11 23:00:00.000\tnull\tmeasured")
 	arguments := repositoryCIHeadArguments(repository, "10", "12", "'ci-ok'")
 	parts := "SELECT substring(head_sha, 1, 2) AS head, part, job, seconds FROM events.repository_ci_wait_parts" + arguments + " WHERE head IN (%s) ORDER BY head, part_index"
 	const wantParts = "f7\tlater run\t\t300\nf7\trun queue\t\t5\nf7\trunner wait\tci-ok\t0\nf7\toutside steps\tci-ok\t595\n" +
@@ -1357,17 +1362,25 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 			"fb\t0\tnull\nfe\t0\tnull\nff\t1\tnull", "fb\t1\tnull\nfe\t1\tnull\nff\t1\tnull"})
 	summary := " FROM events.repository_ci_wait_summary" + arguments
 	figures := "SELECT kind, state, waits, open, not_measured, ifNull(toString(median_seconds), 'null'), ifNull(toString(p90_seconds), 'null'), ifNull(toString(max_seconds), 'null')" + summary + " ORDER BY kind"
-	const wantFigures = "merge_group\tnot measured\t0\t0\t1\tnull\tnull\tnull\npull_request\tmeasured\t6\t1\t8\t715\t2580\t2580"
+	const wantFigures = "merge_group\tnot measured\t0\t0\t1\tnull\tnull\tnull\npull_request\tmeasured\t6\t1\t9\t715\t2580\t2580"
 	if got := store.Query(t, telemetrytest.Admin, figures); got != wantFigures {
 		t.Errorf("the summary of the waits:\n%s\nwant:\n%s", got, wantFigures)
 	}
-	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(parts, "'fb', 'fe', 'ff'")); got != "" {
+	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(parts, "'fb', 'fe', 'ff', 'g0'")); got != "" {
 		t.Errorf("the parts of heads with no measured wait:\n%s\nwant none", got)
 	}
 	requireCIControl(t, store, telemetrytest.Admin, "a head that waits for nothing summed as a measured wait", "repository_ci_wait_summary",
-		"state = 'measured')) AS waits", "is_open = 0)) AS waits", "SELECT waits"+summary+" WHERE kind = 'pull_request'", "14")
+		"state = 'measured')) AS waits", "is_open = 0)) AS waits", "SELECT waits"+summary+" WHERE kind = 'pull_request'", "15")
 	requireCIControl(t, store, telemetrytest.Admin, "a head that waits for nothing split into parts", "repository_ci_wait_parts",
 		"WHERE state = 'measured'", "WHERE is_open = 0", "SELECT DISTINCT substring(head_sha, 1, 2) AS head FROM events.repository_ci_wait_parts"+arguments+" WHERE head IN ('fe', 'ff')", "fe")
+	// fd's wait is the one at the 90th percentile. Each wait that is not measured, read as one, would move the
+	// percentile down to f7's.
+	slowest := "SELECT part, mean_minutes, heads FROM events.repository_ci_wait_part_ranks" + arguments + " WHERE kind = 'pull_request' AND rank = 1"
+	if got, want := store.Query(t, telemetrytest.Admin, slowest), "later run\t40\t1"; got != want {
+		t.Errorf("the first of the ranked parts: %q, want fd's %q", got, want)
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "a head that waits for nothing ranked with the measured waits", "repository_ci_wait_part_ranks",
+		"WHERE state = 'measured'", "WHERE is_open = 0", slowest, "later run\t22.5\t2")
 	requireCIControl(t, store, telemetrytest.Admin, "a job of a run that lacks its check counted with the others", "repository_ci_heads",
 		"has_check = 1 AND status = 'completed'", "has_job = 1 AND status = 'completed'", waits("job_count", "'f1', 'f7'"), "3\n3")
 	requireCIControl(t, store, telemetrytest.Admin, "a file's check read from another file's", "repository_ci_heads",
@@ -1390,6 +1403,8 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 		"j.completed_at AS completed_at", "ifNull(j.completed_at, r.completed_at) AS completed_at"}, waits("wait_seconds", "'fb'"), "300")
 	requireCIControl(t, store, telemetrytest.Admin, "a job of a completed run left out for want of its end", "repository_ci_heads",
 		" OR unended_jobs > 0", "", waits("wait_seconds", "'fe'"), "300")
+	requireCIControl(t, store, telemetrytest.Admin, "a job that a runner had left out for want of its start", "repository_ci_heads",
+		" OR (runner_name != '' AND ran = 0)", "", waits("state, wait_seconds", "'g0'"), "measured\t300")
 }
 
 // ci.yml posts both of acme/twochecks' required checks, ci-ok and lint-ok, on h0. A run cancelled during
@@ -1401,7 +1416,8 @@ func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
 // skipped lint-ok, so that its own ci-ok is the only job that ran after it.
 //
 // late.yml posts ci-ok alone on h8, and an hour later it posts lint-ok too, on h9: a check first posted on
-// another head after h8's run is none of that run's.
+// another head after h8's run is none of that run's. hc's run was made in the same second as h9's, and no row
+// says which was first, so it is held to lint-ok.
 func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
 	store := migratedStoreNoReader(t)
 	holdTimelineRefreshes(t, store)
@@ -1417,6 +1433,7 @@ func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
 		run(8110, "ci", "h6", "10 15:00:00", "10 15:05:00", "success"), run(8111, "ci", "h6", "10 15:10:00", "10 15:20:05", "success"),
 		run(8112, "ci", "h7", "10 16:00:00", "10 16:05:00", "cancelled"),
 		run(8113, "late", "h8", "10 17:00:00", "10 17:10:05", "success"), run(8114, "late", "h9", "10 18:00:00", "10 18:10:05", "success"),
+		run(8119, "late", "hc", "10 18:00:00", "10 18:10:05", "success"),
 		queued(run(8115, "ci", "ha", "10 19:00:00", "10 19:05:00", "cancelled")), queued(run(8116, "ci", "ha", "10 19:05:00", "10 19:15:05", "success")),
 		run(8117, "ci", "hb", "10 20:00:00", "10 20:05:00", "cancelled"), run(8118, "ci", "hb", "10 20:05:00", "10 20:15:05", "success")),
 		ciJobsCompleted(t, repository,
@@ -1433,6 +1450,7 @@ func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
 			job(81121, 8112, "lint-ok", "h7", "10 16:00:05", "10 16:02:00"), stopped(skipped(job(81122, 8112, "ci-ok", "h7", "10 16:02:05", "10 16:05:00"))),
 			job(81131, 8113, "ci-ok", "h8", "10 17:05:05", "10 17:10:00"),
 			job(81141, 8114, "lint-ok", "h9", "10 18:00:05", "10 18:02:00"), job(81142, 8114, "ci-ok", "h9", "10 18:05:05", "10 18:10:00"),
+			job(81191, 8119, "ci-ok", "hc", "10 18:05:05", "10 18:10:00"),
 			job(81151, 8115, "build", "ha", "10 19:00:05", "10 19:04:50"), job(81161, 8116, "ci-ok", "ha", "10 19:10:05", "10 19:15:00"),
 			job(81171, 8117, "build", "hb", "10 20:00:05", "10 20:04:50"),
 			skipped(job(81181, 8118, "lint-ok", "hb", "10 20:05:05", "10 20:05:05")), job(81182, 8118, "ci-ok", "hb", "10 20:10:05", "10 20:15:00"))...)...)
@@ -1447,6 +1465,7 @@ func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
 		"h7\tnot measured\t1\t2\t2026-12-10 16:00:00.000\tnull\tnot measured, measured\n"+
 		"h8\tmeasured\t1\t1\t2026-12-10 17:00:00.000\t600\tmeasured, not measured\n"+
 		"h9\tmeasured\t1\t2\t2026-12-10 18:00:00.000\t600\tmeasured, measured\n"+
+		"hc\tnot measured\t1\t1\t2026-12-10 18:00:00.000\tnull\tmeasured, not measured\n"+
 		"ha merge group\tnot measured\t2\t1\t2026-12-10 19:00:00.000\tnull\tmeasured, not measured\n"+
 		"hb\tnot measured\t2\t2\t2026-12-10 20:00:00.000\tnull\tmeasured, not measured")
 	waits := func(heads string) string {
@@ -1461,6 +1480,8 @@ func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
 		placesTheJob, "true", waits("'h4'"), "600")
 	requireCIControl(t, store, telemetrytest.Admin, "a run held to a check that its file first posted later that day", "repository_ci_heads",
 		"x.3 <= run_created_at", "x.1 <= toDate(run_created_at)", waits("'h8'"), "not measured")
+	requireCIControl(t, store, telemetrytest.Admin, "a check that its file posted in the same second on another head left out", "repository_ci_heads",
+		"x.3 <= run_created_at", "x.3 < run_created_at", waits("'hc'"), "600")
 	requireCIControl(t, store, telemetrytest.Admin, "a run held to a check that its file posted later on another head", "repository_ci_heads",
 		checksOfTheHead, "OVER (PARTITION BY r.path)", waits("'h8'"), "not measured")
 }

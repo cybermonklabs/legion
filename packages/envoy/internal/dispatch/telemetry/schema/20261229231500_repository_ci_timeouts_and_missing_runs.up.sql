@@ -140,11 +140,14 @@ FROM (
 --   and says nothing of whether there was one. A check of one workflow file or of one name stands for no
 --   other: the store does not hold which checks the file posts at the run's commit, so a check that moved
 --   to another file reads as one that was lost;
---   a run that completed lacks no check, and the end or the queued time of another job of it is not held;
+--   a run that completed lacks no check, and the end or the queued time of another job of it is not held, or
+--   a runner had that job and its start is not held or is after its end, so its times do not say when it ran;
 --   a job on the head named one of the required checks has no row of its run. That job is read from
 --   events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time fill.
 --   A job of another name with no row of its run, and a later attempt whose first has no row, do not
---   withhold the wait, so until that first attempt's row arrives a measured wait can be too short.
+--   withhold the wait, so until that first attempt's row arrives a measured wait can be too short. A job
+--   of a held run that has no row of its own leaves no sign, unless it is a required check, and the wait can
+--   then be too short with nothing to say so.
 -- It is measured otherwise. The wait is null unless it is measured. checks gives the same reading for each
 -- required check: measured where a job of that name ran in those runs, open where none has and the head is
 -- open, and not measured otherwise, as for a check that GitHub skipped or that no Actions job posts.
@@ -213,7 +216,8 @@ SELECT repository, kind, head_sha, pull_request, first_run_at, runs, length(jobs
 FROM (
     SELECT lower({repository:String}) AS repository, kind, head_sha, max(pull_request) AS pull_request, minIf(run_created_at, edit_triggered = 0) AS first_run_at,
         uniqExactIf(run_id, edit_triggered = 0) AS runs, uniqExactIf(run_id, run_status != 'completed' AND edit_triggered = 0) AS open_runs,
-        countIf(has_job = 1 AND empty(lacking) AND (status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AND edit_triggered = 0) AS unended_jobs,
+        countIf(has_job = 1 AND empty(lacking) AND (status != 'completed' OR completed_at IS NULL OR queued_at IS NULL OR (runner_name != '' AND ran = 0))
+            AND edit_triggered = 0) AS unended_jobs,
         groupArrayIf((run_id, job_id, path, name, assumeNotNull(queued_at), assumeNotNull(ifNull(started_at, queued_at)),
             assumeNotNull(completed_at), ran, steps_read, steps),
             has_check = 1 AND status = 'completed' AND completed_at IS NOT NULL AND queued_at IS NOT NULL AND edit_triggered = 0) AS jobs,
@@ -230,7 +234,7 @@ FROM (
         SELECT r.kind AS kind, r.head_sha AS head_sha, r.pull_request AS pull_request, r.run_id AS run_id, r.path AS path,
             assumeNotNull(r.created_at) AS run_created_at, r.status AS run_status, r.completed_at AS run_completed_at,
             r.edit_triggered AS edit_triggered, j.has_job AS has_job, j.job_id AS job_id, j.name AS name, j.status AS status, j.created_at AS queued_at,
-            j.started_at AS started_at, j.completed_at AS completed_at, j.ran AS ran, j.steps_read AS steps_read, j.steps AS steps,
+            j.started_at AS started_at, j.completed_at AS completed_at, j.runner_name AS runner_name, j.ran AS ran, j.steps_read AS steps_read, j.steps AS steps,
             toUInt8(j.has_job = 1 AND has({required:Array(String)}, j.name)) AS named_check,
             groupUniqArrayIf(j.name, named_check = 1 AND (j.ran = 1 OR (j.status != 'completed' AND r.status != 'completed')
                 OR (j.conclusion = 'skipped' AND r.status = 'completed' AND r.conclusion NOT IN ('', 'cancelled')))) OVER (PARTITION BY r.run_id) AS own_checks,
@@ -240,7 +244,7 @@ FROM (
                 arrayMap(x -> x.2, arrayFilter(x -> x.1 >= toDate(run_created_at) - 7 AND x.3 <= run_created_at, p.posted)))))) AS lacking,
             has_check = 1 OR notEmpty(lacking) AS required_run
         FROM (
-            SELECT run_id, job_id, name, status, conclusion, created_at, started_at, completed_at, steps_read, toUInt8(1) AS has_job,
+            SELECT run_id, job_id, name, status, conclusion, created_at, started_at, completed_at, runner_name, steps_read, toUInt8(1) AS has_job,
                 toUInt8(ifNull(runner_name != '' AND status = 'completed' AND completed_at >= started_at, false)) AS ran,
                 CAST(steps AS Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))) AS steps
             FROM events.ci_jobs FINAL

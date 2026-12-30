@@ -1192,7 +1192,7 @@ A run has a check of its own where the job so named `ran`. That says when the ch
 `state` says what the wait is, and the wait is null unless it is `measured`:
 
 - `open`: one of those runs has not completed;
-- `not measured`: they have, and the store does not hold the wait's end. No job of the runs with a check of their own `ran`; or a run that completed lacks a check that it is held to, and no other run on the head accounts for it, as below; or a run that completed lacks none, and the end or the queued time of another job of it is not held; or a job on the head named one of `required` has no row of its run (`run_held` 0), so nothing says whether that run is one of the head's;
+- `not measured`: they have, and the store does not hold the wait's end. No job of the runs with a check of their own `ran`; or a run that completed lacks a check that it is held to, and no other run on the head accounts for it, as below; or a run that completed lacks none, and the end or the queued time of another job of it is not held, or a runner had that job and its start is not held or is after its end, so its times do not say when it ran; or a job on the head named one of `required` has no row of its run (`run_held` 0), so nothing says whether that run is one of the head's;
 - `measured`: otherwise.
 
 `checks` gives a reading for each name in `required`: `measured` where a job of that name in `jobs` `ran`, `open` where none did and the head is open, and `not measured` otherwise, as for a required check that GitHub skipped or that no Actions job posts. A measured wait can stand beside a check that is not measured: the wait is of the runs that the store holds.
@@ -1207,6 +1207,8 @@ The store does not hold which checks a run's workflow file posts at the run's ow
 
 - a head whose workflow file no longer posts the check, which another file posts in its place: the store holds the same rows where both files post it and the first one's was lost;
 - a head with a run that holds one required check of its file and lacks a second one, which the file posted on another branch, and with no other run that accounts for it.
+
+**A `measured` wait can be too short, with nothing to show it, where every row of a job is missing from a run that the store holds.** Where the job is a required check, its run lacks the check and the head reads as above. A job with another name leaves no sign, even where its run completed well after the last job that the store holds.
 
 **A `measured` wait can be too short where the store does not hold the first attempt of a run.** A job named one of `required` whose run has no row withholds its head's wait. A job with another name does not, and neither does the job or the row of a later attempt whose first attempt has no row, though each says that there was a first attempt. A run with neither a row nor a job leaves no sign. The wait is right once the first attempt's row arrives. `orphan_jobs` of `events.repository_ci_completeness` counts, by hour, the jobs whose run attempt has no row.
 
@@ -1318,7 +1320,7 @@ For `pull_request` and for `merge_group`: `waits` (the measured waits), `open`, 
 
 ### events.repository_ci_wait_parts
 
-The critical path of each measured wait, split into parts that add up to it (`wait_seconds`). The path ends with the job that ended last; the job before each job on it is the job of the same run that ended last at or before that job's queued time, since GitHub queues a job once the jobs it needs have ended and no delivery carries a job's `needs`. Each row is a part, in order (`part_index`), with the workflow file (`path`), `job` and `step` where they apply, and its `seconds`:
+The critical path of each measured wait, split into parts that add up to it (`wait_seconds`). The path ends with the job that ended last of those that `ran`; the job before each job on it is the job of the same run that ended last at or before that job's queued time, since GitHub queues a job once the jobs it needs have ended and no delivery carries a job's `needs`. Each row is a part, in order (`part_index`), with the workflow file (`path`), `job` and `step` where they apply, and its `seconds`:
 
 - `later run`: the head's first run's creation to the creation of the run on the path, where that run was made later;
 - `run queue`: that run's creation to the queued time of its first job on the path;

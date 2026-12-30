@@ -18,20 +18,24 @@ body: |-
   its workflow file posted a required check before it, that day or in the 7 days before, or posts
   one on the same head at any time: before the check's own job is queued, where it was cancelled
   before then, and where it holds no job, which `jobless_runs` counts. So a head whose check is
-  still to come reads `open`. A wait ends with the last job that ran of a run that has a required
-  check of its own, at that job's own end: a cancelled run's end is no job's. A check that GitHub
-  skipped in a run that completed and was not cancelled accounts for that run alone and gives no
-  time. A head reads `not measured` in `state` with a null wait where no such job ended, where a
-  completed run holds a job whose end the store does not, or where a completed run, cancelled or
-  not, lacks a required check that its workflow file posts, one of several included. The wait is
-  measured from that run where the same check of the same file ran on the head in a run made later,
-  and ended no earlier than the run that lacks it completed, as where a draft is marked ready at the
-  same commit. A check of another workflow file or name does not stand for it. `checks` gives a
-  reading for each required check's name. A `measured` wait can still be too short where a run's
-  first attempt has no row in the store: only a first attempt's job named as a required check
-  withholds the wait, and a job with another name, or a later attempt, does not until that row
-  arrives. `is_open` is 1 only while a run has not completed, and a kind with no measured wait reads
-  `not measured` in `_wait_summary` where it read `measured`.
+  still to come reads `open`. A run whose row names no workflow file counts too: it is held to every
+  required check, and matches no other run. A wait ends with the last job that ran of a run that has
+  a required check of its own, at that job's own end: a cancelled run's end is no job's. A check
+  that GitHub skipped in a run that completed and was not cancelled accounts for that run alone and
+  gives no time. A head reads `not measured` in `state` with a null wait where no such job ended,
+  where a completed run holds a job whose end the store does not, or one that a runner had and whose
+  start is missing or after its end, or where a completed run, cancelled or not, lacks a required
+  check that its workflow file posts, one of several included. The wait is measured from that run
+  where the same check of the same file ran on the head in a run made later, and ended no earlier
+  than the run that lacks it completed, as where a draft is marked ready at the same commit. A check
+  of another workflow file or name does not stand for it. `checks` gives a reading for each required
+  check's name. A `measured` wait can still be too short where a run's first attempt has no row in
+  the store: only a first attempt's job named as a required check withholds the wait, and a job with
+  another name, or a later attempt, does not until that row arrives. It can be too short with no
+  sign of it where a job that is no required check has no row in a run that the store holds, and
+  where a run's workflow file posted no required check in those days or on its head, since that run
+  is then not counted. `is_open` is 1 only while a run has not completed, and a kind with no
+  measured wait reads `not measured` in `_wait_summary` where it read `measured`.
 
   Column types that change, in each view and its `_public` form: in `events.repository_ci_jobs`,
   `workflow`, `path`, `event`, `kind`, `pull_request`, `run_status` and `edit_triggered` become
