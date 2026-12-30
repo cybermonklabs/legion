@@ -2339,17 +2339,36 @@ module wayAReadService {
   run rsSignEndsInSilenceFaultControl = rsLossDealt.then(rsMail("r1", "s1a", 1)).expect(not(RSLookToldOnce))
 
 
-  action rsLossInRound: bool =
-    rsListsPassed("listLoss").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
-      .then(wk("r1")).then(rsLookAgain("r1"))
+  action rsLossInRound(profile: str): bool =
+    rsListsPassed(profile).then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
+      .then(wk("r1"))
 
-  action rsReadAfterLoss(profile: str): bool =
-    rsListsPassed(profile).then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(publish("B"))
-      .then(rsPass("s1"))
-  run rsLastReadLookListSwitchTest =
-    rsReadAfterLoss("listLoss").expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 2)
-  run rsLastReadLookCutSwitchTest =
-    rsReadAfterLoss("cutCases").expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 2)
+
+  val rsLossSigned: bool = AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 2
+  val rsLossUnseen: bool = not(AtLeastOnce) and not(bkt.sign) and bkt.pseq == 4
+  run rsLeadLossListSignedSwitch = rsLossInRound("listLoss").expect(rsLossSigned)
+  run rsLeadLossCutSignedSwitch = rsLossInRound("cutCases").expect(rsLossSigned)
+  run rsLeadLossUnseenSwitch = rsLossInRound("listLoss").expect(rsLossUnseen)
+
+
+  action rsOldDelivered(profile: str, later: int): bool =
+    rsListsPassed(profile).then(publish("B")).then(logCut(2)).then(publish("A")).then(rsLookAgain("r1"))
+      .then(rsReadsOld("r1", "s1")).then(rsReadsOld("r1", "s2")).then(rsNextForBoth("B"))
+      .then(tick(later)).then(wk("r1"))
+  run rsOldDeliveredListSignedSwitch = rsOldDelivered("listLoss", 1).expect(rsLossSigned)
+  run rsOldDeliveredCutSignedSwitch = rsOldDelivered("cutCases", 1).expect(rsLossSigned)
+  run rsOldDeliveredUnseenSwitch = rsOldDelivered("listLoss", 1).expect(rsLossUnseen)
+
+  run rsLateLookSignedSwitch = rsOldDelivered("listLoss", MIN).expect(rsLossSigned)
+  run rsLateLookUnseenSwitch = rsOldDelivered("listLoss", MIN).expect(rsLossUnseen)
+
+
+  action rsTakenOverUnlooked: bool =
+    rsListsPassed("cutCases").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
+      .then(r2Takes)
+      .then(handle("r2", "s1", false)).then(handle("r2", "s1", false))
+      .then(handle("r2", "s2", false)).then(handle("r2", "s2", false)).then(wk("r2"))
+  run rsTakeoverUnseenSwitch = rsTakenOverUnlooked.expect(rsLossUnseen)
 
   action rsBatchThenLoss: bool =
     rsListsPassed("listLoss").then(publish("B")).then(publish("B"))
@@ -2359,7 +2378,8 @@ module wayAReadService {
     rsBatchThenLoss.then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
       .expect(AtLeastOnce and bkt.sign and bkt.pseq == 4)
   run rsLossHiddenInRoundCounterexample =
-    rsLossInRound.expect(not(AtLeastOnce) and AtLeastOnceButHidden and not(bkt.sign) and bkt.pseq == 4
+    rsLossInRound("listLoss").then(rsLookAgain("r1"))
+      .expect(not(AtLeastOnce) and AtLeastOnceButHidden and not(bkt.sign) and bkt.pseq == 4
       and ent(3).kind == "msg" and SESSIONS.forall(s => toGet(s, ent(3).uid) and not(held(s, ent(3).uid))))
 
 

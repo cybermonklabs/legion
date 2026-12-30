@@ -173,15 +173,42 @@ alone_one() { local src main init inv seed out steps; IFS=: read -r src main ini
 export -f alone_one
 alone() { local s src; for src in way_a v43; do for s in 0xa1 0xa2 0xa3 0xa4 0xa5 0xa6; do echo "$src:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done; done |
   xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort; cat "$work"/alone.*.brief 2>/dev/null | head -700; }
-# The switch LOOK_AT_LAST_READ: its two runs with it on and off, then AtLeastOnce alone by a search. "off" shows whether
-# such a search reaches the hole at all.
-lastread() { local s
-  variant lastread 's/^  pure val LOOK_AT_LAST_READ = false$/  pure val LOOK_AT_LAST_READ = true/' "$m" && cp "$work/v/lastread/way_a.qnt" $d/lastread.qnt || return 1
-  echo "## on"; one $d/lastread.qnt wayAReadService '^rsLastReadLook(List|Cut)SwitchTest$' | cut -c1-300 | head -40
-  echo "## off"; one "$m" wayAReadService '^rsLastReadLook(List|Cut)SwitchTest$' | cut -c1-300 | head -40
-  for s in 0xa1 0xa2 0xa3 0xa4; do echo "lastread:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lastread:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"
-    echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done | xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
-  cat "$work"/alone.*.brief 2>/dev/null | head -900; return 0; }
+# The repair of the look by who leads the log. lead_copy LEAD_LOOK LOSS_ONLY_WITH_LEAD_CHANGE: a copy with these values.
+lead_copy() { local n="lead-$1-$2"; mkdir -p "$work/v/$n"
+  sed "s/^  pure val LEAD_LOOK = \"off\"\$/  pure val LEAD_LOOK = \"$1\"/; s/^  pure val LOSS_ONLY_WITH_LEAD_CHANGE = false\$/  pure val LOSS_ONLY_WITH_LEAD_CHANGE = $2/" "$m" > "$d/$n.qnt"
+  grep -E '^  pure val (LEAD_LOOK|LOSS_ONLY_WITH_LEAD_CHANGE) = ' "$d/$n.qnt" | tr '\n' ' '; echo "$n"; }
+# Each run of the repair under each pair of values, with what it has to give.
+leadlook() { local bad=0 l c want run a s v
+  for v in off:true minute:true no-minute:true old-lead:true no-numbers:true minute:false; do lead_copy ${v/:/ }; done
+  while read -r l c want; do
+    a=$(awk '/^module /{on = ($2 == "wayAReadService")} on && /^ +run rs[A-Za-z]+Switch /{print $2}' "$m" | paste -sd '|')
+    printf '%s\t%s\t%s\t%s\n' "$d/lead-$l-$c.qnt" wayAReadService "lead-$l-$c" "$a" | work_off > "$work/lead.got" 2>&1
+    for run in $(tr '|' ' ' <<< "$a"); do
+      grep -qE "(^|,)$run(,|\$)" <<< "$want" && a=green || a=red; [ "$c" = false ] && ! grep -q '^rsLeadLoss' <<< "$run" && continue
+      grep -q " $run $a\$" "$work/lead.got" && echo "OK LEAD_LOOK=$l assumption=$c $run $a" || { echo "WRONG LEAD_LOOK=$l assumption=$c $run want=$a got=$(grep " $run " "$work/lead.got" | grep -oE '\w+$')"; bad=1; }; done
+  done << 'EOF'
+off true rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
+minute true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
+no-minute true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
+old-lead true rsLeadLossListSignedSwitch,rsLeadLossCutSignedSwitch,rsOldDeliveredListSignedSwitch,rsOldDeliveredCutSignedSwitch,rsLateLookSignedSwitch,rsTakeoverUnseenSwitch
+no-numbers true rsLeadLossUnseenSwitch,rsOldDeliveredUnseenSwitch,rsLateLookUnseenSwitch,rsTakeoverUnseenSwitch
+minute false rsLeadLossUnseenSwitch
+EOF
+  return $bad; }
+# AtLeastOnce alone under the repair by a search, and on the form, to show whether such a search reaches the hole.
+leadsearch() { local s l; for l in minute no-minute old-lead; do lead_copy $l true; done
+  for s in 0xa1 0xa2 0xa3 0xa4; do echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"
+    for l in minute no-minute old-lead; do echo "lead-$l-true:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lead-$l-true:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"; done; done |
+    xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
+  cat "$work"/alone.*.brief 2>/dev/null | head -1500; return 0; }
+# The lost message on the form of the shared part's author, in both modes, with the states of one run.
+theirs() { local mode bad=0 t
+  for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
+    grep -E '^  pure val MODE' "$t/way_a.qnt"; one "$t/way_a_loss_in_round.qnt" wayALossInRound 'Finding$' | cut -c1-300 | head -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1; done
+  t="$work/theirs-single-own"
+  timeout -k 10 "$LIMIT" "$q" test "$t/way_a_loss_in_round.qnt" --main wayALossInRound --match '^lossInRoundFinding$' --seed 0x91 --max-samples 1 --out-itf "$t/{test}_{seq}.itf.json" --verbosity 1 > "$t/itf.txt" 2>&1; ls -la "$t"
+  local f; f=$(ls "$t"/*.itf.json 2>/dev/null | head -1); [ -n "$f" ] || { tail -5 "$t/itf.txt"; return 1; }
+  echo "## states"; node $d/itf.cjs "$f" 300 | head -500; echo "## itf"; gzip -9 < "$f" | base64 -w 500; echo "## end itf"; return $bad; }
 # The text of the failed runs of one fault's copy: FAULT FILE MODULE NAME MODE.
 fault_why() { local x; x=$(m="$2" copy_of "$1" "$5" two) || return 1; echo "## $1 $2 $4 $5"; one "$x" "$3" "^$4\$" | cut -c1-300 | head -40; }
 whys() { fault_why restored-mailbox-id-kept $d/way_a.qnt wayAReadService rsOldMailboxIdKeptFaultControl batch
@@ -229,7 +256,9 @@ for want in "$@"; do
     three) step three three || rc=1 ;;
     probes) step probes probes || rc=1 ;;
     alone) step alone alone || rc=1 ;;
-    lastread) step lastread lastread || rc=1 ;;
+    leadlook) step leadlook leadlook || rc=1 ;;
+    leadsearch) step leadsearch leadsearch || rc=1 ;;
+    theirs) step theirs theirs || rc=1 ;;
     whys) step whys whys || rc=1 ;;
     forms) step forms forms || rc=1 ;;
     help) step help "$q" test --help ;;
