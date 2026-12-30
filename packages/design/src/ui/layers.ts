@@ -11,8 +11,8 @@ export type PortalContainer = HTMLElement | ShadowRoot | RefObject<HTMLElement |
 
 export const ModalPortal = createContext<{ container: PortalContainer | undefined } | null>(null);
 export const MODAL_LAYER = "z-(--layer-modal)";
-export const NOTICE_LAYER =
-  "z-(--layer-notice) in-[body:has([data-anchored-panel]:not([aria-modal])):not(:has([data-anchored-panel][aria-modal]:not([data-closed])))]:z-(--layer-notice-under-list)";
+export const NOTICE_CLASS = "z-(--layer-notice)";
+export const NOTICE_LAYER = `${NOTICE_CLASS} in-[body:has([data-anchored-panel]:not([aria-modal])):not(:has([data-anchored-panel][aria-modal]:not([data-closed])))]:z-(--layer-notice-under-list)`;
 export const PANEL_MARKER = { "data-anchored-panel": "", "data-design-focus": "" } as const;
 
 const POPUP_IN_MODAL_LAYER = "z-(--layer-popup-in-modal)";

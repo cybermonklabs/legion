@@ -51,7 +51,7 @@ This package has no `AGENTS.md`.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
-  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, and above an open modal and every part in it.
+  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
   The list of open modals and the Tab ring are in `src/ui/modals.ts`.

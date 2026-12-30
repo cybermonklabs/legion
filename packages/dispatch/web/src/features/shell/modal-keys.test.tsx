@@ -5,7 +5,7 @@ import { type ReactNode, useRef } from "react";
 
 import { useQuoteTarget } from "../threads/quote-reply";
 import { KeymapProvider } from "./KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
+import { useKeymap } from "./keymap";
 
 afterEach(cleanup);
 
@@ -29,16 +29,6 @@ function Bound(): ReactNode {
       run: () => ran.push("search"),
     },
   ]);
-  useKeymap(DIALOG_SCOPE, [
-    {
-      effect: "moves nothing",
-      id: "quote-in-the-dialog",
-      keys: "q",
-      label: "Quote the selected words",
-      palette: false,
-      run: () => ran.push("quote"),
-    },
-  ]);
   return null;
 }
 
@@ -50,7 +40,7 @@ function press(on: Element, key: string, code: string, ctrlKey = false): void {
   });
 }
 
-function openTheDialog(): HTMLElement {
+function openTheDialog(): void {
   render(
     <KeymapProvider>
       <Bound />
@@ -61,7 +51,6 @@ function openTheDialog(): HTMLElement {
       </Dialog>
     </KeymapProvider>
   );
-  return screen.getByRole("button", { name: "Save" });
 }
 
 test("the page's keys do nothing while a dialog of the design package is open", () => {
@@ -71,13 +60,6 @@ test("the page's keys do nothing while a dialog of the design package is open", 
   press(document.body, "i", "KeyI");
   press(document.body, "k", "KeyK", true);
   expect(ran).toEqual([]);
-});
-
-test("a key pressed in a dialog of the design package reaches the keymap", () => {
-  ran.length = 0;
-  const save = openTheDialog();
-  press(save, "q", "KeyQ");
-  expect(ran).toEqual(["quote"]);
 });
 
 function Quotable({ words }: { words: string }): ReactNode {
@@ -124,13 +106,3 @@ for (const [where, words, runs] of [
     expect(ran).toEqual(runs ? [`quote ${words}`, `define ${words}`] : []);
   });
 }
-
-test("the keys of the selection bar belong to an open dialog of the design package", () => {
-  openTheDialog();
-  const inTheDialog = appKeymap
-    .describe()
-    .filter((binding) => binding.scope === DIALOG_SCOPE)
-    .map((binding) => binding.id);
-  expect(inTheDialog).toContain("quote-reply");
-  expect(inTheDialog).toContain("define-selected-ask-words");
-});

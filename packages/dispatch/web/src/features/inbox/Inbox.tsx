@@ -2863,9 +2863,9 @@ function InboxBody({
   // go on the dialog's scope instead.
   const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
   useKeymapScope(cardScope === "ask" ? "ask" : null);
-  const inHeldDialog = () => {
+  const modalOverList = () => {
     const modal = innermostModal();
-    return modal !== null && rowAround(modal) !== null;
+    return modal !== null && modal !== scroller?.current;
   };
   /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none
    *  while the focus is inside an ask card on a page that consults the `ask` scope, where that
@@ -2880,7 +2880,7 @@ function InboxBody({
         ? outsideAskCard()
           ? answerHand()
           : null
-        : inHeldDialog()
+        : modalOverList()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
   const pendingOptionAsk = () => {
@@ -2909,15 +2909,14 @@ function InboxBody({
       (mode === "columns" && focusInPane() && paneWayBack() !== null));
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
-   *  would act on the list under it, so the list lets its keys go until the dialog closes. In the
-   *  drawer they also stand down while a dialog the list holds is open. */
+   *  would act on the list under it, so the list lets its keys go until the dialog closes. */
   const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
     composing
       ? []
       : keymapScope === DIALOG_SCOPE
         ? bindings.map((binding) => ({
             ...binding,
-            when: () => !inHeldDialog() && binding.when?.() !== false,
+            when: () => !modalOverList() && binding.when?.() !== false,
           }))
         : [...bindings];
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
@@ -2974,7 +2973,7 @@ function InboxBody({
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
-          : !composing && !inHeldDialog() && inAnswerHand("[data-ask-answer]") !== null),
+          : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.

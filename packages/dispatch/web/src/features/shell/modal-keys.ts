@@ -10,7 +10,7 @@ function insideTheModal(modal: HTMLElement): boolean {
   return modal.contains(selection.getRangeAt(0).commonAncestorContainer);
 }
 
-export function usePackageDialogKeys(): void {
+export function useModalKeys(): void {
   const modal = useSyncExternalStore(watchModals, innermostModal, (): HTMLElement | null => null);
   useKeymapScope(modal === null ? null : DIALOG_SCOPE);
   useKeymap(

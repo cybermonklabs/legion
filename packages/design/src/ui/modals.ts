@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { focused, PANEL, POPUP_IN_MODAL } from "./layers";
+import { focused, NOTICE_CLASS, PANEL, POPUP_IN_MODAL } from "./layers";
 
-const ABOVE_MODAL = `[class~="z-(--layer-notice)"],${POPUP_IN_MODAL}`;
+const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 const TAB_STOPS = [
   "a[href]",
