@@ -583,6 +583,50 @@ describe("a request", () => {
     expect(claimsOf(sent?.headers.get("DPoP") ?? null).htm).toBe("POST");
   });
 
+  test("an explicit idempotency key is sent unchanged on each raw API POST", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = jobEnvironment(broker.url, server.url, tempDir());
+    const key = "fixture:daily-review-ask";
+    const args = [
+      "api",
+      "--path",
+      "/api/v1/issues/ACME-1/comments",
+      "--method",
+      "POST",
+      "--idempotency-key",
+      key,
+      "--body-file",
+      "-",
+    ];
+    expect((await dispatch(args, env, COMMENT)).code).toBe(0);
+    expect((await dispatch(args, env, COMMENT)).code).toBe(0);
+    expect(
+      server.sent.map((request) => [request.headers.get(IDEMPOTENCY_KEY_HEADER), request.body])
+    ).toEqual([
+      [key, COMMENT],
+      [key, COMMENT],
+    ]);
+  });
+
+  test.each([
+    ["GET", "/api/v1/issues/ACME-1/comments", "fixture-key"],
+    ["PUT", "/api/v1/issues/ACME-1/comments", "fixture-key"],
+    ["POST", "/api/v2/session-moves", "fixture-key"],
+    ["POST", "/api/v1/issues/ACME-1/comments", "contains spaces"],
+  ])(
+    "refuses an explicit idempotency key on %s %s with %s before opening a connection",
+    async (method, path, key) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const args = ["api", "--path", path, "--idempotency-key", key];
+      if (method !== "GET") args.push("--method", method);
+      const answer = await dispatch(args, jobEnvironment(broker.url, server.url, tempDir()));
+      expect(answer.code).toBe(2);
+      expect(server.sent).toEqual([]);
+    }
+  );
+
   test("--method POST sends standard input with --body-file -, and reads none without it", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();

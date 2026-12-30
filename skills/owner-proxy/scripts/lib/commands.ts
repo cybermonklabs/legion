@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   checkProcessCommand,
   DispatchDestinationRefused,
@@ -26,6 +27,33 @@ interface CaptureOptions {
 
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   return captureProcess(cmd, options);
+}
+
+export function dispatchCreateKey(...identity: string[]): string {
+  return `owner-proxy:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
+}
+
+export function captureKeyedDispatchCreate(
+  path: string,
+  key: string,
+  body: Record<string, unknown>,
+  options: Omit<CaptureOptions, "stdin">
+): Promise<CommandResult> {
+  return captureCommand(
+    [
+      "dispatch",
+      "api",
+      "--path",
+      path,
+      "--method",
+      "POST",
+      "--idempotency-key",
+      key,
+      "--body-file",
+      "-",
+    ],
+    { ...options, stdin: JSON.stringify(body) }
+  );
 }
 
 async function captureProcess(
