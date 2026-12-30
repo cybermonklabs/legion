@@ -63,7 +63,12 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		{name: "configured pod and exact target"},
 		{name: "refresh renews with the current projected token", rotate: true},
 	} {
+		// Each row has its own broker, GitHub stand-in, token file and database, so the rows run
+		// beside each other: the stale-policy row spends the reader's whole 20 s acquisition bound,
+		// and run one after another the other rows' setup under a loaded shard added up past the
+		// 60 s case cap.
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			var brokerCalls, releases, gitHubCalls atomic.Int32
 			podToken := comparisonPodToken("example-reader")
 			rotatedPodToken := comparisonPodTokenWithSignature("example-reader", "rotated fixture signature")
