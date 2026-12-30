@@ -137,6 +137,11 @@ pub trait Started {
     fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
         true
     }
+    /// Those of these files, with all below them, that were not there whenever a unit looked at them, without those in `but`. Each
+    /// is named as in the questions. It has to be asked before [`Started::seen`]. There are none where nobody watched.
+    fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -390,6 +395,10 @@ mod watched {
 
         fn looked_at(&mut self, unit: &str, files: &[PathBuf]) -> bool {
             self.process.looked_at(unit, files)
+        }
+
+        fn missed(&mut self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+            self.process.missed(unit, files, but)
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {

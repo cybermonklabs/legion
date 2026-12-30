@@ -2414,20 +2414,38 @@ impl World {
         let Some(target) = state.spans.span_of(unit) else { return true };
         let mut spans = state.spans.shared_with(target).0;
         spans.push(target);
-        // Its directory can have another name too, by a link.
-        let files: Vec<_> = files
-            .iter()
-            .map(|file| split(file.as_os_str().as_encoded_bytes()))
-            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
-            .collect();
-        let is_one = |path: &[u8]| {
-            let (at, last) = split(path);
-            files
-                .iter()
-                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
-        };
+        let is_one = is_one_of(files);
         let path_of = |place: usize| &state.answers[place].path[..];
-        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(&is_one)))
+    }
+
+    /// See [`crate::Watched::missed`].
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit) else { return Vec::new() };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let is_shown = is_one_of(but);
+        let (mut missed, mut found) = (BTreeSet::new(), BTreeSet::new());
+        for (place, ..) in spans.iter().flat_map(|one| state.spans.users_of(*one)) {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let answers = [&had.file, &had.link, &had.may];
+            let was_none = answers.iter().any(|got| **got == Some(Got::Absent)) && !had.moved;
+            // What somebody else has put there since then can be what the unit saw at a later look.
+            let is_none = || had.closed || answer::stat(&had.path, false).is_err_and(|error| error == ENOENT);
+            if was_none && !is_shown(&had.path) && is_none() {
+                missed.insert(&had.path);
+            } else {
+                found.insert(&had.path);
+            }
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !found.iter().any(|at| below(at, path));
+        missed.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// See [`crate::Watched::used_by`].
@@ -2613,6 +2631,21 @@ fn key(path: &[u8], kind: u8) -> Cow<'_, [u8]> {
 
 /// What a look found, or its error.
 type There = Result<stat64, i32>;
+
+/// Whether a path is one of these files. The directory of one can have another name too, by a link.
+fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| split(file.as_os_str().as_encoded_bytes()))
+        .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+        .collect();
+    move |path| {
+        let (at, last) = split(path);
+        files
+            .iter()
+            .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+    }
+}
 
 /// Looks again at each path of these that the work did not change itself: at what is at its end, and at the path itself. A look
 /// waits for the disk or the kernel and not for this process, so many go side by side.

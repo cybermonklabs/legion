@@ -459,7 +459,11 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   A tool's memory may be left out where it only makes the tool faster.
   Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
   `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
-  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  If anything of the unit looked at one of these paths, each file of the part counts that was there when the unit looked, and so do these paths.
+  A file that was not there gave the unit nothing.
+  So the unit did what it does with an empty memory, and the engine saw what it used for that.
+  Such a file goes out if nothing was there at each look of the unit, apart from what the unit made there itself, and if only the programs in `by` looked for it.
+  A link at its path and the listing of its directory count as before.
   Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
   If you cannot name such a file, do not use `by` for that memory.
   You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.

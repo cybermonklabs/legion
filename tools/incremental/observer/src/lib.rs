@@ -339,6 +339,15 @@ impl Watched {
         self.world.looked_at(unit, files)
     }
 
+    /// Those of these files, with all that is below them, that were not there whenever anything that counts for this unit looked
+    /// at them, each named as in the questions. A memory gave the unit nothing there, so the unit did that work itself. A path in
+    /// `but` is none of these, and neither is one at which somebody else put something while the unit ran, since it can have
+    /// looked there again. What the unit then made there itself does not matter. As with [`used_by`](Self::used_by), a client that
+    /// answers for these gives them to [`seen`](Self::seen) as `parts`, and has to ask this first.
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        self.world.missed(unit, files, but)
+    }
+
     /// Whether some process marked the begin of this unit.
     pub fn is_marked(&self, unit: &str) -> bool {
         self.world.is_marked(unit)

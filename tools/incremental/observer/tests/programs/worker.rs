@@ -101,6 +101,15 @@ fn main() {
                     .expect("its word");
                 helper = Some(started);
             }
+            // A process below this one begins the unit. It reads what `ask` names, and ends the unit where that is `end`.
+            "works" => {
+                let line = format!(
+                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do if test $one = end; then \
+                     test -e $INCREMENTAL_MARK/end/{what}; else read kept < $one; fi; echo; done"
+                );
+                let mut started = std::process::Command::new("/bin/sh");
+                helper = Some(started.args(["-c", &line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
+            }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
                 let child = unsafe { libc::fork() };

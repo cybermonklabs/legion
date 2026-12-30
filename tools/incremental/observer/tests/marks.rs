@@ -1206,3 +1206,74 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
         other.end();
     }
 }
+
+/// A client leaves these out, because a memory gave the unit nothing there. A path among them at which the unit saw something is a
+/// result that is kept wrongly.
+#[test]
+fn what_was_not_there_whenever_a_unit_looked_is_all_that_its_memory_did_not_give() {
+    // The order `else` is somebody's who is not the work: it puts a file there.
+    let cases: [(&str, &[&str], &[&str]); 10] = [
+        ("nothing is there", &["read tool/none", "runs /bin/cat tool/no/in"], &["tool/no/in", "tool/none"]),
+        ("something is", &["read tool/x"], &[]),
+        ("it made it then", &["read tool/none", "make tool/none", "read tool/none"], &["tool/none"]),
+        ("it took it away", &["read tool/x", "take tool/x", "read tool/x"], &[]),
+        (
+            "somebody else put it there, and it looked again",
+            &["read tool/none", "else tool/none", "read tool/none"],
+            &[],
+        ),
+        ("the same, and it wrote there", &["read tool/none", "else tool/none", "make tool/none"], &[]),
+        ("nobody knows whether it looked again", &["read tool/none", "else tool/none"], &[]),
+        (
+            "a directory was not there, and what is in it was",
+            &["read tool/new", "else tool/new/in", "read tool/new/in"],
+            &[],
+        ),
+        ("the client wants it in each case", &["read tool/last", "read tool/none"], &["tool/none"]),
+        ("the same by a link to the directory", &["read other/last"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        std::os::unix::fs::symlink("tool", scratch.at.join("other")).unwrap();
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let [files, but] =
+            [["tool", "other"], ["tool/last", "tool/never"]].map(|all| all.map(|one| scratch.at.join(one)));
+        assert_eq!(worker.watched.missed("one", &files, &but), wants, "{name}");
+        worker.watched.seen("one", &[], &[]);
+        assert_eq!(worker.watched.missed("one", &files, &but), Vec::<String>::new(), "{name}: its record is made");
+        worker.end();
+    }
+}
+
+/// Two units at once use one memory. The first one finds nothing there, and then what the other one has put there meanwhile.
+#[test]
+fn what_another_unit_put_into_a_memory_meanwhile_was_there_for_the_unit_that_looked_again() {
+    for (number, (again, wants)) in [(&["ask tool/none"][..], &[][..]), (&[], &["tool/none"])].into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        let mut worker = start(&settings, &scratch.at);
+        let orders = ["works one", "ask tool/none", "begin two", "make tool/none", "end two"];
+        for order in [&orders[..], again, &["ask end"]].concat() {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        assert_eq!(worker.watched.missed("one", &[scratch.at.join("tool")], &[]), wants, "{again:?}");
+        let seen = worker.watched.seen("one", &[], &[]);
+        let answers: Vec<&Got> = seen
+            .asked
+            .iter()
+            .filter(|(ask, _)| *ask == Ask::File("tool/none".to_owned()))
+            .map(|(_, got)| got)
+            .collect();
+        assert_eq!(answers.len(), 1 + again.len(), "{seen:?}");
+        worker.end();
+    }
+}

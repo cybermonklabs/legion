@@ -783,6 +783,46 @@ func TestOuter(t *testing.T) {
 	}
 }
 
+// A go test in a directory with a new name looks for entries that nobody can have made, and makes them. That they are there now is no
+// reason to run it again. The file that says from when on a result counts is one: it was not there, and somebody writes it.
+func TestAGoTestInANewDirectoryIsKeptUntilSomebodyClearsTheResults(t *testing.T) {
+	w := watch(t, map[string]string{"p.go": "package project\n", "p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestOuter(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module in\n\ngo 1.24\n", "in_test.go": "package in\n\nimport \"testing\"\n\nfunc TestIn(t *testing.T) {}\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("go", "test", ".")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+`})
+	cache := t.TempDir() // Another test does not lose its results.
+	w.unset = append(w.unset, "GOCACHE")
+	w.env = append(w.env, "GOCACHE="+cache)
+	w.args = append(w.args, ".")
+	w.expect("nothing is there at first", "TestOuter")
+	w.expect("it filled the cache itself")
+	w.goes("clean", "-testcache")
+	if _, err := os.Stat(filepath.Join(cache, expiry)); err != nil {
+		t.Fatal("UNKNOWN: ", err)
+	}
+	w.expect("somebody cleared the results of tests", "TestOuter")
+	w.expect("nothing changed since then")
+}
+
 // cacheProgram builds a program for GOCACHEPROG that keeps its entries in the directory that it is given.
 func cacheProgram(t *testing.T) string {
 	t.Helper()
