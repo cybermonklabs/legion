@@ -1030,6 +1030,12 @@ test.describe("margin ask reads", () => {
       dismissed: [pinnedItemMarker(conversationItemId("ask", foreign.id))],
     });
 
+    await page.route(
+      issueAskReads(issue.key).whole,
+      (route) =>
+        route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } }),
+      { times: 1 }
+    );
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
     const margin = page.getByRole("complementary", { name: "Review margin" });
     await capture.expectNoWholeRead("Comments fetched the pinned ask", async () => {
@@ -1037,12 +1043,6 @@ test.describe("margin ask reads", () => {
       await expect(margin.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
       await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
     });
-    await page.route(
-      issueAskReads(issue.key).whole,
-      (route) =>
-        route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } }),
-      { times: 1 }
-    );
     const pinned = margin.getByRole("tab", { name: "Pinned" });
     const failure = margin
       .getByRole("alert")
