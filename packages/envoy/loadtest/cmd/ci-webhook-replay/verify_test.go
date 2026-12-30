@@ -64,7 +64,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"a copy under another kind", "job-1", func(c *verifyCase) { c.copies[1].Kind = "workflow_run" }},
 		{"an invalid copy", "job-1", func(c *verifyCase) { c.copies[1].Invalid = "the envelope's dedupe key is github.job-1" }},
 		{"a copy of other bytes", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "other" }},
-		{"a copy of the whole body", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "sum-wfr-1" }},
+		{"a copy of another body", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "sum-other" }},
 		{"an answer that is not 2xx", "job-1", func(c *verifyCase) { c.sent[1].Status = 503 }},
 		{"a request with no answer", "job-1", func(c *verifyCase) { c.sent[1].Status, c.sent[1].Error = 0, "connection refused" }},
 		{"no claim", "run-1", func(c *verifyCase) { delete(c.facts, "run-1") }},

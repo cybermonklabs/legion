@@ -115,7 +115,7 @@ It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_gro
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
 A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 When a full stream refuses the members, the listener stores the whole body in their place, or its marker where the whole body is past that payload, and answers 503 only when that is refused too.
-Where the stream holds the members of a followed delivery but refuses its whole body, the follower receives the members and the listener answers 200; before copies held only the members, that stream refused the copy and the listener answered 503.
+Where the stream holds the members of a followed delivery but refuses its whole body, the follower receives the members and the listener answers 200; before copies held only the members, that stream refused the copy, unless an earlier attempt had stored it, and the listener answered 503.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.

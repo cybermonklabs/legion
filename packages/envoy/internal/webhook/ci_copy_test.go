@@ -619,17 +619,18 @@ func TestACIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 		t.Fatalf("the fixture names no merge_group.head_sha: %q, %v", sent.MergeGroup.HeadSHA, err)
 	}
 	for _, row := range []struct {
-		name               string
-		view               []bool // the view's answer; none where the listener has no view
-		followed, catching bool   // catching: the first lookup fails, as before the registry caught up
-		whole              []bool // each stored copy in order: whether it is GitHub's whole body
-		referenced         int    // the stored copy the follower's reference names, or -1
+		name                           string
+		view                           []bool // the view's answer; none where the listener has no view
+		followed, catching, epochFails bool   // the first lookup fails (the registry is behind); the first epoch read after a copy fails
+		whole                          []bool // each stored copy in order: whether it is GitHub's whole body
+		referenced                     int    // the stored copy the follower's reference names, or -1
 	}{
-		{"a follower the view holds", []bool{true}, true, false, []bool{true}, 0},
-		{"no follower", []bool{false}, false, false, []bool{false}, -1},
-		{"a follower the view missed", []bool{false}, true, false, []bool{false, true}, 1},
-		{"a follower and no view", nil, true, false, []bool{true}, 0},
-		{"a follower the view missed, redelivered after a 503", []bool{false}, true, true, []bool{false, true}, 1},
+		{"a follower the view holds", []bool{true}, true, false, false, []bool{true}, 0},
+		{"no follower", []bool{false}, false, false, false, []bool{false}, -1},
+		{"a follower the view missed", []bool{false}, true, false, false, []bool{false, true}, 1},
+		{"a follower and no view", nil, true, false, false, []bool{true}, 0},
+		{"a follower the view missed, redelivered after a 503", []bool{false}, true, true, false, []bool{false, true}, 1},
+		{"a follower the view missed, redelivered after the copy's own 503", []bool{false}, true, false, true, []bool{false, true}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -641,14 +642,22 @@ func TestACIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 				return row.followed, nil
 			}
 			var epoch int64
-			options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(follows)}
+			read := copyEpochRead(&epoch)
+			var reads atomic.Int32
+			readEpoch := func(ctx context.Context) (int64, error) {
+				if reads.Add(1) == 1 && row.epochFails {
+					return 0, errors.New("the copy stream's leader did not answer")
+				}
+				return read(ctx)
+			}
+			options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, readEpoch), WithCILane(nil, nil), WithCISessionFollowers(follows)}
 			if len(row.view) > 0 {
 				options = append(options, WithCIFollowerView(func(string) bool { return row.view[0] }))
 			}
 			rig := newCILaneRig(t, nil, options...)
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			delivery := uuid.NewString()
-			if row.catching {
+			if row.catching || row.epochFails {
 				if rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp); rec.Code < http.StatusMultipleChoices {
 					t.Fatalf("control: the attempt before the registry caught up answered HTTP %d, want a failure", rec.Code)
 				}
