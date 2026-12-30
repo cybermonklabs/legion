@@ -115,7 +115,7 @@ wait_for "the repeated copy to end and the hold before the window" grep -qF 'HOL
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the repeat loaded the dump or ranked the source again, or did not run the multiply again: $(cat "$fake/runner-starts")"
 ! grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "--hold-before-window let the window start"
-{ doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qxF "          image: $(jq -r .images.dispatch "$run_dir/state.json")" && ! grep -qF "$migrate_image" "$fake/jobs.yaml" &&
+{ grep -qxF "          image: $(jq -r .images.dispatch "$run_dir/state.json")" <<<"$(doc_of Job migrate-dispatch "$fake/jobs.yaml")" && ! grep -qF "$migrate_image" "$fake/jobs.yaml" &&
   jq -e --arg i "$migrate_image" '.migrate_image == $i' "$run_dir/state.json" >/dev/null; } ||
   fail "tenfold --migrate-image did not keep that image for a migrate Job that meets its limit, or ran it with none that did: $(grep -E '^  name: migrate|image:' "$fake/jobs.yaml" | tr '\n' ' ')"
 [ "$(jq -c '[.steps.copy.tries, .steps.load.tries, (.steps.window == null)]' "$run_dir/state.json")" = "[2,1,true]" ] ||
@@ -130,12 +130,20 @@ for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-readin
   run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
   wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
 done
-run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role"
+run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role" \
+  --schedule "$replay_schedule_file" --mix-change "$mix_add_one" --mix-change "$mix_add_two"
 wait_for "the window one-pod to end" grep -qF 'HOLD: window one-pod ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the window one-pod failed: $(tail -n 5 "$tmp/held-out")"
 { [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/one-pod/layout.json")" = "[1,1]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/low/layout.json")" = "[2,2]" ]; } ||
   fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
 jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
+mix_changes_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-one-pod-copy.json" ||
+  fail "next window did not give replay-plan both mix additions as two ordered arguments"
+mix_changes_in_argv "$fake/runner-argv.jsonl" replay-mix-one-pod ||
+  fail "next window did not give loadgen run both mix additions as two ordered arguments"
+run_cluster next --namespace "$ns" -- window invalid-change --mix-change "$mix_add_one" --mix-change 'add malformed'
+wait_for "the second mix change to be refused" grep -qF -- "--mix-change 'add malformed' is not" "$tmp/held-out"
+! grep -q '^replay-mix-invalid-change ' "$fake/runner-starts" || fail "a held window started with a malformed second mix change"
 run_cluster next --namespace "$ns" -- down
 wait_for "the hold to refuse to lose its copy" grep -qF "HOLD: run $run stays: no snapshot holds the finished copy of run $run" "$tmp/held-out"
 run_cluster down --namespace "$ns" --run "$run"
@@ -159,7 +167,7 @@ pass "a hold goes down by itself 1200 s before its Job's deadline"
 
 part_tenfold_take_over() {
 
-local HELD_FLAGS HELD_PID first before moved commit_other
+local HELD_FLAGS HELD_PID first before moved commit_other nats_image listener_image quota pvcs applied bus_at
 commit_other=$(printf 'b%.0s' {1..40})
 reset_fake
 go build -o "$tmp/incluster-loadgen" ./loadtest
@@ -176,6 +184,13 @@ held_ended
 { ((RC == 143)) && [ "$(jq -r .data.run "$fake/lock.json" 2>/dev/null)" = "$first" ]; } ||
   fail "a tenfold ended while it held its copy did not leave the lock: exit $RC: $(tail -n 5 "$tmp/held-out")"
 ! grep -qF 'tearing run' "$tmp/held-out" || fail "a tenfold ended while it held its copy tore it down: $(tail -n 5 "$tmp/held-out")"
+pvcs=$tmp/take-over-pvcs.json quota=$tmp/take-over-quota.json
+jq -n '{items: ([{metadata: {name: "data-postgres-0"}, spec: {resources: {requests: {storage: "100Gi"}}}}] +
+  [range(3) | {metadata: {name: "nats-js-nats-\(.)"}, spec: {resources: {requests: {storage: "20Gi"}}}}])}' >"$pvcs"
+jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners) | .hub_claim_gi = 20 | .window_open = "abandoned" | tojson | @base64)' \
+  "$fake/run-state.json" >"$fake/run-state.json.new" && mv -- "$fake/run-state.json.new" "$fake/run-state.json"
+nats_image=registry.example.com/hub/nats@sha256:$(printf 'd%.0s' {1..64})
+listener_image=registry.example.com/listener@sha256:$(printf 'e%.0s' {1..64})
 
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-b POD_UID=99999999-1111-2222-3333-444444444444
 export "LOADTEST_CLUSTER_LOADGEN=$tmp/incluster-loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$tmp/incluster-fixturebuckets"
@@ -189,6 +204,31 @@ run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "${first%?}0"
 run_cluster tenfold "${HELD_FLAGS[@]/$commit_ok/$commit_other}" --take-over "$first"
 { ((RC != 0)) && grep -qF "the copy runs Dispatch at $commit_ok, not --dispatch-commit $commit_other" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run of another Dispatch commit: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first" --nats-image registry.example.com/hub/nats:latest
+{ ((RC != 0)) && grep -qF "tenfold: --nats-image 'registry.example.com/hub/nats:latest' is not registry/repository@sha256:" "$tmp/out" &&
+  [ "$(cat "$fake/lock.json")" = "$before" ]; } || fail "take-over took a NATS image with no digest, or changed the lock before refusing it: exit $RC: $(tail -n 4 "$tmp/out")"
+HELD_FLAGS+=(--nats-image "$nats_image" --nats-volume 1467Gi --listener-image "$listener_image")
+export FAKE_PVCS_FILE=$pvcs FAKE_QUOTA_JSON=$quota
+jq -n '{items: [{metadata: {name: "storage"}, status: {hard: {"requests.storage": "4500Gi",
+  "premium-rwo.storageclass.storage.k8s.io/requests.storage": "4501Gi"}, used: {"requests.storage": "160Gi",
+  "premium-rwo.storageclass.storage.k8s.io/requests.storage": "160Gi"}}}]}' >"$quota"
+held_start --take-over "$first" --hold-before-window
+held_until
+{ grep -qF 'HOLD: step bus failed with status 1' "$tmp/held-out" && grep -qF 'do not fit quota storage' "$tmp/held-out" &&
+  ! grep -q ' delete statefulset/nats ' "$fake/kubectl.log"; } ||
+  fail "take-over did not hold before removing a hub whose replacement exceeds quota: $(tail -n 8 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- release
+held_ended
+((RC == 0)) || fail "release after quota refusal exited $RC: $(tail -n 5 "$tmp/held-out")"
+jq '.items[0].status.hard["requests.storage"] = "4501Gi"' "$quota" >"$quota.new" && mv -- "$quota.new" "$quota"
+applied=$(grep -c 'StatefulSet/nats' "$fake/applies-ok.log")
+local before_bus_log=$(wc -l <"$fake/kubectl.log")
+mkdir -p "$fake/runner/work/logs"
+python3 -c 'import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: (time.sleep(10), sys.exit(0))); print("ready", flush=True); time.sleep(300)' >"$tmp/abandoned-ready" &
+local abandoned_pid=$!
+export FAKE_ACTIVE_CLIENT_PID=$abandoned_pid
+printf '%s\n' "$abandoned_pid" >"$fake/runner/work/logs/replay-mix-abandoned.pid"
+wait_for "the interrupted window's client to start" grep -q ready "$tmp/abandoned-ready"
 
 held_start --take-over "$first" --hold-before-window
 held_until
@@ -198,18 +238,143 @@ moved=$(grep -o 'patch job runner --type merge -p .*' "$fake/kubectl.log" | grep
 ((moved >= EPOCHSECONDS - $(date -u -d 2026-12-29T00:00:00Z +%s) + 43000)) || fail "the take-over left the runner Job the first Job's deadline: ${moved:-none}"
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the take-over did not go on at the failed multiply: $(cat "$fake/runner-starts")"
+jq -e --arg i "$nats_image" --arg l "$listener_image" '.images.nats == $i and .images.listener == $l and .hub_claim_gi == 1467
+  and .listeners == ["listener", "dispatch-listener"] and .steps.bus.ended_at != null and .steps.start.ended_at != null
+  and .steps.copy.ended_at != null and .steps.window == null and .bus_open == null' "$run_dir/state.json" >/dev/null ||
+  fail "take-over held before recording its new bus and both listeners: $(jq -c '{images, hub_claim_gi, listeners, steps, bus_open}' "$run_dir/state.json")"
+grep -qF "image: $nats_image" <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply the requested NATS image"
+grep -q 'storage: 1467Gi$' <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply 1467Gi hub claims"
+grep -qF "image: $listener_image" <<<"$(doc_of Deployment listener)" || fail "take-over did not apply the requested listener image"
+grep -qF "image: $(jq -r .images.dispatch "$run_dir/state.json")" <<<"$(doc_of Deployment dispatch-listener)" ||
+  fail "take-over did not apply dispatch-listener with Dispatch's image"
+{ [ "$(grep -c ' delete statefulset/nats ' "$fake/kubectl.log")" = 1 ] &&
+  [ "$(grep -c 'StatefulSet/nats' "$fake/applies-ok.log")" = "$((applied + 1))" ] &&
+  jq -e '[.items[] | select(.metadata.name | startswith("nats-js-")) | .spec.resources.requests.storage] == ["1467Gi","1467Gi","1467Gi"]' "$pvcs" >/dev/null; } ||
+  fail "take-over did not remove the old hub and claims before creating three 1467Gi claims"
+! kill -0 "$abandoned_pid" 2>/dev/null ||
+  fail "take-over replaced NATS while an interrupted window's client was still exiting"
+wait "$abandoned_pid" || true
+rm -f -- "$fake/runner/work/logs/replay-mix-abandoned.pid"
+unset FAKE_ACTIVE_CLIENT_PID
+awk -v start="$before_bus_log" 'NR > start {
+    if ($0 ~ / scale deployment dispatch --replicas 0/) dispatch = 1
+    if ($0 ~ / scale deployment listener --replicas 0/) listener = 1
+    if ($0 ~ / scale deployment dispatch-listener --replicas 0/) dedicated = 1
+    if ($0 ~ / delete statefulset\/nats /) { found = 1; if (!dispatch || !listener || !dedicated) exit 1 }
+  } END { if (!found) exit 1 }' "$fake/kubectl.log" ||
+  fail "take-over removed NATS before Dispatch and both listeners were stopped"
+bus_at=$(jq -c .steps.bus "$run_dir/state.json")
+applied=$(grep -c 'StatefulSet/nats' "$fake/applies-ok.log")
 run_cluster next --namespace "$ns" -- release
 held_ended
 { ((RC == 0)) && [ "$(jq -r .data.run "$fake/lock.json" 2>/dev/null)" = "$first" ]; } || fail "next -- release did not leave the run: exit $RC: $(tail -n 5 "$tmp/held-out")"
+jq '.data["state.json"] |= (@base64d | fromjson | del(.steps.bus.ended_at, .steps.hold) | tojson | @base64)' \
+  "$fake/run-state.json" >"$fake/run-state.json.new" && mv -- "$fake/run-state.json.new" "$fake/run-state.json"
+held_start --take-over "$first" --hold-before-window
+held_until
+jq -e '.steps.bus.ended_at != null' "$run_dir/state.json" >/dev/null ||
+  fail "take-over skipped an unfinished bus step whose image, claims and listener record already matched"
+{ [ "$(grep -c ' delete statefulset/nats ' "$fake/kubectl.log")" = 1 ] &&
+  [ "$(grep -c 'StatefulSet/nats' "$fake/applies-ok.log")" = "$applied" ]; } ||
+  fail "resuming the unfinished listener apply replaced a matching bus"
+bus_at=$(jq -c .steps.bus "$run_dir/state.json")
+run_cluster next --namespace "$ns" -- release
+held_ended
+((RC == 0)) || fail "release after the resumed listener apply exited $RC"
 
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-c POD_UID=88888888-1111-2222-3333-444444444444
 before=$(held_starts copy-multiply)
 run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first"
 ((RC == 0)) || fail "the second take-over exited $RC: $(tail -n 8 "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$first
 { [ "$(held_starts copy-multiply)" = "$before" ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } ||
   fail "the second take-over did not run its window alone: $(cat "$fake/runner-starts")"
+{ [ "$(jq -c .steps.bus "$run_dir/state.json")" = "$bus_at" ] &&
+  [ "$(grep -c ' delete statefulset/nats ' "$fake/kubectl.log")" = 1 ] &&
+  [ "$(grep -c 'StatefulSet/nats' "$fake/applies-ok.log")" = "$applied" ]; } ||
+  fail "a second take-over with the recorded image, claim size and listeners ran the bus step again"
+jq -e --arg i "$nats_image" --arg l "$listener_image" '.bus == {image: $i, servers: 3, claim_gib: 1467, storage_class: "premium-rwo"}
+  and .listeners[0] == {name: "listener", image: $l} and .listeners[1].name == "dispatch-listener"' "$run_dir/steps/tf/layout.json" >/dev/null ||
+  fail "the window's layout does not keep the bus and listeners its take-over started: $(cat "$run_dir/steps/tf/layout.json")"
 [ ! -f "$fake/lock.json" ] || fail "the second take-over did not run down"
-pass "a tenfold ended or released while it holds a copy leaves the copy, the lock and its state.json; tenfold --take-over refuses a holder that still runs, a run the lock does not name and another Dispatch commit, changing nothing, and else goes on at the first step that did not end, with no second load"
+pass "take-over refuses invalid images and claims beyond quota before removal, replaces the hub and records both listeners before its hold, then skips the completed bus step on a second take-over"
+unset FAKE_PVCS_FILE FAKE_QUOTA_JSON
+}
+
+part_take_over_postgres() {
+
+local mark
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-postgres
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=tenfold NS=$ns
+  set_run "$run"
+  stops() { awk -v b="$mark" 'NR > b && / scale statefulset postgres --replicas 0/ { n++ } END { print n + 0 }' "$fake/kubectl.log"; }
+  # refuses WHY COMMAND...: COMMAND stops and says WHY, with no clean stop recorded and no new Postgres.
+  refuses() {
+    local why=$1
+    shift
+    if ("$@") >"$tmp/out" 2>&1; then fail "the take-over went on where it should say '$why': $(cat "$tmp/out")"; fi
+    grep -qF -- "$why" "$tmp/out" || fail "the take-over's stop does not say '$why': $(cat "$tmp/out")"
+    jq -e '.postgres_log == null' "$STATE" >/dev/null || fail "a stop that was not clean is recorded as one: $(jq -c .postgres_log "$STATE")"
+    [ "$(grep -c 'StatefulSet/postgres' "$fake/applies-ok.log")" = "$applied" ] || fail "the new Postgres was applied after '$why'"
+  }
+  applied=$(grep -c 'StatefulSet/postgres' "$fake/applies-ok.log")
+  state_set '.steps = {load: {ended_at: "2026-12-20T09:00:00Z"}, finish: {ended_at: "2026-12-20T09:10:00Z"}}'
+
+  mark=$(wc -l <"$fake/kubectl.log")
+  held_postgres_private
+  [ "$(stops)" = 0 ] || fail "a Postgres that already logs to its private volume was stopped"
+
+  : >"$fake/pg-old-log"
+  for begun in '.copy_stages = {"rank-clone": "2026-12-20T09:20:00Z"}' '.copy_stages = null | .steps.copy.ended_at = "2026-12-20T09:20:00Z"' 'del(.steps.copy, .steps.finish.ended_at)'; do
+    state_set "$begun"
+    held_postgres_private >"$tmp/out" 2>&1 || fail "a take-over of a copy that has begun, or whose restore has not ended, stopped: $(cat "$tmp/out")"
+    { [ "$(stops)" = 0 ] && grep -qF 'and it stays, since the restore has not ended or the copy has begun to write' "$tmp/out"; } || fail "Postgres was stopped under '$begun': $(cat "$tmp/out")"
+  done
+  state_set '.steps.finish.ended_at = "2026-12-20T09:10:00Z"'
+
+  FAKE_PG_SESSIONS=2 refuses "2 other sessions are connected to the copy's Postgres" held_postgres_private
+  [ "$(stops)" = 0 ] || fail "Postgres was stopped under two connected sessions"
+  FAKE_EXEC_RAW='-c checkpoint' refuses "the checkpoint before Postgres's stop failed" held_postgres_private
+  { ! grep -qF PRIVATE-5be1 "$tmp/out" && grep -qF 'PRIVATE-5be1' "$RUN_DIR/logs/before-scrub.log" && [ "$(stops)" = 0 ]; } ||
+    fail "the take-over prints what its failed checkpoint said, or stopped Postgres after it: $(cat "$tmp/out")"
+  FAKE_PG_UNCLEAN_ONCE=1 refuses 'did not say that Postgres shut down cleanly' held_postgres_private
+  [ "$(stops)" = 1 ] || fail "Postgres was not stopped once for the unclean stop: $(stops)"
+
+  mark=$(wc -l <"$fake/kubectl.log")
+  if (
+    apply_manifest() { exit 9; }
+    held_postgres_private
+  ) >"$tmp/out" 2>&1; then fail "a take-over that ended before its new Postgres was applied passed"; fi
+  jq -e '.postgres_log | .stopped_at != null and .started_at == null' "$STATE" >/dev/null || fail "the clean stop is not kept before the new Postgres is applied: $(jq -c .postgres_log "$STATE")"
+  [ "$(jq -r '.data["state.json"] | @base64d | fromjson | .postgres_log.stopped_at' "$fake/run-state.json")" = "$(jq -r .postgres_log.stopped_at "$STATE")" ] ||
+    fail "the run's Secret does not hold the clean stop, so the next take-over would not know it"
+  held_postgres_private >"$tmp/out" 2>&1 || fail "the take-over after an interrupted one failed: $(cat "$tmp/out")"
+  { [ "$(stops)" = 1 ] && [ "$(grep -c 'StatefulSet/postgres' "$fake/applies-ok.log")" = $((applied + 1)) ] && [ ! -e "$fake/pg-old-log" ] &&
+    jq -e '.postgres_log | .stopped_at != null and .started_at != null' "$STATE" >/dev/null; } ||
+    fail "the interrupted take-over was not gone on with, with one stop and one new Postgres: $(jq -c .postgres_log "$STATE"): $(cat "$tmp/out")"
+  awk -v b="$mark" 'NR <= b { next }
+    / scale deployment dispatch --replicas 0/ { dispatch = NR }
+    / -c checkpoint/ { checkpoint = NR }
+    / scale statefulset postgres --replicas 0/ { down = NR }
+    / apply --server-side / && down && !apply && NR > down { apply = NR }
+    / delete .*(statefulset|pvc|persistentvolumeclaim)/ { deleted = 1 }
+    END { exit !(dispatch && dispatch < checkpoint && checkpoint < down && down < apply && !deleted) }' "$fake/kubectl.log" ||
+    fail "the take-over did not stop Dispatch, write a checkpoint, stop Postgres and then apply the new one on the same claim: $(awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -E ' (scale|apply|delete) |checkpoint')"
+  held_postgres_private
+  [ "$(stops)" = 1 ] || fail "a take-over after the new Postgres's start stopped it again"
+)
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
+pass "a take-over starts Postgres on the same claim with its log on a private volume after a checkpoint and a clean stop, once, and goes on after an interruption; it leaves Postgres as it is once the copy has begun or before the restore has ended, and refuses under another session or after a stop that was not clean"
 }
 
 part_tenfold_snapshot() {
@@ -229,7 +394,7 @@ run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete -
 wait_for "a snapshot whose end has passed to be refused" grep -qF 'is not an RFC3339 UTC time that is still to come' "$tmp/held-out"
 wait_for "that command to end" grep -qF 'HOLD: snapshot ended with status 1' "$tmp/held-out"
 run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete --snapshot-ends 2099-01-01T00:00:00Z --snapshot-ends-reason "a trial"
-wait_for "the snapshot with an end set by hand to go on" grep -qF "Postgres's log does not say that it shut down cleanly" "$tmp/held-out"
+wait_for "the snapshot with an end set by hand to go on" grep -qF "the pod postgres-0 did not say that Postgres shut down cleanly" "$tmp/held-out"
 wait_for "that command to end too" grep -qzE 'HOLD: snapshot ended with status 1.*HOLD: snapshot ended with status 1' "$tmp/held-out"
 grep -qF 'to be deleted by 2099-01-01T00:00:00Z with cluster.sh snapshot --delete (a trial)' "$tmp/held-out" || fail "the log does not give the end set by hand: $(tail -n 5 "$tmp/held-out")"
 echo list delete >"$fake/sweep-verbs"
@@ -251,6 +416,55 @@ pg_up=$(after "${taken:-0}" 'scale statefulset postgres --replicas 1') up=$(afte
 { [ -n "$stop$pg_down$taken$pg_up$up" ] && ((stop < pg_down && pg_down < taken && taken < pg_up && pg_up < up)); } ||
   fail "the snapshot's order is not Dispatch down, Postgres down, snapshot, Postgres up, Dispatch up (lines ${stop:-none}, ${pg_down:-none}, ${taken:-none}, ${pg_up:-none}, ${up:-none})"
 pass "tenfold --snapshot-class takes the snapshot of the finished copy's disk with Dispatch and Postgres stopped and Postgres's clean shutdown seen, holds the copy where that is not seen, starts both again for its window, and down leaves the snapshot"
+
+# holds_mark TAR: a member of TAR, as it is or decompressed, holds the private marker.
+holds_mark() {
+  local member dir=$tmp/records-read
+  rm -rf -- "$dir"
+  mkdir -p "$dir"
+  tar -C "$dir" -xf "$1"
+  while IFS= read -r member; do
+    if { cat -- "$member" && { gzip -dc -- "$member" 2>/dev/null || true; }; } | grep -aF PRIVATE-c0de >/dev/null; then return 0; fi
+  done < <(find "$dir" -type f)
+  return 1
+}
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=snapshot NS=$ns RUN=$first RUN_DIR=$tmp/records STATE=$tmp/records/state.json RUNNER_POD=$runner_pod
+  copy_is_ours() { :; }
+  mkdir -p "$RUN_DIR/tmp" "$tmp/records-kept"
+  cp -- "$fake/pgdisk/run-records.tar" "$tmp/records-kept/"
+  jq -n '{run: "r", dispatch_commit: "c", restore: {snapshot: "s"}, copy_stages: {"copy-multiply": "t"},
+    copy: {multiple: 7, migrate_jobs: {"migrate-dispatch": {log: "copy-migrate-dispatch.log", seconds: 3600, end: "Complete", error: "PRIVATE-c0de"}}}}' >"$STATE"
+  work=$fake/runner/work
+  mkdir -p "$work/copy" "$work/stage-logs"
+  for file in copy/copy.json copy/copy-steps.json copy/census-2026-12-20.md copy/rank-clone.json copy/rank-copy.json copy/rank-clone.done stage-logs/postgres-copy.json; do
+    [ -e "$work/$file" ] || echo '{}' >"$work/$file"
+  done
+  statement='LOG:  duration: 1500.000 ms  statement: update issues set title = '"'PRIVATE-c0de'"
+  gzip -c <<<"$statement" >"$work/stage-logs/postgres-copy.log"
+  for file in stage-logs/copy-migrate-dispatch.log stage-logs/copy-rank-clone.log stage-logs/before-scrub.log copy/rank-clone.log copy/exec.out copy/copy.json.partial; do
+    echo "$statement" >"$work/$file"
+  done
+  snapshot_records_put
+  want=$(cd "$work" && printf '%s\n' copy/copy.json copy/copy-steps.json copy/census-*.md copy/rank-*.json copy/rank-clone.done stage-logs/postgres-*.json stage-logs/run-records.json | sort)
+  [ "$(tar -tf "$fake/pgdisk/run-records.tar" | sort)" = "$want" ] || fail "the disk's records are not the copy's own: $(tar -tf "$fake/pgdisk/run-records.tar" | tr '\n' ' ')"
+  ! holds_mark "$fake/pgdisk/run-records.tar" || fail "a record kept on the snapshot's disk holds text of the source"
+  tar -xOf "$fake/pgdisk/run-records.tar" stage-logs/run-records.json |
+    jq -e '.copy.multiple == 7 and .copy.migrate_jobs["migrate-dispatch"] == {log: "copy-migrate-dispatch.log", seconds: 3600, end: "Complete"} and .restore.snapshot == "s" and .copy_stages["copy-multiply"] == "t"' >/dev/null ||
+    fail "the disk's records do not keep the copy's structured record: $(tar -xOf "$fake/pgdisk/run-records.tar" stage-logs/run-records.json)"
+  tar -C "$work" -cf "$tmp/records/all.tar" copy stage-logs
+  holds_mark "$tmp/records/all.tar" || fail "the marker is not found in a tar that holds the runner's two directories whole"
+  gzip -c <<<"$statement" >"$tmp/records/copy-log.gz"
+  tar -C "$tmp/records" -cf "$tmp/records/one.tar" copy-log.gz
+  holds_mark "$tmp/records/one.tar" || fail "the marker is not found in a compressed log"
+  mv -- "$tmp/records-kept/run-records.tar" "$fake/pgdisk/run-records.tar"
+)
+{ ! tar -tf "$fake/pgdisk/run-records.tar" | grep -qE '\.log$' && tar -tf "$fake/pgdisk/run-records.tar" | grep -qx 'stage-logs/postgres-copy.json'; } ||
+  fail "tenfold's own snapshot keeps a log, or not the copy stage's span: $(tar -tf "$fake/pgdisk/run-records.tar" | tr '\n' ' ')"
+pass "the records kept on the snapshot's disk are the copy's record, stages, census, rankings and each stage's span, and no log or other file of the runner, whose private text the same reading finds in a tar of the whole directories"
 
 rm -rf -- "$fake/runner" "$fake/restore-runs" "$fake/runner-starts"
 : >"$fake/applied.yaml"

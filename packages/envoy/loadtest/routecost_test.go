@@ -85,49 +85,53 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("window boundaries quoted user agents and every status", func(t *testing.T) {
-		var log strings.Builder
-		line := func(route, agent string, ended time.Time, ms, status int) {
-			fmt.Fprintf(&log, "time=%s level=INFO msg=%q method=GET route=%s path=/synthetic user_agent=%q status=%d elapsed_ms=%d bytes=0\n",
-				ended.Format(time.RFC3339Nano), accesslog.Message, route, agent, status, ms)
-		}
-		for _, name := range routeCostRoutes {
-			method, route, _ := strings.Cut(name, " ")
-			agent := `Mozilla/5.0 (X11; Linux x86_64) elapsed_ms=1 status=200`
-			switch {
-			case method == conditionalMethod:
-				agent = conditionalAgent
-				line(route, conditionalUnvalidatedAgent, m.WindowStart.Add(time.Millisecond), 1, 200)
-				line(route, conditionalUnvalidatedAgent, m.WindowStart, 1, 200)
-			case strings.HasSuffix(route, "?to="):
-				route, agent = strings.TrimSuffix(route, "?to="), routeCostReferencesTo
+	for form, format := range map[string]string{
+		"text": "time=%s level=INFO msg=%q method=GET route=%s path=/synthetic user_agent=%q status=%d elapsed_ms=%d bytes=0\n",
+		"JSON": `{"time":"%s","severity":"INFO","message":%q,"method":"GET","route":"%s","path":"/synthetic","user_agent":%q,"status":%d,"elapsed_ms":%d,"bytes":0}` + "\n",
+	} {
+		t.Run("window boundaries quoted user agents and every status, "+form, func(t *testing.T) {
+			var log strings.Builder
+			line := func(route, agent string, ended time.Time, ms, status int) {
+				fmt.Fprintf(&log, format, ended.Format(time.RFC3339Nano), accesslog.Message, route, agent, status, ms)
 			}
-			for ms := 1; ms <= 21; ms++ {
-				status := map[int]int{20: 304, 21: 499}[ms]
-				if status == 0 {
-					status = 200
+			for _, name := range routeCostRoutes {
+				method, route, _ := strings.Cut(name, " ")
+				agent := `Mozilla/5.0 (X11; Linux x86_64) elapsed_ms=1 status=200`
+				switch {
+				case method == conditionalMethod:
+					agent = conditionalAgent
+					line(route, conditionalUnvalidatedAgent, m.WindowStart.Add(time.Millisecond), 1, 200)
+					line(route, conditionalUnvalidatedAgent, m.WindowStart, 1, 200)
+				case strings.HasSuffix(route, "?to="):
+					route, agent = strings.TrimSuffix(route, "?to="), routeCostReferencesTo
 				}
-				line(route, agent, m.WindowStart.Add(time.Duration(ms)*time.Millisecond), ms, status)
+				for ms := 1; ms <= 21; ms++ {
+					status := map[int]int{20: 304, 21: 499}[ms]
+					if status == 0 {
+						status = 200
+					}
+					line(route, agent, m.WindowStart.Add(time.Duration(ms)*time.Millisecond), ms, status)
+				}
+				line(route, agent, m.WindowEnd.Add(time.Second), 1001, 499)
+				line(route, agent, m.WindowStart.Add(time.Millisecond), 2, 200)
+				line(route, agent, m.WindowEnd.Add(time.Millisecond), 1, 200)
 			}
-			line(route, agent, m.WindowEnd.Add(time.Second), 1001, 499)
-			line(route, agent, m.WindowStart.Add(time.Millisecond), 2, 200)
-			line(route, agent, m.WindowEnd.Add(time.Millisecond), 1, 200)
-		}
-		got, err := routeCost(step(t, meta, []byte(log.String())))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, row := range got.Routes {
-			want := routeCostRoute{Route: row.Route, Count: 22, NotModified: 1, OtherNon2xx: 2, P95MS: 20, EndedAfterWindow: 1,
-				OutsideWindow: 2, Statuses: map[string]int{"200": 19, "304": 1, "499": 2}}
-			if strings.HasPrefix(row.Route, conditionalMethod) {
-				want.Unvalidated = &routeCostUnvalidated{InWindow: 1, OutsideWindow: 1}
+			got, err := routeCost(step(t, meta, []byte(log.String())))
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(row, want) {
-				t.Errorf("%s = %+v, want %+v", row.Route, row, want)
+			for _, row := range got.Routes {
+				want := routeCostRoute{Route: row.Route, Count: 22, NotModified: 1, OtherNon2xx: 2, P95MS: 20, EndedAfterWindow: 1,
+					OutsideWindow: 2, Statuses: map[string]int{"200": 19, "304": 1, "499": 2}}
+				if strings.HasPrefix(row.Route, conditionalMethod) {
+					want.Unvalidated = &routeCostUnvalidated{InWindow: 1, OutsideWindow: 1}
+				}
+				if !reflect.DeepEqual(row, want) {
+					t.Errorf("%s = %+v, want %+v", row.Route, row, want)
+				}
 			}
-		}
-	})
+		})
+	}
 
 	t.Run("references-from excluded", func(t *testing.T) {
 		before, err := routeCost(fixture)
