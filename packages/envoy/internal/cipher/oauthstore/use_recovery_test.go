@@ -153,7 +153,7 @@ func dispatchHolding(batch oauthstore.UseBatch, held []oauthwire.NumberedUse) oa
 	var missing []oauthwire.NumberedUse
 	for _, use := range held {
 		answer.BrokerNewest = max(answer.BrokerNewest, use.Number)
-		if use.Number > batch.Request.After && !carried[use.Number] && (use.Number < answer.Confirmed || use.Number > batch.Request.BrokerNewest) {
+		if use.Number > batch.Request.After && !carried[use.Number] && (use.Number < answer.Confirmed || use.Number > batch.Request.BrokerNewest && answer.Confirmed == batch.Request.BrokerNewest) {
 			missing = append(missing, use)
 		}
 	}
@@ -216,5 +216,56 @@ func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestARestoredBrokerGetsACoverageAfterTheRowsThatItNames(t *testing.T) {
+	t.Parallel()
+	s, pool := newStore(t)
+	numbered := func(number int64, session, principal string) oauthwire.NumberedUse {
+		use := numberedUse(session, factsIssued)
+		use.Number, use.Principal = number, &principal
+		return use
+	}
+	var held []oauthwire.NumberedUse
+	for number := range int64(oauthwire.MaxNumberedUses) {
+		held = append(held, numbered(number+1, "old-"+strconv.FormatInt(number, 10), "account:old"))
+	}
+	batch, err := s.UseBatch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmUses(t.Context(), batch, dispatchHolding(batch, held)); err != nil {
+		t.Fatal(err)
+	}
+	batch, err = s.UseBatch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := batch.Request.BrokerNewest
+	lost, required := numbered(600, "covered", "account:first"), numbered(newest+10, "covered", "account:second")
+	coverage := oauthwire.NumberedUse{Number: newest + 11, Kind: oauthwire.IssuedWithCoverage, Session: "covered", Principals: []string{}, UseNumber: &required.Number, CoveredBy: []int64{lost.Number}}
+	held = append(held, lost, required, coverage)
+	early := useAnswer(batch, nil)
+	early.BrokerUses, early.BrokerNewest = []oauthwire.NumberedUse{required, coverage}, coverage.Number
+	if last := batch.Request.Uses[len(batch.Request.Uses)-1].Number; last >= lost.Number || early.ValidateFor(batch.Request) == nil {
+		t.Fatalf("a message that ends at %d of %d got rows above its newest, and the broker took them", last, newest)
+	}
+	complete := false
+	for range 4 {
+		answer := dispatchHolding(batch, held)
+		if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
+			t.Fatal(err)
+		}
+		if complete = answer.BrokerComplete; complete {
+			break
+		}
+		if batch, err = s.UseBatch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rows int
+	if err := pool.QueryRow(t.Context(), `select count(*) from oauth_token_facts where number=any($1::bigint[])`, []int64{lost.Number, required.Number, coverage.Number}).Scan(&rows); err != nil || rows != 3 || !complete {
+		t.Fatalf("the broker has %d of the 3 rows that it lost, and lacks none %t, %v", rows, complete, err)
 	}
 }

@@ -95,7 +95,7 @@ func useTakes() map[string]string {
 
 func brokerForms() []rowForm {
 	return []rowForm{
-		{"a use", oauthwire.UseRecord, useTakes(), true, false},
+		{"a use", oauthwire.UseRecord, useTakes(), true, true},
 		{"a session of before the records", oauthwire.BeforeRecords, takes(map[string]string{"principals": noNull}), false, false},
 		{"a seal", oauthwire.SealedRecord, takes(nil), true, false},
 		{"an issuance on Dispatch's yes", oauthwire.IssuedWithYes, takes(map[string]string{"use_number": filled}), true, true},

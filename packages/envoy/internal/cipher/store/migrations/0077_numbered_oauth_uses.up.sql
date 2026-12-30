@@ -188,8 +188,7 @@ begin
   fresh := %1$I.oauth_use_row(p);
   select number, first_token_at into existing from %1$I.oauth_token_facts
     where facts_sha256 = fresh.facts_sha256 order by first_token_at, number desc limit 1;
-  if found and (existing.first_token_at <= fresh.first_token_at or not keep_earlier
-      or (select replay_pending from %1$I.oauth_token_facts_delivery where singleton)) then
+  if found and (existing.first_token_at <= fresh.first_token_at or not keep_earlier) then
     return existing.number;
   end if;
   select greatest(coalesce(max(number),0) + 1, floor(extract(epoch from clock_timestamp()) * 1000000)::bigint,

@@ -29,7 +29,6 @@ const (
 	useSendBound     = 10 * time.Second
 	useCostBound     = time.Second
 	useAccountsEvery = 5 * time.Minute
-	useBodyLimit     = 16 << 20
 )
 
 // UseSettings is the Dispatch that the broker tells of session uses, and the account it calls with.
@@ -108,7 +107,7 @@ func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchan
 			metrics.Label{Name: "status", Values: []string{"refused", "would_refuse"}}),
 		latency: registry.NewFixedHistogram("broker_session_use_confirmation_seconds", "Seconds until Dispatch confirms the same new use issued without YES or refused.", []float64{.01, .05, .1, .25, .5, 1, 2, 5, 10, 30, 60, 300, 3600, 86400}),
 	}
-	s.reader = dispatchread.NewOn(clk, "envoy-broker-session-uses", settings.URL, settings.Account, settings.HTTP, useSendBound, useBodyLimit)
+	s.reader = dispatchread.NewOn(clk, "envoy-broker-session-uses", settings.URL, settings.Account, settings.HTTP, useSendBound, oauthwire.MaxUseAnswerBytes)
 	return s
 }
 
@@ -225,7 +224,9 @@ func (s *useSender) exchange(ctx context.Context, until int64) error {
 			return err
 		}
 		if !obsolete && !batch.ReplayPending && !next.ReplayPending && !receipt.Reset && receipt.BrokerComplete && receipt.OwnComplete && receipt.SealsComplete {
-			s.ready.Store(true)
+			if !next.Unsealed {
+				s.ready.Store(true)
+			}
 			if !accounts && len(next.Request.Uses) == 0 && len(next.Request.HeldOwn) == 0 && len(receipt.MissingOwn) == 0 {
 				return nil
 			}

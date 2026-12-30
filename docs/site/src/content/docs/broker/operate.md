@@ -5559,7 +5559,7 @@ A use is new when it adds a person, a service with no person, or a project that 
 The broker waits at most two seconds, then answers `503 temporarily_unavailable` with "Dispatch has not confirmed this session's new use; try again."
 A new use of a session that is not sealed waits at most two seconds too, and then gets its credential.
 A renewal that adds nothing waits for nothing.
-After a start, a process treats every session as sealed until it and Dispatch have sent each other all their rows.
+After a start, a process treats every session as sealed until it and Dispatch have sent each other all their rows and each session in them is sealed.
 
 A Dispatch that refuses the broker's own account counts as one that does not answer.
 

@@ -176,3 +176,43 @@ func TestTwoBrokersLaterPageCannotIssueBeforeEarlierCommittedUse(t *testing.T) {
 		t.Fatal("sender omitted earlier committed use")
 	}
 }
+
+func TestAProcessIsNotReadyWhileItsRecordHoldsASessionWithoutASeal(t *testing.T) {
+	t.Parallel()
+	h := newUsesHTTP(t)
+	h.on = true
+	settings := h.settings(t)
+	var answers atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answers.Add(-1) < 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		h.server.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	settings.URL, settings.HTTP = server.URL, server.Client()
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Uses = settings })
+	const last = "own-600"
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_dispatch_own_uses(number,payload)
+ select n,jsonb_build_object('number',n,'kind','use','session','own-'||n,'session_sha256',null,'person','eve@example.com','projects',jsonb_build_array(),'unresolved',false,
+  'transcript_sources',null,'registration',null,'registered_at',null,'transcript_sources_at',null) from generate_series(1,600) n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(t.Context(), `update oauth_token_facts_delivery set own_newest=600`); err != nil {
+		t.Fatal(err)
+	}
+	f.registers(t, account, "own-pod", last)
+	answers.Store(1)
+	if err := f.provider.SendSessionUses(t.Context()); err == nil {
+		t.Fatal("the sender took no answer for the end of the exchange")
+	}
+	if status, body := f.podAsks(t, account, "own-pod", last); status != http.StatusServiceUnavailable {
+		t.Fatalf("a credential for a session that only Dispatch's row names, before its seal = %d %v, want 503", status, body)
+	}
+	answers.Store(100)
+	f.sendsUses(t)
+	if status, body := f.podAsks(t, account, "own-pod", last); status != http.StatusOK {
+		t.Fatalf("a credential for the session after Dispatch has its seal = %d %v", status, body)
+	}
+}

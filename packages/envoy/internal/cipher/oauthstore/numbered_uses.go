@@ -33,6 +33,8 @@ type UseBatch struct {
 	Request       oauthwire.NumberedUses
 	Generation    int64
 	ReplayPending bool
+	// Unsealed says that the record holds a row whose session it has still to seal.
+	Unsealed bool
 }
 
 // UseAdmission is what the record says of one use of a session. Person, Service and Project say what
@@ -123,7 +125,8 @@ func (s *Store) ReadUseAdmission(ctx context.Context, session string, number int
 	if err := s.db(ctx).QueryRow(ctx, `select exists(select 1 from oauth_token_facts where session=$1 and kind='sealed')
   or exists(select 1 from oauth_restore_closures where session_sha256=sha256(convert_to($1,'UTF8'))),
  coalesce((select effective_on from oauth_token_facts_delivery where singleton),false),
- exists(select 1 from oauth_confirmed_uses where number=$2)`, session, number).Scan(&a.Sealed, &a.EffectiveOn, &a.confirmed); err != nil {
+ exists(select 1 from oauth_token_facts asked join oauth_token_facts same on same.facts_sha256=asked.facts_sha256
+  join oauth_confirmed_uses c on c.number=same.number where asked.number=$2)`, session, number).Scan(&a.Sealed, &a.EffectiveOn, &a.confirmed); err != nil {
 		return a, err
 	}
 	if a.confirmed {
@@ -159,8 +162,9 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		if err := tx.QueryRow(ctx, `select generation,effective_on,row_rules_since,seal_cursor,peer_missing_own,replay_pending,confirmed,own_newest,
  broker_complete and own_complete and not replay_pending,
  case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
- array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit $1)
- from oauth_token_facts_delivery where singleton`, oauthwire.MaxNumberedUses).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn); err != nil {
+ array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit $1),
+ exists(select 1 from oauth_dispatch_own_uses where broker_number is null) or exists(select 1 from oauth_pending_seals)
+ from oauth_token_facts_delivery where singleton`, oauthwire.MaxNumberedUses).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn, &batch.Unsealed); err != nil {
 			return err
 		}
 		if batch.ReplayPending {
@@ -181,7 +185,9 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		if err != nil {
 			return err
 		}
-		batch.Request.Uses = uses
+		if batch.Request.Uses, err = oauthwire.WithinUseBytes(uses); err != nil {
+			return err
+		}
 		batch.Request.OwnUses, batch.Request.NotHeldOwn, err = ownUseProof(ctx, tx, requested, complete)
 		if err != nil {
 			return err
@@ -453,7 +459,7 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
 		if _, err := tx.Exec(ctx, `update oauth_token_facts_delivery set confirmed=$1,generation=generation+1,
  effective_on=case when $2::boolean is null then effective_on else $2 end,
  row_rules_since=case when $2::boolean is null then row_rules_since else $3 end,
- seal_cursor=case when $2::boolean is null then seal_cursor when row_rules_since is distinct from $3 then '' else $4 end,
+ seal_cursor=case when $2::boolean is not null and row_rules_since is distinct from $3 then '' else $4 end,
  own_newest=$5,broker_head=greatest(broker_head,$6),replay_pending=$7,
  peer_missing_own=$8,broker_complete=$9,own_complete=$10,replay_through=greatest(replay_through,$11) where singleton`, answer.Confirmed, answer.EffectiveOn, answer.RowRulesSince, answer.SealCursor, ownNewest, answer.BrokerNewest, pending, answer.MissingOwn, answer.BrokerComplete, answer.OwnComplete, brokerThrough); err != nil {
 			return err

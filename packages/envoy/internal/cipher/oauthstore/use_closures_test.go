@@ -31,7 +31,8 @@ func answering(change func(*oauthwire.UseConfirmation)) closing {
 	}
 }
 
-func closedByDispatch(number int64, session, digest string, projects ...string) closing {
+func closedByDispatch(number int64, session, digest string, named ...string) closing {
+	projects := append([]string{}, named...)
 	own := oauthwire.OwnSessionUse{Number: number, Kind: oauthwire.OwnRestoreClosed, Session: session, Projects: &projects}
 	if digest != "" {
 		own.SessionSHA256 = &digest

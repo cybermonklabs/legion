@@ -2,6 +2,7 @@ package oauthwire_test
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -123,6 +124,7 @@ func TestABrokerTakesBackOnlyRowsThatItsMessageShowsAsMissing(t *testing.T) {
 		{"complete on an earlier page with no gap", earlierPage, nil, 20, true, false},
 		{"complete on an earlier page with a row above the newest", earlierPage, []int64{25}, 25, true, false},
 		{"a row that a later page answers for", earlierPage, []int64{15}, 20, false, false},
+		{"a row above the newest on an earlier page", earlierPage, []int64{25}, 25, false, false},
 	} {
 		answer := oauthwire.UseConfirmation{Confirmed: c.request.Uses[len(c.request.Uses)-1].Number, BrokerNewest: c.newest, BrokerComplete: c.complete}
 		for _, number := range c.returned {
@@ -223,6 +225,77 @@ func TestARowThatNamesAnEmptyProjectIsRefused(t *testing.T) {
 	} {
 		if _, err := oauthwire.DecodeUseConfirmation([]byte(strings.Replace(wholeUseAnswer, `"`+member+`":[]`, `"`+member+`":[`+row+`]`, 1))); err == nil {
 			t.Errorf("%s: a row that names an empty project was accepted", member)
+		}
+	}
+}
+
+func TestATextThatNoDatabaseCanStoreIsRefused(t *testing.T) {
+	t.Parallel()
+	const restore = `{"restore":"TEXT","id":"page","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on","broker_newest":0}`
+	decoders := []struct {
+		name   string
+		decode func(text string) error
+	}{
+		{"a session of the answer", func(text string) error {
+			_, err := oauthwire.DecodeUseConfirmation([]byte(strings.Replace(wholeUseAnswer, `"sessions_to_seal":[]`, `"sessions_to_seal":["`+text+`"]`, 1)))
+			return err
+		}},
+		{"the sources of a transcript", func(text string) error {
+			_, err := oauthwire.DecodeUseConfirmation([]byte(ownRowAnswer(`{"kind":"sessions","sessions":["` + text + `"]}`)))
+			return err
+		}},
+		{"the cursor of the message", func(text string) error {
+			_, err := oauthwire.DecodeNumberedUses([]byte(strings.Replace(wholeUseRequest, `"seal_cursor":""`, `"seal_cursor":"`+text+`"`, 1)))
+			return err
+		}},
+		{"the name of a restore", func(text string) error {
+			return json.Unmarshal([]byte(strings.Replace(restore, "TEXT", text, 1)), new(oauthwire.SessionUseRestore))
+		}},
+	}
+	for text, accepted := range map[string]bool{
+		`a\u0000b`:     false,
+		`\ud800`:       false,
+		`\uD83Da`:      false,
+		`\ud83d\u0061`: false,
+		`\ude00\ud83d`: false,
+		"\xff":         false,
+		`\ud83d\ude00`: true,
+		`\u00e9\n\"\\`: true,
+		`a\\u0000b`:    true,
+		`a\\ud800`:     true,
+	} {
+		for _, c := range decoders {
+			if err := c.decode(text); (err == nil) != accepted {
+				t.Errorf("%s %q: %v, want accepted %t", c.name, text, err, accepted)
+			}
+		}
+	}
+}
+
+func TestAListOfMoreThanOneElementHasAtMostFourMebibytes(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", oauthwire.MaxUseBytes*2/3)
+	rows := map[string]string{
+		"own_uses":         `{"number":N,"kind":"use","session":"s","session_sha256":null,"person":"` + long + `","projects":[],"unresolved":false,"transcript_sources":null,"registration":null,"registered_at":null,"transcript_sources_at":null}`,
+		"broker_uses":      `{"number":N,"kind":"use","session":"s","principal":null,"person":"` + long + `","service":null,"held_for":null,"project_scope":null,"projects":[],"first_token_at":null,"principals":[],"use_number":null,"own":null,"covered_by":[]}`,
+		"sessions_to_seal": `"` + long + `"`,
+	}
+	for member, row := range rows {
+		for _, c := range []struct {
+			elements []string
+			accepted bool
+		}{
+			{[]string{row}, true},
+			{[]string{strings.Replace(row, long, long+long, 1)}, true},
+			{[]string{row, row}, false},
+		} {
+			for i := range c.elements {
+				c.elements[i] = strings.Replace(c.elements[i], `"number":N`, `"number":`+strconv.Itoa(i+1), 1)
+			}
+			answer := strings.Replace(wholeUseAnswer, `"`+member+`":[]`, `"`+member+`":[`+strings.Join(c.elements, ",")+`]`, 1)
+			if _, err := oauthwire.DecodeUseConfirmation([]byte(answer)); (err == nil) != c.accepted {
+				t.Errorf("%s with %d elements in %d bytes: %v, want accepted %t", member, len(c.elements), len(answer), err, c.accepted)
+			}
 		}
 	}
 }

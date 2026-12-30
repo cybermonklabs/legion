@@ -32,5 +32,9 @@ func ownUseProof(ctx context.Context, tx pgx.Tx, numbers []int64, complete bool)
 			notHeld = append(notHeld, number)
 		}
 	}
-	return held, notHeld, rows.Err()
+	if err := rows.Err(); err != nil {
+		return held, notHeld, err
+	}
+	held, err = oauthwire.WithinUseBytes(held)
+	return held, notHeld, err
 }

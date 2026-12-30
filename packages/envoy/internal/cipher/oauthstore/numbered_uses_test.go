@@ -172,30 +172,87 @@ func TestUseBatchesConfirmOnlyCarriedRowsAndRejectObsoleteReset(t *testing.T) {
 	}
 }
 
-func TestAMessageCarriesAtMostFourMebibytesOfUses(t *testing.T) {
+func TestAMessageCarriesAtMostFourMebibytesOfEachKindOfRow(t *testing.T) {
+	t.Parallel()
+	for name, long := range map[string]string{"rows of 3 MiB": strings.Repeat("a", 3<<20), "rows of 1 MiB that JSON writes with 6": strings.Repeat("<", 1<<20)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newStore(t)
+			own := make([]oauthwire.OwnSessionUse, 2)
+			for i, session := range []string{"first", "second"} {
+				use := numberedUse(session, factsIssued)
+				use.Person = &long
+				if _, err := s.RecordUse(t.Context(), use); err != nil {
+					t.Fatal(err)
+				}
+				own[i] = oauthwire.OwnSessionUse{Number: int64(i + 1), Kind: oauthwire.OwnUseRecord, Session: "own-" + session, Person: &long, TranscriptSources: json.RawMessage("null")}
+			}
+			for i, session := range []string{"first", "second"} {
+				batch, err := s.UseBatch(t.Context())
+				var uses []string
+				for _, use := range batch.Request.Uses {
+					if use.Kind == oauthwire.UseRecord {
+						uses = append(uses, use.Session)
+					}
+				}
+				if err != nil || !slices.Equal(uses, []string{session}) {
+					t.Fatalf("a page of two long uses holds the uses of %v, %v; want the one of %s alone", uses, err, session)
+				}
+				answer := useAnswer(batch, nil)
+				answer.OwnUses, answer.OwnNewest = own[i:i+1], own[i].Number
+				if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range own {
+				batch, err := s.UseBatch(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := useAnswer(batch, nil)
+				answer.MissingOwn = []int64{1, 2}[i:]
+				if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
+					t.Fatal(err)
+				}
+				batch, err = s.UseBatch(t.Context())
+				if err != nil || len(batch.Request.OwnUses) != 1 || batch.Request.OwnUses[0].Number != own[i].Number || len(batch.Request.NotHeldOwn) != 0 {
+					t.Fatalf("a message that sends back long rows of Dispatch's own has %d of them and lacks %v, %v; want %d alone", len(batch.Request.OwnUses), batch.Request.NotHeldOwn, err, own[i].Number)
+				}
+			}
+			sendsWholeRecord(t, s)
+		})
+	}
+}
+
+func TestEachAnswerMovesTheListOfSealsOn(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
-	long := strings.Repeat("a", 3<<20)
-	for _, session := range []string{"first", "second"} {
-		use := numberedUse(session, factsIssued)
-		use.Person = &long
-		if _, err := s.RecordUse(t.Context(), use); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, session := range []string{"first", "second"} {
+	on, first, second := true, "first", "second"
+	for _, c := range []struct {
+		name   string
+		on     *bool
+		since  *string
+		cursor string
+	}{
+		{"the rules are turned on", &on, &first, ""},
+		{"the rules stay on", &on, &first, "place-1"},
+		{"Dispatch cannot tell about the rules", nil, nil, "place-2"},
+		{"the rules were turned on again", &on, &second, ""},
+	} {
 		batch, err := s.UseBatch(t.Context())
-		var uses []string
-		for _, use := range batch.Request.Uses {
-			if use.Kind == oauthwire.UseRecord {
-				uses = append(uses, use.Session)
-			}
-		}
-		if err != nil || !slices.Equal(uses, []string{session}) {
-			t.Fatalf("a page of two uses with 3 MiB each holds the uses of %v, %v; want the one of %s alone", uses, err, session)
-		}
-		if err := s.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
+		if err != nil {
 			t.Fatal(err)
+		}
+		answer := useAnswer(batch, c.on)
+		answer.RowRulesSince, answer.SessionsToSeal, answer.SealCursor, answer.SealsComplete = c.since, []string{"named"}, c.cursor, false
+		if c.cursor == "" {
+			answer.SealCursor = "a place in the list that ended"
+		}
+		if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
+			t.Fatal(err)
+		}
+		if batch, err = s.UseBatch(t.Context()); err != nil || batch.Request.SealCursor != c.cursor {
+			t.Errorf("%s: the next message goes on from %q, %v; want %q", c.name, batch.Request.SealCursor, err, c.cursor)
 		}
 	}
 }

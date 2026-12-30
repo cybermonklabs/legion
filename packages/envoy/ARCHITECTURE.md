@@ -1163,7 +1163,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Nullable claims preserve unknown versus explicit empty identity.
 
 - Two uses are the same one if they differ in the project scope or in the time of the first token alone, whatever their numbers are.
-  An issuance holds for every number of its use, so a token whose use has one adds no row when it is stored.
+  What Dispatch confirmed and what the broker issued holds for every number of the use, so a token whose use has an issuance adds no row when it is stored.
   If that token is the older one, its deletion adds the earlier time.
   A credential that adds no row wakes no sender, since Dispatch has nothing to learn from it.
 
@@ -1184,7 +1184,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch hides what a session wrote from whoever may not see a project that the session had read, so it needs each use before the session can read with it.
   The broker sends Dispatch its record in the order of the numbers, and with the row rules on it issues a new use of a sealed session only once Dispatch has confirmed that use.
   A session is sealed once Dispatch knows a use of it.
-  A process that has just started treats each session as sealed, until it and Dispatch have sent each other all their rows.
+  A use is new where it brings a person, a service without a person or a project that no confirmed use of the session has, and no settled row of Dispatch's own.
+  Whether a confirmed use was ever issued does not count, since Dispatch hides the session's writing for it either way.
+  An issuance names the rows that cover its use, 500 at most, and a use that needs more counts as new.
+  A process that has just started treats each session as sealed, until it and Dispatch have sent each other all their rows and each session in them has its seal.
   A row of Dispatch's own that it could not settle (`unresolved`) seals its session and gives it nothing: neither its person nor its projects are known there.
   Each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
 
@@ -1211,6 +1214,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The decoder refuses a row that holds a member of another kind of row, a member that differs from a known one in its letter case alone, or an empty project.
   Such a row would be stored for good while no reader sees what it says.
+  It also refuses a text that PostgreSQL cannot store and a list above 4 MiB, because an answer that fails later, in the store or at the limit of its body, comes back unchanged each time.
 
 - `session_use` in an introspection answer is what the token itself stores, not a row of the record and no proof of one.
   A caller compares it with the record by these facts.
