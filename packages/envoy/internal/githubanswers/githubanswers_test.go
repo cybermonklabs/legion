@@ -105,6 +105,12 @@ var gitHubAnswerPaths = []row{
 	{key: "internal/cipher/secrets/githubapp_operation.go: http.Client literal in GitHubApp.withoutRedirects", is: wrapsPre + "internal/cipher/appops: Executor.Do"},
 	{key: "internal/cipher/secrets/kubernetes.go: http.Client literal in KubernetesAPI.connect", is: notGitHub + "the Kubernetes API"},
 	{key: "internal/cipher/secrets/mintcall.go: http.Client literal in var ownClient", is: wrapsPre + "internal/cipher/secrets: GitHubApp.gitHubCall"},
+	// Dispatch's API test support (apitest): a test's own transports and clients, which carry no
+	// answer of GitHub's.
+	{key: "internal/dispatch/api/apitest/forward_merges.go: RoundTripFunc.RoundTrip", is: notGitHub + "a test's function as a transport, built with the testhooks tag alone, which answers itself or sends the request on to the test's own server"},
+	{key: "internal/dispatch/api/apitest/keyed_detached.go: http.Client literal in KeyedPostContext", is: notGitHub + "a keyed POST to the test's own Dispatch server (httptest)"},
+	{key: "internal/dispatch/api/apitest/session_program.go: http.Client literal in var unsubscribeClient", is: notGitHub + "the test's own session listener and Dispatch server"},
+	{key: "internal/dispatch/api/apitest/workflow_joined_merger.go: JoinedContentGitTransport.RoundTrip", is: notGitHub + "a test fixture of GitHub's git API on a loopback host, answered from a local repository or passed to that loopback host; it refuses any other host"},
 	// Beneath githubapp's counted transport (buildREST): every answer it handles passes the counter.
 	{key: "internal/dispatch/accesslog/accesslog.go: gitHubTransport.RoundTrip", is: wrapsPre + countingRT},
 	{key: "internal/dispatch/githubapp/artifact.go: RoundTrip call in Client.ArtifactZip", is: wrapsPre + countingRT},
@@ -273,6 +279,12 @@ var rateStatusSites = []allowedStatus{
 	{key: "internal/cipher/proxy/bound.go: Server.carryRead", reason: "the 403 the Airlock's own grantRefusal answers for a grant it refused, no GitHub answer"},
 	{key: "internal/cipher/secrets/mintcall.go: rateLimited", count: 3, reason: "a GitHub answer the rule reads (githubrate.ReadBody) counts rate_limited by the rule's class, an unclassified one for a 429 alone, since a 429 is always a refusal, and only where the mint's own reading (named) names a rate limit too; its other 429s are the Kubernetes API's and that reading's"},
 	{key: "internal/cipher/secrets/slacklogin.go: SlackLogin.exchange", count: 2, reason: "Slack's 429 to a token refresh, no GitHub answer"},
+	{key: "internal/dispatch/api/apitest/architecture_source.go: FakeGitHubApp.Handler", reason: "the tests' fake GitHub App, which writes the status a test sets, a Retry-After beside a 429; it answers, and reads no answer"},
+	{key: "internal/dispatch/api/apitest/caller_share.go: ServeAndReadDBms", reason: "a test's check that Dispatch's own handler answered no 429, no GitHub answer"},
+	{key: "internal/dispatch/api/apitest/contract.go: ContractRig.ApproveMachineLogin", reason: "a test's check of Dispatch's own 403 CODE_MISMATCH, no GitHub answer"},
+	{key: "internal/dispatch/api/apitest/read_only_token.go: NotTheGatesRefusal", reason: "a test's check of Dispatch's own 403 gate refusal, no GitHub answer"},
+	{key: "internal/dispatch/api/apitest/role_route_reply.go: ReplyRefused", reason: "a test's check of Dispatch's own 403 REPLY_FORBIDDEN, no GitHub answer"},
+	{key: "internal/dispatch/api/apitest/session_person.go: RequireSessionOfAnotherPersonRefused", reason: "a test's check of Dispatch's own 403 ACTOR_SESSION_MISMATCH, no GitHub answer"},
 	{key: "internal/dispatch/api/request_keys.go: storedAnswer", reason: "Dispatch's own 403 answer, kept for the replay of its idempotency key, no GitHub answer"},
 	{key: "internal/dispatch/api/settings_delivery.go: server.putDeliverySettings", reason: "a 403 that githubapp.AsRateLimit, the case before it, did not take for a rate limit: the App cannot read the workflows"},
 	{key: "internal/dispatch/cireconcile/heads.go: Reconciler.readRerunJobs", reason: "an Actions page's 403 that githubapp's read did not take for a rate limit (that is a RateLimitError, not an ActionsPageStatusError) ends the retries"},
