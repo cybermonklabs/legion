@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/emptydisk"
 	"github.com/sjawhar/envoy/hubcompare"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 func main() {
@@ -91,11 +91,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 					return refuse(errors.New("--peer repeats a server"))
 				}
 			}
-			u, err := url.Parse(address)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-				return refuse(errors.New("--peer requires an http(s) monitoring origin"))
+			endpoint := hubcompare.Endpoint{Name: name, URL: address}
+			if _, err := endpoint.Origin(); err != nil {
+				return refuse(err)
 			}
-			peers = append(peers, hubcompare.Endpoint{Name: name, URL: address})
+			peers = append(peers, endpoint)
 		}
 	} else {
 		if !dnsLabel(*namespace) || !dnsLabel(*headless) {
@@ -107,7 +107,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 			}
 		}
 	}
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := redirects.Refused(&http.Client{Timeout: 5 * time.Second})
 	defer client.CloseIdleConnections()
 	source := emptydisk.FileSource{Files: os.DirFS("/"), PermissionFile: *permissionFile, LackingDir: *lackingDir, Peers: peers, Monitor: hubcompare.Monitor{Client: client}, Server: *server}
 	gate := emptydisk.Gate{StoreDir: *storeRoot, Server: *server, Servers: servers, Source: source, Log: slog.New(slog.NewJSONHandler(stderr, nil))}

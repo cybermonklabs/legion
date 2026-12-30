@@ -21,7 +21,7 @@ func TestRecoveryPermissionWritesOneServerAndRemovesIt(t *testing.T) {
 	if err != nil || len(permission.Servers) != 1 || !permission.Allows("n1", at) {
 		t.Fatalf("permission=%v error=%v", permission, err)
 	}
-	if err := writer.Permit(context.Background(), StartPermission{Server: "n2", Now: at, Expires: at.Add(time.Hour), Second: true, Survivor: hubcompare.Snapshot{Enabled: true, PendingEntries: new(uint64(0))}}); err != nil {
+	if err := writer.PermitSecond(context.Background(), StartPermission{Server: "n2", Now: at, Expires: at.Add(time.Hour)}, "n0", hubcompare.Snapshot{Reading: hubcompare.Reading{Server: "n0", Start: at}, PendingEntries: new(uint64(0))}); err != nil {
 		t.Fatal(err)
 	}
 	permission, err = DecodePermissions([]byte(store.data[PermissionDataKey]))
@@ -40,9 +40,15 @@ func TestRecoveryPermissionWritesOneServerAndRemovesIt(t *testing.T) {
 func TestRecoverySecondWaitsForExplicitSnapshotZero(t *testing.T) {
 	t.Parallel()
 	at := time.Now()
-	for _, snapshot := range []hubcompare.Snapshot{{Enabled: true}, {Enabled: true, PendingEntries: new(uint64(1))}, {PendingEntries: new(uint64(0))}} {
+	for _, snapshot := range []hubcompare.Snapshot{
+		{Reading: hubcompare.Reading{Server: "n0", Start: at}},
+		{Reading: hubcompare.Reading{Server: "n0", Start: at}, PendingEntries: new(uint64(1))},
+		{PendingEntries: new(uint64(0))},
+		{Reading: hubcompare.Reading{Server: "other", Start: at}, PendingEntries: new(uint64(0))},
+		{Reading: hubcompare.Reading{Server: "n0"}, PendingEntries: new(uint64(0))},
+	} {
 		store := &permissionMemory{version: "v1", data: map[string]string{}}
-		err := (RecoveryPermissions{Store: store}).Permit(context.Background(), StartPermission{Server: "n2", Now: at, Expires: at.Add(time.Hour), Second: true, Survivor: snapshot})
+		err := (RecoveryPermissions{Store: store}).PermitSecond(context.Background(), StartPermission{Server: "n2", Now: at, Expires: at.Add(time.Hour)}, "n0", snapshot)
 		if err == nil || store.writes != 0 {
 			t.Fatalf("second server permitted without settled survivor: %v", err)
 		}
@@ -82,4 +88,17 @@ func (m *permissionMemory) Write(_ context.Context, version string, data map[str
 	m.writes++
 	m.data = data
 	return nil
+}
+
+func TestRecoverySecondRequiresDistinctNamedSurvivor(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	for _, name := range []string{"", "n2"} {
+		store := &permissionMemory{data: map[string]string{}}
+		snapshot := hubcompare.Snapshot{Reading: hubcompare.Reading{Server: name, Start: at}, PendingEntries: new(uint64(0))}
+		err := (RecoveryPermissions{Store: store}).PermitSecond(t.Context(), StartPermission{Server: "n2", Now: at, Expires: at.Add(time.Hour)}, name, snapshot)
+		if err == nil || store.writes != 0 {
+			t.Fatalf("second start accepted survivor %q: %v", name, err)
+		}
+	}
 }

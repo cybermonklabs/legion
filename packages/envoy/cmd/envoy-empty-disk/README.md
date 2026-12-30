@@ -1,13 +1,13 @@
 # Empty-disk admission
 
 `envoy-empty-disk` runs as the `envoy-empty-disk` init container before `nats-server` starts.
-The NATS hub image carries `/usr/local/bin/envoy-empty-disk`; the Envoy application image does not.
+Deployment must put `/usr/local/bin/envoy-empty-disk` in the NATS hub image and run it before `nats-server`; those external changes are not implemented by this source package.
 It reads the disk and mounted ConfigMaps, and reads the other servers' monitoring ports.
 It changes no disk, ConfigMap or Kubernetes object and needs no Kubernetes API rights.
 
 ## Hub image build
 
-The hub image's build pins one full source commit of this repository that contains this command.
+The hub image's build must pin one full source commit of this repository that contains this command.
 Fetch that exact commit into a build stage, set its work directory to `packages/envoy`, and compile with the Go toolchain version in that commit's `go.mod`.
 The recipe for each image architecture is:
 
@@ -27,10 +27,10 @@ The init container uses the same pinned NATS hub image as `nats-server`.
 
 `--store-dir` is the configured `jetstream.store_dir` root, for example `/data`.
 It is not `/data/jetstream` unless that is the actual configured root.
-NATS appends `jetstream` to this root, then stores the metadata group's peer state at `<root>/jetstream/<system-account>/_js_/_meta_/peers.idx`.
-The gate discovers the account directory and checks the peer-state header and length.
-A disk with this state passes before any permission or lacking-server file is read.
-Stream files alone do not make a disk whole.
+NATS appends `jetstream` to this root, then stores the metadata group under `<root>/jetstream/<system-account>/_js_/_meta_`.
+The gate discovers the account directory and requires a nonempty `<n>.blk` file in its `msgs` directory or a nonempty `snap.<term>.<index>` file in its `snapshots` directory.
+A peer identity file (`peers.idx`), empty log blocks, staged temporary files and stream files alone do not make a disk whole.
+A disk with a metadata log or snapshot passes before any permission or lacking-server file is read.
 
 ## Deployment contract
 
@@ -77,15 +77,45 @@ Readers use `DecodePermissions`.
 Each map entry names one exact server and its expiry.
 A permission admits that server only while its expiry is in the future and no more than one hour ahead.
 An expired permission, an unrelated server, malformed input or an unreadable file grants nothing.
+When a permission file is present or unreadable for a reason other than absence, the command logs the rejected permission's reason and this server's name without logging file contents.
+Rejection does not replace or weaken the peer checks.
 A recovery writes one server's permission immediately before its empty start, then removes it when the operation ends.
+Where two servers are lost, the person first waits until the survivor names no metadata leader, then stops it and starts it again, as in steps 2 and 3 of the recovery.
+Only then does the first empty server start.
+This order applies to permissions written by hand as well as recovery.
 After the first replacement starts, a recovery must read the survivor's explicit `meta_cluster.snapshot.pending_entries` value as zero before permitting the second replacement.
 A missing value is not zero.
 Initial installation and a wholly lost hub need their own explicit permissions.
 
+Two servers count as still running only while every group with three copies has a leader.
+Then neither is restarted.
+While one of the two still fills, the empty server waits, and it joins by itself once that one is whole.
+A person permits the empty server here only where both others are whole and the gate cannot see it, for example where messages end by an age of their own.
+The comparison by content of the store that the alarm names shows whether they are whole.
+
+The server that still fills counts as lost as well in two cases:
+
+- A group has no leader although both servers run, since the server that still fills holds nothing of that group.
+- Its filling has stopped: it still lacks messages of at least one store that the survivor has, and in ten minutes it has made up none of them in any such store.
+  New messages that both servers take do not count as made up, and neither does a gap that shrinks only because messages end by their age.
+
+A permission for the empty server alone is then wrong: the two servers without all messages could elect each other.
+The person takes the order for two lost servers, with these steps before the half-filled server stops:
+
+1. Hold the writers.
+2. Check that each group that has a leader, the metadata group included, shows the survivor current with lag 0, and that in no store the survivor's last sequence is below the half-filled server's.
+3. Compare the first sequence, the last sequence and the count of messages of each store on both servers, over two minutes where messages end by age.
+   Where they differ, compare that store by content: the survivor lacks nothing that the half-filled server has.
+4. Where step 2 or 3 does not hold, empty nothing and leave the alarm raised.
+5. Keep the half-filled server's old disk, or a snapshot of it, until the comparison at the end of the recovery is green.
+
+No run by hand has passed this recovery.
+Until one has, write no permission in this state, empty nothing, and ask INFRA-7052's architect.
+
 `RecoveryPermissions` operates through the recovery's `PermissionStore` adapter.
 The adapter reads `PermissionConfigMap` and writes its data with the resource version it read; a conflict is an error.
 `Permit(StartPermission)` replaces the prior ordered permission with exactly one server.
-For a second empty start, it refuses without the survivor's enabled-JetStream reading and explicit zero `PendingEntries`.
+`PermitSecond(ctx, start, survivorName, snapshot)` refuses a second empty start without that survivor's process identity and explicit zero `PendingEntries` from a successful JetStream reading.
 The recovery calls `Remove` when that operation ends.
 `hubcompare.Monitor.Read` supplies this snapshot value without interpreting a missing field as zero.
 
@@ -93,23 +123,32 @@ Without a permission, an empty server requires both other servers' full `/health
 
 An unmarked `envoy-lacking-servers` entry naming either other server makes that peer not whole.
 The gate uses `topology.ReadLackingEntry`; malformed entries do not admit the server.
+Valid entries for the other hub's `envoy-nats-0..2` or `envoy-nats-accounts-0..2` names do not make this hub's peers lacking.
 A one-replica watch is not a replicated reader and needs no follower evidence.
 Every required follower must be current, online and at lag zero in its group's leader's own reading.
 A peer restart cancels the accumulated passes.
 
-While waiting, the JSON log message is `envoy_empty_disk_waiting`, with `server`, `unmet` and `waited` fields.
-After ten minutes, the message is `envoy_empty_disk_alarm`, still naming the unmet stores or evidence.
+While waiting, the JSON log message is `envoy_empty_disk_waiting`, with `server`, `permission`, `unmet` and `waited` fields.
+After ten minutes, the message is `envoy_empty_disk_alarm`, naming unmet stores and both servers' latest first, last, messages and gap figures, or the unavailable evidence.
+While a server's health or a group is unmet, both messages also name each store whose comparison has passed but whose figures differ in that reading.
+So a server that still fills shows whether it goes on: in the lines of ten minutes, compare how many messages it lacks of each store.
+A store that is not named held the same figures on both servers in that reading, unless the line says that items were omitted.
+A group without a leader has a text of its own, `<group>: no leader although <server> and <server> run; <server> still fills`.
+The server that still fills is the one of the two that does not answer 200 on its full `/healthz`; where neither or both do, the text names none.
+Each line limits its unmet text to 8 KiB and its reader reasons to 32, with an omitted-item count when needed, and keeps groups without a leader first.
 The process keeps waiting and rereading every five seconds; the alarm is not a timeout or an admission permission.
 Deployment alerts consume this fixed signal and distinguish this init container from other unready pods.
 
 ## Shared comparison
 
 `github.com/sjawhar/envoy/hubcompare` owns the comparison used by admission and recovery.
-`Monitor.Read` returns each server's local store state, not a leader's aggregate copy, with process identity reads before and after the monitoring calls.
+`Monitor.ReadAll` returns each server's local store state, not a leader's aggregate copy, with all process identities read before and after both inventories.
 `Comparison.Observe` retains passes per store and resets them when either process start changes.
+A transient failed monitoring read prevents admission on that read but preserves completed passes.
+A later reading with equal ends and different counts invalidates a symmetric comparison's earlier pass.
 `Current.Observe` retains the leader's replicated-group passes, also reset by a required process's new start.
 `Pair.Observe` is the reusable two-server, one-store rule for a recovery that supplies its own monitoring evidence.
-`Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery: over at least one minute, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
+`Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery: after at least one minute, within the trailing minute alone, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
 Equal figures pass immediately; a damaged reference may have fewer messages or a shorter sequence range.
 Candidate restarts cancel those passes; a reference restart clears unfinished ranges only.
 The recovery resets every related comparison when either required surviving server restarts.

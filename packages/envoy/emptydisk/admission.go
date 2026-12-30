@@ -3,16 +3,15 @@ package emptydisk
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/hubcompare"
@@ -77,8 +76,8 @@ func (p Permissions) Allows(server string, now time.Time) bool {
 	return exists && expiry.After(now) && !expiry.After(now.Add(time.Hour))
 }
 
-// HasMetadata checks NATS's persisted metadata peer state under its configured store root.
-// NATS appends jetstream and places metadata under its system account's _js_/_meta_ directory.
+// HasMetadata checks for a nonempty metadata log or snapshot under NATS's configured store root.
+// A peer identity file alone contains no metadata-group state.
 func HasMetadata(storeRoot string) (bool, error) {
 	accounts, err := os.ReadDir(filepath.Join(storeRoot, "jetstream"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -91,37 +90,54 @@ func HasMetadata(storeRoot string) (bool, error) {
 		if !account.IsDir() {
 			continue
 		}
-		file, err := os.Open(filepath.Join(storeRoot, "jetstream", account.Name(), "_js_", "_meta_", "peers.idx"))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		var header [8]byte
-		_, readErr := io.ReadFull(file, header[:])
-		state, statErr := file.Stat()
-		closeErr := file.Close()
-		if readErr != nil {
-			continue
-		}
-		if err := errors.Join(statErr, closeErr); err != nil {
-			return false, err
-		}
-		peers := uint64(binary.LittleEndian.Uint32(header[4:]))
-		if state.Mode().IsRegular() && uint64(state.Size()) >= 8+8*peers {
-			return true, nil
+		meta := filepath.Join(storeRoot, "jetstream", account.Name(), "_js_", "_meta_")
+		for _, directory := range []string{"msgs", "snapshots"} {
+			entries, err := os.ReadDir(filepath.Join(meta, directory))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			for _, entry := range entries {
+				if directory == "msgs" && !isMetadataBlock(entry.Name()) {
+					continue
+				}
+				if directory == "snapshots" && !isMetadataSnapshot(entry.Name()) {
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return false, err
+				}
+				if info.Mode().IsRegular() && info.Size() > 0 {
+					return true, nil
+				}
+			}
 		}
 	}
 	return false, nil
 }
 
+func isMetadataBlock(name string) bool {
+	var block uint64
+	n, err := fmt.Sscanf(name, "%d.blk", &block)
+	return err == nil && n == 1 && name == fmt.Sprintf("%d.blk", block)
+}
+
+func isMetadataSnapshot(name string) bool {
+	var term, index uint64
+	n, err := fmt.Sscanf(name, "snap.%d.%d", &term, &index)
+	return err == nil && n == 2 && name == fmt.Sprintf("snap.%d.%d", term, index)
+}
+
 // Evidence is one permission, lacking-server and peer-monitor reading.
 // A nil Lacking map means that the external object was not readable.
 type Evidence struct {
-	Permissions Permissions
-	Lacking     map[string]string
-	Peers       []hubcompare.Snapshot
+	Permissions         Permissions
+	PermissionRejection string
+	Lacking             map[string]string
+	Peers               []hubcompare.Snapshot
 }
 
 // Source reads the mounted admission objects and each peer's own monitoring endpoints.
@@ -158,12 +174,13 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 		return []string{"hub server names must be distinct"}
 	}
 	if evidence.Lacking == nil {
-		a.Reset()
 		return []string{topology.LackingServers + " is unavailable"}
 	}
 	var unmet []string
+	knownServers := [9]string{"envoy-nats-0", "envoy-nats-1", "envoy-nats-2", "envoy-nats-accounts-0", "envoy-nats-accounts-1", "envoy-nats-accounts-2"}
+	copy(knownServers[6:], servers)
 	for key, value := range evidence.Lacking {
-		entry, err := topology.ReadLackingEntry(value, servers)
+		entry, err := topology.ReadLackingEntry(value, knownServers[:])
 		if err != nil {
 			unmet = append(unmet, fmt.Sprintf("%s entry %s: %v", topology.LackingServers, key, err))
 			continue
@@ -173,12 +190,10 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 		}
 	}
 	if len(unmet) != 0 {
-		a.Reset()
 		slices.Sort(unmet)
 		return unmet
 	}
 	if len(evidence.Peers) != 2 {
-		a.Reset()
 		return []string{"both other servers' monitoring is required"}
 	}
 	byName := make(map[string]hubcompare.Snapshot, 2)
@@ -188,13 +203,14 @@ func (a *Admission) Observe(now time.Time, server string, servers []string, evid
 	left, haveLeft := byName[peers[0]]
 	right, haveRight := byName[peers[1]]
 	if !haveLeft || !haveRight {
-		a.Reset()
 		return []string{"monitor readings do not name both other servers"}
 	}
-	unmet = append(unmet, a.current.Observe(evidence.Peers, peers)...)
-	unmet = append(unmet, hubcompare.UnmetText(a.comparison.Observe(now, left.Reading, right.Reading))...)
-	slices.Sort(unmet)
-	return unmet
+	stores := a.comparison.Observe(now, left.Reading, right.Reading)
+	groups := a.current.Observe(evidence.Peers, peers)
+	if len(groups) != 0 {
+		stores = hubcompare.Differing(stores, left.Reading, right.Reading)
+	}
+	return append(hubcompare.UnmetText(stores), groups...)
 }
 
 // Gate runs before nats-server and changes no disk, permission or Kubernetes object.
@@ -251,7 +267,6 @@ func (g Gate) Run(ctx context.Context) error {
 		}
 		var unmet []string
 		if err != nil {
-			admission.Reset()
 			unmet = []string{err.Error()}
 		} else {
 			unmet = admission.Observe(at, g.Server, g.Servers, evidence)
@@ -263,9 +278,38 @@ func (g Gate) Run(ctx context.Context) error {
 		if at.Sub(began) >= 10*time.Minute {
 			message = AlarmMessage
 		}
-		g.Log.Log(ctx, slog.LevelWarn, message, "server", g.Server, "unmet", unmet, "waited", at.Sub(began))
+		g.Log.Log(ctx, slog.LevelWarn, message, "server", g.Server, "permission", evidence.PermissionRejection, "unmet", boundedUnmet(unmet), "waited", at.Sub(began))
 		if err := sleep(ctx, 5*time.Second); err != nil {
 			return err
 		}
 	}
+}
+
+// boundedUnmet keeps a log line short. A group without a leader decides what a person does, so it comes first.
+func boundedUnmet(unmet []string) []string {
+	const textLimit = 8 << 10
+	const readerLimit = 32
+	var kept []string
+	used, readers := 0, 0
+	for _, noLeader := range []bool{true, false} {
+		for _, reason := range unmet {
+			if strings.Contains(reason, hubcompare.NoLeader) != noLeader {
+				continue
+			}
+			reader := strings.HasPrefix(reason, "consumer/")
+			over := used+len(reason) > textLimit || (reader && readers == readerLimit)
+			if over {
+				continue
+			}
+			if reader {
+				readers++
+			}
+			used += len(reason)
+			kept = append(kept, reason)
+		}
+	}
+	if len(kept) < len(unmet) {
+		kept = append(kept, fmt.Sprintf("%d additional unmet items omitted", len(unmet)-len(kept)))
+	}
+	return kept
 }

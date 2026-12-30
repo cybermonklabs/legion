@@ -8,33 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/hubcompare/hubcomparetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMonitorOnRealThreeReplicaStoreAndWatch(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	js := cluster.JetStream(t)
-	if _, err := js.AddStream(&nats.StreamConfig{Name: "BUSY", Subjects: []string{"busy.>"}, Storage: nats.FileStorage, Replicas: 3, MaxMsgsPerSubject: 1, MaxAge: time.Hour}); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 5 {
-		if _, err := js.Publish("busy.key", []byte{byte(i)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := js.AddConsumer("BUSY", &nats.ConsumerConfig{Durable: "watch", AckPolicy: nats.AckExplicitPolicy, Replicas: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: "NO_AGE", Subjects: []string{"no_age"}, Storage: nats.FileStorage, Replicas: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer("NO_AGE", &nats.ConsumerConfig{Durable: "inherited", AckPolicy: nats.AckExplicitPolicy}); err != nil {
-		t.Fatal(err)
-	}
+	cluster := hubcomparetest.Cluster(t)
 	client := &http.Client{Timeout: time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	defer client.CloseIdleConnections()
 	monitor := Monitor{Client: client}

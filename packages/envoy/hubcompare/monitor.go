@@ -18,6 +18,15 @@ type Endpoint struct {
 	URL  string
 }
 
+// Origin validates the monitoring address shared by the command and monitor.
+func (e Endpoint) Origin() (*url.URL, error) {
+	base, err := url.Parse(e.URL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Path != "" && base.Path != "/") {
+		return nil, fmt.Errorf("invalid monitoring address for %q", e.Name)
+	}
+	return base, nil
+}
+
 // Replica is the group leader's view of a follower. NATS omits a zero lag on the wire.
 type Replica struct {
 	Name    string `json:"name"`
@@ -36,7 +45,6 @@ type Group struct {
 type Snapshot struct {
 	Reading        Reading
 	Healthy        bool
-	Enabled        bool
 	Groups         map[string]Group
 	PendingEntries *uint64
 }
@@ -96,40 +104,59 @@ type jsInfo struct {
 	} `json:"account_details"`
 }
 
-// Read asks for each server's local inventory and brackets it with process identity reads.
+// Read asks for one server's local inventory, bracketed by process identity reads.
 func (m Monitor) Read(ctx context.Context, endpoint Endpoint) (Snapshot, error) {
-	if m.Client == nil {
-		return Snapshot{}, errors.New("monitor client is required")
-	}
-	base, err := url.Parse(endpoint.URL)
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Path != "" && base.Path != "/") {
-		return Snapshot{}, fmt.Errorf("invalid monitoring address for %q", endpoint.Name)
-	}
-	var before, after process
-	if err := m.read(ctx, base, "/varz", &before); err != nil {
-		return Snapshot{}, err
-	}
-	if before.Name != endpoint.Name || before.ID == "" || before.Start.IsZero() {
-		return Snapshot{}, fmt.Errorf("monitoring address for %s reports an incomplete or different process identity", endpoint.Name)
-	}
-	enabled := m.read(ctx, base, "/healthz?js-enabled-only=true", nil) == nil
-	var info jsInfo
-	if err := m.read(ctx, base, "/jsz?accounts=true&streams=true&consumers=true&config=true&raft=true", &info); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot, err := localSnapshot(before, info)
+	snapshots, err := m.ReadAll(ctx, []Endpoint{endpoint})
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snapshot.Enabled = enabled
-	snapshot.Healthy = m.read(ctx, base, "/healthz", nil) == nil
-	if err := m.read(ctx, base, "/varz", &after); err != nil {
-		return Snapshot{}, err
+	return snapshots[0], nil
+}
+
+// ReadAll brackets all inventories together with every server's process identity,
+// so a restart between different servers' inventory reads invalidates the reading.
+func (m Monitor) ReadAll(ctx context.Context, endpoints []Endpoint) ([]Snapshot, error) {
+	if m.Client == nil && len(endpoints) != 0 {
+		return nil, errors.New("monitor client is required")
 	}
-	if before.Name != after.Name || before.ID != after.ID || !before.Start.Equal(after.Start) {
-		return Snapshot{}, fmt.Errorf("%s restarted during its monitoring reads", endpoint.Name)
+	bases := make([]*url.URL, len(endpoints))
+	before := make([]process, len(endpoints))
+	for i, endpoint := range endpoints {
+		base, err := endpoint.Origin()
+		if err != nil {
+			return nil, err
+		}
+		bases[i] = base
+		if err := m.read(ctx, base, "/varz", &before[i]); err != nil {
+			return nil, fmt.Errorf("read peer %s identity: %w", endpoint.Name, err)
+		}
+		if before[i].Name != endpoint.Name || before[i].ID == "" || before[i].Start.IsZero() {
+			return nil, fmt.Errorf("monitoring address for %s reports an incomplete or different process identity", endpoint.Name)
+		}
 	}
-	return snapshot, nil
+	snapshots := make([]Snapshot, len(endpoints))
+	for i, endpoint := range endpoints {
+		var info jsInfo
+		if err := m.read(ctx, bases[i], "/jsz?accounts=true&streams=true&consumers=true&config=true&raft=true", &info); err != nil {
+			return nil, fmt.Errorf("read peer %s: %w", endpoint.Name, err)
+		}
+		snapshot, err := localSnapshot(before[i], info)
+		if err != nil {
+			return nil, fmt.Errorf("read peer %s: %w", endpoint.Name, err)
+		}
+		snapshot.Healthy = m.read(ctx, bases[i], "/healthz", nil) == nil
+		snapshots[i] = snapshot
+	}
+	for i, endpoint := range endpoints {
+		var after process
+		if err := m.read(ctx, bases[i], "/varz", &after); err != nil {
+			return nil, fmt.Errorf("read peer %s identity: %w", endpoint.Name, err)
+		}
+		if before[i].Name != after.Name || before[i].ID != after.ID || !before[i].Start.Equal(after.Start) {
+			return nil, fmt.Errorf("%s restarted during its monitoring reads", endpoint.Name)
+		}
+	}
+	return snapshots, nil
 }
 
 func (m Monitor) read(ctx context.Context, base *url.URL, path string, into any) error {
@@ -257,6 +284,9 @@ func consumerReplicas(consumer consumerDetail, stream *streamConfig) int {
 	return replicas
 }
 
+// NoLeader is in the reason of each group that has no leader although every required server runs.
+const NoLeader = "no leader although"
+
 // Current retains each group's successful leader reading until a required server restarts.
 type Current struct {
 	starts map[string]time.Time
@@ -267,12 +297,15 @@ type Current struct {
 func (c *Current) Reset() { *c = Current{} }
 
 // Observe requires full health now and a leader's current, online, zero-lag evidence per group.
+// The reason of a group without a leader names the one server that fails its full health check,
+// since a server that holds nothing of such a group never passes it.
 func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 	if c.starts == nil {
 		c.starts = make(map[string]time.Time)
 		c.passed = make(map[string]bool)
 	}
-	var unmet []string
+	var unmet, unhealthy []string
+	running := 0
 	for _, server := range servers {
 		found := false
 		for _, snapshot := range snapshots {
@@ -286,10 +319,13 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 			}
 			c.starts[server] = start
 			if !snapshot.Healthy || start.IsZero() {
+				unhealthy = append(unhealthy, server)
 				unmet = append(unmet, server+": full healthz or process start is unavailable")
 			}
 		}
-		if !found {
+		if found {
+			running++
+		} else {
 			unmet = append(unmet, server+": monitoring is unavailable")
 		}
 	}
@@ -304,6 +340,17 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 				continue
 			}
 			whole := true
+			for _, server := range servers {
+				agrees := false
+				for _, other := range snapshots {
+					if other.Reading.Server == server {
+						observed, exists := other.Groups[name]
+						agrees = exists && observed.Leader == group.Leader
+						break
+					}
+				}
+				whole = whole && agrees
+			}
 			for _, server := range servers {
 				if server == group.Leader {
 					continue
@@ -322,10 +369,18 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 			}
 		}
 	}
+	noLeader := ": " + NoLeader + " " + strings.Join(servers, " and ") + " run"
+	if len(unhealthy) == 1 {
+		noLeader += "; " + unhealthy[0] + " still fills"
+	}
 	groups["metadata"] = true
 	for name := range groups {
-		if !c.passed[name] {
-			unmet = append(unmet, name+": leader has not shown both servers current, online and lag 0")
+		switch {
+		case c.passed[name]:
+		case running == len(servers) && leaderless(name, snapshots, servers):
+			unmet = append(unmet, name+noLeader)
+		default:
+			unmet = append(unmet, name+": agreed leader has not shown both servers current, online and lag 0")
 		}
 	}
 	for name := range c.passed {
@@ -333,8 +388,34 @@ func (c *Current) Observe(snapshots []Snapshot, servers []string) []string {
 			delete(c.passed, name)
 		}
 	}
-	slices.Sort(unmet)
+	slices.SortFunc(unmet, func(a, b string) int {
+		aReader, bReader := strings.HasPrefix(a, "consumer/"), strings.HasPrefix(b, "consumer/")
+		if aReader != bReader {
+			if aReader {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a, b)
+	})
 	return unmet
+}
+
+// leaderless reports whether each server that lists the group reads it without a leader.
+// NATS lists the replicas of such a group; without them the group's status was not read.
+func leaderless(name string, snapshots []Snapshot, servers []string) bool {
+	listed := false
+	for _, snapshot := range snapshots {
+		group, exists := snapshot.Groups[name]
+		if !exists || !slices.Contains(servers, snapshot.Reading.Server) {
+			continue
+		}
+		if group.Leader != "" || len(group.Replicas) == 0 {
+			return false
+		}
+		listed = true
+	}
+	return listed
 }
 
 // UnmetText formats named stores for logs and recovery reports.

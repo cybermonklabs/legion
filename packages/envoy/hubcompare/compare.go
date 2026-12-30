@@ -1,4 +1,16 @@
 // Package hubcompare compares local JetStream copies without reading messages or moving leaders.
+//
+// Symmetric comparisons use first sequence, last sequence, message count and the gap
+// last-first+1-messages. Equal figures pass immediately. Otherwise all four observed
+// ranges must overlap after a minute, with no equal-ends count contradiction.
+// For an age-limited store, the closest observed ends must also explain the count
+// difference; equally close readings that disagree about a hole do not pass.
+// These tests continue while other stores or groups remain unmet.
+//
+// Directional recovery comparisons use only the trailing minute: a candidate's
+// highest count must reach the reference's lowest, and its lowest first sequence
+// must not exceed the reference's highest. Equal figures pass immediately.
+// Comparisons fence evidence by process start times, not by server names alone.
 package hubcompare
 
 import (
@@ -63,6 +75,15 @@ type Pair struct {
 	ageHole       bool
 	equalEndsHole bool
 	passed        bool
+	exact         bool
+	window        []pairObservation
+	windowHead    int
+	windowSize    int
+}
+
+type pairObservation struct {
+	at      time.Time
+	figures [2][4]uint64
 }
 
 // Observe passes equal figures immediately, or overlapping ranges after at least one minute.
@@ -83,13 +104,20 @@ func (p *Pair) observe(at time.Time, left, right State, atLeast bool) (bool, err
 	if left.MaxAge != right.MaxAge {
 		return false, errors.New("max_age differs between servers")
 	}
-	if p.passed {
-		return true, nil
+	if atLeast {
+		if p.passed || a == b {
+			p.passed = true
+			return true, nil
+		}
+		return p.observeMinute(at, a, b)
 	}
 	if a == b {
-		p.passed = true
-		return true, nil
+		p.exact = true
+	} else if a[0] == b[0] && a[1] == b[1] && a[2] != b[2] {
+		p.equalEndsHole = true
+		p.exact = false
 	}
+	p.passed = false
 	if p.began.IsZero() {
 		p.began = at
 		p.nearest = math.MaxUint64
@@ -110,9 +138,6 @@ func (p *Pair) observe(at time.Time, left, right State, atLeast bool) (bool, err
 			}
 		}
 	}
-	if a[0] == b[0] && a[1] == b[1] && a[2] != b[2] {
-		p.equalEndsHole = true
-	}
 	ends := add(distance(a[0], b[0]), distance(a[1], b[1]))
 	if ends <= p.nearest {
 		hole := distance(a[2], b[2]) > ends
@@ -123,15 +148,12 @@ func (p *Pair) observe(at time.Time, left, right State, atLeast bool) (bool, err
 		}
 		p.nearest = ends
 	}
-	if at.Sub(p.began) < time.Minute {
-		return false, nil
-	}
-	if atLeast {
-		if p.ranges[0][2].high < p.ranges[1][2].low || p.ranges[0][0].low > p.ranges[1][0].high {
-			return false, nil
-		}
+	if p.exact {
 		p.passed = true
 		return true, nil
+	}
+	if at.Sub(p.began) < time.Minute {
+		return false, nil
 	}
 	if p.equalEndsHole || (left.MaxAge > 0 && p.ageHole) {
 		return false, nil
@@ -143,6 +165,43 @@ func (p *Pair) observe(at time.Time, left, right State, atLeast bool) (bool, err
 	}
 	p.passed = true
 	return true, nil
+}
+
+func (p *Pair) observeMinute(at time.Time, left, right [4]uint64) (bool, error) {
+	if p.began.IsZero() {
+		p.began = at
+	}
+	if p.windowSize > 0 && at.Before(p.window[(p.windowHead+p.windowSize-1)%len(p.window)].at) {
+		return false, errors.New("observation time moved backwards")
+	}
+	cutoff := at.Add(-time.Minute)
+	for p.windowSize > 0 && p.window[p.windowHead].at.Before(cutoff) {
+		p.windowHead = (p.windowHead + 1) % len(p.window)
+		p.windowSize--
+	}
+	if p.windowSize == len(p.window) {
+		window := make([]pairObservation, max(16, 2*len(p.window)))
+		for i := range p.windowSize {
+			window[i] = p.window[(p.windowHead+i)%len(p.window)]
+		}
+		p.window, p.windowHead = window, 0
+	}
+	p.window[(p.windowHead+p.windowSize)%len(p.window)] = pairObservation{at, [2][4]uint64{left, right}}
+	p.windowSize++
+	if at.Sub(p.began) < time.Minute {
+		return false, nil
+	}
+	highestCount, lowestFirst := left[2], left[0]
+	lowestCount, highestFirst := right[2], right[0]
+	for i := range p.windowSize {
+		observation := p.window[(p.windowHead+i)%len(p.window)]
+		highestCount = max(highestCount, observation.figures[0][2])
+		lowestFirst = min(lowestFirst, observation.figures[0][0])
+		lowestCount = min(lowestCount, observation.figures[1][2])
+		highestFirst = max(highestFirst, observation.figures[1][0])
+	}
+	p.passed = highestCount >= lowestCount && lowestFirst <= highestFirst
+	return p.passed, nil
 }
 
 func distance(a, b uint64) uint64 {
@@ -189,7 +248,7 @@ func (c *Comparison) Observe(at time.Time, left, right Reading) []Unmet {
 }
 
 // ObserveAtLeast requires the candidate's highest count to reach the reference's lowest and
-// its lowest first sequence not to exceed the reference's highest over at least one minute.
+// its lowest first sequence not to exceed the reference's highest within the trailing minute.
 // Equal figures pass immediately. Candidate restarts cancel passes; reference restarts only
 // clear unfinished ranges. Call Reset when another required surviving server restarts.
 func (c *Comparison) ObserveAtLeast(at time.Time, candidate, reference Reading) []Unmet {
@@ -215,6 +274,55 @@ func (c *Comparison) observe(at time.Time, left, right Reading, atLeast bool) []
 		}
 		c.starts = starts
 	}
+	stores := storesOf(left, right)
+	var unmet []Unmet
+	for _, store := range stores {
+		a, haveLeft := left.Stores[store]
+		b, haveRight := right.Stores[store]
+		if !haveLeft || !haveRight {
+			delete(c.pairs, store)
+			unmet = append(unmet, Unmet{store, "store is missing from one server; " + bothFigures(store, left, right)})
+			continue
+		}
+		pair := c.pairs[store]
+		if pair == nil {
+			pair = &Pair{}
+			c.pairs[store] = pair
+		}
+		passed, err := pair.observe(at, a, b, atLeast)
+		if err != nil {
+			delete(c.pairs, store)
+			unmet = append(unmet, Unmet{store, fmt.Sprintf("%v; %s", err, bothFigures(store, left, right))})
+		} else if !passed {
+			reason := "local first, last, messages and gap have not passed"
+			if atLeast {
+				reason = "candidate count or first sequence has not passed the reference"
+			}
+			unmet = append(unmet, Unmet{store, reason + "; " + bothFigures(store, left, right)})
+		}
+	}
+	for store := range c.pairs {
+		if _, exists := left.Stores[store]; !exists {
+			delete(c.pairs, store)
+		}
+	}
+	return unmet
+}
+
+// Differing adds each store whose comparison passed although this reading differs.
+// A store can pass by its ranges before a server's filling stops, and only its figures show that stop.
+func Differing(unmet []Unmet, left, right Reading) []Unmet {
+	named := unmet
+	for _, store := range storesOf(left, right) {
+		if left.Stores[store] == right.Stores[store] || slices.ContainsFunc(named, func(u Unmet) bool { return u.Store == store }) {
+			continue
+		}
+		unmet = append(unmet, Unmet{store, "comparison passed, but this reading differs; " + bothFigures(store, left, right)})
+	}
+	return unmet
+}
+
+func storesOf(left, right Reading) []Store {
 	stores := make([]Store, 0, len(left.Stores)+len(right.Stores))
 	for store := range left.Stores {
 		stores = append(stores, store)
@@ -230,36 +338,25 @@ func (c *Comparison) observe(at time.Time, left, right Reading, atLeast bool) []
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	var unmet []Unmet
-	for _, store := range stores {
-		a, haveLeft := left.Stores[store]
-		b, haveRight := right.Stores[store]
-		if !haveLeft || !haveRight {
-			delete(c.pairs, store)
-			unmet = append(unmet, Unmet{store, "store is missing from one server"})
-			continue
-		}
-		pair := c.pairs[store]
-		if pair == nil {
-			pair = &Pair{}
-			c.pairs[store] = pair
-		}
-		passed, err := pair.observe(at, a, b, atLeast)
-		if err != nil {
-			delete(c.pairs, store)
-			unmet = append(unmet, Unmet{store, err.Error()})
-		} else if !passed {
-			reason := "local first, last, messages and gap have not passed"
-			if atLeast {
-				reason = "candidate count or first sequence has not passed the reference"
-			}
-			unmet = append(unmet, Unmet{store, reason})
-		}
+	return stores
+}
+
+func bothFigures(store Store, left, right Reading) string {
+	a, haveLeft := left.Stores[store]
+	b, haveRight := right.Stores[store]
+	return fmt.Sprintf("%s: %s; %s: %s", left.Server, stateText(a, haveLeft), right.Server, stateText(b, haveRight))
+}
+
+func stateText(state State, present bool) string {
+	if !present {
+		return "unavailable"
 	}
-	for store := range c.pairs {
-		if _, exists := left.Stores[store]; !exists {
-			delete(c.pairs, store)
-		}
+	if state.Unreadable != "" {
+		return fmt.Sprintf("unavailable (%s)", state.Unreadable)
 	}
-	return unmet
+	figures, err := state.figures()
+	if err != nil {
+		return fmt.Sprintf("first=%d last=%d messages=%d gap=unavailable (%v)", state.First, state.Last, state.Messages, err)
+	}
+	return fmt.Sprintf("first=%d last=%d messages=%d gap=%d", figures[0], figures[1], figures[2], figures[3])
 }

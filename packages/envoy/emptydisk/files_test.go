@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -216,4 +217,123 @@ func TestGateWaitsForProjectedPresenceMarker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGateLogsRejectedPermissionWithoutItsContents(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, data, reason string
+		unreadable         bool
+	}{
+		{"unreadable", "", "unreadable", true},
+		{"malformed", `{"private-content":"do-not-log"}`, "invalid", false},
+		{"expired", `{"servers":{"n2":"2026-11-30T23:59:59Z"}}`, "expired", false},
+		{"too far", `{"servers":{"n2":"2026-12-01T01:00:01Z"}}`, "one hour", false},
+		{"another server", `{"servers":{"n1":"2026-12-01T00:30:00Z"}}`, "no permission", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fstest.MapFS{}
+			if tc.unreadable {
+				files[PermissionDataKey] = &fstest.MapFile{Mode: fs.ModeDir | 0700}
+			} else {
+				files[PermissionDataKey] = &fstest.MapFile{Data: []byte(tc.data)}
+			}
+			source := FileSource{Files: files, PermissionFile: PermissionDataKey, LackingDir: "missing", Server: "n2", Now: func() time.Time { return at }}
+			var output strings.Builder
+			gate := Gate{
+				StoreDir: t.TempDir(), Server: "n2", Servers: []string{"n0", "n1", "n2"},
+				Source: source, Log: slog.New(slog.NewTextHandler(&output, nil)),
+				Now:   func() time.Time { return at },
+				Sleep: func(context.Context, time.Duration) error { return context.Canceled },
+			}
+			if err := gate.Run(t.Context()); !errors.Is(err, context.Canceled) {
+				t.Fatalf("rejected permission admitted: %v", err)
+			}
+			if !strings.Contains(output.String(), WaitingMessage) || !strings.Contains(output.String(), "permission=") || !strings.Contains(output.String(), tc.reason) || !strings.Contains(output.String(), "n2") {
+				t.Fatalf("permission rejection omitted factual reason %q: %s", tc.reason, output.String())
+			}
+			if strings.Contains(output.String(), "do-not-log") || strings.Contains(output.String(), "private-content") {
+				t.Fatalf("permission contents disclosed: %s", output.String())
+			}
+		})
+	}
+	var absentOutput strings.Builder
+	absent := Gate{
+		StoreDir: t.TempDir(), Server: "n2", Servers: []string{"n0", "n1", "n2"},
+		Source: FileSource{Files: fstest.MapFS{}, PermissionFile: PermissionDataKey, LackingDir: "missing", Server: "n2", Now: func() time.Time { return at }},
+		Log:    slog.New(slog.NewTextHandler(&absentOutput, nil)),
+		Now:    func() time.Time { return at },
+		Sleep:  func(context.Context, time.Duration) error { return context.Canceled },
+	}
+	if err := absent.Run(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("absent permission admitted: %v", err)
+	}
+	if !strings.Contains(absentOutput.String(), `permission=""`) {
+		t.Fatalf("absent permission logged a rejection: %s", absentOutput.String())
+	}
+}
+
+func TestFileSourceKeepsOneProjectedVersionAcrossSwap(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, version := range []string{"..old", "..new"} {
+		directory := filepath.Join(root, "lacking", version)
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, topology.LackingPresenceKey), []byte("v1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := `{"since":"2026-12-01T00:00:00Z","server":"n0"}`
+	newer := `{"since":"2026-12-01T00:00:00Z","server":"n1"}`
+	for version, value := range map[string]string{"..old": old, "..new": newer} {
+		if err := os.WriteFile(filepath.Join(root, "lacking", version, "person.peer"), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("..old", filepath.Join(root, "lacking", "..data")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{topology.LackingPresenceKey, "person.peer"} {
+		if err := os.Symlink("..data/"+name, filepath.Join(root, "lacking", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := &swappingProjection{FS: os.DirFS(root), root: root}
+	source := FileSource{Files: files, PermissionFile: "missing", LackingDir: "lacking"}
+	evidence, err := source.Read(t.Context())
+	if err != nil || !files.swapped || evidence.Lacking["person.peer"] != old {
+		t.Fatalf("mixed projected versions: evidence=%+v swapped=%v err=%v", evidence, files.swapped, err)
+	}
+}
+
+type swappingProjection struct {
+	fs.FS
+	root    string
+	swapped bool
+}
+
+func (s *swappingProjection) ReadLink(name string) (string, error) {
+	return os.Readlink(filepath.Join(s.root, name))
+}
+
+func (s *swappingProjection) Lstat(name string) (fs.FileInfo, error) {
+	return os.Lstat(filepath.Join(s.root, name))
+}
+
+func (s *swappingProjection) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(s.FS, name)
+	if err == nil && !s.swapped {
+		next := filepath.Join(s.root, "lacking", "..next")
+		if err := os.Symlink("..new", next); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(next, filepath.Join(s.root, "lacking", "..data")); err != nil {
+			return nil, err
+		}
+		s.swapped = true
+	}
+	return entries, err
 }

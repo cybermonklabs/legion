@@ -11,36 +11,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/emptydisk"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/hubcompare/hubcomparetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
 func TestCommandOnRealThreeReplicaStoreAndWatch(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	js := cluster.JetStream(t)
-	if _, err := js.AddStream(&nats.StreamConfig{Name: "BUSY", Subjects: []string{"busy.>"}, Storage: nats.FileStorage, Replicas: 3, MaxMsgsPerSubject: 1, MaxAge: time.Hour}); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 5 {
-		if _, err := js.Publish("busy.key", []byte{byte(i)}); err != nil {
-			t.Fatal(err)
+	cluster := hubcomparetest.Cluster(t)
+	for i, server := range cluster.Servers {
+		var output bytes.Buffer
+		args := []string{"--store-dir", server.StoreDir(), "--server", cluster.Name(i), "--servers", strings.Join([]string{cluster.Name(0), cluster.Name(1), cluster.Name(2)}, ","), "--namespace", "example", "--permission-file", "/missing-permissions", "--lacking-dir", "/missing-lacking"}
+		if exit := run(testwait.Context(t), args, &output); exit != 0 {
+			t.Fatalf("real whole metadata disk held: exit %d, %s", exit, &output)
 		}
 	}
-	if _, err := js.AddConsumer("BUSY", &nats.ConsumerConfig{Durable: "watch", AckPolicy: nats.AckExplicitPolicy, Replicas: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: "NO_AGE", Subjects: []string{"no_age"}, Storage: nats.FileStorage, Replicas: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer("NO_AGE", &nats.ConsumerConfig{Durable: "inherited", AckPolicy: nats.AckExplicitPolicy}); err != nil {
-		t.Fatal(err)
-	}
-	cluster.AwaitStreamStored(t, "$G", "BUSY", 3, 5)
 	cluster.Servers[2].Stop(t)
 	root := t.TempDir()
 	mount := filepath.Join(root, "lacking")

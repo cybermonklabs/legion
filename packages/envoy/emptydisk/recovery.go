@@ -18,13 +18,10 @@ type PermissionStore interface {
 }
 
 // StartPermission is the recovery's next empty server, after its required comparison has passed.
-// Second requires a fresh survivor reading with JetStream enabled and explicit pending_entries zero.
 type StartPermission struct {
-	Server   string
-	Now      time.Time
-	Expires  time.Time
-	Second   bool
-	Survivor hubcompare.Snapshot
+	Server  string
+	Now     time.Time
+	Expires time.Time
 }
 
 // RecoveryPermissions writes the shared init permission immediately before each ordered empty start.
@@ -39,9 +36,6 @@ func (r RecoveryPermissions) Permit(ctx context.Context, start StartPermission) 
 	if start.Server == "" || start.Now.IsZero() || !start.Expires.After(start.Now) || start.Expires.After(start.Now.Add(time.Hour)) {
 		return errors.New("permission requires an exact server and expiry within one hour")
 	}
-	if start.Second && (!start.Survivor.Enabled || start.Survivor.PendingEntries == nil || *start.Survivor.PendingEntries != 0) {
-		return errors.New("second empty server requires the survivor's enabled JetStream and explicit meta_cluster.snapshot.pending_entries=0")
-	}
 	data, version, err := r.Store.Read(ctx)
 	if err != nil {
 		return err
@@ -54,6 +48,15 @@ func (r RecoveryPermissions) Permit(ctx context.Context, start StartPermission) 
 		return err
 	}
 	return r.Store.Write(ctx, version, map[string]string{PermissionDataKey: string(encoded)})
+}
+
+// PermitSecond grants the second empty start only after the named survivor's
+// successful JetStream reading reports explicit meta_cluster.snapshot.pending_entries zero.
+func (r RecoveryPermissions) PermitSecond(ctx context.Context, start StartPermission, survivor string, snapshot hubcompare.Snapshot) error {
+	if survivor == "" || survivor == start.Server || snapshot.Reading.Server != survivor || snapshot.Reading.Start.IsZero() || snapshot.PendingEntries == nil || *snapshot.PendingEntries != 0 {
+		return errors.New("second empty server requires the named survivor's process identity and explicit meta_cluster.snapshot.pending_entries=0")
+	}
+	return r.Permit(ctx, start)
 }
 
 // Remove ends one server's permission after the recovery operation, preserving any other entries.

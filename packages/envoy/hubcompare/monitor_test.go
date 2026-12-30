@@ -56,7 +56,7 @@ func TestMonitorReadsLocalStatesAndSingleReplicaWatch(t *testing.T) {
 		t.Fatal("explicit pending_entries=0 lost")
 	}
 	var current Current
-	if unmet := current.Observe([]Snapshot{snapshot, {Reading: Reading{Server: "n1", Start: snapshot.Reading.Start}, Healthy: true}}, []string{"n0", "n1"}); len(unmet) != 0 {
+	if unmet := current.Observe([]Snapshot{snapshot, {Reading: Reading{Server: "n1", Start: snapshot.Reading.Start}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: "n0"}, "stream/$G/KV_busy": {Leader: "n0"}}}}, []string{"n0", "n1"}); len(unmet) != 0 {
 		t.Fatalf("leader's two-server evidence did not pass: %v", unmet)
 	}
 }
@@ -86,7 +86,7 @@ func TestCurrentRequiresLeaderHealthAndZeroLag(t *testing.T) {
 				other = "n0"
 			}
 			var current Current
-			if unmet := current.Observe([]Snapshot{snapshot, {Reading: Reading{Server: other, Start: at}, Healthy: true}}, []string{"n0", "n1"}); (len(unmet) == 0) != tc.want {
+			if unmet := current.Observe([]Snapshot{snapshot, {Reading: Reading{Server: other, Start: at}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: tc.leader}}}}, []string{"n0", "n1"}); (len(unmet) == 0) != tc.want {
 				t.Fatalf("unmet=%v, want pass %v", unmet, tc.want)
 			}
 		})
@@ -172,4 +172,104 @@ func monitorClient(t *testing.T) *http.Client {
 	client := &http.Client{Timeout: time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	t.Cleanup(client.CloseIdleConnections)
 	return client
+}
+
+func TestCurrentRequiresBothReadingsToAgreeOnLeader(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, leader := range []string{"", "n1", "n0"} {
+		t.Run("follower-reports-"+leader, func(t *testing.T) {
+			snapshots := []Snapshot{
+				{Reading: Reading{Server: "n0", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: "n0", Replicas: []Replica{{Name: "n1", Current: true}}}}},
+				{Reading: Reading{Server: "n1", Start: at}, Healthy: true, Groups: map[string]Group{"metadata": {Leader: leader}}},
+			}
+			var current Current
+			if unmet := current.Observe(snapshots, []string{"n0", "n1"}); (len(unmet) == 0) != (leader == "n0") {
+				t.Fatalf("leader agreement %q: %v", leader, unmet)
+			}
+		})
+	}
+}
+
+func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
+	t.Parallel()
+	const (
+		leaderless = `{"replicas":[{"name":"n0","current":true},{"name":"n1","offline":true},{"name":"n2"}]}`
+		behind     = `{"leader":"n2","replicas":[{"name":"n0"},{"name":"n1","offline":true}]}`
+	)
+	for _, tc := range []struct {
+		name           string
+		clusters       [2]string
+		health         [2]int
+		want, unwanted string
+	}{
+		{"no leader", [2]string{leaderless, leaderless}, [2]int{503, 200}, "no leader although n0 and n2 run; n0 still fills", "agreed leader"},
+		{"not yet listed where it fills", [2]string{"", leaderless}, [2]int{503, 200}, "no leader although n0 and n2 run; n0 still fills", "agreed leader"},
+		{"both answer 503", [2]string{leaderless, leaderless}, [2]int{503, 503}, "no leader although n0 and n2 run", "still fills"},
+		{"only behind", [2]string{behind, behind}, [2]int{503, 200}, "agreed leader", "no leader"},
+		{"one server names a leader", [2]string{leaderless, behind}, [2]int{503, 200}, "agreed leader", "no leader"},
+		{"no group status", [2]string{"null", "null"}, [2]int{503, 200}, "agreed leader", "no leader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var snapshots []Snapshot
+			for i, name := range []string{"n0", "n2"} {
+				readers, count := "", 0
+				if tc.clusters[i] != "" {
+					readers, count = `{"name":"reader","config":{"num_replicas":3},"cluster":`+tc.clusters[i]+`}`, 1
+				}
+				body := fmt.Sprintf(`{"server_id":%q,"streams":1,"consumers":%d,"total":1,"meta_cluster":{"leader":"n2","cluster_size":3,"replicas":[{"name":"n0","current":true}]},"account_details":[{"id":"$G","stream_detail":[{"name":"MAIN","config":{"num_replicas":3,"max_age":0},"state":{"first_seq":1,"last_seq":1,"messages":1},"cluster":{"leader":"n2","replicas":[{"name":"n0","current":true}]},"consumer_detail":[%s]}]}]}`, name, count, readers)
+				snapshot, err := (Monitor{Client: monitorClient(t)}).Read(t.Context(), monitorFixture(t, name, tc.health[i], body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				snapshots = append(snapshots, snapshot)
+			}
+			var current Current
+			var reasons []string
+			for _, reason := range current.Observe(snapshots, []string{"n0", "n2"}) {
+				if strings.HasPrefix(reason, "consumer/$G/MAIN/reader: ") {
+					reasons = append(reasons, reason)
+				}
+			}
+			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.want) || strings.Contains(reasons[0], tc.unwanted) {
+				t.Fatalf("reader's reason = %q, want %q without %q", reasons, tc.want, tc.unwanted)
+			}
+		})
+	}
+}
+
+func TestMonitorReadAllFencesRestartBetweenPeerReadings(t *testing.T) {
+	t.Parallel()
+	var restarted atomic.Bool
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/varz":
+			id := "before"
+			if restarted.Load() {
+				id = "after"
+			}
+			fmt.Fprintf(w, `{"server_name":"n0","server_id":%q,"start":"2026-12-01T00:00:00Z"}`, id)
+		case "/jsz":
+			fmt.Fprint(w, `{"server_id":"before","streams":0,"consumers":0,"total":0}`)
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(first.Close)
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/varz":
+			fmt.Fprint(w, `{"server_name":"n1","server_id":"n1","start":"2026-12-01T00:00:00Z"}`)
+		case "/jsz":
+			restarted.Store(true)
+			fmt.Fprint(w, `{"server_id":"n1","streams":0,"consumers":0,"total":0}`)
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(second.Close)
+	_, err := (Monitor{Client: monitorClient(t)}).ReadAll(t.Context(), []Endpoint{{Name: "n0", URL: first.URL}, {Name: "n1", URL: second.URL}})
+	if err == nil || !strings.Contains(err.Error(), "n0 restarted") {
+		t.Fatalf("restart between peer readings was not fenced: %v", err)
+	}
 }

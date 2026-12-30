@@ -2,8 +2,10 @@ package emptydisk
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"strings"
 	"time"
 
@@ -29,19 +31,45 @@ func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 	if s.Files == nil {
 		return evidence, fmt.Errorf("admission filesystem is required")
 	}
-	if data, err := fs.ReadFile(s.Files, strings.TrimPrefix(s.PermissionFile, "/")); err == nil {
-		if permissions, err := DecodePermissions(data); err == nil {
-			evidence.Permissions = permissions
-		}
-	}
 	now := s.Now
 	if now == nil {
 		now = time.Now
 	}
-	if evidence.Permissions.Allows(s.Server, now()) {
-		return evidence, nil
+	at := now()
+	data, err := fs.ReadFile(s.Files, strings.TrimPrefix(s.PermissionFile, "/"))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			evidence.PermissionRejection = "permission file is unreadable"
+		}
+	} else if permissions, err := DecodePermissions(data); err != nil {
+		evidence.PermissionRejection = "permission file is invalid"
+	} else {
+		evidence.Permissions = permissions
+		expiry, exists := permissions.Servers[s.Server]
+		switch {
+		case !exists:
+			evidence.PermissionRejection = "no permission for this server"
+		case !expiry.After(at):
+			evidence.PermissionRejection = "permission has expired"
+		case expiry.After(at.Add(time.Hour)):
+			evidence.PermissionRejection = "permission ends more than one hour ahead"
+		default:
+			return evidence, nil
+		}
 	}
 	directory := strings.TrimPrefix(s.LackingDir, "/")
+	if links, ok := s.Files.(fs.ReadLinkFS); ok {
+		target, err := links.ReadLink(path.Join(directory, "..data"))
+		switch {
+		case err == nil:
+			directory = path.Join(directory, target)
+			if !fs.ValidPath(directory) {
+				return evidence, fmt.Errorf("envoy-lacking-servers projection has an invalid data directory")
+			}
+		case !errors.Is(err, fs.ErrNotExist):
+			return evidence, fmt.Errorf("resolve envoy-lacking-servers projection: %w", err)
+		}
+	}
 	entries, err := fs.ReadDir(s.Files, directory)
 	if err != nil {
 		return evidence, fmt.Errorf("read envoy-lacking-servers mount: %w", err)
@@ -64,12 +92,9 @@ func (s FileSource) Read(ctx context.Context) (Evidence, error) {
 		}
 		evidence.Lacking[entry.Name()] = string(data)
 	}
-	for _, endpoint := range s.Peers {
-		snapshot, err := s.Monitor.Read(ctx, endpoint)
-		if err != nil {
-			return evidence, fmt.Errorf("read peer %s: %w", endpoint.Name, err)
-		}
-		evidence.Peers = append(evidence.Peers, snapshot)
+	evidence.Peers, err = s.Monitor.ReadAll(ctx, s.Peers)
+	if err != nil {
+		return evidence, err
 	}
 	return evidence, nil
 }

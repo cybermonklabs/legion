@@ -60,7 +60,7 @@ func TestComparisonRestartsCancelPasses(t *testing.T) {
 	if unmet := comparison.Observe(at, left, right); len(unmet) != 0 {
 		t.Fatal(unmet)
 	}
-	right.Stores[Store{Account: "$G", Name: "KV_busy"}] = State{First: 1, Last: 10, Messages: 7}
+	right.Stores[Store{Account: "$G", Name: "KV_busy"}] = State{First: 2, Last: 11, Messages: 7}
 	if unmet := comparison.Observe(at.Add(time.Second), left, right); len(unmet) != 0 {
 		t.Fatalf("a pass without a restart was lost: %v", unmet)
 	}
@@ -148,5 +148,64 @@ func TestComparisonAtLeastUsesObservedRangesAndRestartFence(t *testing.T) {
 	delete(reference.Stores, store)
 	if unmet := comparison.ObserveAtLeast(at.Add(time.Second), candidate, reference); len(unmet) != 1 {
 		t.Fatalf("missing reference store retained a pass: %v", unmet)
+	}
+}
+
+func TestPairContradictionInvalidatesRangePass(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var pair Pair
+	left := State{First: 1, Last: 100, Messages: 80}
+	right := State{First: 2, Last: 103, Messages: 82}
+	if passed, err := pair.Observe(at, left, right); err != nil || passed {
+		t.Fatalf("initial unequal figures: passed=%v err=%v", passed, err)
+	}
+	left = State{First: 2, Last: 105, Messages: 82}
+	right = State{First: 1, Last: 104, Messages: 80}
+	if passed, err := pair.Observe(at.Add(time.Minute), left, right); err != nil || !passed {
+		t.Fatalf("overlapping ranges did not pass: passed=%v err=%v", passed, err)
+	}
+	right = State{First: 2, Last: 105, Messages: 81}
+	if passed, err := pair.Observe(at.Add(65*time.Second), left, right); err != nil || passed {
+		t.Fatalf("same-ends count contradiction retained admission: passed=%v err=%v", passed, err)
+	}
+}
+
+func TestComparisonAtLeastUsesOnlyTheLastMinute(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store := Store{Account: "$G", Name: "BUSY"}
+	var comparison Comparison
+	for second := 0; second <= 240; second += 5 {
+		candidate := Reading{Server: "n0", Start: at, Stores: map[Store]State{store: {First: 1, Last: uint64(1000 + second), Messages: uint64(900 + second)}}}
+		reference := Reading{Server: "n2", Start: at, Stores: map[Store]State{store: {First: 1, Last: uint64(1000 + second), Messages: uint64(1000 + second)}}}
+		if unmet := comparison.ObserveAtLeast(at.Add(time.Duration(second)*time.Second), candidate, reference); len(unmet) != 1 {
+			t.Fatalf("permanent 100-message deficit passed at %ds: %v", second, unmet)
+		}
+	}
+	caughtUp := Reading{Server: "n0", Start: at, Stores: map[Store]State{store: {First: 1, Last: 1245, Messages: 1200}}}
+	reference := Reading{Server: "n2", Start: at, Stores: map[Store]State{store: {First: 1, Last: 1245, Messages: 1245}}}
+	if unmet := comparison.ObserveAtLeast(at.Add(245*time.Second), caughtUp, reference); len(unmet) != 0 {
+		t.Fatalf("candidate caught up within the trailing minute did not pass: %v", unmet)
+	}
+}
+
+func TestPairKeepsCheckingAgeHoleAfterRangePass(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var pair Pair
+	left := State{First: 1, Last: 100, Messages: 80, MaxAge: time.Hour}
+	right := State{First: 2, Last: 103, Messages: 82, MaxAge: time.Hour}
+	if passed, err := pair.Observe(at, left, right); err != nil || passed {
+		t.Fatalf("initial unequal figures: passed=%v err=%v", passed, err)
+	}
+	left = State{First: 2, Last: 105, Messages: 82, MaxAge: time.Hour}
+	right = State{First: 1, Last: 104, Messages: 80, MaxAge: time.Hour}
+	if passed, err := pair.Observe(at.Add(time.Minute), left, right); err != nil || !passed {
+		t.Fatalf("overlapping ranges did not pass: passed=%v err=%v", passed, err)
+	}
+	right = State{First: 2, Last: 106, Messages: 80, MaxAge: time.Hour}
+	if passed, err := pair.Observe(at.Add(65*time.Second), left, right); err != nil || passed {
+		t.Fatalf("closer ends exposing an age-limited hole retained admission: passed=%v err=%v", passed, err)
 	}
 }

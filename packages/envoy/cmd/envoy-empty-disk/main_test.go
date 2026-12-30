@@ -11,11 +11,11 @@ import (
 func TestCommandWholeDiskAndWrongInput(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	meta := filepath.Join(root, "jetstream", "SYS_CUSTOM", "_js_", "_meta_")
+	meta := filepath.Join(root, "jetstream", "SYS_CUSTOM", "_js_", "_meta_", "msgs")
 	if err := os.MkdirAll(meta, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(meta, "peers.idx"), []byte{3, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(meta, "1.blk"), []byte("metadata log entry"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
