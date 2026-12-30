@@ -98,7 +98,6 @@ const (
 	downCommittedPhases     downRunMode = "commits inside its DO block"
 )
 
-// The parser treats a DO body as a string, so it cannot see the commits that need this exception.
 const downCommitsInItsDo = "20261228201200_issues_search_spec_trigger_off.down.sql"
 
 func downRunModeOf(name, text string) (downRunMode, error) {

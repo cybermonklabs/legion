@@ -10,14 +10,15 @@
 -- To stay on the newer release after a run that stopped, finish this file, then run that release's
 -- migrations, which turn the function off again.
 --
+-- Each wait for a lock ends after 500 ms, but for the commit of an issue's words. That commit
+-- notifies, so it waits for the notifying commits ahead of it, and a timeout there would end the run.
+--
 -- A release that carries this migration applies it again when it next runs its migrations: by its
 -- migrate command, by a maintenance command that migrates first, and at a start unless
 -- DISPATCH_MIGRATE_STEP is on. A release that reads issues.search can then miss words written while
 -- the function does nothing, without reporting an error. Once none of these migration runs can
 -- happen, look for the version in schema_migrations again.
 set default_transaction_isolation = 'read committed';
--- The server's role ends a statement after 30 s, and a commit inside the DO does not start that time
--- again.
 set statement_timeout = 0;
 
 do $repair$
@@ -27,13 +28,10 @@ declare
   v_left text[];
   v_locked text[];
 begin
-  -- A pooler can give this statement another session than the settings above.
   if current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'run this file at READ COMMITTED, on one session';
   end if;
 
-  -- The lock waits for each version writer that can still run the function that does nothing. It holds
-  -- back every later one, so nothing that grows with the number of issues belongs before the commit.
   set local lock_timeout = '500ms';
   lock table artifact_versions in share row exclusive mode;
 
@@ -68,18 +66,14 @@ end $function$;
         begin
           set local lock_timeout = '500ms';
           perform 1 from issues where key = v_key for no key update;
-          -- Read in a statement of its own: the statement that waited for the row still reads the
-          -- document as it was before the wait.
           select issue_search_vector(key, title, issue_embedding_spec(key)) into v_words
             from issues where key = v_key;
           update issues set search = v_words where key = v_key and search is distinct from v_words;
-          -- This update notifies, so its commit waits for each notifying commit ahead of it and that
-          -- commit's flush to disk. A timeout there would end the run: no handler can catch it.
-          set local lock_timeout = 0;
         exception when lock_not_available then
           v_locked := v_locked || v_key;
         end;
       end if;
+      set local lock_timeout = 0;
       commit and chain;
     end loop;
     v_left := v_locked;
