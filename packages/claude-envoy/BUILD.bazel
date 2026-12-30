@@ -57,10 +57,19 @@ _TEST_FILES = glob(
     ],
 )
 
+# The guides package.json's `files` ships beside the code; README.md comes with _PACK_METADATA.
 _GUIDES = [
     "AGENTS.md",
     "ARCHITECTURE.md",
-    "README.md",
+]
+
+# Prepack (scripts/pack-skills.sh) lists package.json and each README*, LICENSE* and LICENCE* at
+# the package root, in any case, and `bun pm pack` ships the README and LICENSE files there
+# whatever `files` names, so :pack holds every one of them.
+_PACK_METADATA = [
+    path
+    for path in glob(["**"])
+    if path.split("/")[0].upper().startswith(("README", "LICENSE", "LICENCE"))
 ]
 
 _BUILD_SOURCES = _CODE + [
@@ -102,6 +111,45 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
     "//scripts:daemon-contract.sh",
+]
+
+# test:main runs `bun test` with no file named, so Bun runs each file of the package whose name
+# ends in .test, _test, .spec or _spec, in any case, and then .js, .jsx, .ts, .tsx, .mjs, .cjs,
+# .mts or .cts. A `*.test.ts` file reaches the one target whose `srcs` hold it. Every other such
+# file reaches each test:main target here, as it did when each target held the whole package;
+# those under src/, tests/ and the other directories of _CODE already come with _TEST_DATA.
+_BUN_TEST_ENDINGS = tuple([
+    kind + "." + extension
+    for kind in [
+        ".test",
+        "_test",
+        ".spec",
+        "_spec",
+    ]
+    for extension in [
+        "js",
+        "jsx",
+        "ts",
+        "tsx",
+        "mjs",
+        "cjs",
+        "mts",
+        "cts",
+    ]
+])
+
+_TEST_MAIN_DATA = _TEST_DATA + [
+    path
+    for path in glob(
+        ["**"],
+        exclude = [
+            "**/*.test.ts",
+            ".cache/**",
+            "dist/**",
+            "legion/**",
+        ],
+    )
+    if path.lower().endswith(_BUN_TEST_ENDINGS) and path not in _TEST_DATA
 ]
 
 _UNPACK_BUILT = """
@@ -148,9 +196,16 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     # `biome check src/ hooks/ scripts/` (package.json) walks those three directories, so :lint
-    # holds every file in them, not the TypeScript ones alone: _CODE holds src/ and hooks/, and
-    # _PACKED_SCRIPTS the files of scripts/ beside scripts/build.ts, which _CODE holds.
-    data = _CODE + _PACKED_SCRIPTS + ["biome.json"],
+    # holds every file in them, not the TypeScript ones alone: _CODE holds src/ and hooks/ but for
+    # their `*.test.ts` files, which the glob here adds, and _PACKED_SCRIPTS holds the files of
+    # scripts/ beside scripts/build.ts, which _CODE holds.
+    data = _CODE + _PACKED_SCRIPTS + glob(
+        [
+            "hooks/**/*.test.ts",
+            "src/**/*.test.ts",
+        ],
+        allow_empty = True,
+    ) + ["biome.json"],
     tools = ["node"],
 )
 
@@ -285,7 +340,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    data = _TEST_DATA,
+    data = _TEST_MAIN_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     tags = ["cpu:4"],
@@ -302,7 +357,7 @@ bun_test(
     size = "small",
     srcs = _ANSWERS_TESTS,
     before = _UNPACK_BUILT,
-    data = _TEST_DATA + [":built"],
+    data = _TEST_MAIN_DATA + [":built"],
     env = _BUILT_ENV,
     script = "test:main",
     tags = ["cpu:4"],
@@ -315,7 +370,7 @@ bun_test(
         size = "small",
         srcs = srcs,
         before = _UNPACK_BUILT,
-        data = _TEST_DATA + _PACKS + reads + [":built"],
+        data = _TEST_MAIN_DATA + _PACKS + reads + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
         tags = ["cpu:4"],
@@ -335,7 +390,7 @@ bun_test(
     name = "bun_test_channel",
     size = "small",
     srcs = _CHANNEL_TESTS,
-    data = _TEST_DATA,
+    data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -345,7 +400,7 @@ bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
     srcs = _TRANSCRIPT_SOURCES_TESTS,
-    data = _TEST_DATA,
+    data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -357,7 +412,7 @@ bun_test(
     # The channel's start tests are here because a target with a new name may give existing tests
     # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
     srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
-    data = _TEST_DATA + _CODEX_STAGED,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -369,7 +424,7 @@ bun_test(
         name = name,
         size = "small",
         srcs = [test_file],
-        data = _TEST_DATA,
+        data = _TEST_MAIN_DATA,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
@@ -384,7 +439,7 @@ bun_test(
         size = "small",
         srcs = test_files,
         bun_args = ["--timeout=30000"],
-        data = _TEST_DATA,
+        data = _TEST_MAIN_DATA,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
@@ -400,7 +455,7 @@ bun_test(
         _CODEX_WORKING_COPY_TEST,
         _CODEX_HANDOFF_BOUNDARY_TEST,
     ],
-    data = _TEST_DATA + ["//packages/daemon/cmd/legion"],
+    data = _TEST_MAIN_DATA + ["//packages/daemon/cmd/legion"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
     },
@@ -421,7 +476,7 @@ bun_test(
     name = "bun_test_codex_shared",
     size = "small",
     srcs = _CODEX_SHARED_TESTS,
-    data = _TEST_DATA,
+    data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -431,7 +486,7 @@ bun_test(
     name = "bun_test_codex_no_proc",
     size = "small",
     srcs = [_CODEX_NO_PROC_TEST],
-    data = _TEST_DATA,
+    data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -463,7 +518,7 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _GUIDES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _PACK_METADATA + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
