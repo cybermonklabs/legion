@@ -49,7 +49,9 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	}
 	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
 	projection.Withhold(withheld)
-	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool { return withheld(entry.Key) })
+	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool {
+		return (issue == nil || entry.Key != issue.Key) && withheld(entry.Key)
+	})
 }
 
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {

@@ -26,7 +26,7 @@ func ProvenSessionsRigOn(t *testing.T, serving TestServerOptions) *LegionStatusR
 
 type ChildStatusRoute struct {
 	Name, Method, Version, Suffix string
-	Cascade, Marked               bool
+	Cascade, Marked, State        bool
 }
 
 var ChildStatusRoutes = []ChildStatusRoute{
@@ -36,11 +36,16 @@ var ChildStatusRoutes = []ChildStatusRoute{
 	{Name: "v2 cascade", Method: http.MethodPatch, Version: "v2", Cascade: true},
 	{Name: "v1 marked write", Method: http.MethodPost, Version: "v1", Suffix: "/status-writes", Marked: true},
 	{Name: "v2 marked write", Method: http.MethodPost, Version: "v2", Suffix: "/status-writes", Marked: true},
+	{Name: "v2 state", Method: http.MethodPut, Version: "v2", Suffix: "/state", State: true},
+	{Name: "v2 state cascade", Method: http.MethodPut, Version: "v2", Suffix: "/state", State: true, Cascade: true},
 }
 
 func (route ChildStatusRoute) Write(t *testing.T, rig *LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"status": status}
+	if route.State {
+		body = map[string]any{"state": status}
+	}
 	if route.Cascade {
 		body["include_children"] = true
 		if dryRun {

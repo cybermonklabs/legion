@@ -16,6 +16,8 @@ const AuthSecondsMetricForTest = authSecondsMetric
 
 var CheckStatesSettlerRunForTest = (*checkStatesSettler).run
 
+var DeploysOnlyRefusalForTest = deploysOnlyRefusal
+
 func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { return v.actor }
 
 type DocumentSocketReaderForTest = documentSocketReader

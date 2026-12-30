@@ -519,8 +519,18 @@ export const REFERENCE_TARGETS_MAX = 256;
  * or being made private, and after that where the caller can read each issue whose key is in it.
  * Otherwise the repeat keeps its status and `code`, and its `error` says only that it cannot be
  * shown. Without the header there is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
+ * Replies echo this request's spelling; storage and fingerprints use the decoded text.
+ * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
+export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
+
+/** The caller's SHA-256 of the invocation's inputs, exactly 64 ASCII hex characters,
+ * preserved and compared byte-for-byte, including letter case. */
+export const DISPATCH_INVOCATION_DIGEST_HEADER = "Dispatch-Invocation-Digest";
 
 /** The response header (`?1`, a structured-field boolean) on an answer Dispatch replayed from
  *  the first request under the key rather than ran again. */
@@ -944,10 +954,10 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * answer with no cut. Of the
- * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * and names the cut rather than answering with the present.
+ * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut. Of the `/api/v2` routes,
+ * `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request and names the cut
+ * rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

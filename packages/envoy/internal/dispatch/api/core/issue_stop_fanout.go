@@ -91,7 +91,7 @@ func isBacklogStatus(status string) bool {
 
 // stopFanoutRecipients reads the keys in the same order before and after locking
 // so the patch can compare the lists directly.
-func stopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+func StopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
 	var recipients []string
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, stopFanoutWalkStatement, key)

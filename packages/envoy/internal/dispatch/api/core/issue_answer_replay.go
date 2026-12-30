@@ -260,9 +260,17 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape RouteSh
 			return nil, false, err
 		}
 	}
+	var answered string
 	if statusChange {
 		if err := issueMember(body, 0); err != nil {
 			return nil, false, err
+		}
+		if start, end, found := TopLevelMember(body, "issue"); found {
+			var named struct{ Key string }
+			if err := json.Unmarshal(body[start:end], &named); err != nil {
+				return nil, false, err
+			}
+			answered = named.Key
 		}
 		if err := array(body, 0, "changed", "key", func(entry []byte, offset int) error {
 			member(entry, offset, "parent")
@@ -286,7 +294,8 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape RouteSh
 	if len(keys) == 0 {
 		return body, false, nil
 	}
-	hides := WithheldIssueKeys(ctx, q, keys)
+	withheld := WithheldIssueKeys(ctx, q, keys)
+	hides := func(key string) bool { return key != answered && withheld(key) }
 	if !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}

@@ -206,7 +206,7 @@ func admittedIssueStatus(ctx context.Context, q Queryer, key string) (string, bo
 	return IssueStatus(WithAdmittedReads(ctx), key, PooledOwnerRead(q))
 }
 
-func (s *Server) queueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {
+func (s *Server) QueueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {
 	keys := make([]string, len(notices))
 	for i, notice := range notices {
 		keys[i] = *notice.IssueKey
