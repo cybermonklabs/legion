@@ -42,22 +42,22 @@ image_id=$(docker image inspect -f '{{.Id}}' "$image")
 revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
 [ "$revision" = "$head" ] || refuse 'the candidate OCI source revision does not equal the checkout commit'
 printf '%s\n' "$image_id" >"$evidence/images/image-id.txt"
-docker run --rm --entrypoint /opt/legion/bin/legion "$image" version >"$evidence/images/version.txt"
+docker run --rm --cpus 1 --memory 512m --entrypoint /opt/legion/bin/legion "$image" version >"$evidence/images/version.txt"
 [[ $(cat "$evidence/images/version.txt") == *"$head"* ]] || refuse 'the candidate image version does not name the selected source commit'
 selected_hosts=$(jq -er '[.schedules[].host] | unique | join(",")' <<<"$selection")
 if [[ ,$selected_hosts, == *,claude,* ]]; then
   for file in claude-code/package.json claude-code/package-lock.json claude-envoy/dist/build-commit; do
-    docker run --rm --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
+    docker run --rm --cpus 1 --memory 512m --entrypoint cat "$image" "/opt/legion/$file" >"$evidence/images/${file//\//-}"
   done
   [ "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$evidence/images/claude-code-package.json")" = 2.1.311 ] || refuse 'the candidate worker does not pin Claude Code 2.1.311'
   [ "$(cat "$evidence/images/claude-envoy-dist-build-commit")" = "$head" ] || refuse 'the Claude plugin was built from another commit'
 fi
 if [[ ,$selected_hosts, == *,pi,* ]]; then
-  docker run --rm --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
+  docker run --rm --cpus 1 --memory 512m --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
   omp_version=$(<"$root/.omp-pin")
   omp_version=${omp_version##*@}
   tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_version" -e "v$omp_version" || refuse 'the actual worker omp executable differs from .omp-pin'
-  docker run --rm --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
+  docker run --rm --cpus 1 --memory 512m --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
   [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'
 fi
 if [ -n "$base_image" ]; then [[ $base_image =~ @sha256:[0-9a-f]{64}$ ]] || refuse '--base-image must be an exact immutable digest'; fi

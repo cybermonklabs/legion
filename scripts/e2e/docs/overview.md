@@ -69,6 +69,7 @@ The node container has no limit, because the kubelet inside it reads the host's 
 The first two driver containers get `--cpus 4 --memory 8g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
 `claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
 `first-message-pod-kind.sh`'s cleanup container, which gives the run's files back to the caller with `chown` before the script removes them, gets `--cpus 1 --memory 512m`.
+`host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m` too.
 `burstable-kind.sh`'s pods declare memory limits of 8 Gi and 32 Gi, which the kubelet admits against the host's memory;
 a smaller cap on the node lets the kernel kill pod processes below their own limits, and the kubelet does not see why.
 
