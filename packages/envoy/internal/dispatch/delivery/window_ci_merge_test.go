@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -227,23 +226,19 @@ func TestAnIneligibleWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx = withDeliveryID(ctx, "ineligible-settlement")
-			if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)}); err != nil {
+			completes := row != "a bad number"
+			_, err = in.route(ctx, nil, &contracts.Envelope{SourceEventID: "ineligible-settlement", Payload: string(raw)})
+			if completes && err != nil {
 				t.Fatalf("the ineligible settlement answered %v, want ordinary completion", err)
 			}
-			if recorded, err := effectClaimed(ctx, pool, effectMergeWindow); err != nil || !recorded {
-				t.Errorf("the ineligible settlement's delivery recorded = %t, error %v, want recorded", recorded, err)
+			if !completes && (!errors.Is(err, errWindowMalformed) || errors.Is(err, errWindowNotRecorded)) {
+				t.Fatalf("the bad number answered %v, want it malformed and no failed write named", err)
+			}
+			if recorded, err := effectClaimed(ctx, pool, effectMergeWindow); err != nil || recorded != completes {
+				t.Errorf("the ineligible settlement's delivery recorded = %t, error %v, want %t", recorded, err, completes)
 			}
 			if got := journalRowsSince(t, ctx, pool, since); got != "" {
 				t.Errorf("the ineligible settlement journalled %q, want none", got)
-			}
-			if row == "a bad number" {
-				var reason string
-				if err := pool.QueryRow(ctx, `select reason from merge_window_event_gaps where repo = $1`, repo).Scan(&reason); err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(reason, errWindowNotRecorded.Error()) {
-					t.Errorf("the bad number is parked for %q, want no failed write named", reason)
-				}
 			}
 		})
 	}
