@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -283,8 +282,7 @@ func (e *receiptDatabaseError) Unwrap() error {
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority) (bool, error) {
 	o := d.object
 	var claimedTo int64
-	// A status receipt that names its status's version reads the REST status list first, which
-	// names each status's id, so one request settles it (readStatusListFirst).
+	// The first REST status page names numeric IDs for the statuses it holds.
 	var reader lanerepair.Reader
 	if o.Kind == contracts.GithubStatusKind && d.statusCreated != nil {
 		reader = readStatusListFirst
@@ -302,9 +300,8 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return claimed, err
 	}, reader)
-	// A read the pass's request budget refused before it was sent counts as no read: the first
-	// request, or the GraphQL read a status list without the context leads to.
-	if claimedTo != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
+	// A refused redirect does not release the claim once the initial request reached GitHub.
+	if claimedTo != 0 && !sent {
 		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, false); releaseErr != nil {
 			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
 		}

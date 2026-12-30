@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1124,6 +1125,54 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 	if fake.lastGraphQLVariables["q"] != "repo:acme/widgets is:pr" {
 		t.Errorf("fake received variables = %v, want q = %q", fake.lastGraphQLVariables, "repo:acme/widgets is:pr")
+	}
+}
+
+func TestGraphQLRedirectSpendsARequestFromTheSameBudget(t *testing.T) {
+	t.Parallel()
+	for _, budget := range []int{1, 2} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost {
+					t.Errorf("GraphQL request used %s, want POST", r.Method)
+				}
+				switch r.URL.Path {
+				case "/graphql":
+					w.Header().Set("Location", githubtest.URL(r, "/graphql/next"))
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				case "/graphql/next":
+					fmt.Fprint(w, `{"data":{"ok":true}}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			_, pemText := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := githubreads.WithBudget(t.Context(), budget)
+			_, status, _, times, err := client.GraphQLTimed(ctx, "installation-token", "query { viewer { login } }", nil, GraphQLTargeted)
+			if !times.Sent || requests.Load() != int32(budget) {
+				t.Errorf("GraphQL with budget %d sent %d requests (Sent=%t), want %d physical requests", budget, requests.Load(), times.Sent, budget)
+			}
+			switch budget {
+			case 1:
+				if !errors.Is(err, githubreads.ErrBudgetSpent) {
+					t.Errorf("redirect with no budget left answered %v, want ErrBudgetSpent", err)
+				}
+			case 2:
+				if err != nil || status != http.StatusOK {
+					t.Errorf("redirect under budget returned HTTP %d and %v, want HTTP 200", status, err)
+				}
+				if err := githubreads.Spend(ctx); !errors.Is(err, githubreads.ErrBudgetSpent) {
+					t.Errorf("budget after both HTTP requests answered %v, want ErrBudgetSpent", err)
+				}
+			}
+		})
 	}
 }
 

@@ -66,11 +66,8 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 }
 
 // readStatusListFirst reads one commit status context from the first page of its commit's REST
-// status list, newest first, which names each status with its GitHub id, so the loss repair settles
-// a receipt that names its status's version on that one request, whatever second the status has.
-// Only where that page holds no status of the context, spelled as the receipt spells it, does it
-// read the context through GraphQL (readStatusContext), a second request. A page GitHub does not
-// answer 200, or answers past the read's limit, is the answer as it came (lanerepair.AnswerOf).
+// status list. The matching entries keep their GitHub IDs so the loss repair can check the
+// receipt's version. A page without the requested context gives an empty status list.
 func readStatusListFirst(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
 		return client.CommitStatusPageJSON(ctx, token, owner, repo, o.HeadSHA)
@@ -96,9 +93,6 @@ func readStatusListFirst(ctx context.Context, client *githubapp.Client, token st
 		}
 		listed = append(listed, map[string]any{"id": status.ID, "state": status.State, "context": status.Context,
 			"created_at": status.CreatedAt, "target_url": status.TargetURL, "description": status.Description})
-	}
-	if len(listed) == 0 {
-		return readStatusContext(ctx, client, token, o)
 	}
 	answers[0].Body = contracts.StatusListAnswerBody(listed)
 	return answers, nil

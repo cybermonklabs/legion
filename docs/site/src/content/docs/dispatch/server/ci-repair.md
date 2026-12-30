@@ -43,15 +43,14 @@ Where one of them is the receipt's own delivery, or more than 256 are there to c
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
 A status of the receipt's own second settles it only with an id at or above the receipt's.
-The loss repair reads such a receipt's context from the first page of the commit's REST status list, newest first, which names each status with its GitHub id, so one request settles it whatever second its status has.
-Only where that page holds no status of the context, spelled as the receipt spells it, does it read the context through GitHub's GraphQL, which names the context's current status and no numeric id, so that answer settles only a receipt of an earlier second.
+The loss repair reads the first REST status page for a versioned receipt. A matching context on that page includes the status ID, so the repair can decide whether the answer settles the receipt.
+A page without the exact context leaves the receipt unanswered.
 An id-less read of a stored status's second replaces nothing, whatever position its read began at, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
 Such a read never clears a body-omitted marker of its context, since the marker dropped its status's id and GitHub documents no order within one second: a read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it, and until then the stored status is not served.
 No read or delivery of a status older than the stored one clears a marker.
 A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
 A sent read whose answer is denied, rate-limited or too large, or does not hold the receipt's object, keeps its claim: the repair does not read that receipt again, and its context reads `ci_copy_not_applied` until an applied answer settles it.
 A status answer that holds the object but does not settle the receipt's status version gives the claim back, and the repair reads the same status version again in a later pass, three counted reads in all: the third keeps the claim.
-A GraphQL read after the status list that the pass's request budget refuses is never sent, gives the claim back, and counts as none of the three.
 A claim covers the receipts of the status version it reads, not the other versions of the context.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
@@ -104,7 +103,7 @@ A claim of a receipt holds only while the range the pass paged it for is still r
 On the dedicated copy stream, a range can claim a receipt that names a sequence below its first copy, since a receipt names only a lower bound of its copy's sequence.
 
 The repository's App authorizes the read.
-Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; a commit status whose receipt names its version from the first page of the commit's REST status list, and any other commit status, or one that page does not hold, by repository, commit and context through GraphQL.
+The repair reads check runs, suites and workflow jobs by object ID, and workflow runs by ID and attempt. It reads the first REST status page for a versioned status receipt. For a receipt without a version, it asks GraphQL for the status context of the commit.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 A read the request budget refuses before it is sent is tried again in a later pass.
 A sent read whose answer is denied, rate-limited, too large or without the object leaves the receipt unread and is not read again.
