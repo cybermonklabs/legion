@@ -416,7 +416,7 @@ test("rejects a reversed event window or a fractional observation", () => {
   );
 });
 
-test("streams a label's membership rows and binds only the window, the observation and every issue", async () => {
+test("streams a label's membership rows with each tie, and binds only the window, the observation and every issue", async () => {
   const labelRow: ExperimentMembership = {
     experimentId: "ACME/experiment:exp-a",
     host: "box-1",
@@ -426,6 +426,10 @@ test("streams a label's membership rows and binds only the window, the observati
     startedAt: cut.from,
     endedAt: null,
     evidence: "issue_label",
+    ties: [
+      { issueKey: "ACME-1", role: "worker", startedAt: cut.from, endedAt: null },
+      { issueKey: "ACME-7", role: null, startedAt: cut.from + 10, endedAt: cut.from + 20 },
+    ],
   };
   const requests: FormData[] = [];
   const server = Bun.serve({
@@ -433,7 +437,17 @@ test("streams a label's membership rows and binds only the window, the observati
     port: 0,
     async fetch(request) {
       requests.push(await request.formData());
-      return storeAnswer(JSON.stringify({ ...labelRow, startedAt: String(labelRow.startedAt) }));
+      return storeAnswer(
+        JSON.stringify({
+          ...labelRow,
+          startedAt: String(labelRow.startedAt),
+          // The store sends each tie as a tuple, its times as Int64 text.
+          ties: [
+            ["ACME-1", "worker", String(cut.from), null],
+            ["ACME-7", null, String(cut.from + 10), String(cut.from + 20)],
+          ],
+        })
+      );
     },
   });
   try {

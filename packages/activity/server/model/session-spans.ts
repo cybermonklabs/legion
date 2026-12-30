@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { ClaimPeriod } from "../sources/types";
+import { labelTiesCurrentSql } from "./experiments";
 
 // A session's observed span is the first to the last time the generation records for it: its
 // transcript span, its activity points and its counted intervals, clipped to the generation.
@@ -115,15 +116,46 @@ const claimOnly = `m.evidence = '["claim"]'`;
 
 // A project label's row holds the label's issue ties of the session, and the API design gives a
 // tie its own periods ("The view decides membership before projecting the intersected claim
-// periods to millisecond ticks"), so a label's session belongs only from the ties' start to their
-// end; a launch's or a trial folder's evidence covers the whole session.
+// periods to millisecond ticks"), so a label's session belongs only inside its ties
+// (`experiment_label_ties`); a launch's or a trial folder's evidence covers the whole session.
 const labelTie = `m.evidence = '["issue_label"]'`;
+
+/**
+ * The label rows of `members` with each period in which the session's label ties overlap, the ties
+ * clipped to its span in `spans`. Ties that overlap or touch merge, so a session's periods in a row
+ * are disjoint and no instant counts twice.
+ */
+function labelTiePeriods(members: string, spans: string) {
+  return `SELECT m.*, i.from_at AS from_at, i.to_at AS to_at
+    FROM (${members}) m JOIN (
+      SELECT experiment_id, host, session_id, min(lo) AS from_at, max(hi) AS to_at FROM (
+        SELECT *, sum(reach IS NULL OR reach < lo) OVER (
+          PARTITION BY experiment_id, host, session_id ORDER BY lo, hi ROWS UNBOUNDED PRECEDING
+        ) AS island FROM (
+          SELECT *, max(hi) OVER (
+            PARTITION BY experiment_id, host, session_id ORDER BY lo, hi
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+          ) AS reach FROM (
+            SELECT t.experiment_id, t.host, t.session_id, max(s.from_at, t.started_at) AS lo,
+              min(s.to_at, coalesce(t.ended_at, s.to_at)) AS hi
+            FROM experiment_label_ties t
+            CROSS JOIN ${spans} s ON s.host = t.host AND s.session_id = t.session_id
+            WHERE (t.experiment_id, t.host, t.session_id) IN (
+              SELECT experiment_id, host, session_id FROM (${members}) m WHERE ${labelTie}
+            )
+          ) WHERE hi > lo
+        )
+      ) GROUP BY experiment_id, host, session_id, island
+    ) i ON (i.experiment_id, i.host, i.session_id) = (m.experiment_id, m.host, m.session_id)
+    WHERE ${labelTie} AND ${labelTiesCurrentSql}`;
+}
 
 /**
  * The periods in which each membership row's session belongs to its issue or experiment: the
  * session's observed span, or, when a claim is the only evidence, the part of that span inside
  * each of the row's claim periods (`membership_claims`). A claim-only row without stored periods
- * belongs from its own start to its end, and so does a project label's row. `members` selects rows
+ * belongs from its own start to its end. A project label's row belongs inside its label ties, or,
+ * when the generation's writer kept none, from its own start to its end. `members` selects rows
  * of `memberships` (`issue`) or `experiment_memberships` (`experiment`, which has no claim rows);
  * the result keeps their columns and adds `from_at` and `to_at`, one row per period. Sessions
  * without a span have no row. The SQL reads `generation`; it throws `StaleSessionSpansError` when
@@ -141,11 +173,13 @@ export function belongingPeriods(
   if (kind === "experiment")
     return `${whole} WHERE NOT ${labelTie}
     UNION ALL
+    ${labelTiePeriods(members, spans)}
+    UNION ALL
     SELECT * FROM (
       SELECT m.*, max(s.from_at, m.started_at) AS from_at,
         min(s.to_at, coalesce(m.ended_at, s.to_at)) AS to_at
       FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
-      WHERE ${labelTie}
+      WHERE ${labelTie} AND NOT ${labelTiesCurrentSql}
     ) WHERE to_at > from_at`;
   return `${whole} WHERE NOT ${claimOnly}
     UNION ALL

@@ -16,13 +16,14 @@ import {
   type ReadModel,
   sessionRowsDetail,
 } from "../../model";
+import { labelTiesCurrentSql } from "../../model/experiments";
 import { sessionSpans } from "../../model/session-spans";
 import { msText } from "../../model/time-ns";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
-import { costRowsSql, toolRowsSql } from "./call-window";
+import { costRowsSql, modelCallRowsSql, type Scope, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import {
   type CallGap,
@@ -588,6 +589,12 @@ function readSessions(
   const ids = `WITH ids AS (
       SELECT host, session_id, min(role) AS role FROM ${sessions} GROUP BY host, session_id
     )`;
+  // A label's session counts its calls only inside its periods; a launch's, over the window.
+  const labelPeriods =
+    read.receipt.scope.kind === "label"
+      ? `SELECT DISTINCT host, session_id, from_at, to_at FROM ${sessions}`
+      : undefined;
+  const callScope: Scope = labelPeriods === undefined ? "ids" : { periods: labelPeriods };
   const rows = db
     .query<MemberRow, Bindings>(
       `SELECT e.host, e.session_id AS sessionId, e.role, e.issue_key AS issueKey,
@@ -639,7 +646,7 @@ function readSessions(
         // The sum is read as text: a float could not hold a long, much overlapped class total.
         `${ids} SELECT host, session_id AS sessionId, class, CAST(sum(ns) AS TEXT) AS ns,
            sum(calls) AS starts
-         FROM (${toolRowsSql("ids")}) GROUP BY host, session_id, class`
+         FROM (${toolRowsSql(callScope)}) GROUP BY host, session_id, class`
       )
       .all(callBindings)) {
       const list = tools.get(sessionKey(row.host, row.sessionId)) ?? [];
@@ -653,28 +660,14 @@ function readSessions(
       >(
         `${ids} SELECT host, session_id AS sessionId, sum(max(usd, 0)) AS usd,
            sum(unpriced) AS unpriced, sum(usd < 0) AS negative
-         FROM (${costRowsSql("$from", "ids")}) GROUP BY host, session_id`
+         FROM (${costRowsSql("$from", callScope)}) GROUP BY host, session_id`
       )
       .all(callBindings))
       costs.set(sessionKey(row.host, row.sessionId), { ...row, calls: 0 });
-    // Each saved point is one model call at its first row (the store's spend rule), so a whole
-    // hour counts its points and an edge hour the points inside the exact window.
-    const first = "$from + ($fromTrimNs > 0)";
-    const lastWhole = "($to - ($toTrimNs > 0))";
     for (const row of db
       .query<{ host: string; sessionId: string; calls: number }, Bindings>(
-        `${ids} SELECT host, session_id AS sessionId, sum(n) AS calls FROM (
-           SELECT host, session_id, json_array_length(points) AS n FROM experiment_cost_points
-           WHERE hour >= ${first} AND hour + ${hourMs} <= ${lastWhole}
-             AND (host, session_id) IN (SELECT host, session_id FROM ids)
-           UNION ALL
-           SELECT host, session_id, 1 FROM experiment_cost_points, json_each(points) AS point
-           WHERE hour < $to AND hour + ${hourMs} > $from
-             AND (hour < ${first} OR hour + ${hourMs} > ${lastWhole})
-             AND hour + json_extract(point.value, '$[0]') >= ${first}
-             AND hour + json_extract(point.value, '$[0]') < $to
-             AND (host, session_id) IN (SELECT host, session_id FROM ids)
-         ) GROUP BY host, session_id`
+        `${ids} SELECT host, session_id AS sessionId, sum(calls) AS calls
+         FROM (${modelCallRowsSql(callScope)}) GROUP BY host, session_id`
       )
       .all(callBindings)) {
       const cost = costs.get(sessionKey(row.host, row.sessionId));
@@ -687,10 +680,12 @@ function readSessions(
           calls: row.calls,
         });
     }
-    for (const { host, sessionId, gap } of readMissingCallGaps(db, ids, {
-      ...callBindings,
-      costFrom: read.from - hourMs,
-    }))
+    for (const { host, sessionId, gap } of readMissingCallGaps(
+      db,
+      ids,
+      { ...callBindings, costFrom: read.from - hourMs },
+      labelPeriods
+    ))
       callGaps.set(sessionKey(host, sessionId), gap);
   }
 
@@ -840,21 +835,25 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
   const rows = db
     .query<UnpublishedRow, Bindings>(
       `WITH ties AS (
-         SELECT host, session_id, role, started_at, ended_at FROM experiment_memberships
+         SELECT host, session_id, role, started_at, ended_at FROM experiment_memberships m
          WHERE experiment_id = $member AND evidence = '["issue_label"]'
-           AND started_at < $to AND coalesce(ended_at, $to) > $from
+           AND CASE WHEN ${labelTiesCurrentSql} THEN EXISTS (
+               SELECT 1 FROM experiment_label_ties t
+               WHERE (t.experiment_id, t.host, t.session_id) = (m.experiment_id, m.host, m.session_id)
+                 AND t.started_at < $to AND coalesce(t.ended_at, $to) > $from
+             ) ELSE started_at < $to AND coalesce(ended_at, $to) > $from END
            AND (host, session_id) NOT IN (
              SELECT host, session_id FROM temp.experiment_read_sessions
              WHERE from_at < $to AND to_at > $from
            )
-       ), legion AS (${labelTieLegionSql("ties")})
-       SELECT t.host, t.session_id AS sessionId, coalesce(t.role, l.role, 'unknown') AS role,
+       ), legion AS (${labelTieLegionSql("ties", "$member")})
+       SELECT t.host, t.session_id AS sessionId, coalesce(l.role, t.role, 'unknown') AS role,
          l.issue_key AS issueKey, t.started_at AS startedAt, s.from_at AS spanFrom,
          s.to_at AS spanTo, ${workNotMeasuredSql("t")} AS unmeasured
        FROM ties t LEFT JOIN legion l USING (host, session_id)
          LEFT JOIN ${sessionSpans(db, generation)} s USING (host, session_id)`
     )
-    .all({ member, labelProject: scope.project, from: read.from, to: read.to });
+    .all({ member, from: read.from, to: read.to });
   return rows.map((row) => ({
     facts: {
       host: row.host,

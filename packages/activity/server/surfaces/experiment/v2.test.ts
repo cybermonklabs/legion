@@ -47,8 +47,9 @@ const comparisonPath = "/api/v2/activity/experiment-comparison";
 
 /**
  * The project, with each of the model's launched experiments also an issue label of it, on the
- * same sessions. A label's members are the rows of `<KEY>/experiment:<id>`, which the launcher's
- * own rows are not, so a label route finds nothing without them.
+ * same sessions, each by one tie of `ACME-1` over the launch's row. A label's members are the rows
+ * of `<KEY>/experiment:<id>`, which the launcher's own rows are not, so a label route finds nothing
+ * without them.
  */
 function withProject(model: Model) {
   model.db.run(
@@ -61,7 +62,52 @@ function withProject(model: Model) {
        ended_at, '["issue_label"]'
      FROM experiment_memberships WHERE instr(experiment_id, '/') = 0`
   );
+  model.db.run(
+    `INSERT INTO experiment_label_ties
+     SELECT experiment_id, 'ACME-1', host, session_id, role, started_at, ended_at
+     FROM experiment_memberships WHERE evidence = '["issue_label"]'`
+  );
+  model.db.run("UPDATE generation SET experiment_label_ties_generation_id = id");
   return model;
+}
+
+type Tie = { issue?: string; role?: string; from: number; to: number | null };
+
+/**
+ * The label row of `host` and `session` as the writer keeps it: each tie of a labelled issue, and
+ * the row's role and bounds spanning them.
+ */
+function labelTies(
+  model: Model,
+  [host, session]: readonly [string, string],
+  ties: readonly Tie[],
+  label = "ACME/experiment:forest-exp-a"
+) {
+  const key = [label, host, session];
+  model.db.run(
+    "DELETE FROM experiment_label_ties WHERE experiment_id = ? AND host = ? AND session_id = ?",
+    key
+  );
+  for (const { issue = "ACME-1", role = "prover", from, to } of ties)
+    model.db.run("INSERT INTO experiment_label_ties VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      label,
+      issue,
+      host,
+      session,
+      role,
+      from,
+      to,
+    ]);
+  model.db.run(
+    `INSERT INTO experiment_memberships
+     SELECT experiment_id, host, session_id, NULL, min(role), min(started_at),
+       iif(count(ended_at) < count(*), NULL, max(ended_at)), '["issue_label"]'
+     FROM experiment_label_ties WHERE experiment_id = ? AND host = ? AND session_id = ?
+     GROUP BY experiment_id, host, session_id
+     ON CONFLICT DO UPDATE SET role = excluded.role, started_at = excluded.started_at,
+       ended_at = excluded.ended_at`,
+    key
+  );
 }
 
 async function get(model: Model, path: string, query: Record<string, string | string[]> = {}) {
@@ -1886,10 +1932,7 @@ test("a label counts a session only inside its label ties, not over the session'
   const noon = day.from + 12 * hour;
   // The session runs from midnight to 13:00, and its only tie to the label from noon to 13:00.
   model.db.run("UPDATE session_spans SET to_at = ? WHERE session_id = 'measured'", [noon + hour]);
-  model.db.run(
-    "UPDATE experiment_memberships SET started_at = ?, ended_at = ? WHERE experiment_id = 'ACME/experiment:forest-exp-a'",
-    [noon, noon + hour]
-  );
+  labelTies(model, measured, [{ from: noon, to: noon + hour }]);
   const served = await get(model, liveItem, { ...window, include: "sessions" });
   expect(served.status).toBe(200);
   expect(served.body.sessions.map(({ session_id }: { session_id: string }) => session_id)).toEqual([
@@ -1927,6 +1970,71 @@ test("a label's session takes its role and issue from the label's own ties, neve
     "prover",
     "reviewer",
   ]);
+});
+
+test("a label's session with two ties counts the tie hours, an overlap once, not the time between them", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  // The label's ties of the session: 01:00 to 02:00, 05:00 to 06:00, and 05:30 to 07:00, which
+  // overlaps the second. The writer's row spans them all.
+  labelTies(model, measured, [
+    { from: day.from + hour, to: day.from + 2 * hour },
+    { issue: "ACME-2", from: day.from + 5 * hour, to: day.from + 6 * hour },
+    { issue: "ACME-3", from: day.from + 5.5 * hour, to: day.from + 7 * hour },
+  ]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  expect(rowOf(served.body, "measured")).toMatchObject({ open_ms: 3 * hour, hours: 3 });
+  expect([served.body.total.open_ms, served.body.total.hours]).toEqual([3 * hour, 3]);
+});
+
+test("a label's session counts no model call, cost or tool call outside its ties", async () => {
+  using model = measuredDay();
+  withProject(model);
+  // The label's one tie runs from 01:00 to 02:00; the session works from midnight.
+  labelTies(model, measured, [{ from: day.from + hour, to: day.from + 2 * hour }]);
+  model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,0.5]]')", [
+    ...measured,
+    day.from + hour,
+  ]);
+  // A charge and a tool call at midnight, before the tie.
+  costHour(model, measured, day.from, 3);
+  model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,3]]')", [
+    ...measured,
+    day.from,
+  ]);
+  toolHour(model, measured, day.from);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  expect(served.body.cost).toMatchObject({ usd: 0.5, model_calls: 1 });
+  expect(rowOf(served.body, "measured")).toMatchObject({
+    usd: 0.5,
+    model_calls: 1,
+    tools: [{ class: "bash", ms: 1000, work_ms: null, starts: 1 }],
+  });
+  expect(served.body.total.tools).toEqual([{ class: "bash", ms: 1000, work_ms: null, starts: 1 }]);
+  // The control: the launch's own row holds the session over its whole span, midnight included.
+  const launched = await get(model, idItem, { ...window, include: "sessions" });
+  expect(launched.body.cost).toMatchObject({ usd: 3.5, model_calls: 2 });
+});
+
+test("a label's session takes its issue from the labelled issue's tie, never from an unlabelled tie of the project", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-2', 'ACME', 'Labelled', 'todo')");
+  // ACME-2 carries the label and ties the session as its builder; ACME-1, unlabelled, ties it too.
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('ACME-1', 'box-1', 'measured', NULL, 'prover', ?1, NULL, '["title"]'),
+       ('ACME-2', 'box-1', 'measured', NULL, 'builder', ?1, NULL, '["title"]')`,
+    [day.from]
+  );
+  labelTies(model, measured, [{ issue: "ACME-2", role: "builder", from: day.from, to: null }]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const row = rowOf(served.body, "measured") as unknown as { role: string; issue_key: string };
+  expect([row.role, row.issue_key]).toEqual(["builder", "ACME-2"]);
 });
 
 test("the top-level item takes only the launcher's sessions: a row kept from a repository's folder is NOT_FOUND", async () => {
@@ -1995,10 +2103,7 @@ test("the collection leaves out a stored label whose ID names no experiment, and
     before.body.items,
   ]);
   // The control: a stored label whose ID keeps the rule is listed.
-  model.db.run(
-    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-1', 'measured', NULL, 'prover', ?, NULL, '["issue_label"]')`,
-    [day.from]
-  );
+  labelTies(model, measured, [{ from: day.from, to: null }], "ACME/experiment:exp-c");
   const listed = await get(model, collectionPath, window);
   expect(listed.body.total).toBe(before.body.total + 1);
   expect(listed.body.items).toContainEqual({
@@ -2103,12 +2208,8 @@ test("a label's tie with no published hour in the window keeps its place, with n
     200, 1, 0,
   ]);
   // A tie whose session has no span, and a tie whose session's span ended before the window.
-  model.db.run(
-    `INSERT INTO experiment_memberships VALUES
-       ('ACME/experiment:forest-exp-a', 'box-1', 'spanless', NULL, 'prover', ?1, NULL, '["issue_label"]'),
-       ('ACME/experiment:forest-exp-a', 'box-1', 'ended', NULL, 'reviewer', ?2, NULL, '["issue_label"]')`,
-    [day.from, day.from - 2 * hour]
-  );
+  labelTies(model, ["box-1", "spanless"], [{ from: day.from, to: null }]);
+  labelTies(model, ["box-1", "ended"], [{ role: "reviewer", from: day.from - 2 * hour, to: null }]);
   model.db.run("INSERT INTO session_spans VALUES ('box-1', 'ended', ?, ?)", [
     day.from - 2 * hour,
     day.from - hour,
@@ -2161,10 +2262,7 @@ test("a label's tie with no published hour in the window keeps its place, with n
 test("an item with no tie in the window sends its call counts null with the reason, though the calls were read", async () => {
   using model = measuredDay();
   withProject(model);
-  model.db.run(
-    "UPDATE experiment_memberships SET started_at = ?, ended_at = ? WHERE experiment_id = 'ACME/experiment:forest-exp-a'",
-    [day.from - 2 * hour, day.from - hour]
-  );
+  labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
   const served = await get(model, liveItem, window);
   expect(served.status).toBe(200);
   const noTie = "no session of the experiment is in the window";

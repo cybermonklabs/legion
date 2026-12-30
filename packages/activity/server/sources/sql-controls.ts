@@ -197,7 +197,7 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraysort arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
    least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
@@ -2271,17 +2271,45 @@ if (import.meta.main) {
       )
     );
     assert.deepEqual(
-      labelRows.map(({ experimentId, sessionId, title, evidence }) => [
+      labelRows.map(({ experimentId, sessionId, title, evidence, ties }) => [
         experimentId,
         sessionId,
         title,
         evidence,
+        ties?.map(({ issueKey, role, startedAt, endedAt }) => [issueKey, role, startedAt, endedAt]),
       ]),
       [
-        ["ACME/experiment:exp-a", "a-root", "Worker · ACME-1", "issue_label"],
-        ["ACME/experiment:exp-a", "a-sub", "Worker · ACME-1", "issue_label"],
-        ["ACME/experiment:exp-a", "a-twice", "Worker · ACME-1", "issue_label"],
-        ["ACME/experiment:exp-b", "b-root", "Worker · ACME-2", "issue_label"],
+        [
+          "ACME/experiment:exp-a",
+          "a-root",
+          "Worker · ACME-1",
+          "issue_label",
+          [["ACME-1", "worker", at + 10, at + 5000]],
+        ],
+        [
+          "ACME/experiment:exp-a",
+          "a-sub",
+          "Worker · ACME-1",
+          "issue_label",
+          [["ACME-1", "worker", at + 10, at + 5000]],
+        ],
+        [
+          "ACME/experiment:exp-a",
+          "a-twice",
+          "Worker · ACME-1",
+          "issue_label",
+          [
+            ["ACME-1", "worker", at + 10, at + 5000],
+            ["ACME-7", "worker", at + 10, at + 5000],
+          ],
+        ],
+        [
+          "ACME/experiment:exp-b",
+          "b-root",
+          "Worker · ACME-2",
+          "issue_label",
+          [["ACME-2", "worker", at + 10, at + 5000]],
+        ],
       ]
     );
     // The control: the deleted working-folder rule cannot tell the two labels apart.

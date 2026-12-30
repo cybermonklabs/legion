@@ -611,7 +611,12 @@ export function unknownAfterCutDetail(host: string, sessions: number) {
  */
 export const newMemberRefreshLimit = 3_000;
 
-const waitingTables = ["memberships", "membership_claims", "experiment_memberships"] as const;
+const waitingTables = [
+  "memberships",
+  "membership_claims",
+  "experiment_memberships",
+  "experiment_label_ties",
+] as const;
 
 function experimentDefinitionOf(sources: Sources) {
   return sources.experiments ? (sources.experimentDefinition ?? null) : null;
@@ -774,6 +779,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
     link_rows_generation_id = ?1,
+    experiment_label_ties_generation_id = CASE WHEN NOT EXISTS (
+      SELECT 1 FROM experiment_memberships e WHERE e.evidence = '["issue_label"]' AND NOT EXISTS (
+        SELECT 1 FROM experiment_label_ties t
+        WHERE (t.experiment_id, t.host, t.session_id) = (e.experiment_id, e.host, e.session_id)
+      )
+    ) THEN ?1 END,
     replica_proof_generation_id = CASE WHEN ?7 THEN '${replicaProofStampPrefix}' || ?1 END,
     replica_read_generation_id = CASE WHEN ?8 THEN ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
@@ -833,6 +844,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         WHERE (s.issue_key, s.host, s.session_id) = (c.issue_key, c.host, c.session_id))`);
     db.run(`INSERT OR IGNORE INTO stage_memberships (${tableColumns.memberships})
       SELECT ${tableColumns.memberships} FROM memberships WHERE (host, session_id) IN (${heldKeys})`);
+    db.run(`INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
+      SELECT ${tableColumns.experiment_label_ties} FROM experiment_label_ties t
+      WHERE (t.host, t.session_id) IN (${heldKeys}) AND NOT EXISTS (
+        SELECT 1 FROM stage_experiment_memberships s
+        WHERE (s.experiment_id, s.host, s.session_id) = (t.experiment_id, t.host, t.session_id))`);
     db.run(`INSERT OR IGNORE INTO stage_experiment_memberships (${tableColumns.experiment_memberships})
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       WHERE (host, session_id) IN (${heldKeys})`);
@@ -937,11 +953,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const rereadExperiments = db.query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
+  // A label's rows come whole from every read (the label read takes no session keys), so a refresh
+  // that reads only changed members keeps no label row: a label added to or dropped from an issue
+  // changes no session.
   const keepExperiments = db.query(`INSERT INTO stage_experiment_memberships
     (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships} FROM (
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       UNION ALL SELECT ${tableColumns.experiment_memberships} FROM waiting_experiment_memberships
     ) k WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
+      AND evidence <> '["issue_label"]'
       AND NOT EXISTS (SELECT 1 FROM (${experimentRereads}) c
         WHERE (c.host, c.session_id) = (k.host, k.session_id))`);
   const keptLinks = `SELECT issue_key, host, session_id, started_at, ended_at, 0 AS unreadable
@@ -1171,6 +1191,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   const putExperiment = db.query(
     "INSERT INTO stage_experiment_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  );
+  const putLabelTie = db.query(
+    `INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
+      VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
   const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
   const intervalRevision = db.query("INSERT INTO stage_interval_sessions VALUES (?, ?, ?)");
@@ -1815,23 +1839,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const keyed = keyedSource && rereads.length <= experimentKeyedSessions;
           const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
           if (keyed) keepExperiments.run(from, to);
-          const rows =
-            experimentCut.sessions?.length === 0
-              ? []
-              : sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
-                  staged.add(() => {
-                    const reason = state === "approximate" ? "unknown_membership" : state;
-                    noteExperimentCandidate.run(host, sessionId, reason);
-                    noteSessionRow.run(host, sessionId, reason);
-                  })
-                );
+          const rows = sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
+            staged.add(() => {
+              const reason = state === "approximate" ? "unknown_membership" : state;
+              noteExperimentCandidate.run(host, sessionId, reason);
+              noteSessionRow.run(host, sessionId, reason);
+            })
+          );
           for await (const row of staged.read(rows)) {
             signal.throwIfAborted();
             if (row.approximate)
               staged.add(() =>
                 noteSessionRow.run(row.host, row.sessionId, "approximate_membership")
               );
-            staged.add(() =>
+            staged.add(() => {
               putExperiment.run(
                 row.experimentId,
                 row.host,
@@ -1841,8 +1862,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 row.startedAt,
                 row.endedAt,
                 JSON.stringify([row.evidence])
-              )
-            );
+              );
+              for (const tie of row.ties ?? [])
+                putLabelTie.run(
+                  row.experimentId,
+                  tie.issueKey,
+                  row.host,
+                  row.sessionId,
+                  tie.role,
+                  tie.startedAt,
+                  tie.endedAt
+                );
+            });
           }
           const detail =
             "Membership uses transcripts committed before this generation's observation.";

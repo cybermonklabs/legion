@@ -1,6 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { activityIndexMigrationSql } from "./activity-index";
-import { experimentMembershipColumns, experimentMembershipMigrationSql } from "./experiments";
+import {
+  experimentLabelTieColumns,
+  experimentMembershipColumns,
+  experimentMembershipMigrationSql,
+} from "./experiments";
 import { membershipClaimColumns, sessionSpansMigrationSql } from "./session-spans";
 import { workComparisonMigrationSql } from "./work-comparison";
 import { workHistoryMigrationSql, workSumsMigrationSql } from "./work-sums";
@@ -44,6 +48,7 @@ export const tables = {
   markers: tablesAtCore001.markers,
   coverage: tablesAtCore001.coverage,
   experiment_memberships: experimentMembershipColumns,
+  experiment_label_ties: experimentLabelTieColumns,
   experiment_cut_notes: `host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL,
     PRIMARY KEY (host, session_id)`,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
@@ -86,6 +91,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
   experiment_memberships:
     "experiment_id, host, session_id, title, role, started_at, ended_at, evidence",
+  experiment_label_ties: "experiment_id, issue_key, host, session_id, role, started_at, ended_at",
   experiment_cut_notes: "host, session_id, reason",
   activity: "host, session_id, at, count",
   interval_revisions: "host, session_id, revision",
@@ -412,6 +418,14 @@ const experimentReadRefusals: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+// A generation whose writer kept no label ties has no stamp; its label rows keep their own bounds.
+const experimentLabelTies: Migration = {
+  id: "experiment-label-ties.001",
+  sql: `CREATE TABLE experiment_label_ties (${experimentLabelTieColumns}) STRICT;
+    CREATE TABLE waiting_experiment_label_ties (${experimentLabelTieColumns}) STRICT;
+    ALTER TABLE generation ADD COLUMN experiment_label_ties_generation_id TEXT;`,
+};
+
 const issueTimeline: Migration = {
   id: "core.034",
   sql: `CREATE TABLE issue_timeline_checkpoint (
@@ -524,6 +538,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaReadCheckpoint,
     experimentCutNotes,
     experimentReadRefusals,
+    experimentLabelTies,
     issueTimeline,
     issueTimelineVisibility,
     issueTimelineProjectHolds,

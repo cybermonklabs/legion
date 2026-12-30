@@ -1,93 +1,5 @@
 [
   {
-    "fingerprint": "05aa45e2d98f98599d8ce33ab1565e240a60f2c9d22c5e4a194087a5a598a2d7",
-    "params": [
-      [
-        "from",
-        "1900000020005"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000140000"
-      ],
-      [
-        "to",
-        "1900000139999"
-      ]
-    ],
-    "ndjson": ""
-  },
-  {
-    "fingerprint": "05aa45e2d98f98599d8ce33ab1565e240a60f2c9d22c5e4a194087a5a598a2d7",
-    "params": [
-      [
-        "from",
-        "1900000020005"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000150000"
-      ],
-      [
-        "to",
-        "1900000140000"
-      ]
-    ],
-    "ndjson": ""
-  },
-  {
-    "fingerprint": "05aa45e2d98f98599d8ce33ab1565e240a60f2c9d22c5e4a194087a5a598a2d7",
-    "params": [
-      [
-        "from",
-        "1900000020005"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000150001"
-      ],
-      [
-        "to",
-        "1900000140000"
-      ]
-    ],
-    "ndjson": ""
-  },
-  {
-    "fingerprint": "05aa45e2d98f98599d8ce33ab1565e240a60f2c9d22c5e4a194087a5a598a2d7",
-    "params": [
-      [
-        "from",
-        "1900000020005"
-      ],
-      [
-        "issueKeys",
-        "[]"
-      ],
-      [
-        "observedAt",
-        "1900000160001"
-      ],
-      [
-        "to",
-        "1900000160001"
-      ]
-    ],
-    "ndjson": ""
-  },
-  {
     "fingerprint": "0ceed86dfaabf47719d5f73a31fcb69a38e1a7555f9990883d5d8dd603dbc9be",
     "params": [
       [
@@ -2060,6 +1972,94 @@
       ]
     ],
     "ndjson": "{\"host\":\"\",\"sessionId\":\"hostless-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"committed-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"deleted-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalid-key-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"invalidated-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-invalidation\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-link\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"late-visible-load\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"linked-after-cut\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loaded-since\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"loading\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"moved-out-of-window\"}\n{\"host\":\"fixture-change\",\"sessionId\":\"reset-in-late-batch\"}\n"
+  },
+  {
+    "fingerprint": "5b5b37793f0bf81c501b49f51e1fbbfce99894437673a7f58a1790675428b7e8",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "5b5b37793f0bf81c501b49f51e1fbbfce99894437673a7f58a1790675428b7e8",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "5b5b37793f0bf81c501b49f51e1fbbfce99894437673a7f58a1790675428b7e8",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000150001"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "5b5b37793f0bf81c501b49f51e1fbbfce99894437673a7f58a1790675428b7e8",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "issueKeys",
+        "[]"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": ""
   },
   {
     "fingerprint": "5c80e56db8b0fdde09327046e854cfa96b4097c3044a346982544c09fd779a77",

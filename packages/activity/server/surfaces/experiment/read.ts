@@ -16,6 +16,7 @@ import {
   unknownSessionsSource,
 } from "../../model";
 import { experimentRefusals } from "../../model/experiment-refusals";
+import { labelTiesCurrentSql } from "../../model/experiments";
 import { sessionSpans } from "../../model/session-spans";
 import {
   readWork,
@@ -39,7 +40,7 @@ import {
   workNotMeasuredSql,
 } from "../../selection";
 import { openLoadReason } from "../../sources/store";
-import { costRowsSql, toolRowsSql } from "./call-window";
+import { costRowsSql, type Scope, toolRowsSql } from "./call-window";
 import {
   type Experiment,
   type ExperimentList,
@@ -223,8 +224,29 @@ function hasModelCallSql(member: "i" | "u", lower: "$from" | "$costFrom") {
   return `EXISTS (${costRowsSql(lower, { member })})`;
 }
 
-/** The cause for each selected session missing a required model call. */
-export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindings) {
+/**
+ * The cause for each selected session missing a required model call. With `periods` (`host,
+ * session_id, from_at, to_at`), each session's calls are read only inside its periods, and a
+ * period with tool calls and no model call in it or the hour before leaves the session uncosted.
+ */
+export function* readMissingCallGaps(
+  db: Database,
+  ids: string,
+  bindings: Bindings,
+  periods?: string
+) {
+  const own: Scope = periods === undefined ? { member: "i" } : { member: "i", periods: true };
+  const checks = `EXISTS (${toolRowsSql(own)}) AS tools,
+    EXISTS (${costRowsSql("$costFrom", own)}) AS modelBefore,
+    EXISTS (${costRowsSql("$from", own)}) AS model`;
+  const calls =
+    periods === undefined
+      ? `SELECT i.host, i.session_id, i.role, ${checks} FROM ids i`
+      : `SELECT d.host, d.session_id, d.role, max(c.tools) AS tools,
+           NOT max(c.tools AND NOT c.modelBefore) AS modelBefore, max(c.model) AS model
+         FROM ids d JOIN (SELECT i.host, i.session_id, ${checks} FROM (${periods}) i) c
+           USING (host, session_id)
+         GROUP BY d.host, d.session_id`;
   // A tool call can follow its model turn across the window edge. Look one hour back for it.
   // When both call records are absent, only complete message evidence of inactivity proves $0.
   for (const { host, sessionId, role, ...facts } of db
@@ -239,13 +261,7 @@ export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindin
       },
       Bindings
     >(
-      `${ids}, calls AS MATERIALIZED (
-         SELECT i.host, i.session_id, i.role,
-           EXISTS (${toolRowsSql({ member: "i" })}) AS tools,
-           ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
-           ${hasModelCallSql("i", "$from")} AS model
-         FROM ids i
-       )
+      `${ids}, calls AS MATERIALIZED (${calls})
        SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
          CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i")} ELSE 0 END AS idle,
          CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages
@@ -384,19 +400,17 @@ export function perProofOf(
 }
 
 /**
- * Each label row of `rows` (`host, session_id, started_at, ended_at`) with the Legion role and
- * issue of its ties to the label's project (`$labelProject`) inside the row's period. A label's
- * sessions and roles are its own issue ties (API design, "Membership and role, at the API
- * boundary"), so the row keeps the label ties' worker role where it has one, and its issue is
- * never a tie of another project.
+ * Each session of `rows` (`host, session_id`) with the worker role and issue of its ties to the
+ * label `label` (SQL) that overlap the bound window. A label's sessions and roles are its own
+ * issues' ties (API design, "Membership and role, at the API boundary"), so neither comes from a
+ * tie of an issue without the label. A generation whose writer kept no label ties gives none.
  */
-export function labelTieLegionSql(rows: string) {
-  return `SELECT e.host, e.session_id, min(m.role) AS role, min(m.issue_key) AS issue_key
-    FROM ${rows} e JOIN memberships m USING (host, session_id)
-    WHERE m.issue_key IN (SELECT issue_key FROM issues WHERE project = $labelProject)
-      AND m.started_at < coalesce(e.ended_at, m.started_at + 1)
-      AND coalesce(m.ended_at, e.started_at + 1) > e.started_at
-    GROUP BY e.host, e.session_id`;
+export function labelTieLegionSql(rows: string, label: string) {
+  return `SELECT t.host, t.session_id, min(t.role) AS role, min(t.issue_key) AS issue_key
+    FROM experiment_label_ties t
+    WHERE t.experiment_id = ${label} AND (t.host, t.session_id) IN (SELECT host, session_id FROM ${rows})
+      AND t.started_at < $to AND coalesce(t.ended_at, $to) > $from AND ${labelTiesCurrentSql}
+    GROUP BY t.host, t.session_id`;
 }
 
 /**
@@ -444,7 +458,7 @@ export function readExperimentWithCost(
   // second time; every read drops it first, so a read that failed midway leaves nothing behind.
   const legion =
     scope.kind === "label"
-      ? labelTieLegionSql("scoped_experiment_members")
+      ? labelTieLegionSql("scoped_experiment_members", "json_extract($experiments, '$[0]')")
       : `SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
         WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
         GROUP BY host, session_id`;
@@ -453,10 +467,9 @@ export function readExperimentWithCost(
     db.query(
       `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (${legion})
       SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
-        ${scope.kind === "label" ? "coalesce(e.role, l.role, 'unknown')" : "coalesce(l.role, e.role, 'unknown')"} AS role,
-        l.issue_key
+        coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
       FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
-    ).run(scope.kind === "label" ? { ...bindings, labelProject: scope.project } : bindings);
+    ).run(bindings);
   }
   // Every statement reads the population through the window, so one table built for a wider
   // window serves a read of any window inside it. The table a single read builds holds exactly
@@ -551,6 +564,13 @@ export function readExperimentWithCost(
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
+  // A label's session counts its calls only inside its periods; a launch's, over the window.
+  const labelPeriods =
+    scope.kind === "label"
+      ? `SELECT DISTINCT host, session_id, from_at, to_at FROM temp.experiment_read_sessions
+         WHERE from_at < $to AND to_at > $from`
+      : undefined;
+  const callScope: Scope = labelPeriods === undefined ? "ids" : { periods: labelPeriods };
   const cutoff = workCutoffSql(sessionSpans(db, read.receipt.generation), idleHostMs);
   const cutoffByHost = new Map<string, number>();
   const cutoffByRole = new Map<string, number>();
@@ -672,7 +692,7 @@ export function readExperimentWithCost(
       ? db
           .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
             `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-             FROM ids i CROSS JOIN (${toolRowsSql("ids")}) t USING (host, session_id)
+             FROM ids i CROSS JOIN (${toolRowsSql(callScope)}) t USING (host, session_id)
              GROUP BY i.role, t.class`
           )
           .all(callBindings)
@@ -707,7 +727,7 @@ export function readExperimentWithCost(
       >(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role,
            sum(max(c.usd, 0)) AS usd, sum(c.unpriced) AS unpriced, sum(c.usd < 0) AS negative
-         FROM ids i CROSS JOIN (${costRowsSql("$from", "ids")}) c USING (host, session_id)
+         FROM ids i CROSS JOIN (${costRowsSql("$from", callScope)}) c USING (host, session_id)
          GROUP BY i.host, i.session_id, i.role`
       )
       .all(callBindings)) {
@@ -716,10 +736,12 @@ export function readExperimentWithCost(
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
       if (row.negative > 0) addGap(row.host, row.sessionId, row.role, "negative", row.negative);
     }
-    for (const { host, sessionId, role, gap } of readMissingCallGaps(db, ids, {
-      ...callBindings,
-      costFrom: read.from - hourMs,
-    })) {
+    for (const { host, sessionId, role, gap } of readMissingCallGaps(
+      db,
+      ids,
+      { ...callBindings, costFrom: read.from - hourMs },
+      labelPeriods
+    )) {
       addGap(host, sessionId, role, gap);
     }
   }
@@ -839,7 +861,14 @@ export function readExperimentWithCost(
            SELECT json_extract(value, '$[0]') AS host, json_extract(value, '$[1]') AS session_id
            FROM json_each($listed)
          )
-         SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM (${toolRowsSql("listed")})
+         SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM (${toolRowsSql(
+           labelPeriods === undefined
+             ? "listed"
+             : {
+                 periods: `SELECT * FROM (${labelPeriods})
+                   WHERE (host, session_id) IN (SELECT host, session_id FROM listed)`,
+               }
+         )})
          GROUP BY host, session_id, class`
       )
       .all({

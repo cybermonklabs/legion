@@ -5,6 +5,14 @@ import { memberRows, sessionRowsAtCut } from "./queries";
 import { type Params, partsWithinFieldLimit, type StoreReader } from "./store";
 import type { ReadCut, SessionKey, SessionRowNote } from "./types";
 
+/** A labelled issue's tie to a session: its own worker role and period. */
+export interface LabelTie {
+  issueKey: string;
+  role: string | null;
+  startedAt: number;
+  endedAt: number | null;
+}
+
 export interface ExperimentMembership extends SessionKey {
   experimentId: string;
   title: string | null;
@@ -13,6 +21,8 @@ export interface ExperimentMembership extends SessionKey {
   endedAt: number | null;
   evidence: "experiment_path" | "trial_folder" | "issue_label";
   approximate?: true;
+  /** A label's row: each tie of the label's issues to the session, which the row spans. */
+  ties?: LabelTie[];
 }
 
 export interface LegacyExperimentConfig {
@@ -227,8 +237,9 @@ const experimentLabel = `^experiment:${experimentIdRule.source.slice(1)}`;
  * issues whose newest Dispatch snapshot before the observation carries `experiment:<id>`, picked as
  * the issues read picks a snapshot. A row's experiment is the label's key, `<KEY>/experiment:<id>`
  * (`experimentLabelKey`), so no experiment ID can name it. A session tied to two issues of one
- * label is one row with the span of both ties. A label whose ID breaks the experiment ID rule names
- * no experiment and gives no row.
+ * label is one row that spans both ties and keeps each tie with its issue, role and period: the
+ * label's sessions belong only inside their ties (API design, "Membership and role, at the API
+ * boundary"). A label whose ID breaks the experiment ID rule names no experiment and gives no row.
  */
 export function labelMembershipQuery(cut: ReadCut) {
   const { from, to, observedAt = to } = cut;
@@ -237,7 +248,7 @@ export function labelMembershipQuery(cut: ReadCut) {
   }
   if (!Number.isSafeInteger(observedAt))
     throw new RangeError("Use an integer source observation time.");
-  const sql = `WITH ties AS (
+  const sql = `WITH issue_ties AS (
     SELECT issue_key, host, session_id, started_at, ended_at,
       coalesce(nullIf(toString(worker_role), ''), nullIf(role, '')) AS role
     ${memberRows}
@@ -247,15 +258,15 @@ export function labelMembershipQuery(cut: ReadCut) {
         argMax(arrayFilter(l -> match(l, '${experimentLabel}'), JSONExtract(payload, 'labels', 'Array(String)')),
           tuple(issued_at, event_id, written_at)) AS labels
       FROM events.dispatch_events_public
-      WHERE issue_key IN (SELECT issue_key FROM ties)
+      WHERE issue_key IN (SELECT issue_key FROM issue_ties)
         AND type IN ('issue.created', 'issue.updated', 'issue.closed')
         AND written_at < ${observed} AND issued_at < ${upper}
       GROUP BY issue_key
     ) ARRAY JOIN labels AS label
   ), members AS (
-    SELECT concat(l.project, '/', l.label) AS experiment_id, t.host AS host, t.session_id AS session_id,
-      t.role AS role, t.started_at AS started_at, t.ended_at AS ended_at
-    FROM ties AS t INNER JOIN labelled AS l ON t.issue_key = l.issue_key
+    SELECT concat(l.project, '/', l.label) AS experiment_id, t.issue_key AS issue_key, t.host AS host,
+      t.session_id AS session_id, t.role AS role, t.started_at AS started_at, t.ended_at AS ended_at
+    FROM issue_ties AS t INNER JOIN labelled AS l ON t.issue_key = l.issue_key
   ), metadata AS (
     SELECT host, session_id, title FROM transcripts.sessions_latest
     WHERE (host, session_id) IN (SELECT host, session_id FROM members)
@@ -264,7 +275,9 @@ export function labelMembershipQuery(cut: ReadCut) {
     nullIf(any(ifNull(s.title, '')), '') AS title, min(m.role) AS role,
     toUnixTimestamp64Milli(min(m.started_at)) AS startedAt,
     if(countIf(isNull(m.ended_at)) > 0, NULL, toUnixTimestamp64Milli(max(assumeNotNull(m.ended_at)))) AS endedAt,
-    'issue_label' AS evidence
+    'issue_label' AS evidence,
+    arraySort(groupArray(tuple(toString(m.issue_key), m.role, toUnixTimestamp64Milli(m.started_at),
+      toUnixTimestamp64Milli(m.ended_at)))) AS ties
   FROM members AS m LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
   GROUP BY m.experiment_id, m.host, m.session_id
   ORDER BY experimentId, host, sessionId`;
@@ -273,7 +286,21 @@ export function labelMembershipQuery(cut: ReadCut) {
 
 // A label row comes from a tie the store already proved, not from a session row read at the cut,
 // so it carries no row state.
-const labelMembership = membership.omit({ state: true });
+const labelMembership = membership.omit({ state: true }).extend({
+  ties: z
+    .array(z.tuple([z.string().min(1), z.string().nullable(), integer, integer.nullable()]))
+    .min(1)
+    .transform((ties) =>
+      ties.map(
+        ([issueKey, role, startedAt, endedAt]): LabelTie => ({
+          issueKey,
+          role,
+          startedAt,
+          endedAt,
+        })
+      )
+    ),
+});
 
 function decodeLabelMembership(raw: unknown): ExperimentMembership {
   const decoded = labelMembership.safeParse(raw);
