@@ -57,6 +57,7 @@ This package has no `AGENTS.md`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
   The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  While that list holds a modal, the page does not scroll, and the room of its scrollbar stays, so the modal's dark layer covers the whole window.
   Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
   Escape closes the part that holds the focus, after a preview of something inside that part.
   The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.

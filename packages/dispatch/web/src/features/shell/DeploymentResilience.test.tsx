@@ -738,6 +738,35 @@ for (const { dialog, name, open, reads } of DIALOGS) {
   });
 }
 
+test("Dismiss pressed as Safari presses it, which leaves the focus on the page, gives the focus to the open dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveFocus());
+    act(() => requireEventReload());
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      save.blur();
+    });
+    await user.click(dismiss);
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();
   const artifactId = "artifact-notice-refused";

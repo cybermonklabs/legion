@@ -20,6 +20,7 @@ const ROLES = [
   ["success", "bg-success"],
   ["callout-success-line", "bg-callout-success-line"],
   ["progress", "bg-progress"],
+  ["backdrop", "bg-backdrop"],
   ["merged", "bg-merged"],
   ["surface-recessed", "bg-surface-recessed"],
   ["badge-info-raised", "bg-badge-info-raised"],
