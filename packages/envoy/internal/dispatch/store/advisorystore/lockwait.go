@@ -33,9 +33,9 @@ const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 // wait on a connection that recorded its default reads no pg_settings. A wait past the default
 // spends no CPU or I/O while it waits, though its backend still holds a connection slot. It names
 // each function and operator by its schema (pg_catalog), as the save and the restore do, so a
-// search_path the transaction set cannot put another in its place. Store sends these three texts
-// for its own lock waits (store.LiftDefaultStatementTimeout), so a reader of the wire sees one text
-// for each, whichever sends it.
+// search_path the transaction set cannot put another in its place. Store's lock waits send the
+// same save and restore texts and this set_config (store.LiftDefaultStatementTimeout); a take that
+// waits in a timed batch sends the same set_config with the server's clock beside it (liftWithClock).
 const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
 	`case when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
 	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) ` +
