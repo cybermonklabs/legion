@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -155,8 +156,10 @@ func (s *Server) questionSources() refs.QuestionSources {
 }
 
 func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	asked := s.Clock().Now()
 	bound, cancel := s.Clock().WithTimeout(ctx, wait)
 	defer cancel()
+	defer func() { accesslog.TimingOf(ctx).AddHorizonWait(s.Clock().Now().Sub(asked)) }()
 	return s.Horizon().AwaitWithin(ctx, bound)
 }
 

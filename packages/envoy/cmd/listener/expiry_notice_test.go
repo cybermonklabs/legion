@@ -570,7 +570,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, "", streamID, true, row.reason, row.owed, notice); err != nil {
+			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -954,7 +954,10 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 				t.Fatalf("remove the entry of the session that stops: %v", err)
 			}
 			armed.Store(true)
-			if registered, err := rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.deps.sessions, rig.sessionID); registered || err != nil {
+			evidence := rig.relays.watchStop(rig.sessionID)
+			registered, err := rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.deps.sessions.RefreshFromLeader, rig.sessionID, evidence)
+			evidence.release()
+			if registered || err != nil {
 				t.Fatalf("the save found the stopped session registered: %t, %v", registered, err)
 			}
 			armed.Store(false)

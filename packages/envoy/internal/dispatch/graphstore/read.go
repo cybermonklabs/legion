@@ -266,7 +266,7 @@ var nodesBeneathStatement = `
 	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
 					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 			) placed
-			where placed.asserted
+			where placed.asserted and placed.from_kind not in ('` + KindRequirement + `', '` + KindCheck + `')
 		)
 		select ` + nodeColumns + `
 		from walked

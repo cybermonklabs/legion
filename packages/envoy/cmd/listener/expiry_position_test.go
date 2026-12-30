@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -267,6 +268,23 @@ func (r *agingRig) hourPasses(t *testing.T) {
 	}
 }
 
+func (r *expiryRig) judgeStop(t testing.TB) {
+	t.Helper()
+	evidence := r.relays.watchStop(r.sessionID)
+	defer evidence.release()
+	r.saveAtStop(t, evidence)
+}
+
+func (r *expiryRig) saveAtStop(t testing.TB, evidence *stopEvidence) {
+	t.Helper()
+	gone := func(context.Context, string) (session.SessionEntry, error) {
+		return session.SessionEntry{}, natsgo.ErrKeyNotFound
+	}
+	if registered, err := r.deps.consumers.keepSettledPosition(testwait.Context(t), gone, r.sessionID, evidence); registered || err != nil {
+		t.Errorf("the save of a session with no entry found one: %t, %v", registered, err)
+	}
+}
+
 // newShiftedExpiryRig is a rig whose server tells the time that has passed, so that new mail is young after old mail.
 func newShiftedExpiryRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *randomTime) {
 	t.Helper()
@@ -299,10 +317,8 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			return err
 		}},
 		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
-			entries := &bucketWriteProbe{readLeader: func(string) error { return natsgo.ErrKeyNotFound }}
-			stopped := newListenerDeliveryHarnessOn(t, rig.harness.client, session.WithSessionBucketWrap(entries.wrap)).sessions
-			_, err := rig.deps.consumers.keepSettledPosition(testwait.Context(t), stopped, rig.sessionID)
-			return err
+			rig.judgeStop(t)
+			return nil
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
