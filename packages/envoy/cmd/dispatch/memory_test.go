@@ -26,19 +26,11 @@ import (
 )
 
 const (
-	requestMemoryBound    = 256 << 20
-	concurrentMemoryBound = 512 << 20
-	documentCap           = 1 << 20
-	marginEditAllowance   = 128 << 20
-	// coldReadCacheLimit is the Go memory limit the reader of TestColdReadCacheEvictionPlateaus
-	// runs under, and coldReadCacheBudget is the cold reads' cache budget production gives a
-	// process with that limit: a sixteenth of it (docs.ColdReadBudgetDivisor), held between
-	// docs.ColdReadBudgetMin and docs.ColdReadBudgetMax. A process with no limit is held to
-	// docs.ColdReadBudgetDefault instead, which TestTheReadBudgetFollowsTheGoMemoryLimit in
-	// //packages/envoy/internal/dispatch/docs checks. Two fills of twice the budget cost that
-	// reader what they read, so this limit is what the plateau costs to reach.
-	coldReadCacheLimit  = 1536 << 20
-	coldReadCacheBudget = coldReadCacheLimit / docs.ColdReadBudgetDivisor
+	requestMemoryBound        = 256 << 20
+	concurrentMemoryBound     = 512 << 20
+	documentCap               = 1 << 20
+	documentReadBudgetForTest = 256 << 20
+	marginEditAllowance       = 128 << 20
 )
 
 // If this test fails because it is brittle, delete it.
@@ -116,96 +108,160 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	}
 }
 
-func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string, number int) string {
+// coldReadShapeName names the admitted shape whose copies fill the cold-read cache in
+// TestColdReadCacheEvictionPlateaus. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
+// uploads the same shape and checks the copies against that upload (requireSeededCopyIsTheUpload).
+const coldReadShapeName = "headings"
+
+// storeColdReadCopies stores count new documents in memory's issue, each holding update as its
+// whole stored history, in one statement, and answers their ids. An upload of a new document
+// stores that: one doc_updates row, version 1, content changed, holding the seed's encoding
+// (docs.SeededUpdateForTest), in a non-primary artifact of kind doc that the session memory-test
+// created. requireSeededCopyIsTheUpload checks every column of such a copy against an upload.
+func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, count int) []string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := memory.database.Pool.Begin(ctx)
+	rows, err := memory.database.Pool.Query(context.Background(), `
+		with created as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select issues.key, issues.project_key, copy.slug, copy.slug || '.md', 'doc', false,
+				jsonb_build_object('kind', 'session', 'id', 'memory-test')
+			from issues, lateral (
+				select format('cold-cache-%s', lpad(n::text, 3, '0')) as slug
+				from generate_series(0, $2::integer - 1) n
+			) copy
+			where issues.key = $1
+			returning id
+		), stored as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select id, 1, $3, true from created
+		)
+		select id::text from created
+	`, memory.issue, count, update)
 	if err != nil {
-		t.Fatalf("begin clone %d: %v", number, err)
+		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
 	}
-	defer tx.Rollback(ctx)
-	slug := fmt.Sprintf("cold-cache-%03d", number)
-	var artifactID string
-	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		select issue_key, project_key, $2, $2 || '.md', kind, false, created_by
-		from artifacts where id = $1
-		returning id::text
-	`, sourceID, slug).Scan(&artifactID); err != nil {
-		t.Fatalf("clone artifact %d: %v", number, err)
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("read the id of a stored copy: %v", err)
+		}
+		ids = append(ids, id)
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $1, version, update, content_changed
-		from doc_updates where artifact_id = $2
-	`, artifactID, sourceID); err != nil {
-		t.Fatalf("clone updates %d: %v", number, err)
+	if err := rows.Err(); err != nil {
+		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit clone %d: %v", number, err)
+	if len(ids) != count {
+		t.Fatalf("stored %d copies of the cache-fill document, want %d", len(ids), count)
 	}
-	return artifactID
+	return ids
+}
+
+// requireSeededCopyIsTheUpload checks that a copy storeColdReadCopies stores of markdown's seed
+// (docs.SeededUpdateForTest) is what the upload of markdown stored as uploadedID: the same one
+// doc_updates row, every column but the artifact it belongs to and the time it was written,
+// byte for byte, in an artifact row equal to the upload's in every column but its id, its slug,
+// its name, its reference key and the time it was created. TestColdReadCacheEvictionPlateaus
+// reads only such copies, so this keeps its seed the product's.
+func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedID, markdown string) {
+	t.Helper()
+	update, err := docs.SeededUpdateForTest(markdown)
+	if err != nil {
+		t.Fatalf("encode the seed of the cold-read document: %v", err)
+	}
+	seededID := storeColdReadCopies(t, memory, update, 1)[0]
+	var uploadedRows, seededRows, uploadedLength, seededLength int
+	var uploadedColumns, seededColumns, uploadedArtifact, seededArtifact string
+	var sameRow, sameUpdate, sameArtifact bool
+	if err := memory.database.Pool.QueryRow(context.Background(), `
+		with uploaded as (
+			select update, to_jsonb(u) - 'artifact_id' - 'created_at' as columns from doc_updates u where artifact_id = $1
+		), seeded as (
+			select update, to_jsonb(u) - 'artifact_id' - 'created_at' as columns from doc_updates u where artifact_id = $2
+		), artifact as (
+			select id, to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' as columns
+			from artifacts a where id in ($1, $2)
+		)
+		select (select count(*) from uploaded), (select count(*) from seeded),
+			coalesce((select (columns - 'update')::text from uploaded limit 1), ''),
+			coalesce((select (columns - 'update')::text from seeded limit 1), ''),
+			coalesce((select octet_length(update) from uploaded limit 1), 0),
+			coalesce((select octet_length(update) from seeded limit 1), 0),
+			coalesce((select u.columns = s.columns from uploaded u, seeded s), false),
+			coalesce((select u.update = s.update from uploaded u, seeded s), false),
+			coalesce((select columns::text from artifact where id = $1), ''),
+			coalesce((select columns::text from artifact where id = $2), ''),
+			coalesce((select u.columns = s.columns from artifact u, artifact s where u.id = $1 and s.id = $2), false)
+	`, uploadedID, seededID).Scan(&uploadedRows, &seededRows, &uploadedColumns, &seededColumns, &uploadedLength, &seededLength,
+		&sameRow, &sameUpdate, &uploadedArtifact, &seededArtifact, &sameArtifact); err != nil {
+		t.Fatalf("read the uploaded and the seeded copy of the cold-read document: %v", err)
+	}
+	if uploadedRows != 1 || seededRows != 1 {
+		t.Fatalf("the upload of the cold-read document stored %d doc_updates rows and its seeded copy %d, want one each", uploadedRows, seededRows)
+	}
+	if !sameRow {
+		t.Errorf("the seeded copy of the cold-read document stores %s with a %d-byte update (bytes equal: %t), want the upload's row %s with its %d-byte update, byte for byte",
+			seededColumns, seededLength, sameUpdate, uploadedColumns, uploadedLength)
+	}
+	if !sameArtifact {
+		t.Errorf("the seeded copy of the cold-read document is the artifact %s, want the upload's %s", seededArtifact, uploadedArtifact)
+	}
 }
 
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
-	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
+	shape := admittedShape{name: coldReadShapeName, markdown: heaviestAdmittedNamed(t, coldReadShapeName)}
 	markdown := withSentinelWord(t, shape.markdown)
+	requireStoredCopyWeight(t, shape, markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
 	}
-	if coldReadCacheBudget < docs.ColdReadBudgetMin || coldReadCacheBudget > docs.ColdReadBudgetMax {
-		t.Fatalf("a %d MiB Go memory limit gives a cache budget of %d MiB, outside production's %d to %d MiB", coldReadCacheLimit>>20, coldReadCacheBudget>>20, docs.ColdReadBudgetMin>>20, docs.ColdReadBudgetMax>>20)
+	if weight > documentReadBudgetForTest/8 {
+		t.Fatalf("cache-fill document weighs %d MiB, want at most docs.ColdReadBudgetDefault/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
-	if weight > coldReadCacheBudget/8 {
-		t.Fatalf("cache-fill document weighs %d MiB, want at most an eighth of the reader's %d MiB budget (%d MiB), so that each fill holds at least eight entries", weight>>20, coldReadCacheBudget>>20, (coldReadCacheBudget/8)>>20)
+	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
+	// The case reads copies of one document, never the document itself, so it stores the copies
+	// as an upload of a new document stores it (storeColdReadCopies) rather than uploading the
+	// document and copying its row: the upload's settlement and block index read nothing here.
+	update, err := docs.SeededUpdateForTest(markdown)
+	if err != nil {
+		t.Fatalf("encode the seed of the cache-fill document: %v", err)
 	}
-	perFill := int((2*int64(coldReadCacheBudget) + weight - 1) / weight)
-	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
-
-	artifactIDs := make([]string, perFill*2)
-	for index := range artifactIDs {
-		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
-	}
-	cacheOf := func(server *memoryServer, name string) docs.ReadCacheFigures {
-		t.Helper()
-		var listening []string
-		testwait.Eventually(t, "the "+name+"'s line naming its profiler's address, or its exit", func() bool {
-			listening = pprofListening.FindStringSubmatch(server.output.String())
-			select {
-			case <-server.exited:
-				return true
-			default:
-				return listening != nil
-			}
-		})
-		if listening == nil {
-			t.Fatalf("the %s logged no line naming its profiler's address:\n%s", name, server.outputTail())
+	memory := newMemoryHarness(t)
+	artifactIDs := storeColdReadCopies(t, memory, update, perFill*2)
+	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	reader := memory.start(t)
+	memory.env = nil
+	var listening []string
+	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
+		listening = pprofListening.FindStringSubmatch(reader.output.String())
+		select {
+		case <-reader.exited:
+			return true
+		default:
+			return listening != nil
 		}
+	})
+	if listening == nil {
+		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
+	}
+	cache := func() docs.ReadCacheFigures {
+		t.Helper()
 		response, err := http.Get("http://" + listening[1] + "/debug/vars")
 		if err != nil {
-			t.Fatalf("GET /debug/vars on the %s's profiler: %v", name, err)
+			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
 		}
 		defer response.Body.Close()
 		var vars struct {
 			Rooms *docs.RoomFigures `json:"dispatch_rooms"`
 		}
 		if err := json.NewDecoder(response.Body).Decode(&vars); err != nil || response.StatusCode != http.StatusOK || vars.Rooms == nil {
-			t.Fatalf("GET /debug/vars on the %s's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", name, response.StatusCode, err)
+			t.Fatalf("GET /debug/vars on the reader's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", response.StatusCode, err)
 		}
 		return vars.Rooms.ReadCache
 	}
-	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
-	unlimited := memory.start(t)
-	if held := cacheOf(unlimited, "server under no Go memory limit"); held.Budget != docs.ColdReadBudgetDefault {
-		t.Errorf("a server with no Go memory limit holds a %d MiB cold-read cache budget, want the %d MiB default production gives a process with no limit (docs.ColdReadBudgetDefault)", held.Budget>>20, docs.ColdReadBudgetDefault>>20)
-	}
-	unlimited.kill(t)
-	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", coldReadCacheLimit)}
-	reader := memory.start(t)
-	memory.env = nil
-	cache := func() docs.ReadCacheFigures { return cacheOf(reader, "reader") }
 	read := func(ids []string) {
 		for _, artifactID := range ids {
 			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
@@ -216,30 +272,33 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
 	second := cache()
 	reader.kill(t)
-	t.Logf("cache eviction: weight %d MiB, %d documents/fill, Go memory limit %d MiB, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
-		weight>>20, perFill, coldReadCacheLimit>>20, coldReadCacheBudget>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
+	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d bytes, peak %d MiB above idle; second fill: %d entries of %d bytes, peak %d MiB above idle",
+		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes, firstPeak>>20, second.Entries, second.Bytes, secondPeak>>20)
 	for _, fill := range []struct {
 		name  string
 		cache docs.ReadCacheFigures
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
-		if held.Budget != coldReadCacheBudget {
-			t.Fatalf("the server's cache budget is %d MiB, want the %d MiB production gives a process with a %d MiB Go memory limit (docs.ColdReadBudgetDivisor); docs.ColdReadBudgetDefault, which a process with no limit takes, is %d MiB", held.Budget>>20, coldReadCacheBudget>>20, coldReadCacheLimit>>20, docs.ColdReadBudgetDefault>>20)
+		if held.Budget != documentReadBudgetForTest {
+			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
 		}
+		// Production's put (read_cache.go) evicts the oldest entry only while the cache holds
+		// more than its budget, and every entry here is a copy of one document, so a full cache
+		// holds more than its budget less one entry. One entry of slack is therefore the exact
+		// floor: a cache that evicts before it reaches its budget, and so keeps an entry fewer,
+		// holds no more than its budget less one entry. The two-entry floor before it misses
+		// such a cache.
 		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
+		} else if held.Bytes <= held.Budget-held.Bytes/int64(held.Entries) {
+			t.Errorf("after the %s fill the cache holds %d entries of %d bytes, want more than %d bytes, its %d-byte budget less one entry, so a cache that evicts before it reaches its budget cannot pass", fill.name, held.Entries, held.Bytes, held.Budget-held.Bytes/int64(held.Entries), held.Budget)
 		}
 		if held.Bytes > held.Budget {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, past its %d MiB budget", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
 		}
 	}
-	// The allowance is one CACHE's worth, not one request's worth, so that it falls with the
-	// budget the reader holds: what this catches is a per-read leak outside the cache's own
-	// accounting, and a leak costs the fill its reads, not its bytes. At 256 MiB over 54 reads
-	// the check caught 4.74 MiB a read; at 96 MiB over 21 it catches 4.57 MiB a read. An
-	// allowance fixed at requestMemoryBound would have caught only 12.2 MiB a read here.
-	if allowance := int64(coldReadCacheBudget); secondPeak > firstPeak+allowance {
-		t.Errorf("second cache fill peaked %d MiB above idle after first peak %d MiB, want at most one cache's worth (%d MiB) more, which over this fill's %d reads is %d MiB a read", secondPeak>>20, firstPeak>>20, allowance>>20, perFill, (allowance/int64(perFill))>>20)
+	if secondPeak > firstPeak+requestMemoryBound {
+		t.Errorf("second cache fill peaked %d MiB above idle after first peak %d MiB, want at most one request (%d MiB) more", secondPeak>>20, firstPeak>>20, requestMemoryBound>>20)
 	}
 }
 

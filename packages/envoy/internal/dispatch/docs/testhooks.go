@@ -618,6 +618,19 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
+// appends as the document's one stored row. The memory-process test stores copies of it to fill
+// the cold-read cache without uploading every copy, and checks that the row it stores is the row
+// an upload of the same markdown stores.
+func SeededUpdateForTest(markdown string) ([]byte, error) {
+	seeded, _, err := seedRendering(markdown)
+	if err != nil {
+		return nil, err
+	}
+	return encodeDocumentTree(seeded.tree)
+}
+
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.

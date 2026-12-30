@@ -44,8 +44,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		live    bool
 	}{
 		{
-			name:    "four hundred 400-byte replies to one anchored comment",
-			updates: 400, bytes: 34_000_000,
+			name:    "five hundred 400-byte replies to one anchored comment",
+			updates: 500, bytes: 400 * 500 * 501 / 2,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				var root struct{ ID string }
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
@@ -57,34 +57,34 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 					server.comment(t, issue.Key, map[string]any{"body": replyBody(0), "reply_to": root.ID})
 					return issue
 				})
-				memory.appendReplies(t, issue, 1, 399)
+				memory.appendReplies(t, issue, 1, 499)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.comment(t, issue.Key, map[string]any{"body": replyBody(399), "reply_to": root.ID})
+					server.comment(t, issue.Key, map[string]any{"body": replyBody(499), "reply_to": root.ID})
 					return issue
 				})
 			},
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
 					record, _ := value.(map[string]any)
-					if replies, _ := record["replies"].([]any); len(replies) == 400 {
+					if replies, _ := record["replies"].([]any); len(replies) == 500 {
 						return
 					}
 				}
-				t.Fatalf("no margin record holds the thread's 400 replies: %d records", len(marks))
+				t.Fatalf("no margin record holds the thread's 500 replies: %d records", len(marks))
 			},
 		},
 		{
-			name:    "thirty-six 1 MB versions of one document",
-			updates: 36, bytes: 36_000_000,
+			name:    "sixty-four 1 MB versions of one document",
+			updates: 64, bytes: 64_000_000,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
 					issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
 					server.uploadHistoryVersion(t, issue, 0)
 					return issue
 				})
-				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 35)
+				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 63)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.uploadHistoryVersion(t, issue, 35)
+					server.uploadHistoryVersion(t, issue, 63)
 					return issue
 				})
 			},
@@ -140,9 +140,9 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 
 			// What this catches is a read that retains the history behind the document, and
 			// such a defect costs the read copies of the LOG, so the bound falls with the log
-			// the row stores. Production's 256 MiB request bound stays the ceiling; three
-			// times the row's declared log is tighter for both of the shortened rows, and
-			// tighter at the old sizes too. The measured peaks are 13 to 32 MiB.
+			// the row stores. Production's 256 MiB request bound stays the ceiling, and three
+			// times the row's declared log is under it for both rows that declare one: 143 MiB
+			// for the replies and 183 MiB for the versions.
 			holdBound := int64(requestMemoryBound)
 			if history.bytes > 0 && int64(history.bytes)*3 < holdBound {
 				holdBound = int64(history.bytes) * 3
