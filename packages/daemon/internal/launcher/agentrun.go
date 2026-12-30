@@ -82,15 +82,17 @@ func (p *agentProcess) Wait() error {
 // End ends every process of the role, also one that outlived the program, as a stop does. It returns
 // nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
-// end ends the role with it; with no namespaces at all the role is a process group of its own.
+// end ends the role with it. With no namespaces at all the launcher ends every process below itself
+// (endScope); as the first process of its container it ends the program's group here, and
+// the rest once the program has ended (cleanExitedGeneration).
 func (p *agentProcess) End(ctx context.Context) error {
 	active := p.active
 	if active.process == nil {
 		return errors.New("the agent program has no process, so nothing of it was ended")
 	}
 	_ = active.process.Signal(os.Interrupt)
-	if p.m.namespaced && p.m.cfg.MicroVM {
-		return active.sweep()
+	if p.m.namespaced && p.m.cfg.MicroVM || p.m.cfg.ReapOrphans {
+		return p.m.sweep(active)
 	}
 	go func() { _ = p.Wait() }()
 	if p.m.namespaced {
@@ -666,7 +668,13 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		case <-mark.stopped:
 			endRun()
 		case <-life.Done():
+			if ctx.Err() == nil {
+				return
+			}
 		}
+		// The answer to a stop and the launcher's own end wait for this start, and a slow disk can hold the
+		// start up. What the login or the installer left must not go on for as long.
+		_ = m.endScope(command.Generation)
 	}()
 	running := false
 	defer func() {

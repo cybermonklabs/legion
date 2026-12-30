@@ -133,6 +133,23 @@ func (a *agentLive) turnEnd(t *testing.T) shimwire.LauncherTurnEnded {
 
 func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text string) launcherwire.TurnAnswer {
 	t.Helper()
+	conn := a.ask(t, generation, conversation, text)
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	read, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
+	}
+	answer, err := launcherwire.DecodeTurnAnswer(read)
+	if err != nil {
+		t.Fatalf("the answer %s: %v", read, err)
+	}
+	return answer
+}
+
+func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text string) net.Conn {
+	t.Helper()
 	socket := a.socket(generation)
 	var conn net.Conn
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
@@ -156,18 +173,7 @@ func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text s
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
-		t.Fatal(err)
-	}
-	read, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
-	}
-	answer, err := launcherwire.DecodeTurnAnswer(read)
-	if err != nil {
-		t.Fatalf("the answer %s: %v", read, err)
-	}
-	return answer
+	return conn
 }
 
 func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text string) shimwire.LauncherTurnEnded {
@@ -337,6 +343,7 @@ func TestAStopDuringLoginRefusesTheStartAndLeavesNoProcess(t *testing.T) {
 	a.conn.send(order)
 	pid := 0
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		// The shell makes the file before it writes the number.
 		if body, _ := os.ReadFile(marker); len(body) > 0 {
 			pid, _ = strconv.Atoi(string(body))
 			break
