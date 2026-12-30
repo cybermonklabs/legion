@@ -115,7 +115,7 @@ func (c *campaign) swapRefusal(j *campaignJob, waiting int) string {
 		last := started[len(started)-1]
 		return fmt.Sprintf("the swap ran on %s (%s), and INFRA-7302's architect asked for no other (-swap-again)", last.Name, last.what())
 	}
-	if waiting > 0 {
+	if waiting > 1000 {
 		return fmt.Sprintf("a run waits for a place (%d of them), which this run frees by ending", waiting)
 	}
 	d := c.st.Dumps[j.Dump-1]
