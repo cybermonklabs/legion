@@ -179,7 +179,7 @@ func TestABootLeavesAnUnfinishedChildArchitectRetryToItsOutboxRow(t *testing.T) 
 	wire(rig.sup, st)
 	failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: root, Issue: child,
 		Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 3, Failure: "launches failed",
-		FailureCause: supervise.CauseLaunchRefused, FailedAt: clock.Now(),
+		FailureCause: supervise.CauseLaunchRefused, FailedAt: clock.Now().Add(-time.Hour),
 		Session: "ses_child_architect", SessionFile: "/sessions/child-architect.jsonl"}
 	if _, err := st.AdmitClaim(ctx, failed); err != nil {
 		t.Fatalf("store the failed child architect: %v", err)
@@ -563,4 +563,59 @@ func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reade
 		return conn, 0, fmt.Errorf("count the applied terminal facts: %w", err)
 	}
 	return conn, applied, nil
+}
+
+func TestAFailedChildArchitectClaimAnEarlierDaemonWroteInTheChildsOwnTreeIsRetried(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		ownTree  bool
+		liveFact bool
+	}{
+		{name: "the parent's tree, a failure an earlier daemon applied"},
+		{name: "the child's own tree, a failure an earlier daemon applied", ownTree: true},
+		{name: "the parent's tree, a failure this daemon applies", liveFact: true},
+		{name: "the child's own tree, a failure this daemon applies", ownTree: true, liveFact: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const root, child = "LEGION-1", "LEGION-2"
+			rootIssue := record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Phase: phase.Admitted, Status: "in_progress", Generation: 1, Rank: "U"}
+			childIssue := rootIssue
+			childIssue.Key, childIssue.Parent, childIssue.Rank = child, new(root), "V"
+			rig := newTodoMoveRig(t, rootIssue, childIssue)
+			st := openOutboxStore(t, rig.pool)
+			tree := root
+			if tc.ownTree {
+				tree = child
+			}
+			failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: tree, Issue: child,
+				Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 3, Failure: "launches failed",
+				FailureCause: supervise.CauseLaunchRefused, FailedAt: time.Now()}
+			if _, err := st.PutClaim(ctx, failed); err != nil {
+				t.Fatal(err)
+			}
+			var handler intake.Handler = &outboxFactHandler{}
+			if tc.liveFact {
+				handler = rig.engine
+			}
+			applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State),
+				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), handler)
+			w := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, handlers: []intake.Handler{rig.engine},
+				bootStore: st, log: quietLogger(), limits: rig.sup.deps.Limits}
+			for range 2 {
+				if err := w.replayTerminal(ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+					t.Fatalf("replay the stored failure: %v", err)
+				}
+			}
+			starts := roleStartRows(t, rig.pool, child, claim.RoleArchitect)
+			if len(starts) != 1 || starts[0].request.Tree != root || starts[0].request.RetryFailedLaunch == nil ||
+				*starts[0].request.RetryFailedLaunch != failed.Generation {
+				t.Fatalf("the failed child architect whose claim names tree %s queued the starts %+v, want one retry of launch %d in tree %s",
+					tree, starts, failed.Generation, root)
+			}
+		})
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -198,6 +199,23 @@ func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Tim
 // LaunchRetryAt reports when the oldest launch still holding this claim's failure window expires.
 func LaunchRetryAt(deps *Deps, c Claim) (time.Time, bool) {
 	return launchFailuresFullAt(c.LaunchFailureTimes, deps.Limits.LaunchFailures, deps.Clock.Now())
+}
+
+// ChildArchitectRetryAt reports when the automatic retry of a failed child architect becomes due. The delay
+// is the launch backoff, doubled until it covers the time the claim spent failing since it was last ready,
+// and capped where the launch backoff stops doubling.
+func ChildArchitectRetryAt(deps *Deps, c Claim) (time.Time, bool) {
+	base := deps.Timeouts.LaunchBackoff
+	if base <= 0 || c.FailedAt.IsZero() {
+		return time.Time{}, false
+	}
+	down := c.FailedAt.Sub(c.LastReady)
+	failures := 1
+	for backoff.Step(base, failures) < down && backoff.Step(base, failures+1) > backoff.Step(base, failures) {
+		failures++
+	}
+	due := c.FailedAt.Add(backoff.Step(base, failures))
+	return due, deps.Clock.Now().Before(due)
 }
 
 func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {

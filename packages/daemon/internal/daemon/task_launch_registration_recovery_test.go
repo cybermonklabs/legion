@@ -417,9 +417,9 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || len(rig.rt.CallsOf("Spawn")) != 1 {
 		t.Fatalf("the outside task did not start one exact process: %+v, found %t, %v", launch, found, err)
 	}
-	_, name, named := launch.Claim.Cut()
+	_, _, named := launch.Claim.Cut()
 	worker, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || !named || !strings.HasPrefix(string(name), "task-") || launch.Claim == owner.Token ||
+	if err != nil || !found || !named || launch.Claim == owner.Token ||
 		worker.Role != claim.RoleArchitect || worker.Issue != child || worker.Tree != root ||
 		worker.Generation != launch.ProcessGeneration || launch.ProcessLocator.Claim != worker.Token {
 		t.Fatalf("the outside task did not start a named architect claim in the child team: %+v, found %t, %v", worker, found, err)

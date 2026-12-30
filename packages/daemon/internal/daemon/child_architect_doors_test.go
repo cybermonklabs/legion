@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -249,7 +249,7 @@ var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 // event ID. Any other event at that revision fails the test.
 func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
 	b.rig.t.Helper()
-	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: true}
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: move.Type == "issue.updated"}
 	actor := boardActor(move)
 	for _, stored := range b.decoded(move.Key) {
 		if stored.Seq != move.Seq {
@@ -1072,9 +1072,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 					t.Fatalf("the architect of %s received a phase wait on its typed plan: %+v", tc.above, notice)
 				}
 			}
-			if len(started) != 1 || started[0].Role != claim.RoleArchitect ||
-				!strings.Contains(started[0].Reason, doorChild) || !strings.Contains(started[0].Reason, doorRoot) {
-				t.Fatalf("the architect of %s was published %+v, want one notice about %s under %s", tc.above, started, doorChild, doorRoot)
+			if want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil); len(started) != 1 || !reflect.DeepEqual(started[0], want) {
+				t.Fatalf("the architect of %s was published %+v, want once %+v", tc.above, started, want)
 			}
 			other := parent
 			if tc.above == parent {

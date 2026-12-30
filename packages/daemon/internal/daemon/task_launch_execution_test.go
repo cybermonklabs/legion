@@ -280,8 +280,20 @@ func assertExecutionCount(t *testing.T, st *store.Store, want int) {
 	}
 }
 
-func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testing.T) {
-	t.Parallel()
+type localOwnerAloneTask struct {
+	st        *store.Store
+	rig       *issueRig
+	member    record.Issue
+	work      *workflowRuntime
+	client    *localOwnerAloneLaunchClient
+	slot      dispatch.WorkflowTaskSlot
+	attempt   dispatch.WorkflowAttempt
+	architect claim.Token
+	team      string
+}
+
+func newLocalOwnerAloneTask(t *testing.T, client *localOwnerAloneLaunchClient) localOwnerAloneTask {
+	t.Helper()
 	ctx := t.Context()
 	const project, root, child, repository = "LEGION", "LEGION-208", custodyTestIssue, "acme/widgets"
 	st := openOutboxStore(t, isolatedOutboxPool(t))
@@ -313,11 +325,11 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 		t.Fatalf("the first architect row must still await creation of %s: found %t, error %v", architect, found, err)
 	}
 
-	client := &localOwnerAloneLaunchClient{snapshot: dispatch.WorkflowSnapshot{
+	client.snapshot = dispatch.WorkflowSnapshot{
 		Issue: child, Project: project, Revision: 2, Open: true, Status: member.Status, Labeled: true, Repository: new(repository),
 		Parent: &dispatch.WorkflowTaskReference{Issue: root}, Admission: dispatch.WorkflowAdmission{Eligible: true},
 		Approval: dispatch.WorkflowApprovalBasis{Approved: true},
-	}}
+	}
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: client, dispatchProject: project,
 		projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, engine: engine, log: quietLogger(),
 		taskIssues: &taskIssueQueue{client: client}}
@@ -347,16 +359,25 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 		Attempt: attempt.ID, TeamRun: take.TeamRun, LaunchReady: true, ReadinessRevision: readiness}
 	client.snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
 	client.snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
-	if err := work.launchSelectedTask(ctx, client.snapshot, slot); err != nil {
+	return localOwnerAloneTask{st: st, rig: rig, member: member, work: work, client: client, slot: slot, attempt: attempt,
+		architect: architect, team: take.TeamRun}
+}
+
+func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	task := newLocalOwnerAloneTask(t, &localOwnerAloneLaunchClient{})
+	st, rig, member, client, slot, attempt, architect := task.st, task.rig, task.member, task.client, task.slot, task.attempt, task.architect
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, slot); err != nil {
 		t.Fatalf("launch the accepted local task through the native custody checks: %v", err)
 	}
-	launch, found, err := st.LatestTaskLaunch(ctx, child, taskKey, attempt.ID)
-	if err != nil || !found || launch.Claim != architect || launch.TeamRun != take.TeamRun ||
+	launch, found, err := st.LatestTaskLaunch(ctx, member.Key, slot.Key, attempt.ID)
+	if err != nil || !found || launch.Claim != architect || launch.TeamRun != task.team ||
 		launch.BindingID == "" || launch.ProcessGeneration == 0 || launch.EndedAt != nil {
 		t.Fatalf("the accepted task did not bind a process to the child's canonical architect %s: %+v, found %t, error %v", architect, launch, found, err)
 	}
 	worker, found, err := st.ReadClaim(ctx, architect)
-	if err != nil || !found || worker.Issue != child || worker.Role != claim.RoleArchitect || worker.Locator == nil ||
+	if err != nil || !found || worker.Issue != member.Key || worker.Role != claim.RoleArchitect || worker.Locator == nil ||
 		worker.Generation != launch.ProcessGeneration {
 		t.Fatalf("read the bound canonical child architect: %+v, found %t, error %v", worker, found, err)
 	}
@@ -370,6 +391,54 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 	if worker.Tree != member.Tree || spawns[0].Spec.Tree != member.Tree {
 		t.Fatalf("child architect %s uses tree %s in its claim and %s at process start, want its issue's tree %s",
 			architect, worker.Tree, spawns[0].Spec.Tree, member.Tree)
+	}
+}
+
+type unstartedOwnerLaunchClient struct {
+	localOwnerAloneLaunchClient
+	dispatch.RunReports
+	retired    []uint64
+	mismatched []uint64
+}
+
+func (c *unstartedOwnerLaunchClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if issue != c.snapshot.Issue || attempt != custodyTestAttempt {
+		return report.Retirement{}, fmt.Errorf("unexpected retirement of %s attempt %s launch %d", issue, attempt, number)
+	}
+	c.retired = append(c.retired, number)
+	return report.Retirement{}, nil
+}
+
+func (c *unstartedOwnerLaunchClient) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, _ claim.TaskLaunchProof) (report.Retirement, error) {
+	c.mismatched = append(c.mismatched, launch.Launch)
+	return report.Retirement{}, nil
+}
+
+func TestAFailedChildArchitectsUnstartedTaskLaunchIsRetiredAsAnEndedLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := &unstartedOwnerLaunchClient{}
+	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
+	task.work.dispatch, task.work.taskIssues = client, &taskIssueQueue{client: client}
+	task.rig.sup.deps.Limits.LaunchFailures = 1
+	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err == nil {
+		t.Fatal("the refused launch of the child architect's task answered nil, want the refusal")
+	}
+	failed, found, err := task.st.ReadClaim(ctx, task.architect)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.Locator != nil {
+		t.Fatalf("the child architect after its refused launch = %+v, found %t, error %v, want failed with no process", failed, found, err)
+	}
+	launch, found, err := task.st.LatestTaskLaunch(ctx, task.member.Key, task.slot.Key, task.attempt.ID)
+	if err != nil || !found || launch.EndedAt != nil || launch.ProcessLocator != nil || launch.Session != "" {
+		t.Fatalf("the refused task launch = %+v, found %t, error %v, want an open launch whose process never started", launch, found, err)
+	}
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
+		t.Fatalf("the roster pass over the failed child architect's task: %v", err)
+	}
+	if !slices.Equal(client.retired, []uint64{launch.Launch}) || len(client.mismatched) != 0 {
+		t.Fatalf("Dispatch was told retirements %v and checkout mismatches %v, want launch %d retired as an ended launch and no checkout mismatch",
+			client.retired, client.mismatched, launch.Launch)
 	}
 }
 

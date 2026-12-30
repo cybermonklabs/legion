@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -110,10 +111,12 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 		queuedEarlier *record.Notice
 		want          string
 		mayWait       bool
+		keptFirst     bool
 	}{
 		{name: "the available parent", parentState: supervise.StateReady, want: parent},
 		{name: "the unavailable parent", parentState: supervise.StateFailed, want: parent, mayWait: true},
 		{name: "the new parent", parentState: supervise.StateReady, newParent: otherParent, want: otherParent},
+		{name: "the new parent after the first publish was kept", parentState: supervise.StateReady, newParent: otherParent, keptFirst: true, want: otherParent},
 		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
 		{name: "a claim failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent},
 		{name: "a task launch failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &taskLaunchFailedEarlier, want: parent},
@@ -146,6 +149,21 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			if n := len(queuedNotices(t, rig.pool)); n != 1 {
 				t.Fatalf("the failed child queued %d notices, want one failure notice", n)
 			}
+			var source int64
+			var queuedAt time.Time
+			if err := rig.pool.QueryRow(ctx, `select id, created_at from outbox where kind = 'notice' and issue = $1`, child).Scan(&source, &queuedAt); err != nil {
+				t.Fatal(err)
+			}
+			if tc.keptFirst {
+				first, err := json.Marshal(record.FirstPublish{Message: "m", Payload: `{}`, DedupeKey: record.OutboxPublishKey(source, queuedAt),
+					Topic: architectTopic(t, parent)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.pool.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, source, string(first)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.newParent != "" {
 				if _, err := rig.pool.Exec(ctx, `update issues set parent = $2 where key = $1`, child, tc.newParent); err != nil {
 					t.Fatal(err)
@@ -171,6 +189,13 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			}
 			if got := publisher.topics(); !slices.Equal(got, want) && !(tc.mayWait && len(got) == 0) {
 				t.Fatalf("the failure notice was sent to %v, want %v", got, want)
+			}
+			if tc.keptFirst {
+				id, at, _, ok := record.ParseOutboxKey(publisher.publish[0].key)
+				if !ok || id == source || !at.Equal(queuedAt) {
+					t.Fatalf("the rerouted notice was sent under key %q, want a fresh row that keeps the failure's time %v (row %d)",
+						publisher.publish[0].key, queuedAt, source)
+				}
 			}
 		})
 	}
