@@ -45,6 +45,57 @@ func TestCarriedTotalsEqualMeasuredBlocks(t *testing.T) {
 	}
 }
 
+func TestTotalsMeasureARenderingWhoseLastBlockWritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		doc  *Node
+	}{
+		{"only an empty paragraph", &Node{Type: "doc", Children: []*Node{paragraph("")}}},
+		{"two empty paragraphs", &Node{Type: "doc", Children: []*Node{paragraph(""), paragraph("")}}},
+		{"text before an empty paragraph", &Node{Type: "doc", Children: []*Node{paragraph("First."), paragraph("")}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			markdown, _, layout, err := RenderWithLayout(row.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(row.doc.Children) == 1 && markdown != "" {
+				t.Fatalf("the empty document renders as %q, want no byte", markdown)
+			}
+			read := func(index int) (*Node, error) { return row.doc.Children[index], nil }
+			if err := layout.MeasureBlocks(markdown, read); err != nil {
+				t.Fatalf("measure every block: %v", err)
+			}
+			want, held := layout.DocumentTotals()
+			if !held {
+				t.Fatal("the measured layout holds no totals")
+			}
+			_, _, source, err := RenderWithLayout(row.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owned, err := source.Schema().MeasureOwnedTotals(source, markdown, read)
+			if err != nil {
+				t.Fatalf("measure the document's totals: %v", err)
+			}
+			if got, held := owned.DocumentTotals(); !held || !reflect.DeepEqual(got, want) {
+				t.Errorf("totals=%+v (held %t), want the measured blocks' %+v", got, held, want)
+			}
+			edit := owned.ForEdit()
+			for index, block := range row.doc.Children {
+				if err := edit.MeasureBlock(markdown, index, block); err != nil {
+					t.Errorf("measure block %d alone: %v", index, err)
+				}
+			}
+			if _, err := source.Schema().MeasureOwnedTotals(source, markdown+"x", read); !errors.Is(err, ErrSchema) {
+				t.Errorf("another text's totals=%v, want a schema refusal", err)
+			}
+		})
+	}
+}
+
 func TestCarriedTotalsCopiesKeepTheirOwnMeasurementState(t *testing.T) {
 	t.Parallel()
 	tree, err := Parse("First.\n\nSecond.\n")

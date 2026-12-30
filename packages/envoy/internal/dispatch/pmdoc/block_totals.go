@@ -327,7 +327,7 @@ func (s Schema) MeasureOwnedTotals(l *Layout, markdown string, read func(int) (*
 
 func (l *Layout) withMeasuredTotals(markdown string, read func(int) (*Node, error), keep bool) (out *Layout, err error) {
 	defer recoverPanic(&out, &err, "measuring a layout's totals")
-	if l == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
+	if !l.endsItsRendering(markdown) {
 		return nil, fmt.Errorf("%w: totals require their rendering", ErrSchema)
 	}
 	if l.Schema() != ServedSchema() {
@@ -378,7 +378,7 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 	if l.Schema() != ServedSchema() {
 		return ErrSchemaChangedTwice
 	}
-	if index < 0 || index >= len(l.ends) || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
+	if index < 0 || index >= len(l.ends) || !l.endsItsRendering(markdown) {
 		return fmt.Errorf("%w: invalid measured block %d", ErrSchema, index)
 	}
 	if block == nil || block.unfilled() {
