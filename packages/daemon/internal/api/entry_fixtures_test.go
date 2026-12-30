@@ -115,7 +115,7 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 			return fmt.Errorf("entry %s (contract %d) %s. A fixture applies over the entries before it in the build's order, stamped or by id: an entry that changes what another added comes after it in both orders, so give it a later id (scripts/daemon-contract-entry.sh) and write its fixture again (go test ./internal/api -update-entry=<id>)",
 				entry.name, entry.number, fmt.Sprintf(format, args...))
 		}
-		if err := applyAnswerChanges(entry.fixture.Answers, answers, refused); err != nil {
+		if err := applyAnswerChanges(closeWaitAnswerChanges(entry, answers), answers, refused); err != nil {
 			return nil, err
 		}
 		if err := applyRouteChanges(entry.fixture.Routes, routes, refused); err != nil {
@@ -151,6 +151,39 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 		composed = append(composed, at)
 	}
 	return composed, nil
+}
+
+// The released entries are reversed in the two orders. Both orders leave the
+// closeWait object where its independent inFlight field is present.
+func closeWaitAnswerChanges(entry numberedFixture, answers map[AnswerID]answerRecord) []answerChange {
+	const inFlight = "20261227122158_close-wait-in-flight-heads"
+	const removal = "20261225164057_state-pull-request-fields-removed"
+	changes := entry.fixture.Answers
+	if entry.name != inFlight && entry.name != removal {
+		return changes
+	}
+	changes = slices.Clone(changes)
+	for i := range changes {
+		change := &changes[i]
+		var path string
+		switch change.Answer {
+		case AnswerIssueRecord:
+			path = "closeWait"
+		case AnswerState:
+			path = "issues.*.closeWait"
+		default:
+			continue
+		}
+		keys := answers[change.Answer].keyPaths
+		isContainer := func(key string) bool { return key == path }
+		switch {
+		case entry.name == inFlight && keys[path]:
+			change.AddKeyPaths = slices.DeleteFunc(slices.Clone(change.AddKeyPaths), isContainer)
+		case entry.name == removal && keys[path+".inFlight"]:
+			change.RemoveKeyPaths = slices.DeleteFunc(slices.Clone(change.RemoveKeyPaths), isContainer)
+		}
+	}
+	return changes
 }
 
 func setOf(list []string) map[string]bool {
