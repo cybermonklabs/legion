@@ -102,7 +102,7 @@ async function sessionEnd(raw: unknown): Promise<void> {
     if (!recordOfProcess(record, started)) continue
     if (shared) {
       if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
-    } else await markSessionEnded(pluginData, pid, input.session_id)
+    } else await markSessionEnded(pluginData, pid, record.session_id)
   }
 }
 
