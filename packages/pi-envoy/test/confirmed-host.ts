@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamInterruptAnswer,
@@ -278,6 +279,20 @@ export interface RecordedHostOptions {
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
   readonly serverAheadMs?: number;
+  readonly sessionDirectory?: string;
+  readonly subagentDirect?: boolean;
+}
+
+export async function useTool(
+  { tools }: Pick<ReturnType<typeof createPi>, "tools">,
+  context: SessionContext,
+  name: string,
+  parameters: Record<string, unknown>,
+  signal?: AbortSignal
+) {
+  const tool = tools.find((each) => each.name === name);
+  if (tool === undefined) throw new Error(`${name} was not registered`);
+  return await tool.execute("", parameters, signal, undefined, context);
 }
 
 interface QueuedInput {
@@ -295,6 +310,7 @@ export async function bootRecordedHost(
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
   const tellsSaves = options.tellsSaves !== false;
+  const { sessionDirectory = "/sessions" } = options;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
   const registrations: {
@@ -326,6 +342,7 @@ export async function bootRecordedHost(
         ...row,
         topics,
         delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
+        ...(options.subagentDirect && { subagent_direct: true }),
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
@@ -378,7 +395,7 @@ export async function bootRecordedHost(
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
     getLeafId: () => journal.branch().at(-1)?.id ?? null,
-    getSessionFile: () => `/sessions/${journal.sessionId}.jsonl`,
+    getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
     getSessionId: () => journal.sessionId,
     isHistoryLoaded: () => journal.isReadable(),
     loadHistory: () => Promise.reject(journal.refusal()),
@@ -583,11 +600,10 @@ export async function bootRecordedHost(
       return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
     stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
-    follow: async (topic: string): Promise<void> => {
-      const tool = fixture.tools.find(({ name }) => name === "envoy_subscribe");
-      if (tool === undefined) throw new Error("envoy_subscribe was not registered");
-      await tool.execute("", { topics: [topic] }, undefined, undefined, context);
-    },
+    follow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_subscribe", { topics: [topic] }, signal),
+    unfollow: (topic: string, signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       journal.leave();
       queued.length = 0;
