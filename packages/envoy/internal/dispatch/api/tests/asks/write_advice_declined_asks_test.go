@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func addAnAskBlock(t *testing.T, handler http.Handler, artifactID string, actor map[string]any, blockID, question string) string {
@@ -132,6 +133,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.DeclineTheAsk(t, handler, declinedID, note)
 		openID := testserver.OpenAskAs(t, handler, issue.Key, "session-node", "Which store should it write to?")
 		ctx := t.Context()
+		facts.LetRowsDiffer(t, database.Pool)
 		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', resolution = null where id = $1`, declinedID); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("reopen the row of the declined ask %s alone, as the release before writes it: %v", declinedID, err)
 		}
