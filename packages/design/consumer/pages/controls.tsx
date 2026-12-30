@@ -155,7 +155,7 @@ export function Page() {
               Throw away
             </Button>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="under-a-scroll-box">
             <div
               className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
             >

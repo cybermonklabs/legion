@@ -288,6 +288,18 @@ test.describe("with a touch screen", () => {
     ]);
   });
 
+  test("a compact button 4 px under a box that scrolls is named as pressed over it", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="under-a-scroll-box"]').evaluate((column: HTMLElement) => {
+      column.style.rowGap = "4px";
+    });
+    expect(await targetsKeepOff(page)).toContain(
+      "Stop: its press area lies over a box that scrolls"
+    );
+  });
+
   test("a compact and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {

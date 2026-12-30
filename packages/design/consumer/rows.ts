@@ -248,6 +248,14 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       (control) => drawn(control) && !(control as HTMLInputElement).hidden
     );
     if (controls.length < 20) return [`UNKNOWN: only ${controls.length} controls read`];
+    const scrolling = [...main.querySelectorAll("*")].filter(
+      (box) =>
+        drawn(box) &&
+        box.scrollHeight > box.clientHeight &&
+        /auto|scroll/.test(getComputedStyle(box).overflowY) &&
+        !box.matches("textarea")
+    );
+    if (scrolling.length === 0) return ["UNKNOWN: no box that scrolls is drawn"];
     const areas = controls.map((control) => ({ control, name: nameOf(control), ...area(control) }));
     const found: string[] = [];
     for (const [index, one] of areas.entries()) {
@@ -255,6 +263,11 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
         if (one.control.contains(other.control) || other.control.contains(one.control)) continue;
         if (over(one, other as unknown as DOMRect)) {
           found.push(`${one.name} and ${other.name}: their press areas lie over each other`);
+        }
+      }
+      for (const box of scrolling) {
+        if (!box.contains(one.control) && over(one, box.getBoundingClientRect())) {
+          found.push(`${one.name}: its press area lies over a box that scrolls`);
         }
       }
       for (let at: Element | null = one.control.parentElement; at !== null; at = at.parentElement) {

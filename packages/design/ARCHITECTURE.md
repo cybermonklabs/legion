@@ -52,6 +52,9 @@ This package has no `AGENTS.md`.
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
 
+- By touch a small control takes a press from 44 px around its middle, which reaches past its face, so the caller leaves room around it: 24 px between two such controls that stand one above the other, and 12 px between one and the words or the larger control above or under it.
+  `CONTROL_ROW`, `CONTROL_WRAP` and `CONTROL_CLEARANCE` in `src/ui/control-size.ts` hold the room between controls.
+
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.

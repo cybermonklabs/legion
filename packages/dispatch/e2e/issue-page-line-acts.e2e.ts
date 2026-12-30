@@ -50,9 +50,10 @@ import {
   threadsList,
 } from "./issue-page-threads";
 import { runClockUntil } from "./keyed-writes";
+import { readPresses } from "./press-areas";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
-import { asUser } from "./users";
+import { asUser, withAlice } from "./users";
 
 interface Talk {
   readonly key: string;
@@ -108,20 +109,18 @@ async function expectSharedSquare(
     "data-palette",
     "page"
   );
-  expect(await pressFaults(target, neighbours), what).toEqual([]);
+  expect.soft(await pressFaults(target, neighbours), what).toEqual([]);
 }
 
-async function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
-  const alice = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1280 },
-  });
-  try {
-    await withIssuePage(alice, "alice");
-    await check(await alice.newPage());
-  } finally {
-    await alice.close();
-  }
+function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
+  return withAlice(
+    browser,
+    async (page) => {
+      await withIssuePage(page.context(), "alice");
+      await check(page);
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1280 } }
+  );
 }
 
 function cutOutline(option: Locator): Promise<string[]> {
@@ -347,6 +346,47 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
       await expectSharedSquare(
         one,
         `${one} of a comment`,
+        '[data-testid="focused-node-facts"] :is(a, button)'
+      );
+    }
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and two loads of the page, one with Details open.
+test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const kim = listedSession("planner-session", "Kim");
+  await setLiveSessions([kim]);
+  const ask = await createAsk(
+    key,
+    { question: "Which release?" },
+    { actor: { id: kim.session_id, kind: "session" }, as: "agent" }
+  );
+  await touchPage(browser, async (page) => {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      const header = page.getByTestId("issue-header");
+      const controls = [header.getByRole("button", { exact: true, name: CONTROL_LABELS.details })];
+      if (width === 390) controls.push(header.getByRole("button", { name: /navigation/i }));
+      for (const control of controls) {
+        await expect(control).toBeVisible();
+        const [read] = await readPresses(control);
+        expect
+          .soft(read?.press.height, `the press of ${read?.name} in the header at ${width} px`)
+          .toBeGreaterThanOrEqual(44);
+      }
+    }
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await openDetails(page);
+    const facts = await focusedRowFacts(page, ask.id);
+    for (const name of ["Unfollow", CONTROL_LABELS.unpin]) {
+      await expectSharedSquare(
+        facts.getByRole("button", { exact: true, name }),
+        `${name} of a question`,
         '[data-testid="focused-node-facts"] :is(a, button)'
       );
     }
