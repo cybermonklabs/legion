@@ -381,6 +381,8 @@ The cutover grants a table only where it stands, so a release that first drops a
 A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
+A rollback that runs the down file of `20261228154500` must in the same way delete that file's own row and the row of `20261230121508`.
+The first makes the tables of named invocations and grants the role their columns, and the second withdraws the digest and the two keys of a step: without it, the role can read them after the next deploy.
 
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.

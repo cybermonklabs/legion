@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 
 	"strings"
 
@@ -57,6 +58,7 @@ type KeyedRoute struct {
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+	NameSteps              func(*http.Request, http.Header, []byte) ([]byte, bool)               `json:"-" dispatch:"private"`
 }
 
 func CommentReplay(s *Server) KeyedReplay { return ReplayRecovered(s, s.ReplayComment) }
@@ -288,6 +290,7 @@ type HeldRequestKey struct {
 	Kept             bool                   `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage        `json:"-" dispatch:"private"`
 	Finished         bool                   `json:"-" dispatch:"private"`
+	Outside          bool                   `json:"-" dispatch:"private"`
 	Committed        bool                   `json:"-" dispatch:"private"`
 	Lapsed           bool                   `json:"-" dispatch:"private"`
 	Expired          bool                   `json:"-" dispatch:"private"`
@@ -316,6 +319,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case route.Resumes:
 		return held.resumedState()
+	case held.Outside && held.Status == nil && held.Lapsed && !held.Committed:
+		return KeyAbandoned
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
 	case held.Status != nil:
@@ -363,13 +368,18 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
-		body, projected, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, *held.Status, held.Response)
+		body, rewritten, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		headers := held.Headers
-		if projected && headers.Get("Content-Length") != "" {
+		if route.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+			if refusal, named := route.NameSteps(r, headers, body); named {
+				body, rewritten = refusal, true
+			}
+		}
+		if rewritten && headers.Get("Content-Length") != "" {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 		}
@@ -569,6 +579,11 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	}
 	a.Body = bytes.Buffer{}
 	return a.W.Write(p)
+}
+
+func (a *KeyedAnswer) ReplaceBody(body []byte) {
+	a.Body = *bytes.NewBuffer(body)
+	a.Header().Set("Content-Length", strconv.Itoa(len(body)))
 }
 
 func (a *KeyedAnswer) writeHeader() {

@@ -25,15 +25,21 @@ func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.
 			return
 		}
 		answer := &invocationRefusalWriter{ResponseWriter: w}
-		r = r.WithContext(context.WithValue(r.Context(), core.RefusalCallerKey{}, new(core.RefusalCaller)))
+		r = r.WithContext(context.WithValue(r.Context(), core.RefusalScopeKey{}, new(core.RefusalScope)))
 		handler(answer, r)
 		if answer.holding {
-			if body, added := s.withInvocationRefusalSteps(r, answer.body, "", ""); added {
+			if body, added := s.withInvocationRefusalSteps(r, answer.body, ""); added {
 				answer.body = body
 				answer.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			}
 			_ = answer.release()
 		}
+	}
+}
+
+func noteRefusalGeneration(ctx context.Context, generation string) {
+	if noted, ok := ctx.Value(core.RefusalScopeKey{}).(*core.RefusalScope); ok {
+		noted.Generation = generation
 	}
 }
 
@@ -103,19 +109,22 @@ func (w *invocationRefusalWriter) Flush() { _ = w.FlushError() }
 
 func (w *invocationRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (s *server) enrichInvocationRefusal(r *http.Request, answer *core.KeyedAnswer, generation string) {
-	if answer.Passed || answer.FinalStatus() < http.StatusBadRequest || answer.FinalStatus() >= 600 ||
-		!invocationRefusalJSON(answer.Header()) {
-		return
+func (s *server) invocationRefusal(r *http.Request, answer *core.KeyedAnswer) ([]byte, bool) {
+	if answer.Passed || answer.FinalStatus() < http.StatusBadRequest || answer.FinalStatus() >= 600 {
+		return nil, false
+	}
+	return s.withOtherInvocationSteps(r, answer.Header(), answer.Body.Bytes())
+}
+
+func (s *server) withOtherInvocationSteps(r *http.Request, header http.Header, body []byte) ([]byte, bool) {
+	if !invocationRefusalJSON(header) {
+		return nil, false
 	}
 	excludeKey := ""
 	if key, present, err := core.RequestKeyHeader(r); present && err == nil {
 		excludeKey = key.Logical
 	}
-	if body, added := s.withInvocationRefusalSteps(r, answer.Body.Bytes(), excludeKey, generation); added {
-		answer.Body = *bytes.NewBuffer(body)
-		answer.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	}
+	return s.withInvocationRefusalSteps(r, body, excludeKey)
 }
 
 func invocationRefusalJSON(header http.Header) bool {
@@ -126,7 +135,7 @@ func invocationRefusalJSON(header http.Header) bool {
 	return err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 }
 
-func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, excludeKey, generation string) ([]byte, bool) {
+func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, excludeKey string) ([]byte, bool) {
 	if len(body) >= core.KeyedAnswerKept || s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, false
 	}
@@ -141,13 +150,13 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, body []byte, exclud
 	if err != nil || input == nil {
 		return nil, false
 	}
-	noted, ok := r.Context().Value(core.RefusalCallerKey{}).(*core.RefusalCaller)
+	noted, ok := r.Context().Value(core.RefusalScopeKey{}).(*core.RefusalScope)
 	if !ok || !noted.Known {
 		return nil, false
 	}
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
-	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, generation)
+	steps, err := s.durableInvocationSteps(ctx, requestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, noted.Generation)
 	if err != nil {
 		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
 		return nil, false

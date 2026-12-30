@@ -67,7 +67,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
     Otherwise links show wrong data.
 
-  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`parentStatusConflictOf`, `internal/dispatch/api/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, `internal/dispatch/api/core/parent_status_rule.go`), as `PrepareIssueWrite` does (`internal/dispatch/api/core/issue_patch.go`)?
     Otherwise a child can break that rule.
 
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?

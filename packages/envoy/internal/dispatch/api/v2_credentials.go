@@ -163,6 +163,10 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
 		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
 		return
@@ -185,7 +189,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if _, dismissal := core.V2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
-		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
+		s.dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
 		return
 	}
 	input, id, login := core.V2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
@@ -212,6 +216,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve
+	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
 	if err != nil {
@@ -241,7 +249,11 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {
+func (s *server) dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	dismissed, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
 	if err != nil {
 		core.RelayBrokerRefusalV2(w, r, err, brokerDismissalCall)
@@ -329,6 +341,10 @@ func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
 		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
 		return
@@ -348,6 +364,10 @@ func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
 	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
+		return
+	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
