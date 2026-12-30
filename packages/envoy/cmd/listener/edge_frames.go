@@ -296,6 +296,7 @@ type edgeAdmissions struct {
 
 type edgeAdmission struct {
 	projects []string
+	standing map[string][]string
 	at       time.Time
 }
 
@@ -313,19 +314,25 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 func (a *edgeAdmissions) stage(sessionID string, pending []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(pending) == 0 {
-		delete(a.pending, sessionID)
-		return
-	}
 	if a.pending == nil {
 		a.pending = map[string][]string{}
 	}
-	a.pending[sessionID] = slices.Clone(pending)
+	a.pending[sessionID] = append([]string{}, pending...)
 }
 
 func (a *edgeAdmissions) unstage(sessionID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	delete(a.pending, sessionID)
+}
+
+func (a *edgeAdmissions) settle(sessionID string, projects []string, standing map[string][]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.admitted == nil {
+		a.admitted = map[string]edgeAdmission{}
+	}
+	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), standing: standing, at: time.Now()}
 	delete(a.pending, sessionID)
 }
 
@@ -336,11 +343,18 @@ func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	return admission.projects, admitted
 }
 
-func (a *edgeAdmissions) heldOf(sessionID string) (projects, pending []string, admitted bool) {
+func (a *edgeAdmissions) heldOf(sessionID string) (projects, pending []string, standing map[string][]string, admitted bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, a.pending[sessionID], admitted
+	return admission.projects, a.pending[sessionID], admission.standing, admitted
+}
+
+func (a *edgeAdmissions) registering(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, staged := a.pending[sessionID]
+	return staged
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

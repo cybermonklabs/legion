@@ -505,18 +505,21 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // (listenerwire.UnsubscribeRequest.InterestOrder; 0 for none). A request below the order the
 // session's row stores is refused with an *InterestOrderSuperseded and changes nothing: it is
 // judged on a read of the row from the bucket stream's leader (bus.KeyValue.ReadFromLeader), which
-// no copy one write behind answers as it can a direct get. A request that names a role lane, or
-// names no topic, then stores its order in a compare-and-swap that changes the order alone, which
-// decides it before any role claim is released; a request that names no lane is decided by its
-// removal's own compare-and-swap. Its release reads each claim from the role bucket stream's
-// leader and deletes or marks one only at the revision it read, or where a numbered registration
-// recorded on the claim's grant an order no higher than this request's (RoleClaim.RecordedOrder),
-// so a claim a newer registration relies on stands. Each compare-and-swap of the removal is made
-// over a read of the leader's row, never the registry's copy, which can still hold a row the bucket
-// lost; a removal that finds a higher order stored is refused as superseded. The removal stores the
-// larger of the two orders. A read that fails ends the request with its error before any release,
-// as a refusal does, while a key that holds no row and a row this build cannot decode store no
-// order and refuse nothing.
+// no copy one write behind answers as it can a direct get. At that read it also reads, from the
+// role bucket stream's leader, the claim of each role it may release (the lanes it names, or every
+// role of the session where it names no topic), and it releases from those reads alone. A request
+// that names a role lane, or names no topic, then stores its order in a compare-and-swap that
+// changes the order alone, which decides it before any role claim is released; a request that
+// names no lane is decided by its removal's own compare-and-swap. Its release deletes or marks a
+// claim only at the revision it read, or where a numbered registration recorded on the claim's
+// grant and current renewal an order no higher than this request's (RoleClaim.RecordedOrder), and
+// never where the claim records a higher one, so a claim a newer registration relies on stands. Each
+// compare-and-swap of the removal is made over a read of the leader's row, never the registry's
+// copy, which can still hold a row the bucket lost; a removal that finds a higher order stored is
+// refused as superseded, and so is a request whose named lanes all stand where the leader's row
+// then stores a higher order. The removal stores the larger of the two orders. A read that fails
+// ends the request with its error before any release, as a refusal does, while a key that holds
+// no row and a row this build cannot decode store no order and refuse nothing.
 func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics []string, order uint64, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
@@ -537,6 +540,13 @@ func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics [
 		}
 	}
 	release.order = order
+	if order > 0 {
+		claims, err := r.unsubscribeClaims(ctx, sessionID, topics, record.Topics)
+		if err != nil {
+			return InterestRemoval{}, err
+		}
+		release.claims = claims
+	}
 	namesLane := slices.ContainsFunc(topics, func(topic string) bool {
 		_, lane := roleOfTopic(topic)
 		return lane
@@ -563,6 +573,11 @@ func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics [
 	}
 	removed := topicsExcept(topics, kept)
 	if len(removed) == 0 {
+		if order > 0 {
+			if err := r.supersededAtLeader(ctx, sessionID, order); err != nil {
+				return InterestRemoval{}, err
+			}
+		}
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	var others []string
@@ -716,6 +731,34 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 	}
 	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
+}
+
+// RemoveTopicsOrdered removes topics from sessionID's interest row at interest order order
+// (listenerwire.SubscribeRequest.InterestOrder, above 0) and touches no role claim: each
+// compare-and-swap is made over a read of the row from the bucket stream's leader, a row that stores
+// a higher order refuses it with an *InterestOrderSuperseded and is left as it is, and the removal
+// stores the larger of the two orders. A key that holds no row is no error, and a row this build
+// cannot decode is left as it is.
+func (r *Registry) RemoveTopicsOrdered(ctx context.Context, sessionID string, topics []string, order uint64, sent kvchunk.Sent) error {
+	if kvchunk.IsChunkKey(sessionID) {
+		return kvchunk.ReservedKey(sessionID)
+	}
+	err := r.removeInterestTopics(ctx, sessionID, topics, order, sent)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (r *Registry) supersededAtLeader(ctx context.Context, sessionID string, order uint64) error {
+	read, _, err := r.readRow(ctx, sessionID, readLeader)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, ErrMalformedInterest):
+		return nil
+	case err != nil:
+		return err
+	}
+	return SupersededOrder(sessionID, read.InterestOrder, order)
 }
 
 func (r *Registry) raiseStoredOrder(ctx context.Context, sessionID string, order uint64, sent kvchunk.Sent) error {

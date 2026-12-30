@@ -21,6 +21,7 @@ type RoleRenewal struct {
 	Renewed    []string
 	Superseded []SupersededRenewal
 	Dropped    []DroppedRenewal
+	Failed     []string
 	Unjudged   []string
 	RuleErr    error
 	sent       map[string]RoleClaim
@@ -208,6 +209,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 		switch {
 		case err != nil:
 			failures = append(failures, err)
+			renewal.Failed = append(renewal.Failed, role)
 		case renewed.superseded != nil:
 			renewal.Superseded = append(renewal.Superseded, *renewed.superseded)
 		case renewed.dropped != nil:
@@ -325,6 +327,9 @@ type RoleReleaseSnapshot struct {
 	// bucket, nil where the copy was served.
 	ScanCause error
 }
+
+// Empty reports whether s holds no claim to free.
+func (s RoleReleaseSnapshot) Empty() bool { return len(s.claims) == 0 }
 
 // SnapshotRefusedRoleClaims reads into snap, from the role bucket stream's leader, the claim of
 // each role holds refuses among the role topics of topics and, withView, the roles the role claim

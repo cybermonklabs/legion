@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -19,6 +20,7 @@ type RoleReleaseAuthority struct {
 	Rule             RoleRule
 	handsBack        bool
 	order            uint64
+	claims           map[string]RoleClaim
 }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
@@ -79,11 +81,8 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 	}
 	var claim RoleClaim
 	if release.order > 0 {
-		claim, err = r.RoleClaimFromLeader(ctx, role)
-	} else {
-		claim, err = stated.readClaim(ctx, r, role)
-	}
-	if errors.Is(err, bus.ErrRefused) {
+		claim = release.claims[role]
+	} else if claim, err = stated.readClaim(ctx, r, role); errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
 	}
@@ -91,6 +90,63 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 		return false, err
 	}
 	return r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
+}
+
+func (r *Registry) unsubscribeClaims(ctx context.Context, sessionID string, topics, stored []string) (map[string]RoleClaim, error) {
+	if len(topics) > 0 {
+		return r.readReleaseClaims(ctx, rolesOfTopics(topics))
+	}
+	weighed, viewErr := r.weighedRoles(sessionID, stored)
+	claims, err := r.readReleaseClaims(ctx, weighed)
+	if err != nil || viewErr == nil {
+		return claims, err
+	}
+	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
+		slog.String("session_id", sessionID),
+		slog.String("reason", viewErr.Error()),
+	)
+	scanned, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	if !answered || err != nil {
+		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+	}
+	for _, found := range scanned {
+		if _, read := claims[found.Role]; read {
+			continue
+		}
+		if err := r.roles().RefusesRead(found.Role); err != nil || found.Err != nil {
+			if err == nil {
+				r.logger().Warn("role registry could not read a stored claim while releasing a session's claims; it stays in the bucket, unreleased by this deregistration",
+					slog.String("session_id", sessionID), slog.String("role", found.Role), slog.String("error", found.Err.Error()))
+				continue
+			}
+			claims[found.Role] = RoleClaim{}
+			continue
+		}
+		claim := found.Claim
+		if claim.HolderSessionID == sessionID {
+			if claim, err = r.RoleClaimFromLeader(ctx, found.Role); err != nil {
+				return nil, err
+			}
+		}
+		claims[found.Role] = claim
+	}
+	return claims, nil
+}
+
+func (r *Registry) readReleaseClaims(ctx context.Context, roles []string) (map[string]RoleClaim, error) {
+	claims := make(map[string]RoleClaim, len(roles))
+	for _, role := range roles {
+		claim, err := r.RoleClaimFromLeader(ctx, role)
+		if errors.Is(err, bus.ErrRefused) {
+			r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
+			claim, err = RoleClaim{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		claims[role] = claim
+	}
+	return claims, nil
 }
 
 const roleClaimReleaseAttempts = 3
@@ -186,7 +242,12 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 }
 
 func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
-	weighed, viewErr := r.weighedRoles(sessionID, topics)
+	var viewErr error
+	if release.order > 0 {
+		weighed = slices.Sorted(maps.Keys(release.claims))
+	} else {
+		weighed, viewErr = r.weighedRoles(sessionID, topics)
+	}
 	for _, role := range weighed {
 		_, err := r.releaseRoleClaim(ctx, sessionID, role, release)
 		if errors.Is(err, errRoleEffectSuperseded) {

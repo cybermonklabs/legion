@@ -76,7 +76,8 @@ import (
 // writes its own scope after it. Its credential fence protects a registration admitted meanwhile
 // and a role claim that recorded different projects; a claim naming the same projects is narrowed
 // with them. No field used by the hold's state judgement or the relay's ownership read changes.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, order uint64, snap store.RoleReleaseSnapshot, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+func (l *registrationLifecycle) dropRefusedStored(ctx context.Context) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+	d, hold, sessionID, logger := l.d, l.hold, l.sessionID, l.logger
 	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
@@ -91,12 +92,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 		}
 	}
-	if order == 0 {
-		if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
-			return releaseFailed(err)
-		}
-	} else {
-		ctx = withLeaderRowReads(ctx)
+	ctx, err := l.releaseBeforeDrop(ctx)
+	if err != nil {
+		return releaseFailed(err)
 	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
@@ -128,12 +126,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			var removal store.InterestRemoval
-			if order == 0 {
-				removal, err = d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-			} else {
-				removal, err = d.registry.RemoveOrdered(ctx, sessionID, refused, order, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-			}
+			removal, err := l.removeRefused(ctx, refused)
 			var superseded *store.InterestOrderSuperseded
 			if errors.As(err, &superseded) {
 				return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
@@ -147,10 +140,8 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
 		}
 	}
-	if order > 0 {
-		if _, _, err := hold.releaseSnapshot(ctx, d.registry, snap, order); err != nil {
-			return releaseFailed(err)
-		}
+	if err := l.releaseAfterDrop(ctx); err != nil {
+		return releaseFailed(err)
 	}
 	if !filterHeld {
 		err = d.consumers.refollowStrict(ctx, d, sessionID)

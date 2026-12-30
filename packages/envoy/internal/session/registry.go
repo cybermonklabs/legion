@@ -1285,6 +1285,33 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 	return wrote, narrows, nil
 }
 
+// NarrowAdmittedWithin narrows the projects sessionID's entry records to those among projects
+// where the entry still carries admissionToken, the admission token of the registration that wrote
+// it: cmd/listener's numbered registration writes the projects it found beside its token's while
+// its release of the role claims its token may not hold is unresolved, and narrows them once that
+// release succeeded. An entry another registration wrote since carries an admission token of its
+// own and is left as it is. It never adds a project and writes no other field. An entry the bucket
+// holds no record of writes nothing and is no error, and a write every pass of which lost is
+// ErrWriteConflict.
+func (r *SessionRegistry) NarrowAdmittedWithin(ctx context.Context, sessionID, admissionToken string, projects []string) error {
+	missing := errors.New("the bucket holds no entry of the session")
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its projects to its registration's", missing, func(entry *SessionEntry) bool {
+		if entry.AdmissionToken != admissionToken {
+			return false
+		}
+		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })
+		if len(narrowed) == len(entry.Projects) {
+			return false
+		}
+		entry.Projects = narrowed
+		return true
+	}, nil)
+	if err == missing {
+		return nil
+	}
+	return err
+}
+
 func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string) (entry SessionEntry, revision uint64, found bool, err error) {
 	read, err := readLatest(ctx, kv, sessionID, true)
 	switch {

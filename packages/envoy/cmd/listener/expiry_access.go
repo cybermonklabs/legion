@@ -92,11 +92,12 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		projects, admitted := m.delivery.admissions.of(sessionID)
+		projects, _, standing, admitted := m.delivery.admissions.heldOf(sessionID)
 		if !admitted {
 			return frameHolds()
 		}
-		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		live, _ := liveStanding(m.registry, sessionID, standing)
+		return edgeRulesVerdict(m.repositories, slices.Concat(projects, live), facts.EdgeRules)
 	}
 	if m.private == nil {
 		return framePasses()

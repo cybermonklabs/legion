@@ -2730,14 +2730,18 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, pending, admitted := m.delivery.admissions.heldOf(sessionID)
+	projects, pending, standing, admitted := m.delivery.admissions.heldOf(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
+	live, unsure := liveStanding(m.registry, sessionID, standing)
+	projects = slices.Concat(projects, live)
 	scope := messageScope(sessionID, msg)
 	verdict := edgeFrameVerdict(m.repositories, projects, scope)
-	if verdict.action == frameDrop && len(pending) > 0 && edgeFrameVerdict(m.repositories, slices.Concat(projects, pending), scope).action != frameDrop {
-		return frameGivesBack()
+	if extra := slices.Concat(pending, unsure); len(extra) > 0 && (verdict.action == frameDrop || verdict.action == frameAnswerUnknown) {
+		if wider := edgeFrameVerdict(m.repositories, slices.Concat(projects, extra), scope); wider.action != frameDrop && wider.action != verdict.action {
+			return frameGivesBack()
+		}
 	}
 	if verdict.action == framePass && scope.text.Event != nil {
 		verdict.judgedBy = oauthwire.JoinProjects(projects)

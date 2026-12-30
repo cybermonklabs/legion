@@ -22,19 +22,20 @@ import (
 )
 
 type RoleClaim struct {
-	HolderSessionID       string `json:"holder_session_id"`
-	ClaimedAt             int64  `json:"claimed_at"`
-	PreviousSessionID     string `json:"previous_session_id"`
-	GrantID               string `json:"grant_id,omitempty"`
-	BoundEpoch            uint64 `json:"holder_epoch,omitempty"`
-	BoundGrantID          string `json:"holder_epoch_grant_id,omitempty"`
-	ClientInstanceID      string `json:"client_instance_id,omitempty"`
-	RenewedAt             int64  `json:"renewed_at,omitempty"`
-	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
-	HandedBack            bool   `json:"handed_back,omitempty"`
-	InterestOrder         uint64 `json:"interest_order,omitempty"`
-	InterestOrderGrant    string `json:"interest_order_grant,omitempty"`
-	Revision              uint64 `json:"-"`
+	HolderSessionID        string `json:"holder_session_id"`
+	ClaimedAt              int64  `json:"claimed_at"`
+	PreviousSessionID      string `json:"previous_session_id"`
+	GrantID                string `json:"grant_id,omitempty"`
+	BoundEpoch             uint64 `json:"holder_epoch,omitempty"`
+	BoundGrantID           string `json:"holder_epoch_grant_id,omitempty"`
+	ClientInstanceID       string `json:"client_instance_id,omitempty"`
+	RenewedAt              int64  `json:"renewed_at,omitempty"`
+	RenewedWithoutProcess  bool   `json:"renewed_without_process,omitempty"`
+	HandedBack             bool   `json:"handed_back,omitempty"`
+	InterestOrder          uint64 `json:"interest_order,omitempty"`
+	InterestOrderGrant     string `json:"interest_order_grant,omitempty"`
+	InterestOrderRenewedAt int64  `json:"interest_order_renewed_at,omitempty"`
+	Revision               uint64 `json:"-"`
 
 	Created time.Time `json:"-"`
 
@@ -88,11 +89,14 @@ func (c RoleClaim) sameGrant(read RoleClaim) bool {
 
 // RecordedOrder is the interest order a numbered registration recorded on the claim
 // (InterestOrder) where it was recorded on the claim's current grant (InterestOrderGrant, the
-// grant's random id, which an epoch raise keeps); otherwise the claim's order is unknown, which is
-// never order 0. A takeover by a listener that does not know the fields carries them onto a new
-// grant, whose id differs, so the order they hold is unknown there.
+// grant's random id, which an epoch raise keeps) and on its current renewal (InterestOrderRenewedAt,
+// the RenewedAt the claim had when the order was recorded); otherwise the claim's order is unknown,
+// which is never order 0. A renewal that records no order, by a registration with none or by a
+// listener that does not know the fields and carries them over, moves RenewedAt, so the order it
+// carries is unknown there, and so is the order a takeover carries onto a new grant, whose id
+// differs. A recorded order of 0 is unknown too.
 func (c RoleClaim) RecordedOrder() (uint64, bool) {
-	if c.InterestOrderGrant == "" {
+	if c.InterestOrder == 0 || c.InterestOrderGrant == "" || c.InterestOrderRenewedAt != c.RenewedAt {
 		return 0, false
 	}
 	if _, id, ok := parseEpochGrantID(c.GrantID); !ok || id != c.InterestOrderGrant {
@@ -109,16 +113,19 @@ func (c *RoleClaim) recordOrder(order uint64) bool {
 	if recorded, known := c.RecordedOrder(); known && recorded >= order {
 		return false
 	}
-	c.InterestOrder, c.InterestOrderGrant = order, id
+	c.InterestOrder, c.InterestOrderGrant, c.InterestOrderRenewedAt = order, id, c.RenewedAt
 	return true
 }
 
 func (c RoleClaim) releasableAt(read RoleClaim, order uint64) bool {
-	if order == 0 || c.Revision == read.Revision {
+	if order == 0 {
 		return true
 	}
 	recorded, known := c.RecordedOrder()
-	return known && recorded <= order
+	if known && recorded > order {
+		return false
+	}
+	return c.Revision == read.Revision || known
 }
 
 type ExpiredRoleClaimRelease uint8
@@ -527,6 +534,19 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 	r.holdersMu.RUnlock()
 	sort.Strings(roles)
 	return roles, nil
+}
+
+// CopiedRoleHolder is the session this registry's copy of the role bucket names as role's holder,
+// "" where it names none. It makes no bucket call; where the copy cannot be served it answers the
+// copy's error (RoleViewErr).
+func (r *Registry) CopiedRoleHolder(role string) (string, error) {
+	if err := r.RoleViewErr(); err != nil {
+		return "", err
+	}
+	r.holdersMu.RLock()
+	defer r.holdersMu.RUnlock()
+	holder, _ := r.roleHolders.Get(role)
+	return holder, nil
 }
 
 // RolesHeld is how many roles the role claim watcher's copy of the bucket names a holder of: the

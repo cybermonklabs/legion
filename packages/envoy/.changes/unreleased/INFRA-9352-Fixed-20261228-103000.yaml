@@ -6,8 +6,7 @@ body: |-
   `interest_order`; the session's interest row stores the newest one applied, in the
   compare-and-swap that writes its topics, and a call below it is refused `409` with reason
   `interest_order_superseded` and the stored number in `stored_order`. An unsubscribe that carries
-  a number and takes no topic off the row stores its number all the same, in a write that changes
-  the number alone. A call whose
+  a number and takes no topic off the row stores its number all the same. A call whose
   `interest_order` is above 2^53-1 (`listenerwire.MaxInterestOrder`), the largest integer every
   JSON reader holds exactly, and no larger than the largest uint64, is refused `400` naming
   `interest_order` before anything is stored, a registration under the refusal cause
@@ -19,41 +18,51 @@ body: |-
   copy of the row lags a newer write still refuses it, and a refusal of a private project's topic
   answers the `409` before the `403`. Until the row's compare-and-swap decides it, such a
   registration only widens delivery: the session consumer's filter becomes the union of the filter
-  it had and the plan, and an edge listener keeps the session's admission as found and gives back
-  to the server unacknowledged, with a delayed NAK, a frame of a project only the registration's
-  token adds, which the server delivers again at least a second later and out of stream order. A
+  it had and the plan, an edge listener keeps the session's admission as found and gives back to
+  the server unacknowledged, with a delayed NAK, a frame that only the registration's token would
+  pass, which the server delivers again at least a second later and out of stream order, and the
+  edge's prune of repositories that left a session's projects leaves that session's row alone. A
   refused registration takes off the filter only the subjects it added that the leader's row does
-  not ask for, and changes nothing else. After its write wins it releases the role claims of
-  projects its token does not list, each only at the revision its decision read found or where
-  the claim records for its current grant a number no higher than its own; the admission becomes
-  the token's projects and those of any claim the release left standing; the known-session
-  principal and record are written; and the filter narrows to the leader's row last. A release
-  that fails after the win is answered `503 edge_release_failed` with `Retry-After: 1`, saying the
-  session is registered, and a registration that fails otherwise after its decision read narrows
-  the admission only where that release succeeded. A refusal of a private project's topic drops
-  the stored topics with a removal at the registration's number. A registration with no number
-  records its admission, releases those claims before either path and sets the filter to its
-  plan, as before. An unsubscribe that carries a number is judged on a read of the row from the
-  bucket stream's leader; one that names a role lane, or no topic, stores its number in a write
-  that changes the number alone before it releases any role claim, its release frees a claim only
-  at the revision it read or where the claim records a number no higher than its own, and a
-  removal that finds a higher number stored since is refused `409`. It reads every row it writes
-  from the leader, so it stores no number in a row the leader cannot decode; a read that gets no
-  answer is answered `503` with `Retry-After: 1` before any release. An equal number is a retry of
-  the same call and is applied, and a call with no number, as every client of this release sends,
-  is applied unchanged, from the listener's copy of the row as before. A registration whose number
-  is above the stored one takes the full path, which stores it.
-  `envoy_registrations_refused_total` counts the refusal under the cause
+  not ask for, and changes nothing else; a plan made again after a lost compare-and-swap reads the
+  row and the role claims again. After its write wins it clears the known-session principal its
+  admission owes, then releases the role claims of projects its token does not list, each only at
+  the revision its decision read found or where the claim records for its current grant and
+  renewal a number no higher than its own, and never where it records a higher one; the admission
+  becomes the token's projects, beside the project of each claim the release left standing for as
+  long as that claim names the session; the known-session record is written; and the filter
+  narrows to the leader's row last. A failure after the row's write won, a release or the entry's
+  write among them, is answered `503` with `Retry-After: 1` and leaves the admission found joined
+  with the token's projects; a release that fails is answered `503 edge_release_failed`, saying the
+  session is registered, and on a listener that is not an edge the session's entry names the
+  projects it held beside the token's until a release succeeds. A registration that fails
+  otherwise after its decision read narrows the admission only where its release succeeded, and
+  one refused `409` for its delivery releases nothing. A registration whose number did not land on
+  a role claim it renews is answered with a warning that the role may be lost. A refusal of a
+  private project's topic removes the stored topics in a compare-and-swap at the registration's
+  number that touches no role claim, and only then releases those claims. A registration with no
+  number records its admission, releases those claims before either path and sets the filter to
+  its plan, as before. An unsubscribe that carries a number is judged on a read of the row from the
+  bucket stream's leader, at which it also reads each role claim it may release; one that names a
+  role lane, or no topic, stores its number in a write that changes the number alone before it
+  releases any role claim, its release frees a claim only at the revision it read or where the
+  claim records a number no higher than its own, and a removal that finds a higher number stored
+  since, or that finds every lane it names standing while the row stores a higher number, is
+  refused `409`. It reads every row it writes from the leader, so it stores no number in a row the
+  leader cannot decode; a read that gets no answer is answered `503` with `Retry-After: 1` before
+  any release. An equal number is a retry of the same call and is applied, and a call with no
+  number, as every client of this release sends, is applied unchanged, from the listener's copy of
+  the row as before. A registration whose number is above the stored one takes the full path,
+  which stores it. `envoy_registrations_refused_total` counts the refusal under the cause
   `interest_order_superseded`. The order is stored in three places: `interest_order` on the
   session's interest row and on its session entry, and `interest_order` with
-  `interest_order_grant` on a role claim. A listener of an earlier release keeps the row's number
-  when it rewrites the row but neither checks nor raises it, so the row's fence holds once every
-  listener that writes the bucket runs this release. Listeners from legion-envoy v35.112.0 on keep
-  the keys of a session entry and a role claim they do not know when they rewrite them; until
-  every listener runs this release, an entry with no number is replaced as before, and a claim an
-  earlier listener takes over carries the old claim's number onto the new grant, where it counts
-  for nothing, so a numbered release leaves such a claim standing unless it is at the revision the
-  release read.
+  `interest_order_grant` and `interest_order_renewed_at` on a role claim. A listener of an earlier
+  release keeps the row's number when it rewrites the row but neither checks nor raises it, so the
+  row's fence holds once every listener that writes the bucket runs this release. Listeners from
+  legion-envoy v35.112.0 on keep the keys of a session entry and a role claim they do not know
+  when they rewrite them; until every listener runs this release, an entry with no number is
+  replaced as before, and a claim an earlier listener renews or takes over keeps the old claim's
+  number, which counts for nothing once the renewal or the new grant moved the claim, so a
+  numbered release leaves such a claim standing unless it is at the revision the release read.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352
