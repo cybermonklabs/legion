@@ -700,10 +700,10 @@ describe("a paste over cells that the comment on the copied words covers too", (
           if (node.type.name === "image") images.push(node);
           return true;
         });
-        expect(images.map((image) => image.attrs.src)).toEqual(row.sources);
-        expect(images.map((image) => image.marks.some((mark) => mark.attrs.id === id))).toEqual(
-          row.marked
-        );
+        expect(images.map((image) => image.attrs.src)).toEqual([...row.sources]);
+        expect(images.map((image) => image.marks.some((mark) => mark.attrs.id === id))).toEqual([
+          ...row.marked,
+        ]);
       });
     }
   );
