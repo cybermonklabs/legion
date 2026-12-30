@@ -53,7 +53,7 @@ const GLYPH_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
 
 const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
 
-const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
+const APP_HEIGHT_FLOOR_OFF = "";
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
