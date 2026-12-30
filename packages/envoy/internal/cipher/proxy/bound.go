@@ -57,11 +57,14 @@ func nearExpiry(expires, now time.Time) bool {
 
 // storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
 // as a person's gh or GitLab token - from the read that took it before it reads the grant again.
-// The full release checks can come to refuse a grant whose connection still reads as live: its
-// person leaves a Google group the secret's requesters tag names, which moves no policy version,
-// rereads no name and is no part of the connection read. Ten minutes is how long a stored
-// credential may outlive the broker's refusal of its person on a new call; a call the proxy
-// carries ends at its watcher's first check after that, at most watchInterval later.
+// A person who leaves a group the secret's requesters tag names does not wait for it: the version
+// the proxy compares (GrantSource.PolicyVersion) holds the group members' version, so the next
+// call after the sync's write that drops the person reads the grant again under the release
+// checks, which refuse it, and a call the proxy carries ends at its watcher's next check. Ten
+// minutes bounds the rest, a refusal that only those checks make, that moves no version the proxy
+// compares and that no connection read sees: it is how long a stored credential may outlive such a
+// refusal on a new call; a call the proxy carries ends at its watcher's first check after that, at
+// most watchInterval later.
 const storedRecheck = 10 * time.Minute
 
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed

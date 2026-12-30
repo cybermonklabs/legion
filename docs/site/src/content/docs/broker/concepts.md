@@ -3024,10 +3024,15 @@ enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-val
 
 A stored value, such as a person's GitHub CLI or GitLab token, has no expiry of its own. On use
 after ten minutes the proxy reads its grant again and runs the release checks. Those checks see
-some refusals that a connection check does not, such as a person leaving a Google group in the
-secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
-refuses the request. A call the proxy already carries ends when its next watch check reads the
-refusal. The watch interval is 13 seconds.
+some refusals that a connection check does not. If the release checks refuse the grant, the proxy
+drops its values and refuses the request. A call the proxy already carries ends when its next watch
+check reads the refusal. The watch interval is 13 seconds.
+
+A person who leaves a group in the secret's `requesters` tag does not wait for the ten minutes.
+The version the proxy compares includes the group members' version, so the person's next call
+after a sync's write that drops them reads the grant again, and the release checks refuse it. A
+call the proxy already carries ends at its next watch check
+([A group's secret](#a-groups-secret)).
 
 The proxy checks the grant's expiry and its cached values again after reading the entire body
 of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
