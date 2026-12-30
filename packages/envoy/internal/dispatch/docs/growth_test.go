@@ -237,7 +237,7 @@ func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
 				})
 			}}
 
-			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction) error {
+			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction, _ func() error) error {
 				transaction.GetMap("items").Set(transaction, "write", true)
 				return nil
 			}, nil)

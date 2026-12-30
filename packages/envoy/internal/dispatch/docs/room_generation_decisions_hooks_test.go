@@ -280,7 +280,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open rooms pool: %v", err)
 		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: replacedGeneration, loss: check})
+		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: replacedGeneration, loss: check}, nil)
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}
