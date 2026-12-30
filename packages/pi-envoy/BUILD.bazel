@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,39 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_names_this_session_during_a_claim",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/names-this-session-during-a-claim/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a lost role that is claimed again names no holder until Envoy has answered)'"],
+    data = _TEST_DATA + glob(["c/names-this-session-during-a-claim/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_answers_before_envoy",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/answers-before-envoy/src/native-registry.ts packages/pi-envoy/src/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a call for a role that the host claims again)'"],
+    data = _TEST_DATA + glob(["c/answers-before-envoy/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a call for a role that the host claims again|a lost role that is claimed again names no holder until Envoy has answered)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
