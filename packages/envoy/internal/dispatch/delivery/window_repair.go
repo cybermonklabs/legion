@@ -220,14 +220,15 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 // windowOlderViewCause is why a head's checks read unread while its stored view is one an older
 // build took by other rules (cievents.WindowProjection).
 const windowOlderViewCause = "an older build stored the view of its checks by rules this build does not keep; " +
-	"the window's first repair pass of this process, or the head's next CI event, takes it again from Dispatch's CI record"
+	"the window's first repair pass of this process, or the next CI event Dispatch applies at the head, takes it again from Dispatch's CI record"
 
 // takeOlderViews takes again from Dispatch's CI record each stored view of an open head of full
 // that an older build took by other rules (its Projection is not cievents.WindowProjection), which
 // the window serves none of (readWindowPullRequests). It runs in the first repair pass of each
 // process, at the process's start, and in a later pass only for a repository where a read or a
-// write failed: the sweep is the one place that runs at a process's start. A head's next CI event
-// takes its view again too (CIWindow.RecordHead). A head the record holds no row of, and a view
+// write failed: the sweep is the one place that runs at a process's start. The next CI event the
+// intake applies at a head takes its view again too, though the event changes none of the head's
+// evidence (CIIntake.recordWindow, olderWindowView). A head the record holds no row of, and a view
 // whose write newer evidence refused, are left to that head's next event, its checks unread until
 // then. With legacy serving no event view is read, and the work waits for event serving.
 func (r *WindowReconcile) takeOlderViews(ctx context.Context, full string) error {
