@@ -340,7 +340,6 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
   let state = signIn(signed(), "rights");
   state = saved(answer(state, changed(list(20, ["remote"]))));
   expect(nextList(state, 0)).toMatchObject({
-    signIn: true,
     start: false,
     whole: false,
     base: { log_id: "l1", list_seq: 20n },

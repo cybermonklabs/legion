@@ -72,6 +72,20 @@ function cutTo(wait: Wait, until: number): Wait {
   return { ...wait, since, missingSince: Math.min(wait.missingSince, until), until };
 }
 
+/** The same wait, with no silence from before that time. */
+export function notBefore({ wait, ...pace }: Pace, time: number): Pace {
+  if (wait === undefined) return pace;
+  const { since, missingSince } = wait;
+  return {
+    ...pace,
+    wait: {
+      ...wait,
+      since: Math.max(since, time),
+      missingSince: Math.max(missingSince, time),
+    },
+  };
+}
+
 /** After an answer that settles the call: of its pauses only a wait that the service has named is left. */
 export function opened(before: Pace, now: number): Pace {
   const { hold, closedUntil } = before;

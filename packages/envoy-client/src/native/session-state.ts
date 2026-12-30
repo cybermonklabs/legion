@@ -197,6 +197,8 @@ export interface Session {
   readonly whole?: { readonly until?: number };
   readonly saving?: { readonly id: number; readonly until?: number };
   readonly changeSince: ReadonlyMap<string, number>;
+  /** Since when the reads wait for a list. A silence of the list before that held up no mail. */
+  readonly mailHeldSince?: number;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */

@@ -69,8 +69,7 @@ export function callList(turn: Turn): void {
     }
     return;
   }
-  const { call, version, sentAt, over, savedNews, signIn, debts, changes, notices, ...request } =
-    next.call;
+  const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);

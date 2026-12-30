@@ -48,7 +48,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { reconnect, regular } from "./session-waits";
+import { notBefore, reconnect, regular } from "./session-waits";
 import { observe } from "./session-watch";
 import { pause } from "./wait";
 
@@ -160,7 +160,7 @@ export function step(
 ): { readonly state: Session; readonly acts: readonly SessionAct[]; readonly at?: number } {
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
-  stampChanges(turn);
+  stamp(turn);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     save(turn);
     callEnds(turn);
@@ -368,12 +368,15 @@ function take(turn: Turn, event: SessionEvent): void {
   }
 }
 
-function stampChanges(turn: Turn): void {
-  const { changeSince, follows } = turn.state;
+function stamp(turn: Turn): void {
+  const { changeSince, follows, mailHeldSince = turn.now } = turn.state;
   const times = [...follows.changes.values()].flatMap((word) =>
     unanswered(follows, word).map((id) => [id, changeSince.get(id) ?? turn.now] as const)
   );
-  update(turn, { changeSince: new Map(times) });
+  update(turn, {
+    changeSince: new Map(times),
+    mailHeldSince: isMailHeld(follows) ? mailHeldSince : undefined,
+  });
 }
 
 /** The host's words on the topic that no news answers yet. */
@@ -406,10 +409,11 @@ function save(turn: Turn): void {
 
 function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
+  const { mailHeldSince = Infinity } = turn.state;
+  const { list, ...lanes } = turn.state.lanes;
   const waits = [
-    ...Object.entries(turn.state.lanes)
-      .filter(([kind]) => kind !== "list" || isMailHeld(turn.state.follows))
-      .map(([, pace]) => pace),
+    notBefore(list, mailHeldSince),
+    ...Object.values(lanes),
     ...turn.state.refusals.pending.values(),
   ];
   let missing = Infinity;
@@ -423,7 +427,7 @@ function watch(turn: Turn): void {
   const candidates = [
     {
       what: "sign-in",
-      since: isMailHeld(turn.state.follows) ? (signingIn?.since ?? Infinity) : Infinity,
+      since: Math.max(signingIn?.since ?? Infinity, mailHeldSince),
     },
     { what: "answer", since: missing },
     { what: turn.state.watched.mail?.what === "answer" ? "answer" : "pause", since: paused },

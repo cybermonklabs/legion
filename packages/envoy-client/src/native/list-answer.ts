@@ -14,7 +14,7 @@ import {
   type TakenList,
   tell,
 } from "./follows";
-import { newRemovals, stillTold, type ToldRemovals } from "./removals";
+import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
 import { chain, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
@@ -230,7 +230,8 @@ function takeStored(
         changes,
         saved: new Map(
           [...adopted.saved].filter(
-            ([topic, { notice }]) => call.notices.get(topic)?.notice !== notice
+            ([topic, { notice }]) =>
+              call.notices.get(topic)?.notice !== notice || isNamedByOther(told.get(topic), list)
           )
         ),
         isNew: false,

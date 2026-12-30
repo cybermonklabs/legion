@@ -581,6 +581,18 @@ describe("rule 10: a removal is told once", () => {
     expect(goes(saved(answer(told(), stored(list(12)))))).toEqual([]);
     expect(goes(beat(told(), 12))).toEqual([]);
   });
+
+  test.each([
+    { what: "from before the newest one that names the removal", older: list(13, ["T"]) },
+    { what: "of another log", older: { ...list(14, ["T"]), log_id: "l2" } },
+  ])("nor does it end by a list $what", ({ older }) => {
+    const first = send(told());
+    expect(first.call.saved).toEqual(["T"]);
+    const named = beat(first.state, 14, off());
+    const state = saved(takeAnswer(named, first.call, stored(older), 0, () => 0));
+    expect(goes(state)).toEqual(["saved T"]);
+    expect(goes(saved(answer(state, stored(without(15)))))).toEqual([]);
+  });
 });
 
 function laterWith(word: TopicChange): Follows {

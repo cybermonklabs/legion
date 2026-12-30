@@ -129,14 +129,14 @@ test("rule 13: where a sign-in is owed, the first list is the one that it stores
 });
 
 test("rule 7: new rights while the host is asked after a lower list are signed in once it has answered", () => {
-  for (const [why, start] of [
-    ["rights", false],
-    ["start", true],
-  ] as const) {
+  for (const why of ["rights", "start"] as const) {
     let state = signIn(lower(), why);
     expect(nextList(state, 0)).toBeUndefined();
     state = saved(wholeListAfterMark(state, "not-known"));
-    expect(nextList(state, 0)).toMatchObject({ start, whole: false, base: { list_seq: 9n } });
-    expect(nextList(state, 0)?.signIn).toBe(true);
+    expect(nextList(state, 0)).toMatchObject({
+      start: why === "start",
+      whole: false,
+      base: { list_seq: 9n },
+    });
   }
 });

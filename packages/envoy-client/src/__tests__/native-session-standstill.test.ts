@@ -16,6 +16,7 @@ import {
   saveAll,
   withOptions,
 } from "../../test/native/session-bench";
+import { changed, hear, running, signIns } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
@@ -47,6 +48,14 @@ for (const kind of ["down", "rights"] as const)
     expect(silentSince(rig)).toEqual([1_000]);
     expect(lines(rig)).toEqual([{ what: "connection", moves: false }]);
   });
+
+const T = "notifications.dispatch.ACME.issue.ACME-1";
+const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
+  rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();
+const changesSilent = (rig: Rig) =>
+  rig.acts.flatMap((act) =>
+    act.kind === "tell" && act.notice.kind === "changes-silent" ? [act.notice.since] : []
+  );
 
 test("rule 12: a read that is told to wait again and again is one pause in the log", () => {
   const rig = beat(idle(), known(1n));
@@ -201,6 +210,24 @@ test.each([
   }
 );
 
+test("rule 12: the silence of the mail begins when a sign-in holds it, not with the topic change that waited before", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "a", "follow");
+  answerTo(rig, rig.last("list"), { refusal: { code: "bad_request" } });
+  beat(rig.advance(3 * MINUTE), { ...known(), log_id: "l2" });
+  expect(silentSince(rig.advance(5 * MINUTE - 1))).toEqual([]);
+  expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
+});
+
+test("rule 12: it begins no sooner either where a new token was asked for before that", () => {
+  const rig = hear(running(), 2n).answer("list", changed(2n));
+  expect(signIns(rig)).toBe(1);
+  hear(rig.advance(3 * MINUTE), 2n, { log_id: "l2" });
+  expect(silentSince(rig.advance(5 * MINUTE - 1))).toEqual([]);
+  expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
+});
+
 test("RD8: the regular heartbeat lets a refused read go at once, also where new mail had shown before the refusal", () => {
   const rig = beat(idle(), known(1n));
   saveAll(rig);
@@ -213,14 +240,6 @@ test("RD8: the regular heartbeat lets a refused read go at once, also where new 
   rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });
-
-const T = "notifications.dispatch.ACME.issue.ACME-1";
-const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
-  rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();
-const changesSilent = (rig: Rig) =>
-  rig.acts.flatMap((act) =>
-    act.kind === "tell" && act.notice.kind === "changes-silent" ? [act.notice.since] : []
-  );
 
 test("rules 7 and 12: an end counts its two minutes from its own word, once the follow before it is answered", () => {
   const rig = idle();

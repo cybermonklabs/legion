@@ -71,6 +71,11 @@ export function stillTold(
   return next;
 }
 
+/** Whether a removal that stays told after this list was named last by another one, so the service waits for `saved` still. */
+export const isNamedByOther = (removal: ToldRemoval | undefined, list: NamedList): boolean =>
+  removal !== undefined &&
+  (removal.list.log_id !== list.log_id || removal.list.list_seq !== list.list_seq);
+
 const isOlder = (one: NamedList, other: NamedList): boolean =>
   one.log_id === other.log_id &&
   one.list_seq !== null &&

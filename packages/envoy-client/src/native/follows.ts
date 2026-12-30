@@ -65,7 +65,6 @@ export interface ListDebts {
 export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending, NewsMoment {
   readonly call: number;
   readonly version: number;
-  readonly signIn: boolean;
   readonly debts: ListDebts;
   readonly changes: readonly PendingChange[];
   readonly notices: SavedNotices;
@@ -223,7 +222,7 @@ const readyNotices = (state: Follows): SavedNotices =>
       .slice(0, state.mostNotices)
   );
 
-export const isSignInOwed = (state: Follows): boolean =>
+const isSignInOwed = (state: Follows): boolean =>
   state.debts.start !== undefined || state.debts.rights !== undefined;
 
 /** Whether the reads wait for a list of ours. They do not for one that is owed only since a list came from other rights. */
@@ -262,12 +261,11 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   )
     return undefined;
   const lost = state.lostList;
-  const signIn = isSignInOwed(state);
   const notices = readyNotices(state);
   let changes: readonly PendingChange[] = (lost?.changes ?? []).filter(({ topic, id }) =>
     isPartOf(state.changes.get(topic), id)
   );
-  if (!signIn) {
+  if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
     const part = state.split
       .map((ids) => changes.filter(({ id }) => ids.includes(id)))
@@ -284,7 +282,6 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     sentAt: now,
     ...(state.under.list === undefined ? {} : { over: state.under.list.context_id }),
     savedNews: state.savedNews,
-    signIn,
     debts: state.debts,
     start,
     whole: lost !== undefined,

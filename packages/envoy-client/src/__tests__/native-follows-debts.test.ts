@@ -63,18 +63,18 @@ test("an ordinary stored answer cannot pay a later start debt", () => {
 
 test("rights debt begins at new rights and ends only at stored sign-in", () => {
   let state = signIn(signed([follow("a")]), "rights");
-  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, add: [] });
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: [] });
   state = saved(answer(state, changed(list(12))));
-  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, add: [] });
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: [] });
   state = saved(answer(state, stored(list(13))));
-  expect(nextList(state, 0)).toMatchObject({ signIn: false, add: ["a"] });
+  expect(nextList(state, 0)).toMatchObject({ add: ["a"] });
 });
 
 test("rights acquired during a host question survive its answer", () => {
   let state = signIn(lower(), "rights");
   expect(nextList(state, 0)).toBeUndefined();
   state = saved(wholeListAfterMark(state, "not-known"));
-  expect(nextList(state, 0)).toMatchObject({ signIn: true, start: false, whole: false, add: [] });
+  expect(nextList(state, 0)).toMatchObject({ start: false, whole: false, add: [] });
   expect(state.firstList).toBeUndefined();
 });
 
@@ -236,12 +236,12 @@ test("the first definite answer retires every try but settles only its own wishe
 
 test("a rights-only stored call ends no start requested while it was out", () => {
   const first = send(signIn(signed([marked]), "rights"));
-  expect(first.call).toMatchObject({ start: false, signIn: true, add: [] });
+  expect(first.call).toMatchObject({ start: false, add: [] });
   let state = signIn(first.state, "start");
   state = saved(takeAnswer(state, first.call, stored(list(11)), 0, () => 0));
-  expect(nextList(state, 0)).toMatchObject({ start: true, signIn: true, add: [] });
+  expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
   state = saved(answer(state, stored(list(12))));
-  expect(nextList(state, 0)).toMatchObject({ start: false, signIn: false, add: ["T"] });
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T"] });
 });
 
 test("a stored start pays only the generation its call carried", () => {
