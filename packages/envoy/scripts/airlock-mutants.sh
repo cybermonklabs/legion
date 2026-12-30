@@ -547,6 +547,7 @@ run_named_test() {
 			export ENVOY_TEST_BINARIES="$CALLOUTD_MANIFEST" TEST_SRCDIR="$CALLOUTD_ROOT"
 			unset TEST_WORKSPACE
 		fi
+		export ENVOY_TEST_REPOSITORY="$REPO_DIR"
 		cd "$copy/packages/envoy/${package#./}" &&
 			timeout -k 10s "$((seconds + 60))s" "$bin" -test.v -test.run "^${test//\//\$/^}\$" -test.timeout "${seconds}s" </dev/null
 	) >"$log" 2>&1 || status=$?

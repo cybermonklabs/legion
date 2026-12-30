@@ -29,6 +29,9 @@ import (
 
 const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
+// SignInTables is the tables of the auth service's own database that a sign-in at the hub reads.
+var SignInTables = []string{"oauth_access_tokens", "oauth_narrowed_access_tokens", "launcher_credentials"}
+
 func serverURL(t testing.TB) string {
 	t.Helper()
 	return testdb.WithConnectDeadline(t, rawServerURL(t))
