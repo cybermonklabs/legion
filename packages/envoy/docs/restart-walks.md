@@ -31,7 +31,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | A create with no answer can land late only while the session has no consumer | Where it has one, the server refuses the create or answers with that consumer. Once a look found a later consumer, the listener has let the create go, and its consumer is another process's to it: "another process makes the consumer" |
 | A delete with no answer can land late only on the consumer it was sent for | On a later consumer of the same name it is "the consumer vanishes" |
 | The relay loop reads the binding before it reads a session | One pass of the loop does so (`sessionRelays.loop`). `TestTheRestartCountBetweenTwoPassesOfTheLoop` |
-| A start on a list that is no longer true plays nothing where an operation is open or a start is kept | An ordinary pass follows, and the walk plays each way that one can end |
+| A start on a list that `KeepListed` does not keep plays nothing where an operation is open or a start is kept | An ordinary pass follows, and the walk plays each way that one can end |
 | A list of the binding's gain is made only where the session has a consumer | Without one the list says nothing of the session, and the start is an ordinary pass |
 
 ### Steps and answers that are left out or joined
@@ -52,7 +52,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Two calls of this listener at the same time | The lock orders them. The race build runs every test on a real server |
 | The cache of the session's records and the bucket always agree | The listener acts on its cache, and a move that the cache has not seen is one that comes later. Two reads of the bucket leave the cache as it was: one that a new watch has made obsolete, and one that finds no record at all. After either, a delete can count nothing for a consumer that it reads, which the list of wrong cases allows at a move or an end |
 | A second listener that counts | It counts from its own looks. `TestARecreationIsReportedByOneProcess`, and the cases `between-listeners` and `two-listeners` |
-| A stream that is made again | `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestALandedCreateKeepsItsFactsForTheRelaysNextStart`, `TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream` |
+| A stream that is made again | `TestTheReadOfTheStreamAfterACreateLeavesTheRelayItsStart`, `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestALandedCreateKeepsItsFactsForTheRelaysNextStart`, `TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream` |
 | A session bucket that is made again | Where the new bucket does not hold the session, the registry reports its record as gone, so it is "the session ends". Where it does, the registry reports the new record in place of the old one, and the relay runs on. Each change has its place among the registry's own (`session.Change.Order`, `TestChangesKeepTheirOrderInABucketMadeAgain`). `TestTheRestartCountInEachOrderOfTheLooks` makes one again |
 | The time that an ended session is kept | The walk's timed drop always comes late enough. `TestTheRestartCountInEachOrderOfTheLooks` plays both sides of it |
 | A process that stands still past the create's bound once its reservation is written | To the listener it is "its delete never comes, since the reservation got no answer", whichever call finishes the replacement. The docs list it as `unknown-begin` |
