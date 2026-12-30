@@ -8,7 +8,8 @@ body: |-
   any program with a Kubernetes client. `OfPods` gives an error while a server outside the declared
   range still has a pod. The legacy-subjects gate now reads the `auth.conf` that the servers' volume
   `config` holds, and no other ConfigMap that the pod template names. It refuses a ConfigMap whose name
-  holds the hash of another text.
+  holds the hash of another text, and a hub that has not settled on its last change or whose roll was
+  taken back half way. It counts the hub's servers from the StatefulSet's first ordinal.
 time: 2026-12-30T04:45:00Z
 custom:
   Issue: INFRA-9582

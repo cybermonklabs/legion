@@ -36,6 +36,7 @@ const (
 type cluster struct {
 	t       *testing.T
 	objects map[string]any
+	later   map[string]any
 	refused string
 	calls   []string
 }
@@ -44,6 +45,9 @@ func (c *cluster) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	c.calls = append(c.calls, r.Method+" "+r.URL.Path)
 	out.Header().Set("Content-Type", "application/json")
 	object, held := c.objects[r.URL.Path]
+	if next, changes := c.later[r.URL.Path]; changes {
+		c.objects[r.URL.Path] = next
+	}
 	if r.URL.Path == c.refused {
 		object = forbidden("the test refuses this read")
 		out.WriteHeader(http.StatusForbidden)
@@ -79,12 +83,14 @@ func (c *cluster) without(name string) {
 	delete(c.objects, "/api/v1/namespaces/"+namespace+"/configmaps/"+name)
 }
 
+const hubPath = "/apis/apps/v1/namespaces/" + namespace + "/statefulsets/" + statefulSet
+
 func (c *cluster) hub(template corev1.PodTemplateSpec, first, replicas int32) {
 	c.hubWithStatus(template, first, replicas, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: replicas})
 }
 
 func (c *cluster) hubWithStatus(template corev1.PodTemplateSpec, first, replicas int32, status appsv1.StatefulSetStatus) {
-	c.objects["/apis/apps/v1/namespaces/"+namespace+"/statefulsets/"+statefulSet] = appsv1.StatefulSet{
+	c.objects[hubPath] = appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: statefulSet, Namespace: namespace, Generation: generation},
 		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas, Ordinals: &appsv1.StatefulSetOrdinals{Start: first}, Template: template},
 		Status:     status,
@@ -195,11 +201,24 @@ func TestThePodsAreThoseOfTheDeclaredOrdinals(t *testing.T) {
 	c.requireFiles(flat, map[string]hubfile.File{"example-nats-5": flat, "example-nats-6": flat})
 }
 
+// A file in a directory of the volume is not the one that the servers run, whatever its name.
+func TestAFileInADirectoryIsNotTheHubsFile(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t)
+	file := fileOf(oneAccount, newNatsConf)
+	template := c.holds(file)
+	template.Spec.Volumes[1].Projected.Sources = append(template.Spec.Volumes[1].Projected.Sources,
+		fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "old/auth.conf"}, corev1.KeyToPath{Key: "nats.conf", Path: "old/nats.conf"}))
+	c.hub(template, 0, 1)
+	c.pod(0, template)
+	c.requireFiles(file, map[string]hubfile.File{"example-nats-0": file})
+}
+
 // A StatefulSet that gives neither a count nor a first ordinal declares the one server 0.
 func TestAStatefulSetWithoutARangeDeclaresOneServer(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	c.objects["/apis/apps/v1/namespaces/"+namespace+"/statefulsets/"+statefulSet] = appsv1.StatefulSet{
+	c.objects[hubPath] = appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: statefulSet, Namespace: namespace},
 		Spec:       appsv1.StatefulSetSpec{Template: flatTemplate()},
 		Status:     appsv1.StatefulSetStatus{Replicas: 1},
@@ -246,6 +265,40 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 			for ordinal := range 3 {
 				c.pod(ordinal, flatTemplate())
 			}
+			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+			require.Empty(t, files)
+			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet)
+			require.ErrorContains(t, err, row.says)
+		})
+	}
+}
+
+// The hub can change while OfPods reads its pods, so what it says of its pods is what it says after them.
+func TestAHubThatChangesBetweenTheReadsIsNotPassedOver(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		change func(*appsv1.StatefulSet)
+		says   string
+	}{
+		"a server is made while one outside the range ends": {func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 4 }, "counts 4 pods"},
+		"the range changes": {func(hub *appsv1.StatefulSet) {
+			hub.Generation++
+			hub.Status.ObservedGeneration++
+			hub.Spec.Ordinals.Start++
+		}, "changed"},
+		"another StatefulSet takes the name": {func(hub *appsv1.StatefulSet) { hub.UID = "another" }, "changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.hub(flatTemplate(), 1, 3)
+			for ordinal := range 4 {
+				c.pod(ordinal, flatTemplate())
+			}
+			held := c.objects[hubPath].(appsv1.StatefulSet)
+			hub := held.DeepCopy()
+			row.change(hub)
+			c.later = map[string]any{hubPath: *hub}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
 			require.Empty(t, files)
 			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet)
@@ -327,6 +380,11 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			c.objects["/api/v1/namespaces/"+namespace+"/configmaps/example-binary"] = corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "example-binary", Namespace: namespace}, BinaryData: map[string][]byte{"auth.conf": []byte(oneAccount)}}
 			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, fromConfigMap("example-binary"))
 		}, []string{"auth.conf", "binary", namespace + "/example-binary"}},
+		"two of nats-conf and one is binary data": {func(c *cluster) corev1.PodTemplateSpec {
+			c.holds(file)
+			c.objects["/api/v1/namespaces/"+namespace+"/configmaps/example-binary"] = corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "example-binary", Namespace: namespace}, BinaryData: map[string][]byte{"nats.conf": []byte(newNatsConf)}}
+			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, fromConfigMap("example-binary"))
+		}, []string{"nats.conf", "binary", namespace + "/example-binary"}},
 		"two files and one path that the kubelet cleans": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "./auth.conf"}))

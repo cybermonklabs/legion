@@ -138,8 +138,7 @@ first_line() {
 }
 
 read_configmap() {
-  kc -n "$job_namespace" get configmap "$1" -o json 2>"$work/configmap.err" ||
-    { first_line "$work/configmap.err"; return 1; }
+  kc -n "$job_namespace" get configmap "$1" -o json
 }
 
 delete_job() {
@@ -326,10 +325,8 @@ if [ -n "$since" ]; then
   : >"$work/hub-servers"
   if [ -n "$hub_statefulset" ]; then
     if kc -n "$job_namespace" get statefulset "$hub_statefulset" -o json >"$work/hub.json" 2>"$work/hub.err"; then
-      if ! jq -r -e '(.spec.replicas // 1) as $want | (.metadata.name // "") as $name
-          | if (.status.replicas // -1) != $want or (.status.currentRevision // "") != (.status.updateRevision // "") or $name == "" then error("changing")
-            else range(0; $want) | "\($name)-\(.)" end' "$work/hub.json" >"$work/hub-servers" 2>/dev/null; then
-        hub_error="the StatefulSet $job_namespace/$hub_statefulset is no settled set of servers (its replicas or revisions differ between its spec and its status, or it cannot be read)"
+      if ! settled_hub_servers "$work/hub.json" >"$work/hub-servers"; then
+        hub_error="the StatefulSet $job_namespace/$hub_statefulset is no settled set of servers (its controller has not observed its last change, its replicas or revisions differ between its spec and its status, or it cannot be read)"
         : >"$work/hub-servers"
       fi
     else

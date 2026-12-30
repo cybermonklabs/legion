@@ -5,8 +5,8 @@
 # must fail: TestAFailedReadGivesNoAddress
 --- a/packages/envoy/infra/internal/kubeclient/client.go
 +++ b/packages/envoy/infra/internal/kubeclient/client.go
-@@ -26,7 +26,7 @@
- 
+@@ -29,7 +29,7 @@
+ // WithoutAddress is err without the address of its request, which can hold a credential.
  func WithoutAddress(err error) error {
  	var request *url.Error
 -	if errors.As(err, &request) {

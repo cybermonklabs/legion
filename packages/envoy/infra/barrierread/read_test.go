@@ -53,6 +53,30 @@ func TestTheReadsJudgeTheFileThatTheHubsTemplateNames(t *testing.T) {
 	}
 }
 
+func TestARefusalNamesTheConfigMapThatTheHubMounts(t *testing.T) {
+	below := hubAuthorization(t)
+	below.LoginLevel = new(0)
+	for _, row := range []struct {
+		name, authConf string
+		want           Refusal
+	}{
+		{"a low level", render(t, below), Refusal{Rule: RuleAuthConfBelowLevel}},
+		{"no user", "authorization {\n  users: [\n  ]\n}\n", Refusal{Rule: RuleAuthConfNoUser}},
+		{"a user that can publish a barrier", handWritten(`{ allow: ["notifications.envoy.hold.>"] }`),
+			Refusal{Rule: RuleUserAdmitsRequiredDeny, Users: []AdmittingUser{{Name: "example-hand", Subjects: []string{holdBarrier}}}}},
+		{"a user that can publish a role-lease key", handWritten(`{ allow: ["$KV.envoy_role_leases.hold.*"] }`),
+			Refusal{Rule: RuleUserAdmitsRoleLeaseKey, Users: []AdmittingUser{{Name: "example-hand", Subjects: []string{roleLeaseKeys()[1]}}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := releaseStack(t)
+			s.in.RoleLeaseKeys = true
+			row.want.Object = s.mountOwnFile(row.authConf)
+			result, err := s.read()
+			requireRefused(t, result, err, row.want)
+		})
+	}
+}
+
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string

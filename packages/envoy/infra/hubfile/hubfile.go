@@ -1,9 +1,9 @@
 // Package hubfile finds the file that the servers of a clustered hub run: the auth.conf and the
 // nats.conf that the hub's StatefulSet mounts, and those of each of its pods. It reads them as the
-// kubelet writes them into the volume, where "./auth.conf" is auth.conf and a later source takes the
-// place of an earlier one. So it needs no ConfigMap's name from its caller, and one function answers
-// for a hub whose file is in <StatefulSet>-config, for one whose files are each in a ConfigMap of
-// their own, and for one in the middle of a roll between them.
+// kubelet writes them into the volume, where "./auth.conf" is auth.conf. Of two sources of one file the
+// kubelet keeps the later one, and hubfile refuses both. So it needs no ConfigMap's name from its
+// caller, and one function answers for a hub whose file is in <StatefulSet>-config, for one whose files
+// are each in a ConfigMap of their own, and for one in the middle of a roll between them.
 //
 // It needs get on the StatefulSet, its pods and its ConfigMaps, and no list.
 package hubfile
@@ -72,23 +72,17 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
 // StatefulSet declares and that has no pod is left out. A server that a change took out of the declared
-// range keeps its pod until its clients are gone, so it is an error where the StatefulSet's status is
-// from before its last change or counts more pods than OfPods found.
+// range keeps its pod until its clients are gone, so it is an error where the StatefulSet changed while
+// OfPods read its pods, or where its status is from before its last change or counts more pods than
+// OfPods found. One moment stays open: until the controller counts a pod that it has just made, such a
+// server can be left out with no error. Only a list of the pods would show it, which needs the right to
+// list them.
 func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return nil, err
 	}
-	if hub.Status.ObservedGeneration != hub.Generation {
-		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
-	}
-	first, count := 0, 1
-	if hub.Spec.Ordinals != nil {
-		first = int(hub.Spec.Ordinals.Start)
-	}
-	if hub.Spec.Replicas != nil {
-		count = int(*hub.Spec.Replicas)
-	}
+	first, count := kubeclient.DeclaredRange(hub)
 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]*corev1.ConfigMap{}}
 	files := map[string]File{}
 	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
@@ -103,8 +97,17 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
 		}
 	}
-	if found := len(files); int(hub.Status.Replicas) > found {
-		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, hub.Status.Replicas, found)
+	after, err := statefulSetOf(ctx, client, namespace, statefulSet)
+	if err != nil {
+		return nil, err
+	}
+	switch found := len(files); {
+	case after.UID != hub.UID || after.Generation != hub.Generation:
+		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read", namespace, statefulSet)
+	case after.Status.ObservedGeneration != after.Generation:
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
+	case int(after.Status.Replicas) > found:
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, after.Status.Replicas, found)
 	}
 	return files, nil
 }

@@ -6,6 +6,14 @@ hub_file_name() {
   printf '%s-config-%s\n' "$statefulset" "${hash%% *}"
 }
 
+settled_hub_servers() {
+  jq -r -e '(.spec.replicas // 1) as $want | (.spec.ordinals.start // 0) as $first | .metadata.name as $name | .status as $is
+    | if $name == null or .metadata.generation == null or $is.observedGeneration != .metadata.generation
+        or $is.replicas != $want or $is.updatedReplicas != $want
+        or $is.updateRevision == null or $is.currentRevision != $is.updateRevision then error("changing")
+      else range($first; $first + $want) | "\($name)-\(.)" end' "$1" 2>/dev/null
+}
+
 hub_auth_conf() {
   local namespace=$1 statefulset=$2 hub=$3 auth_conf=$4 of volume sources kind configmap key object status held=""
   shift 4
@@ -13,26 +21,24 @@ hub_auth_conf() {
   volume="the volume config of $of"
   sources=$(jq -r '
     def writes_auth_conf: .path | split("/") | map(select(. != "" and . != ".")) == ["auth.conf"];
-    first(.spec.template.spec.volumes[]? | select(.name == "config"))
-    | if .configMap then {configMap} elif .projected then .projected.sources[]? else empty end
-    | if .configMap.items then .configMap.name as $name | .configMap.items[] | select(writes_auth_conf) | ["item", $name, .key]
+    [.spec.template.spec.volumes[]? | select(.name == "config")][0]
+    | if .configMap then {configMap} elif .projected then .projected.sources[]? else {unmounted: true} end
+    | if .unmounted then ["unmounted"]
+      elif .configMap.items then .configMap.name as $name | .configMap.items[] | select(writes_auth_conf) | ["item", $name, .key]
       elif .configMap then ["whole", .configMap.name, "auth.conf"]
       elif .downwardAPI then .downwardAPI.items[]? | select(writes_auth_conf) | ["annotation"]
       else ["other"] end
     | @tsv' "$hub") || { echo "$of could not be read"; return 1; }
-  if ! jq -e 'any(.spec.template.spec.volumes[]?; .name == "config" and (.configMap or .projected))' "$hub" >/dev/null; then
-    echo "$of has no volume config that takes its files from a ConfigMap"
-    return 1
-  fi
   while IFS=$'\t' read -r kind configmap key; do
     case "$kind" in
       "") continue ;;
+      unmounted) echo "$of has no volume config that takes its files from a ConfigMap"; return 1 ;;
       annotation) echo "$volume takes auth.conf from an annotation"; return 1 ;;
       other) echo "$volume takes a file from something other than a ConfigMap or an annotation"; return 1 ;;
     esac
     object="the ConfigMap $namespace/$configmap"
-    if ! "$@" "$configmap" >"$auth_conf.configmap"; then
-      echo "$object of $of could not be read: $(cat "$auth_conf.configmap")"
+    if ! "$@" "$configmap" >"$auth_conf.configmap" 2>"$auth_conf.unread"; then
+      echo "$object of $of could not be read: $(grep -m1 '[^[:space:]]' "$auth_conf.unread")"
       return 1
     fi
     status=0

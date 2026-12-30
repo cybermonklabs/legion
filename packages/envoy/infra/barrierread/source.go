@@ -40,13 +40,8 @@ func (s kubeSource) StatefulSet(ctx context.Context, namespace, name string) (St
 	if err != nil {
 		return StatefulSet{}, orNotFound(err)
 	}
-	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, Replicas: 1, UpdateRevision: held.Status.UpdateRevision}
-	if held.Spec.Replicas != nil {
-		sts.Replicas = int(*held.Spec.Replicas)
-	}
-	if held.Spec.Ordinals != nil {
-		sts.FirstOrdinal = int(held.Spec.Ordinals.Start)
-	}
+	sts := StatefulSet{UID: string(held.UID), Generation: held.Generation, ObservedGeneration: held.Status.ObservedGeneration, UpdateRevision: held.Status.UpdateRevision}
+	sts.FirstOrdinal, sts.Replicas = kubeclient.DeclaredRange(held)
 	if sts.File, err = hubfile.Of(ctx, s.client, held); err != nil {
 		return StatefulSet{}, err
 	}
