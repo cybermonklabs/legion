@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,23 +29,27 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"An unauthorized session, including a role holder that is not live, receives 403 REPLY_FORBIDDEN. " +
 	"A repeated reply returns the first stored reply. A message callback with follow_up can instead post under that first reply."
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
-	Caller:  callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+	Sight:   core.SightPathForAPI,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
-		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
-	Handler:     (*server).replyComment,
-	GoingExempt: goingWriteNoToolYet,
-	Reread:      (*server).rereadCommentReply,
-	Successor:   successorIs(http.MethodPost, "/comments/{id}/replies"),
-	WriteClass:  scopeProject,
-	Delegation:  delegationCommentReply,
-	ID:          &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
-	Shape: routeShape{
-		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
-		Also: []routeAnswer{
+		core.CommentQuoteDescription() + "\n\n" + deliveryCallbackDescription,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).replyComment(arg0, arg1)
+	},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
+	},
+	Successor:  core.SuccessorIs(http.MethodPost, "/comments/{id}/replies"),
+	WriteClass: core.ScopeProjectForAPI,
+	Delegation: core.DelegationCommentReplyForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	Shape: core.RouteShape{
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: commentReplyInput{},
+		Also: []core.RouteAnswer{
 			{Status: http.StatusOK, Body: model.Comment{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},
 		},

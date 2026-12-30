@@ -312,6 +312,7 @@ test("IssuePage keeps the document and a route draft across a save response", as
         "aria-disabled"
       )
     );
+    expect(screen.getByRole("button", { name: "Save route" })).toBeEnabled();
     expect(
       screen.queryByText("Could not load this issue's primary document.")
     ).not.toBeInTheDocument();
@@ -1758,7 +1759,10 @@ test("IssuePage clears the parent with an empty editor save", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, parent: "CORE-9" });
-  const { unmount } = renderIssuePage();
+  const { queryClient, unmount } = renderIssuePage(childrenTab);
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await openIssueDetails(user);
@@ -1819,7 +1823,9 @@ test("IssuePage says what Retry does after a title save the reader stopped", asy
   const { patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(unreachable);
   const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await user.click(
@@ -1852,7 +1858,9 @@ test("IssuePage says what saving the parent again does after a save the reader s
   const { patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(unreachable);
   const { queryClient, unmount } = renderIssuePage(childrenTab);
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  act(() => {
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  });
 
   try {
     await openIssueDetails(user);

@@ -32,15 +32,7 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	}
 	pid := conn.Conn().PgConn().PID()
 	conn.Release()
-	one := &Store{
-		Pool:                           NewPool(pool),
-		TextVersionsReachMargin:        s.TextVersionsReachMargin,
-		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
-		beforeBaseline:                 s.beforeBaseline,
-		inBaseline:                     s.inBaseline,
-		retirementHooks:                s.retirementHooks,
-		locking:                        s.locking,
-	}
+	one := &Store{Pool: NewPool(pool), storeSettings: s.storeSettings}
 	one.ranking.Store(s.ranking.Load())
 	return one, pid
 }

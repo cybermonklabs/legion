@@ -13,7 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,8 +22,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -43,7 +43,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	srv.Stop(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -65,7 +65,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
-	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
+	process.waitForLoggedLine(t, 30*time.Second, logLine("webhook redelivery sweep failed").holding("error", "NATS is not connected"))
 
 	srv.Start(t)
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
@@ -91,7 +91,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 		return issued && announced
 	})
 	for _, durable := range deliveryDurables {
-		process.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		process.waitForLoggedLine(t, 30*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	process.requireAgentViewRelays(t, testnats.Connect(t, natsURL))
 }
@@ -270,6 +270,71 @@ func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn
 	}
 }
 
+type lineWant struct {
+	what  string
+	holds func(dispatchlog.Line) bool
+}
+
+func (w lineWant) in(output string) bool {
+	return slices.ContainsFunc(dispatchlog.ServerLines(output), w.holds)
+}
+
+func logLine(message string, attrs ...string) lineWant {
+	return lineWant{what: strconv.Quote(message), holds: func(line dispatchlog.Line) bool {
+		return line.Message == message
+	}}.with(attrs...)
+}
+
+func logLineStarting(prefix string, attrs ...string) lineWant {
+	return lineWant{what: "a message beginning " + strconv.Quote(prefix), holds: func(line dispatchlog.Line) bool {
+		return strings.HasPrefix(line.Message, prefix)
+	}}.with(attrs...)
+}
+
+func (w lineWant) with(attrs ...string) lineWant {
+	if len(attrs)%2 != 0 {
+		panic(fmt.Sprintf("the attributes %q are no pairs of a name and a value", attrs))
+	}
+	for i := 0; i < len(attrs); i += 2 {
+		name, value := attrs[i], attrs[i+1]
+		w = w.where(name+"="+strconv.Quote(value), func(line dispatchlog.Line) bool {
+			got, found := line.Field(name)
+			return found && got == value
+		})
+	}
+	return w
+}
+
+func (w lineWant) holding(name, part string) lineWant {
+	return w.where(name+" holding "+strconv.Quote(part), func(line dispatchlog.Line) bool {
+		got, _ := line.Field(name)
+		return strings.Contains(got, part)
+	})
+}
+
+func (w lineWant) at(severity string) lineWant {
+	return w.where("severity "+severity, func(line dispatchlog.Line) bool { return line.Level == severity })
+}
+
+func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant {
+	return lineWant{what: w.what + ", " + what, holds: func(line dispatchlog.Line) bool {
+		return w.holds(line) && holds(line)
+	}}
+}
+
+func (w lineWant) String() string { return w.what }
+
+func (p *dispatchProcess) serverLines() []dispatchlog.Line {
+	return p.linesOf(p.Output.String())
+}
+
+func (p *dispatchProcess) linesOf(output string) []dispatchlog.Line {
+	if p.earlierBuild {
+		return dispatchlog.ServerLinesEitherForm(output)
+	}
+	return dispatchlog.ServerLines(output)
+}
+
 func (p *dispatchProcess) logLines(parts ...string) []string {
 	var matched []string
 	for line := range strings.Lines(p.Output.String()) {
@@ -288,8 +353,6 @@ func holdsAll(line string, parts ...string) bool {
 	}
 	return true
 }
-
-var logAttribute = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
 func (p *dispatchProcess) logged(parts ...string) bool {
 	return len(p.logLines(parts...)) > 0
@@ -346,6 +409,96 @@ func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	})
 }
 
+func (p *dispatchProcess) linesMatching(want lineWant) []dispatchlog.Line {
+	var matched []dispatchlog.Line
+	for _, line := range p.serverLines() {
+		if want.holds(line) {
+			matched = append(matched, line)
+		}
+	}
+	return matched
+}
+
+func rawLines(lines []dispatchlog.Line) string {
+	raw := make([]string, len(lines))
+	for i, line := range lines {
+		raw[i] = line.Raw
+	}
+	return strings.Join(raw, "\n")
+}
+
+func (p *dispatchProcess) loggedLine(want lineWant) bool {
+	return slices.ContainsFunc(p.serverLines(), want.holds)
+}
+
+func (p *dispatchProcess) logIndex(want lineWant) int {
+	return slices.IndexFunc(p.serverLines(), want.holds)
+}
+
+func (p *dispatchProcess) loggedLineAt(t *testing.T, want lineWant) time.Time {
+	t.Helper()
+	lines := p.linesMatching(want)
+	if len(lines) == 0 {
+		t.Fatalf("the process logged no line of %s:\n%s", want, p.Output.String())
+	}
+	return lineTime(t, lines[0])
+}
+
+func lineTime(t *testing.T, line dispatchlog.Line) time.Time {
+	t.Helper()
+	at, err := parseLineTime(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func parseLineTime(line dispatchlog.Line) (time.Time, error) {
+	stamp, _ := line.Field("time")
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time of %q: %w", line.Raw, err)
+	}
+	return at, nil
+}
+
+func (p *dispatchProcess) waitForLoggedLine(t *testing.T, within time.Duration, want lineWant) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !p.loggedLine(want) {
+		select {
+		case <-p.Exited:
+			if p.loggedLine(want) {
+				return
+			}
+			t.Fatalf("the process exited without a line of %s:\n%s", want, p.Output.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no line of %s within %v:\n%s", want, within, p.Output.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (p *dispatchProcess) awaitLoggedLine(t *testing.T, want lineWant) {
+	t.Helper()
+	testwait.Until(t, "Dispatch to log a line of "+want.String(), func() (*cmdtest.LockedBuffer, bool) {
+		if p.loggedLine(want) {
+			return nil, true
+		}
+		select {
+		case <-p.Exited:
+			if p.loggedLine(want) {
+				return nil, true
+			}
+			t.Fatalf("Dispatch exited (%s) before logging a line of %s:\n%s", p.Cmd.ProcessState, want, p.Output.String())
+		default:
+		}
+		return p.Output, false
+	})
+}
+
 func readStreamFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []contracts.Envelope {
 	t.Helper()
 	messages := readStreamMessagesFrom(t, js, head)
@@ -364,13 +517,13 @@ type streamMessage struct {
 
 func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []streamMessage {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	var messages []streamMessage
 	for seq := head + 1; seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq)
+		msg, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			if errors.Is(err, natsgo.ErrMsgNotFound) {
 				continue
