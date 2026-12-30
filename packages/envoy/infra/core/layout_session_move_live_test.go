@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -27,8 +28,9 @@ import (
 // through the auth service, a listener host, a webhook listener host and a host as a static user.
 // The move tool makes a record where the leader lists none, writes it again on the revision it read,
 // is refused on an older one, and reads each store that a move is decided on. Each of the five
-// listeners and Dispatch reads the record and its key at the leader. Each of them and the host is
-// refused a put of it, and the host each read of it. The move tool is refused a put in each other
+// listeners and Dispatch reads the record and scans the bucket at the leader, while the host listens
+// on each subject that it may subscribe to and hears neither a record nor the address of an answer.
+// Each of the seven is refused a put of the record, and the host each read of it. The move tool is refused a put in each other
 // bucket, the delete of a consumer and each way to read a mailbox, and the consumer stays.
 //
 // NATS checks no client's right to the reply address of its request. So where the accounts stand
@@ -39,9 +41,12 @@ import (
 // today are one account, where no crossing keeps an answer from the bucket: that is a known limit, and
 // no row here claims it is held.
 //
-// Each of the seven and that client also aim a stream's republish and a consumer's delivery at the
-// record's key. After the containment cut the record is as it was. At the first hold it is
-// overwritten, which shows that the same calls do reach a record that no account keeps from them.
+// After the containment cut the seven and that client also aim the republish of a new stream, the
+// republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
+// bucket that stands in the records' account and whose keys cross into CLIENTS. A write of that bucket
+// after each try leaves the last number of the records' bucket as it was. At the first hold the same
+// calls of that client each write the record, which shows that they reach one that no account keeps
+// from them.
 func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -200,15 +205,28 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				}
 			})
 
+			watch := fromConfig(rigHost)
+			var ears []*natsgo.Subscription
+			for _, allow := range natsgrant.Host(rigHost).Subscribe {
+				subject, queue, _ := strings.Cut(allow, " ")
+				ear, err := watch.QueueSubscribeSync(subject, queue)
+				require.NoError(t, err)
+				ears = append(ears, ear)
+			}
+			require.NoError(t, watch.Flush())
+			var addresses []string
 			for name, c := range readers {
 				t.Run(name+"-reads", func(t *testing.T) {
 					inbox := bus.TransferReplyPrefix
 					if name == "edge-listener" {
 						inbox = c.NewInbox() + "."
 					}
+					asked := 0
 					ask := func(call string, body []byte) []byte {
 						t.Helper()
-						reply := inbox + strconv.Itoa(len(body))
+						asked++
+						reply := inbox + strconv.Itoa(asked)
+						addresses = append(addresses, reply)
 						answers, err := c.SubscribeSync(reply)
 						require.NoError(t, err)
 						require.NoError(t, c.PublishRequest(call, reply, body))
@@ -217,12 +235,16 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 						require.Nil(t, apiErrorOf(answer), "%s was answered %s", call, answer.Data)
 						return answer.Data
 					}
-					var got struct {
-						Message struct{ Data []byte } `json:"message"`
+					type stored struct {
+						Message struct {
+							Subject string `json:"subject"`
+							Data    []byte `json:"data"`
+						} `json:"message"`
 					}
-					require.NoError(t, json.Unmarshal(ask("$JS.API.STREAM.MSG.GET."+stream, storedGet(key)), &got))
-					require.Equal(t, value, string(got.Message.Data))
-					info := ask("$JS.API.STREAM.INFO."+stream, []byte(`{"subjects_filter":"`+key+`"}`))
+					var record, first stored
+					require.NoError(t, json.Unmarshal(ask("$JS.API.STREAM.MSG.GET."+stream, storedGet(key)), &record))
+					require.Equal(t, value, string(record.Message.Data))
+					info := ask("$JS.API.STREAM.INFO."+stream, []byte(`{"subjects_filter":"$KV.`+bucket+`.>"}`))
 					var listed struct {
 						State struct {
 							Subjects map[string]uint64 `json:"subjects"`
@@ -230,9 +252,36 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 					}
 					require.NoError(t, json.Unmarshal(info, &listed))
 					require.Equal(t, stream, streamInfoName(t, info))
-					require.Contains(t, listed.State.Subjects, key, "the leader's list of keys")
+					require.ElementsMatch(t, []string{seeds[stream], key}, slices.Collect(maps.Keys(listed.State.Subjects)), "the leader's list of keys")
+					require.NoError(t, json.Unmarshal(ask("$JS.API.STREAM.MSG.GET."+stream, []byte(`{"seq":1,"next_by_subj":"$KV.`+bucket+`.>"}`)), &first))
+					require.Equal(t, seeds[stream], first.Message.Subject, "the first record of a scan")
 				})
 			}
+			t.Run("host-hears-no-read", func(t *testing.T) {
+				heard := func() []string {
+					require.NoError(t, watch.Flush())
+					var all []string
+					for _, ear := range ears {
+						waiting, _, err := ear.Pending()
+						require.NoError(t, err)
+						for range waiting {
+							msg, err := ear.NextMsg(testwait.UntilGiveUp(t))
+							require.NoError(t, err)
+							all = append(all, msg.Subject+" "+msg.Reply+" "+string(msg.Data))
+						}
+					}
+					return all
+				}
+				for _, msg := range heard() {
+					for _, secret := range append(addresses, "$KV."+bucket) {
+						require.NotContains(t, msg, secret, "the host heard a read of the records")
+					}
+				}
+				require.NoError(t, readers["listener"].PublishRequest("$JS.API.STREAM.MSG.GET."+stream, "_INBOX.heard", storedGet(key)))
+				testwait.Eventually(t, "the host hears a read that asks on the ordinary inbox", func() bool {
+					return slices.ContainsFunc(heard(), func(msg string) bool { return strings.HasPrefix(msg, "_INBOX.heard ") && strings.Contains(msg, key) })
+				})
+			})
 			t.Run("host-reads-refused", func(t *testing.T) {
 				requireRefusedPublish(t, host, "$JS.API.STREAM.MSG.GET."+stream, host.NewInbox(), storedGet(key))
 				requireRefusedPublish(t, host, "$JS.API.STREAM.INFO."+stream, host.NewInbox(), nil)
@@ -279,70 +328,69 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			}
 
 			t.Run("republish-and-delivery-made-from-clients", func(t *testing.T) {
-				type call struct {
-					subject string
-					body    []byte
-				}
-				aimed := map[string][]call{}
-				for store, s := range stores {
-					config := s.CachedInfo().Config
-					config.RePublish = &jetstream.RePublish{Source: seeds[store], Destination: key}
-					update, err := json.Marshal(config)
+				const copies = "aimed-copies"
+				aimed := kvStream(consumernames.SessionBucket)
+				records := static(t, r.s.url, sides[stream].name, sides[stream].seed)
+				source := static(t, r.s.url, sides[aimed].name, sides[aimed].seed)
+				lastNumber := func() uint64 {
+					t.Helper()
+					info, err := stores[stream].Info(rigContext(t))
 					require.NoError(t, err)
-					create, err := json.Marshal(map[string]any{"stream_name": store, "config": jetstream.ConsumerConfig{
-						Name: "aimed", DeliverSubject: key, FilterSubject: seeds[store], AckPolicy: jetstream.AckNonePolicy,
-					}})
-					require.NoError(t, err)
-					aimed[store] = []call{
-						{"$JS.API.STREAM.UPDATE." + store, update},
-						{"$JS.API.CONSUMER.CREATE." + store + ".aimed." + seeds[store], create},
-						{"$JS.API.CONSUMER.CREATE." + store + ".aimed", create},
-					}
+					return info.State.LastSeq
 				}
-				for _, c := range writers {
-					for _, calls := range aimed {
-						for _, call := range calls {
-							require.NoError(t, c.PublishRequest(call.subject, c.NewInbox(), call.body))
+				marshal := func(v any) []byte {
+					t.Helper()
+					body, err := json.Marshal(v)
+					require.NoError(t, err)
+					return body
+				}
+				kept := stores[aimed].CachedInfo().Config
+				republished := kept
+				republished.RePublish = &jetstream.RePublish{Source: seeds[aimed], Destination: key}
+				for _, try := range []struct {
+					what, call string
+					body       []byte
+					undo       string
+					undoBody   []byte
+				}{
+					{
+						"a new stream that republishes", "$JS.API.STREAM.CREATE." + copies, marshal(jetstream.StreamConfig{
+							Name: copies, Storage: jetstream.MemoryStorage, Sources: []*jetstream.StreamSource{{Name: aimed}}, RePublish: republished.RePublish,
+						}),
+						"$JS.API.STREAM.DELETE." + copies, nil,
+					},
+					{
+						"a bucket that republishes", "$JS.API.STREAM.UPDATE." + aimed, marshal(republished),
+						"$JS.API.STREAM.UPDATE." + aimed, marshal(kept),
+					},
+					{
+						"a consumer that delivers", "$JS.API.CONSUMER.CREATE." + aimed + ".aimed." + seeds[aimed], marshal(map[string]any{
+							"stream_name": aimed,
+							"config":      jetstream.ConsumerConfig{Name: "aimed", DeliverSubject: key, FilterSubject: seeds[aimed], AckPolicy: jetstream.AckNonePolicy},
+						}),
+						"$JS.API.CONSUMER.DELETE." + aimed + ".aimed", nil,
+					},
+				} {
+					before := lastNumber()
+					if step == natslayout.StepContainment {
+						for _, c := range writers {
+							require.NoError(t, c.PublishRequest(try.call, c.NewInbox(), try.body))
+							require.NoError(t, c.Flush())
 						}
 					}
-					require.NoError(t, c.Flush())
-				}
-				l := natsLayout(t, step)
-				holder := holderOf(t, l, stream)
-				var crossed []string
-				for store, calls := range aimed {
-					if store == stream && step == natslayout.StepFirstHold {
+					_, err := jsRequest(t, watcher.Conn, try.call, try.body)
+					storeOn(t, source.Conn, seeds[aimed], "after "+try.what)
+					if errors.Is(err, natsgo.ErrNoResponders) {
+						require.Equal(t, natslayout.StepContainment, step, "%s: %s reaches nothing", try.what, try.call)
+						require.Equal(t, before+1, storeOn(t, records.Conn, seeds[stream], "after "+try.what), "%s wrote into the records' bucket", try.what)
+						requireKept(t)
 						continue
 					}
-					admin := static(t, r.s.url, sides[store].name, sides[store].seed)
-					heard, err := admin.SubscribeSync(key)
-					require.NoError(t, err)
-					require.NoError(t, admin.Flush())
-					made := false
-					for _, call := range calls {
-						_, err := jsRequest(t, watcher.Conn, call.subject, call.body)
-						made = made || err == nil
-						if step == natslayout.StepContainment && holderOf(t, l, store) == holder {
-							require.ErrorIs(t, err, natsgo.ErrNoResponders, "%s crosses from CLIENTS", call.subject)
-						}
-					}
-					if !made {
-						continue
-					}
-					crossed = append(crossed, store)
-					storeOn(t, admin.Conn, seeds[store], "aimed at the record")
-					_, err = heard.NextMsg(testwait.UntilGiveUp(t))
-					require.NoError(t, err, "nothing of %s reached the record's key in its account", store)
+					require.NoError(t, err, "%s: %s", try.what, try.call)
+					testwait.Eventually(t, try.what+" writes the record", func() bool { return lastNumber() > before })
+					require.Equal(t, natslayout.StepFirstHold, step, "%s, made from CLIENTS, moved the last number of the records' bucket from %d to %d", try.what, before, lastNumber())
+					requireAPIAnswer(t, watcher.Conn, try.undo, try.undoBody)
 				}
-				require.Contains(t, crossed, bus.Stream, "CLIENTS aimed nothing at the record, so the record proves nothing")
-				if step == natslayout.StepFirstHold {
-					testwait.Eventually(t, "the record is overwritten from CLIENTS", func() bool {
-						last, err := stores[stream].GetLastMsgForSubject(rigContext(t), key)
-						return err == nil && last.Sequence > revision
-					})
-					return
-				}
-				requireKept(t)
 			})
 		})
 	}
