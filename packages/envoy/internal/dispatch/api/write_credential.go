@@ -3,7 +3,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,12 +47,38 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			}
 			check := r.WithContext(store.WithoutBeforeCommit(ctx))
 			if err := s.callerResolvesAgain(check); err != nil {
-				core.ForgetEndedCaller(ctx, held.Header, err)
-				dropKeyedAnswer(ctx)
-				return nil, &core.WriteCredentialRefusal{Err: err}
+				return nil, refuseWrite(ctx, held, err)
 			}
 			return held.Committed, nil
 		})
+		ctx = store.WithBeforeWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			held.Mu.Lock()
+			admitted := held.Ended || held.Stored || s.Clock().Now().Sub(held.Resolved) <= s.commitCredentialAge(r)
+			held.Mu.Unlock()
+			if admitted {
+				return nil
+			}
+			if err := s.CredentialStandsOn(ctx, tx, r); err != nil {
+				return refuseWrite(r.Context(), held, err)
+			}
+			s.CredentialResolved(r)
+			return nil
+		})
 		next(w, r.WithContext(ctx))
 	}
+}
+
+func refuseWrite(ctx context.Context, held *core.WriteCredential, refusal error) error {
+	core.ForgetEndedCaller(ctx, held.Header, refusal)
+	dropKeyedAnswer(ctx)
+	return &core.WriteCredentialRefusal{Err: refusal}
+}
+
+const signInCommitAge = 4 * time.Second
+
+func (s *server) commitCredentialAge(r *http.Request) time.Duration {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return s.Deps.CredentialCheck
+	}
+	return signInCommitAge
 }

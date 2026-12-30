@@ -936,14 +936,14 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
 	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
 		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
+	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
 		t.Fatal("WithoutBeforeCommit left a composed step")
 	}
 }
@@ -956,7 +956,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 	refused := errors.New("refused before acquiring a connection")
 	var checks atomic.Int64
 	ctx := WithBeforeWrite(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) (func(), error) {
-		if got := checks.Add(1); got > 4 {
+		if got := checks.Add(1); got > 3 {
 			t.Errorf("independent work re-entered the check at call %d", got)
 			return nil, refused
 		}
@@ -990,11 +990,8 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 			t.Errorf("write transaction answered %v, want the check's refusal", err)
 		}
 	}
-	if err := database.Pool.WriteQueryRow(ctx, `select 1`).Scan(new(int)); !errors.Is(err, refused) {
-		t.Errorf("single-statement write answered %v, want the check's refusal", err)
-	}
-	if got := checks.Load(); got != 4 {
-		t.Fatalf("the four write entries made %d checks, want four", got)
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("the three write entries made %d checks, want three", got)
 	}
 	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
 		tx, err := database.Pool.BeginTx(ctx, options)
@@ -1019,7 +1016,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(independent)
 	}
-	if got := checks.Load(); got != 4 {
-		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-4)
+	if got := checks.Load(); got != 3 {
+		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-3)
 	}
 }

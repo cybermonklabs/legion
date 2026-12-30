@@ -123,6 +123,23 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
+// BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
+// session is still assigned to its caller, on q under ctx. It spends no proof, so a request can ask
+// again. The broker's kept answer stands here too, and can run out while q is read.
+func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *http.Request) error {
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r)
+	if err != nil {
+		return s.VerifyRefusal(ctx, err)
+	}
+	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+		return err
+	}
+	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r); err != nil {
+		return s.VerifyRefusal(ctx, err)
+	}
+	return nil
+}
+
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
 	if !caller.PersonPod || caller.Session == "" {
 		return nil

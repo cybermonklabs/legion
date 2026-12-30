@@ -17,8 +17,10 @@ type stepRefusal struct{ step string }
 func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 
 // A transaction a request opens takes its steps before its COMMIT (BeforeCommit): the Legion
-// fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the keyed
-// layer's commit mark (WithBeforeCommit), in that order whichever was set first.
+// fence's (WithFenceStep), then the write check's (WithBeforeWriteCommit), then a request-write step
+// (WithBeforeRequestWriteCommit), then the keyed layer's commit mark (WithBeforeCommit), in that
+// order whichever was set first. A read-only transaction stores nothing and takes no write check's,
+// and what clears a request's write check for other work clears that step with it.
 // WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
 // a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
 // insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
@@ -50,6 +52,10 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	three := func(ctx context.Context, request error) context.Context {
 		return WithBeforeRequestWriteCommit(both(ctx, nil, nil), step("request write", request))
 	}
+	checkRefusal := &stepRefusal{step: "the write check"}
+	four := func(ctx context.Context, check error) context.Context {
+		return WithBeforeWriteCommit(WithBeforeWrite(three(ctx, nil), nil), step("write check", check))
+	}
 	tracked := poolguard.WithTransactionTracking(context.Background())
 	for n, row := range []struct {
 		name    string
@@ -78,6 +84,10 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 			ran: []string{"fence", "request write"}, refusal: requestRefusal,
 		},
 		{name: "the request-write step and the mark taken off", ctx: WithoutBeforeCommit(three(tracked, nil)), ran: []string{"fence"}},
+		{name: "a write check's step", ctx: four(tracked, nil), ran: []string{"fence", "write check", "request write", "mark"}},
+		{name: "the write check's step refuses", ctx: four(tracked, checkRefusal), ran: []string{"fence", "write check"}, refusal: checkRefusal},
+		{name: "the write check cleared", ctx: WithBeforeWrite(four(tracked, checkRefusal), nil), ran: []string{"fence", "request write", "mark"}},
+		{name: "the write check and the request-write step taken off", ctx: WithoutRequestWriteCommit(four(tracked, checkRefusal)), ran: []string{"fence", "mark"}},
 		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -129,5 +139,12 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 				t.Errorf("row %d stored %v, want %v", n, stored, want)
 			}
 		})
+	}
+	ran = nil
+	reading := four(tracked, checkRefusal)
+	if err := pgx.BeginTxFunc(reading, database.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return tx.QueryRow(reading, `select 1`).Scan(new(int))
+	}); err != nil || slices.Contains(ran, "write check") {
+		t.Errorf("a read-only transaction ran %q and answered %v, want no write check and no error", ran, err)
 	}
 }

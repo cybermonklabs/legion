@@ -2286,8 +2286,9 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 		tx = request
 	}
-	beforeCommit, waits := beforeCommitOf(ctx), turnRequestOf(ctx)
-	if options.AccessMode == pgx.ReadOnly {
+	readOnly := options.AccessMode == pgx.ReadOnly
+	beforeCommit, waits := beforeCommitOf(ctx, readOnly), turnRequestOf(ctx)
+	if readOnly {
 		waits = nil
 	}
 	if poolguard.Tracked(ctx) || beforeCommit != nil || committed != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
@@ -2381,8 +2382,9 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
 // What a step writes commits with the transaction's own writes or not at all. A request's context
-// holds steps in three slots, which a transaction takes in this order: the Legion fence's
-// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
+// holds steps in four slots, which a transaction takes in this order: the Legion fence's
+// (WithFenceStep), the write check's (WithBeforeWriteCommit), which a read-only transaction does not
+// take, the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
 // (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
 // After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
 // a *BeforeCommitError.
@@ -2438,10 +2440,14 @@ func CommitStoredNothing(err error) bool {
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-func beforeCommitOf(ctx context.Context) BeforeCommit {
+func beforeCommitOf(ctx context.Context, readOnly bool) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
+	steps := chainBeforeCommit(requestWrite, ordinary)
+	if !readOnly {
+		steps = chainBeforeCommit(writeCheckOf(ctx).commit, steps)
+	}
+	return chainBeforeCommit(FenceStepOf(ctx), steps)
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {

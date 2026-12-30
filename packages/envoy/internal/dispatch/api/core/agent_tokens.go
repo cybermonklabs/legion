@@ -79,12 +79,8 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if token.Revoked {
-		return model.Actor{}, Errorf(apicode.TokenRevoked, "agent token has been revoked")
-	}
-	if token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy) {
-		return model.Actor{}, Errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
+	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
+		return model.Actor{}, err
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
@@ -92,6 +88,39 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// which no reader of a credential writes to.
 	owner := token.Owner
 	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+}
+
+func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
+	switch {
+	case revoked:
+		return Errorf(apicode.TokenRevoked, "agent token has been revoked")
+	case expired:
+		return Errorf(apicode.TokenExpired,
+			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
+	hash := sha256.Sum256([]byte(plaintext))
+	var revoked, expired bool
+	var expiresAt time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_read_tokens
+		where token_hash = $1
+	`, hash[:]).Scan(&revoked, &expired, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.Unauthorized, "invalid bearer token")
+	}
+	if err != nil {
+		return fmt.Errorf("read the agent token of a write that commits: %w", err)
+	}
+	return tokenEnded(revoked, expired, expiresAt)
 }
 
 func personalTokenCredential(token identity.KeptToken) *model.Credential {

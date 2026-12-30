@@ -17,7 +17,7 @@ func TestAWritesCommittedCallbackRunsOnceItsRowIsStored(t *testing.T) {
 		t.Fatalf("make the table the writes store in: %v", err)
 	}
 	const insert = `insert into committed_writes values ($1) returning id`
-	inTransaction := func(ctx context.Context, id int) error {
+	inTransaction := func(ctx context.Context, insert string, id int) error {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			return err
@@ -28,20 +28,18 @@ func TestAWritesCommittedCallbackRunsOnceItsRowIsStored(t *testing.T) {
 		}
 		return tx.Commit(ctx)
 	}
+	const insertTwice = `insert into committed_writes values ($1), ($1) returning id`
 	for id, row := range []struct {
 		name   string
 		write  func(context.Context, int) error
 		stores bool
 	}{
-		{name: "a transaction", write: inTransaction, stores: true},
+		{name: "a transaction", write: func(ctx context.Context, id int) error { return inTransaction(ctx, insert, id) }, stores: true},
 		{name: "a transaction whose before-commit step refuses", write: func(ctx context.Context, id int) error {
-			return inTransaction(WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return errors.New("refused before commit") }), id)
+			return inTransaction(WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return errors.New("refused before commit") }), insert, id)
 		}},
-		{name: "a single statement", write: func(ctx context.Context, id int) error {
-			return database.Pool.WriteQueryRow(ctx, insert, id).Scan(new(int))
-		}, stores: true},
-		{name: "a single statement whose deferred constraint fails its commit", write: func(ctx context.Context, id int) error {
-			return database.Pool.WriteQueryRow(ctx, `insert into committed_writes values ($1), ($1) returning id`, id).Scan(new(int))
+		{name: "a transaction whose deferred constraint fails its commit", write: func(ctx context.Context, id int) error {
+			return inTransaction(ctx, insertTwice, id)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -110,9 +108,6 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 				return ctx, prepared, err
 			}), inTransaction(pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, visible)},
 		{"system work given to the request pool", WithSystemWork(t.Context()), inTransaction(pgx.TxOptions{}, visible)},
-		{"a viewer's single statement", asViewer, func(ctx context.Context, id int) error {
-			return request.WriteQueryRow(ctx, `insert into rls_probe values ($1, 'PUB') returning id`, id).Scan(new(int))
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := 100 + index

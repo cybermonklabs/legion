@@ -167,8 +167,9 @@ type Deps struct {
 	// (whileCallerResolves). Each closes at the first check that refuses the caller.
 	//
 	// It is also how old a write's last credential resolution may be when more of its body comes
-	// (lateBodyAsk) or before its first storing write takes a connection after a GitHub read or
-	// archive check (withWriteCredentialCheck). A credential that no longer resolves refuses the write.
+	// (lateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (withWriteCredentialCheck). A
+	// credential that no longer resolves refuses the write.
 	//
 	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement

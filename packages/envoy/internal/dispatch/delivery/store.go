@@ -63,35 +63,43 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.WriteQueryRow(ctx, `
-		with cleared as (delete from delivery_reconcile_progress)
-		insert into delivery_settings (
-			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
-			pr_checks_workflow_path, population_authors, excluded_repos,
-			staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
-		)
-		values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		on conflict (singleton) do update set
-			deploy_repo = excluded.deploy_repo,
-			deploy_workflow_path = excluded.deploy_workflow_path,
-			production_job_names = excluded.production_job_names,
-			production_apply_step_name = excluded.production_apply_step_name,
-			pr_checks_workflow_path = excluded.pr_checks_workflow_path,
-			population_authors = excluded.population_authors,
-			excluded_repos = excluded.excluded_repos,
-			staging_e2e_job_name = excluded.staging_e2e_job_name,
-			staging_apply_job_name = excluded.staging_apply_job_name,
-			pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
-			last_event_at = null,
-			last_reconcile_at = null,
-			last_error = null,
-			updated_by = excluded.updated_by,
-			updated_at = now()
-		returning `+SettingsColumns,
-		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
-		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
-	))
+	var stored DeliverySettings
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		stored, err = ScanSettings(tx.QueryRow(ctx, `
+			with cleared as (delete from delivery_reconcile_progress)
+			insert into delivery_settings (
+				singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
+				pr_checks_workflow_path, population_authors, excluded_repos,
+				staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
+			)
+			values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			on conflict (singleton) do update set
+				deploy_repo = excluded.deploy_repo,
+				deploy_workflow_path = excluded.deploy_workflow_path,
+				production_job_names = excluded.production_job_names,
+				production_apply_step_name = excluded.production_apply_step_name,
+				pr_checks_workflow_path = excluded.pr_checks_workflow_path,
+				population_authors = excluded.population_authors,
+				excluded_repos = excluded.excluded_repos,
+				staging_e2e_job_name = excluded.staging_e2e_job_name,
+				staging_apply_job_name = excluded.staging_apply_job_name,
+				pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
+				last_event_at = null,
+				last_reconcile_at = null,
+				last_error = null,
+				updated_by = excluded.updated_by,
+				updated_at = now()
+			returning `+SettingsColumns,
+			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
+			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
+			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+		))
+		return err
+	})
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	return stored, nil
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {

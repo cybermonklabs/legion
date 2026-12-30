@@ -1079,7 +1079,7 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 						t.Fatalf("begin the first storing transaction: %v", err)
 					}
 					defer tx.Rollback(ctx)
-					fake.Advance(apitest.RevokedWithin)
+					fake.Advance(api.SignInCommitAgeForTest - row.beforeOpen)
 					if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
 						t.Fatalf("use the admitted transaction: %v", err)
 					}
@@ -1283,7 +1283,7 @@ func TestAStoringTransactionWhoseBrokerIsUnavailableIsAnOutage(t *testing.T) {
 }
 
 // TestTheSharedWriteCheckAdmitsBothDeliveryWriters catches bypassing either
-// delivery entry point: a refusal must precede every storing statement.
+// delivery entry point: a refusal must precede every storing statement, or undo the settings' own.
 func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
@@ -1291,6 +1291,14 @@ func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
 	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) { return nil, refused })
 	if _, err := delivery.PutSettings(ctx, pair.Database.Pool, delivery.DeliverySettings{}, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
 		t.Errorf("delivery settings answered %v, want the common check's refusal", err)
+	}
+	atCommit := store.WithBeforeWriteCommit(t.Context(), func(context.Context, pgx.Tx) error { return refused })
+	storable := delivery.DeliverySettings{ProductionJobNames: []string{"release"}}
+	if _, err := delivery.PutSettings(atCommit, pair.Database.Pool, storable, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
+		t.Errorf("delivery settings answered %v at their commit, want the common check's refusal", err)
+	}
+	if stored := apitest.CountRows(t, pair.Database, `select count(*) from delivery_settings`); stored != 0 {
+		t.Errorf("the refused delivery settings are stored %d times, want none", stored)
 	}
 	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, displaymodel.Deploy{}); !errors.Is(err, refused) {
 		t.Errorf("deploy recording answered %v, want the common check's refusal", err)

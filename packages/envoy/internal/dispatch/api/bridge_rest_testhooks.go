@@ -68,6 +68,8 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 const DefaultCredentialCheckForTest = defaultCredentialCheck
 
+const SignInCommitAgeForTest = signInCommitAge
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink

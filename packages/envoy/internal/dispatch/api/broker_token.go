@@ -52,15 +52,8 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 		return s.CallerStillResolves(r)
 	}
 	defer core.AuthTimeOf(r.Context()).Span()()
-	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
-	if err != nil {
-		return s.VerifyRefusal(r.Context(), err)
-	}
-	if err := core.CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
+	if err := s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r); err != nil {
 		return err
-	}
-	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
-		return s.VerifyRefusal(r.Context(), err)
 	}
 	s.CredentialResolved(r)
 	return nil

@@ -86,6 +86,7 @@ go_test(
         "key_cases_test.go",
         "large_write_arguments_test.go",
         "late_body_test.go",
+        "late_commit_test.go",
         "late_index_publication_test.go",
         "latest_event_id_plan_test.go",
         "line_endings_test.go",
