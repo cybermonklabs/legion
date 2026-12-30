@@ -364,7 +364,7 @@ test("RD5: the page of a read that was out when the host put off another old cop
     const { state, call } = ask(before);
     const late = answer({ state: reread(state), call }, [copy(41)], 41);
     expect(late).toMatchObject({ kind: "stale", copies: [], state: { reading: before.reading } });
-    expect(answer(ask(late.state), [copy(41)], 41)).toMatchObject({ copies: [copy(41)] });
+    expect(answer(ask(late.state), [copy(41)], 41).copies).toEqual([copy(41)]);
   }
 });
 

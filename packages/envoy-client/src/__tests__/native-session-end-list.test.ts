@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ack,
   copy,
   idle,
   known,
@@ -186,4 +187,61 @@ test("rule 14: from the host's word on no change, repeat or sign-in goes out, an
   signIn(unconfirmed.word("m1", "handled"));
   end(unconfirmed);
   nothingMore(unconfirmed);
+});
+
+describe("rule 14: from the host's word on a heartbeat asks for no sign-in, so the receipt still goes", () => {
+  const ending = (): Rig => {
+    const rig = reconnect(
+      new Rig()
+        .start()
+        .answer("mail", page([copy(1)]))
+        .word("m1", "handled")
+    );
+    return end(rig);
+  };
+  const beat = (rig: Rig, change: object): Rig =>
+    rig
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state),
+        mail: { ...known(), ...change },
+      })
+      .run();
+
+  for (const [what, change] of [
+    ["wants the names", { replaces_wanted: true }],
+    ["names another log", { log_id: "l2", list_seq: null }],
+  ] as const)
+    test(`one that ${what} comes while the first read is out`, () => {
+      const rig = ending();
+      const count = [lists(rig), rig.calls("receipt").length] as const;
+      beat(rig, change);
+      expect([presences(rig), ends(rig)]).toEqual([0, []]);
+      rig.answer("mail", page([copy(1)]));
+      expect(rig.calls("receipt")).toHaveLength(count[1] + 1);
+      expect(presences(rig)).toBe(0);
+      ack(rig);
+      expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+      expect(lists(rig)).toBe(count[0]);
+    });
+
+  test("the page is lost, and another read brings it", () => {
+    const rig = beat(ending(), { replaces_wanted: true });
+    const reads = rig.calls("mail").length;
+    rig.advance(rig.now + 6_000);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    ack(rig.answer("mail", page([copy(1)])));
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+  });
+
+  test("a close still lets a heartbeat sign in", () => {
+    const rig = new Rig()
+      .start()
+      .answer("mail", page([copy(1)]))
+      .word("m1", "handled");
+    reconnect(rig).event({ kind: "close", withinMs: BOUND }).run();
+    const count = lists(rig);
+    beat(rig, { replaces_wanted: true });
+    expect(lists(rig)).toBe(count + 1);
+  });
 });

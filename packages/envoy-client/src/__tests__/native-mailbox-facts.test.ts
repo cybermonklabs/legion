@@ -102,7 +102,7 @@ describe("a dropped page", () => {
     const { run, older } = moved();
     run.isAnswered(older, [copy(2, "b"), copy(4, "d")], 4);
     expect(run.isReadDue()).toBe(true);
-    expect(run.asks()).toMatchObject({ after: new Map([["s", 2n]]), reach: 4n });
+    expect(run.asks()).toEqual(expect.objectContaining({ after: new Map([["s", 2n]]), reach: 4n }));
   });
 
   test("raises nothing for the present mailbox if it names one that was left", () => {
@@ -207,7 +207,7 @@ describe("the check for another mailbox is a read from the start", () => {
     run.names("m0");
     run.isAnswered(run.asks(), [copy(1, "a"), copy(2, "b")], 2);
     expect(run.isReadDue()).toBe(true);
-    expect(run.asks()).toMatchObject({ after: new Map([["s", 2n]]), reach: 3n });
+    expect(run.asks()).toEqual(expect.objectContaining({ after: new Map([["s", 2n]]), reach: 3n }));
   });
 });
 
