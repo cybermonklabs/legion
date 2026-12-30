@@ -33,8 +33,11 @@ DEMOTION_EXCEPTIONS = set()
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
-CENSUS_TEST = f'//{CENSUS}:issue_key_census_test'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
+FENCE = DISPATCH + '/legion/fencemodel'
+FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
+    'legion', 'api', 'api/apicode', 'store', 'processes',
+))}
 
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
@@ -122,14 +125,23 @@ def census_inputs(base):
     return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
 
 
-def census_tests(changed, definitions, census):
-    if CENSUS not in definitions or not (changed & census or any(
-            name == DISPATCH_API or name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/')
-            for name in changed)):
-        return set()
-    if definitions[CENSUS] not in ('100644', '100755'):
-        sys.exit(f'No regular BUILD file for test package {CENSUS!r}')
-    return {CENSUS_TEST}
+def census_wanted(changed, census):
+    return bool(changed & census) or any(
+        name == CENSUS or name == DISPATCH_API
+        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
+        for name in changed)
+
+
+def additional_tests(changed, definitions, census):
+    targets = {}
+    if changed & FENCE_INPUTS:
+        targets[FENCE] = {'formal_model_dispatch_fence'}
+    if census_wanted(changed, census):
+        targets[CENSUS] = {'issue_key_census_test'}
+    for package in targets.keys() & definitions.keys():
+        if definitions[package] not in ('100644', '100755'):
+            sys.exit(f'No regular BUILD file for test package {package!r}')
+    return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
 
 
 def vet_status_pipe():
@@ -270,16 +282,19 @@ def select(base, head, mode='required'):
     if mode == 'required':
         changed = before | packages
         census = census_inputs(base)
-        additional = census_tests(changed, new_tree, census)
-        previous = base_tests(base, before, census_tests(changed, old_tree, census), gazelle)
+        if census_wanted(changed, census) and CENSUS not in new_tree:
+            sys.exit(f'No BUILD file for test package {CENSUS!r}')
+        additional = additional_tests(changed, new_tree, census)
+        previous = base_tests(base, before, additional_tests(changed, old_tree, census), gazelle)
     guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
     labels = query_labels(packages, mode, additional=additional, extra_test=guard, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
-        if additional - labels:
-            sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(additional - labels))}')
+        unlisted = additional - labels - DEMOTION_EXCEPTIONS
+        if unlisted:
+            sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
