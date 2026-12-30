@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,7 +140,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
 		logged := captureLog(t)
-		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
+		refused := fmt.Errorf("%w: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", contracts.ErrCIRecordBound, bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldRecords: held, heldErr: refused}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -276,20 +277,20 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 }
 
-func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
+func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 	held := []cistore.HeldRecord{{CIHead: contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}, Decision: cistore.DecisionTransition, Changed: true}}
 	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
+	const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
-		name            string
-		heldErr         error
-		copyErr         error
-		wantCode        int
-		wantCopyAttempt bool
+		name     string
+		heldErr  error
+		copyErr  error
+		wantCode int
 	}{
-		{"written", nil, nil, http.StatusOK, true},
-		{"one record over bounds", bus.ErrTooLarge, nil, http.StatusOK, true},
-		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
-		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
+		{"written", nil, nil, http.StatusOK},
+		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK},
+		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable},
+		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -301,31 +302,33 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
-			if !row.wantCopyAttempt {
-				if len(publisher.published) != 0 || len(outcomes) != 0 {
-					t.Fatalf("store failure attempted %d publishes and logged %q", len(publisher.published), outcomes)
-				}
-				return
-			}
-			wantPublishes := 2
+			wantTopics := []string{topic, receiptTopic}
 			if row.copyErr != nil {
-				wantPublishes = 1
+				wantTopics = wantTopics[:1]
 			}
-			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			if !slices.Equal(topics, wantTopics) {
+				t.Fatalf("published on %q, want %q", topics, wantTopics)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {
 				copyLine = "github publish failed: "
 			}
-			recorded, copied := strings.Index(lines, "github recorded "), strings.Index(lines, copyLine)
-			if recorded < 0 || copied <= recorded {
-				t.Fatalf("held write must be logged before copy: %s", lines)
+			copied, recorded := strings.Index(lines, copyLine), strings.Index(lines, "github recorded ")
+			if copied < 0 || recorded <= copied {
+				t.Fatalf("the copy must be logged before the held write: %s", lines)
 			}
 			switch {
 			case row.copyErr != nil:
 				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+topic) {
 					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
+				}
+			case row.wantCode != http.StatusOK:
+				if len(outcomes) != 0 {
+					t.Fatalf("a refused held write logged %q, want no outcome", outcomes)
 				}
 			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)

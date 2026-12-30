@@ -19,8 +19,9 @@ import (
 // check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
 // none), which with RequiredChecks decides the repository's approval source
 // (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no complete read
-// (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
+// whole ("" when they can). GiveWay is whether GitHubReadBound has passed since read_at, which a
+// complete read and some partial reads renew (BuildSnapshot, GiveWayUnreadSince): every subject not
+// queued then gives way (GivesWay).
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -94,8 +95,8 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
-	// GivesWay: GitHubReadBound has passed with no complete read (Snapshot.GiveWay). The verdict
-	// is a success that holds no head.
+	// GivesWay: GitHubReadBound has passed since the repository's read_at (Snapshot.GiveWay).
+	// The verdict is a success that holds no head.
 	GivesWay
 	// WaitsForCap: every other rule frees it, and the merge queue has no place for it at its
 	// rank under the repository's queue cap.
@@ -117,18 +118,23 @@ type Holder struct {
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
+// Named is each other pull request that Line may name: empty where it names none, and nil where
+// that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
 	Number              int
 	Kind                VerdictKind
 	Holders             []Holder
 	Unread              []string
 	Causes              map[string]string
+	Asked               map[string]int
 	PeerReadUntil       time.Time
 	peerReadOnly        bool
 	ConflictReadPending bool
 	Wait                CapWait
 	LowerLayer          int
 	Line                string
+	Named               []int
+	confirmed           []Holder
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -148,10 +154,14 @@ type PullRequestVerdict struct {
 // below it that each wait for the cap or are so counted, since that layer takes a place right after
 // them. A layer that waits for a layer below it that cannot be freed in the pass, or that is Not
 // judged, takes no next place and is not counted.
+//
+// counted is the numbers of the pull requests in Length, Given, Needed and Above, some of them
+// twice, and 0 for a queue entry that GitHub gave no pull request.
 type CapWait struct {
 	Length, Cap, Above int
 	Taken              []int
 	Given, Needed      int
+	counted            []int
 }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
@@ -165,7 +175,7 @@ type CapWait struct {
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
-	keepForPeerRead                  bool
+	waitsFor                         []string
 	PullRequests                     []PullRequestVerdict
 	Rank                             DeliveryRank
 }
@@ -255,7 +265,7 @@ func newWindow(s Snapshot) *window {
 					w.strictQueueUnread[i] = true
 					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
 				}
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
+				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))], Copied: true}
 			}
 		}
 		w.priority[i] = w.approvalRank(p, w.readiness[i])
@@ -579,6 +589,35 @@ func (w *window) queueEntry(q int) bool {
 	return w.queueHolder(q) || w.queueUnread(q)
 }
 
+func (w *window) mayHold(i int) bool {
+	if w.ruledOut(i) {
+		return false
+	}
+	if w.queueUnread(i) {
+		return true
+	}
+	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
+}
+
+func (w *window) ruledOut(i int) bool {
+	p := w.prs[i]
+	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
+		return false
+	}
+	if !p.stateUnread() && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
+		return true
+	}
+	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
+		return true
+	}
+	if w.s.Bot == nil {
+		return false
+	}
+	take, answered := w.s.Bot.Takes[p.Number]
+	return p.CrossRepository || p.ClaimIssueMissing || answered && !take.Take && take.Unread == "" ||
+		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
+}
+
 func (w *window) holderUnread(q int) bool {
 	return w.unread(q) || w.queueUnread(q)
 }
@@ -709,13 +748,16 @@ func (w *window) ranksAbove(sources, places []int, compare func(a, b DeliveryRan
 	})
 }
 
-func (w *window) addUnreadRanks(f *facts, places []int, peer bool) {
+func (w *window) addUnreadRanks(f *facts, places []int, peer bool) []string {
+	var added []string
 	for _, r := range places {
 		rank := w.prs[r].Rank
 		if !rank.Known {
 			f.addRead(rank.Unread, "", peer && rank.LinkUnread)
+			added = append(added, rank.Unread)
 		}
 	}
+	return added
 }
 
 // Needed is the union of conflict questions of the possible readings of the snapshot.
@@ -839,11 +881,13 @@ func (w *window) stagedDecisionSubjects() map[int]bool {
 type judgement struct {
 	kind             VerdictKind
 	holders          []Holder
+	confirmed        []Holder
 	unread           facts
 	subjectUnread    bool
 	runUnread        bool
 	unanswered       bool
 	wait             CapWait
+	asked            map[string]int
 	peerReadOnly     bool
 	conflictReadOnly bool
 	lowerLayer       int
@@ -938,7 +982,7 @@ func PendingMergeability(number int) string {
 	return fmt.Sprintf("GitHub's mergeable answer of #%d", number)
 }
 
-func (w *window) addPeerUnread(f *facts, q question) {
+func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
@@ -952,6 +996,34 @@ func (w *window) addPeerUnread(f *facts, q question) {
 		}
 	}
 	f.addRead(fact, cause, peer)
+	return fact
+}
+
+func recordAsked(asked map[string]int, number int, facts ...string) map[string]int {
+	for _, fact := range facts {
+		if fact == "" {
+			continue
+		}
+		if asked == nil {
+			asked = map[string]int{}
+		}
+		if _, held := asked[fact]; !held {
+			asked[fact] = number
+		}
+	}
+	return asked
+}
+
+func mergeAsked(into, from map[string]int) map[string]int {
+	for fact, number := range from {
+		if into == nil {
+			into = map[string]int{}
+		}
+		if _, held := into[fact]; !held {
+			into[fact] = number
+		}
+	}
+	return into
 }
 
 func (w *window) canDeferPeerRead(i int) bool {
@@ -1033,6 +1105,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		unread.add(w.unreadLayer[i].Unread, w.unreadLayer[i].Cause)
 	}
 	asked := w.questions(i)
+	var mayHold map[string]int
 	var holders []Holder
 	baseConflict := false
 	unanswered := false
@@ -1055,8 +1128,13 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
+		mayLand := w.mayHold(q.q)
 		if q.noHead {
-			unread.add(fmt.Sprintf("the state of #%d", other.Number), "")
+			fact := fmt.Sprintf("the state of #%d", other.Number)
+			unread.add(fact, "")
+			if mayLand {
+				mayHold = recordAsked(mayHold, other.Number, fact)
+			}
 			continue
 		}
 		answer, ok := a[q.key]
@@ -1067,7 +1145,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
-				unread.add(w.unreadFact(q.q))
+				fact, cause := w.unreadFact(q.q)
+				unread.add(fact, cause)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, fact)
+				}
 				unanswered = true
 			} else {
 				unread.addKind(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "", unreadConflict)
@@ -1083,15 +1165,25 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 			if q.byRank {
 				w.addUnreadRanks(&unread, ranks, false)
-				w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
+				peerRanks := w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, peerRanks...)
+				}
 				for _, lender := range w.sources[q.q].judged[1:] {
 					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
-						unread.add(w.carryFact(lender), "")
+						fact := w.carryFact(lender)
+						unread.add(fact, "")
+						if mayLand {
+							mayHold = recordAsked(mayHold, other.Number, fact)
+						}
 					}
 				}
 			}
 			if w.holderUnread(q.q) {
-				w.addPeerUnread(&unread, q)
+				fact := w.addPeerUnread(&unread, q)
+				if mayLand {
+					mayHold = recordAsked(mayHold, other.Number, fact)
+				}
 			}
 		}
 	}
@@ -1100,17 +1192,36 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
+		var confirmed []Holder
+		if len(holders) > 0 && w.holdStands(i) {
+			confirmed = holders
+		}
+		return judgement{kind: NotJudged, confirmed: confirmed, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread, asked: mayHold,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled}
+		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled, asked: mayHold}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled,
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled, asked: mayHold,
 			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase, baseSettled: baseSettled}
 	}
 	return judgement{kind: Free}
+}
+
+func (w *window) holdStands(i int) bool {
+	if len(w.chain[i]) == 0 || len(w.atHead[w.prs[i].Head]) != 1 {
+		return false
+	}
+	for u := range w.prs {
+		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] }) {
+			continue
+		}
+		if w.readiness[u].Unread != "" || !w.trunkKnown[u] || w.stackUnread(u) || w.unstable(u) {
+			return false
+		}
+	}
+	return true
 }
 
 func score(k VerdictKind) int {
@@ -1312,9 +1423,9 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				mine[k] = judged[k]
 				continue
 			case best == 2:
-				judged[k] = judgement{kind: Held, holders: holders}
+				judged[k] = judgement{kind: Held, holders: holders, asked: own[k].asked}
 			case best == 1:
-				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered,
+				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered, asked: own[k].asked,
 					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
 					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
 			case score(own[k].kind) != 0:
@@ -1360,7 +1471,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
@@ -1382,10 +1493,12 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
-		v.Line = w.line(i, *v, topNumbers)
+		var names lineNames
+		v.Line = w.line(i, *v, topNumbers, &names)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
 		}
+		v.Named = names.besides(v.Number)
 	}
 	verdict.Summary = summary(verdict.PullRequests)
 	return verdict

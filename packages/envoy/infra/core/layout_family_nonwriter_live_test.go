@@ -45,7 +45,7 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
 }
 
-var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>"}
+var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>", bus.UnseenSessionSubject}
 
 func listenerFamily(identity string) bool {
 	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
@@ -185,9 +185,10 @@ func familyName(pattern string) string {
 // permissions violation and the stream's message count stays. The twin: a writer of the family in
 // CLIENTS publishes the same subject and the stream stores it. Dispatch's grant, its static user's
 // and the callout's, reaches such a family, notifications.envoy.resume.>, through its
-// notifications.> allow, and its deny refuses it. The listener family's grants reach one such
-// family with no deny of it, the github_rate lane (listenerExposedFamilies), as they reach it with
-// no layout; the test holds that exposure to them rather than drives it. The other families that
+// notifications.> allow, and its deny refuses it. The listener family's grants reach two such
+// families with no deny of them, the github_rate lane and the subject of a message to a session
+// that its writer may not see (listenerExposedFamilies), as they reach them with no layout; the
+// test holds that exposure to them rather than drives it. The other families that
 // cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane,
 // both exception families and a project's wake lane - need no row: Dispatch, the listener and the
 // webhook listener write each of them, the host's and the listener host's users are the

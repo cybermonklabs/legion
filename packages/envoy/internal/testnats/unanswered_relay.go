@@ -2,6 +2,8 @@ package testnats
 
 import (
 	"bufio"
+	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -35,6 +38,7 @@ func RespondOn(t testing.TB, conn *natsgo.Conn, subject, answer string) {
 
 type UnansweredRelay struct {
 	subject                   string
+	carries                   []byte
 	url                       string
 	listener                  net.Listener
 	rewrite                   func([]byte) ([]byte, bool)
@@ -48,16 +52,29 @@ type UnansweredRelay struct {
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
 	writes                    sync.Mutex
+	shift                     func(time.Time) time.Time
+	overcounts                bool
+	overcounted               int
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, subject, nil)
+	return startUnansweredRelayOn(t, target, subject, nil, nil)
 }
 
+// StartUnansweredSubjectInfoRelayOn acts only on the STREAM.INFO requests on stream that ask for subject:
+// a bucket's watch reads the same stream without a filter, at times that no test chooses.
+func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
+	t.Helper()
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
+}
+
+// StartPublishRewriteRelayOn relays to target and rewrites each message published to subject, or below
+// it where subject ends in ">". Sent, Arm, Misdirect and HoldNext match subject as it is written, so
+// they count and hold nothing for a subject that ends in ">".
 func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, subject, func(data []byte) ([]byte, bool) {
+	return startUnansweredRelayOn(t, target, subject, nil, func(data []byte) ([]byte, bool) {
 		out, err := rewrite(data)
 		if err != nil {
 			t.Errorf("rewrite NATS publish to %s: %v", subject, err)
@@ -67,7 +84,7 @@ func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite fu
 	})
 }
 
-func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
+func startUnansweredRelayOn(t testing.TB, target, subject string, carries []byte, rewrite func([]byte) ([]byte, bool)) *UnansweredRelay {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -81,6 +98,7 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, rewrite func([
 	relayed.Host = listener.Addr().String()
 	relay := &UnansweredRelay{
 		subject:  subject,
+		carries:  carries,
 		url:      relayed.String(),
 		listener: listener,
 		rewrite:  rewrite,
@@ -122,6 +140,43 @@ func (r *UnansweredRelay) Sent() int {
 	return r.sends
 }
 
+// OvercountPending has the relay raise each pending count of a consumer that the server gives, in the answer to its
+// create and in each delivery, for as long as over is set. nats.go ends a KV watch's first read by that count
+// (jetstream/kv.go, WatchFiltered), so such a watch gets its entries and no end marker.
+func (r *UnansweredRelay) OvercountPending(over bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.overcounts = over
+}
+
+func (r *UnansweredRelay) Overcounted() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.overcounted
+}
+
+func (r *UnansweredRelay) overcount(line string, payload []byte) (string, []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.overcounts {
+		return line, payload
+	}
+	const more = "1000"
+	fields := strings.Fields(line)
+	if tokens := strings.Split(fields[3], "."); len(tokens) >= 9 && strings.HasPrefix(fields[3], "$JS.ACK.") {
+		pending := 8
+		if len(tokens) > 9 {
+			pending = 10
+		}
+		tokens[pending] = more + tokens[pending]
+		fields[3] = strings.Join(tokens, ".")
+		r.overcounted++
+	}
+	payload = bytes.ReplaceAll(payload, []byte(`"num_pending":`), []byte(`"num_pending":`+more))
+	fields[len(fields)-1] = strconv.Itoa(len(payload) - len("\r\n"))
+	return strings.Join(fields, " ") + "\r\n", payload
+}
+
 func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -137,8 +192,8 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
-func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
-	if subject != r.subject {
+func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
+	if subject != r.subject || !bytes.Contains(payload, r.carries) {
 		return false, "", nil
 	}
 	r.mu.Lock()
@@ -258,7 +313,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1])
+		dropped, to, release := r.send(fields[1], payload)
 		if dropped {
 			continue
 		}
@@ -317,6 +372,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
+			line, payload = r.overcount(r.shifted(line, payload))
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return

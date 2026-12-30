@@ -6,22 +6,39 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 )
 
 // ResolveTopics looks once for the pull requests of each topic that is due, and owes each a read.
 func (r *Reader) ResolveTopics(ctx context.Context) {
+	r.resolveTopics(ctx, false)
+}
+
+func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
+	now := r.now()
+	soon := now.Add(PassInterval)
+	var next time.Time
 	b, err := r.Bucket()
 	if err != nil {
-		return
+		return soon
 	}
 	topics, err := records(ctx, b, topicKeys, r.log())
 	if err != nil {
 		r.log().Warn("merge state topics not listed", slog.String("error", err.Error()))
-		return
+		return soon
+	}
+	if report || r.Wake != nil && len(topics) == 0 {
+		r.logEnumeration("topics", topics, now)
 	}
 	var resolve RepositoryResolver
 	for _, topic := range topics {
-		if !validNumber(topic.Number) || r.NewResolver == nil || !topic.Due(r.now()) {
+		if !validNumber(topic.Number) || r.NewResolver == nil {
+			continue
+		}
+		if !topic.Due(r.now()) {
+			if at, ok := topic.dueAt(now); ok {
+				next = earlierDeadline(next, at)
+			}
 			continue
 		}
 		if resolve == nil {
@@ -29,7 +46,7 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 		}
 		cause := resolveTopic(ctx, b, topic, resolve)
 		if ctx.Err() != nil {
-			return
+			return next
 		}
 		if cause == nil {
 			continue
@@ -40,7 +57,7 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 			wait = UnresolvedWait
 		}
 		_, _, err := update(b, topic.PullRequest, false, func(current *Record) error {
-			if current.OwedSeq != topic.OwedSeq || current.Resolved {
+			if current.OwedSeq != topic.OwedSeq || current.Incarnation != topic.Incarnation || current.Resolved {
 				return ErrUnchanged
 			}
 			current.NextReadAt = ms(r.now().Add(wait))
@@ -48,15 +65,22 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 		})
 		if err != nil {
 			r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
-			return
+			return soon
 		}
+		next = earlierDeadline(next, r.now().Add(wait))
 	}
+	return next
 }
 
 func (r *Reader) resolveWhile(ctx context.Context) {
+	report := r.Wake != nil
 	for ctx.Err() == nil {
-		r.ResolveTopics(ctx)
-		pause(ctx, PassInterval)
+		woken := r.woken()
+		next := r.resolveTopics(ctx, report)
+		if r.Wake == nil {
+			next = r.now().Add(PassInterval)
+		}
+		report = r.waitFor(ctx, next, woken)
 	}
 }
 
@@ -89,8 +113,10 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 			return err
 		}
 	}
+	// A topic record that a scan removed and made again starts its OwedSeq at 1 again: only its
+	// incarnation tells it from the record whose catalog this discovery read.
 	_, _, err = update(b, topic.PullRequest, false, func(current *Record) error {
-		if current.OwedSeq == topic.OwedSeq {
+		if current.OwedSeq == topic.OwedSeq && current.Incarnation == topic.Incarnation {
 			current.Resolved = true
 		}
 		return nil

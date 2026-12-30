@@ -4,14 +4,17 @@ import {
   closeSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
@@ -19,7 +22,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -29,6 +31,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -36,6 +39,7 @@ import {
   latestTurnCwd,
   transcriptReader,
 } from "../src/codex/codex-transcript"
+import { blockedPaths } from "./blocked-paths"
 
 const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.jsonl")
 
@@ -75,6 +79,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -94,6 +99,14 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      callId: "call_20",
+      endedAt: 1_794_614_358_724,
+      exitCode: 0,
+      kind: "tool-item",
+      startedAt: 1_794_614_358_724,
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -133,7 +146,26 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
+    ])
+  })
+
+  test("a completed turn ends completed, and failed when it records an error", () => {
+    const ended = (error?: object): string =>
+      JSON.stringify({
+        payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
+        type: "event_msg",
+      })
+    expect(transcriptEvents(ended())).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
+    ])
+    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
   })
 
@@ -148,7 +180,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -433,6 +467,89 @@ describe("transcriptReader", () => {
     ])
     expect(took).toBeLessThan(1_000)
   })
+
+  test("reads a subagent tool call and a subagent activity each as one subagent event", () => {
+    const item = (body: object): string =>
+      JSON.stringify({
+        timestamp: "2026-12-28T21:28:18.919Z",
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: body,
+          started_at_ms: 1_798_493_298_665,
+          completed_at_ms: 1_798_493_298_919,
+        },
+      })
+    const at = Date.parse("2026-12-28T21:28:18.919Z")
+    const times = {
+      at,
+      endedAt: 1_798_493_298_919,
+      kind: "subagent",
+      startedAt: 1_798_493_298_665,
+    } as const
+
+    expect(
+      transcriptEvents(
+        item({
+          type: "CollabAgentToolCall",
+          tool: "spawn_agent",
+          status: "completed",
+          prompt: "Check the notes",
+          receiver_agents: [
+            { thread_id: "child", agent_nickname: "Russell", agent_role: "explorer" },
+            { thread_id: " " },
+            null,
+          ],
+          agents_states: {
+            child: "pending_init",
+            done: { completed: "Finished." },
+            broken: { errored: "No." },
+            gone: "shutdown",
+            odd: "sleeping",
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        ...times,
+        item: {
+          failed: false,
+          prompt: "Check the notes",
+          receivers: [{ id: "child", nickname: "Russell", role: "explorer" }],
+          states: [
+            { id: "child", status: "pending_init" },
+            { id: "done", status: "completed" },
+            { id: "broken", status: "errored" },
+            { id: "gone", status: "shutdown" },
+          ],
+          tool: "spawn_agent",
+          type: "tool-call",
+        },
+      },
+    ])
+    expect(
+      transcriptEvents(
+        item({
+          type: "SubAgentActivity",
+          kind: "started",
+          agent_thread_id: "child",
+          agent_path: "/root/code_child",
+        }),
+      ),
+    ).toEqual([
+      {
+        ...times,
+        item: {
+          activity: "started",
+          call: undefined,
+          id: "child",
+          path: "/root/code_child",
+          type: "activity",
+        },
+      },
+    ])
+    expect(transcriptEvents(item({ type: "SubAgentActivity", kind: "started" }))).toEqual([])
+  })
 })
 
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
@@ -524,15 +641,13 @@ describe("the sender of a row this plugin delivered", () => {
 
   const sendCard =
     "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
-  const sendTake = { messageId: "send-1", sessionId: "session-1" }
   const sendAsCard: CodexInboxItem = {
     cardDispatchMessageId: "send-1",
     content: sendCard,
     eventId: "event-1",
-    take: sendTake,
   }
 
-  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
+  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author", () => {
     const inbox = inboxes()
     recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
     const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
@@ -545,7 +660,6 @@ describe("the sender of a row this plugin delivered", () => {
         dispatchMessageId: "send-1",
         id: "queued",
         kind: "user",
-        take: sendTake,
         text: "Ship it.",
         texts: [sendCard],
       },
@@ -632,6 +746,7 @@ describe("the sender of a row this plugin delivered", () => {
     const publisher = new AgentStreamPublisher({
       now: () => 1_000,
       publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+      transcriptSources: () => ({ kind: "none" }),
     })
     publisher.noteViewer()
     const context = { model: undefined, paths: [] }
@@ -678,21 +793,27 @@ describe("the sender of a row this plugin delivered", () => {
   test.each([
     [
       "a person's Dispatch message",
-      { content: "Ship it.", dispatchMessageId: "send-1", take: sendTake },
+      { content: "Ship it.", dispatchMessageId: "send-1" },
       {
         at,
         attachments: [],
         dispatchMessageId: "send-1",
         id: "queued",
         kind: "user",
-        take: sendTake,
         text: "Ship it.",
         texts: ["Ship it."],
       },
     ],
     [
-      "an issue's card",
-      { content: sendCard, eventId: "event-1", take: sendTake },
+      "an issue's card, without its mark",
+      {
+        content: addCardMarks(
+          sendCard,
+          { sessionId: "session-1", source: "dispatch", eventId: "event-1", dedupeKey: "key-1" },
+          "secret",
+        ),
+        eventId: "event-1",
+      },
       {
         at,
         card: true,
@@ -700,7 +821,6 @@ describe("the sender of a row this plugin delivered", () => {
         id: "queued",
         kind: "event",
         origin: "Envoy message from dispatch",
-        take: sendTake,
       },
     ],
     [
@@ -708,7 +828,6 @@ describe("the sender of a row this plugin delivered", () => {
       {
         cardDispatchMessageId: "send-1",
         content: "envoy:\n  from: alice\n  message: hi",
-        take: sendTake,
       },
       {
         at,
@@ -717,11 +836,10 @@ describe("the sender of a row this plugin delivered", () => {
         id: "queued",
         kind: "event",
         origin: "Envoy message from alice",
-        take: sendTake,
       },
     ],
   ] as const)(
-    "%s codex queue was handed carries its take on its row",
+    "%s codex queue was handed is its row",
     (_label, item, row) => {
       const inbox = inboxes()
       recordQueued(inbox, item.content, item, QUEUED_AT)
@@ -729,7 +847,7 @@ describe("the sender of a row this plugin delivered", () => {
 
       expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
     },
-    150_000,
+    60_000,
   )
 
   describe("a card codex queue was handed past its bound", () => {
@@ -756,24 +874,32 @@ describe("the sender of a row this plugin delivered", () => {
           dispatchMessageId: "send-1",
           id: "queued",
           kind: "user",
-          take: sendTake,
           text: body,
           texts: [argument],
         },
       ])
     })
 
-    test("whose spill file is gone is the start Codex got and the spill line, its path hidden", () => {
-      const { argument, inbox } = queue()
-      rmSync(join(inbox, "long-messages"), { recursive: true })
-      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+    test.each<[string, (file: string) => void]>([
+      ["is gone", (file) => rmSync(file)],
+      ["is cut off", (file) => truncateSync(file, 20)],
+      ["cannot be read", (file) => blockedPaths().block(file)],
+    ])(
+      "whose spill file %s is the start Codex got and the spill line, its path hidden",
+      (_, lose) => {
+        const { argument, inbox } = queue()
+        const files = join(inbox, "long-messages")
+        const [file = ""] = readdirSync(files)
+        lose(join(files, file))
+        const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
 
-      const [row] = transcriptReader(inboxDeliveries(inbox))(line)
-      expect(row?.kind).toBe("user")
-      const text = row?.kind === "user" ? row.text : ""
-      expect(text.startsWith("word word")).toBe(true)
-      expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
-    })
+        const [row] = transcriptReader(inboxDeliveries(inbox))(line)
+        expect(row?.kind).toBe("user")
+        const text = row?.kind === "user" ? row.text : ""
+        expect(text.startsWith("word word")).toBe(true)
+        expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
+      },
+    )
   })
 
   const delegation =
@@ -853,7 +979,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])
@@ -1222,12 +1348,13 @@ describe("findTranscript", () => {
   const home = temporaryDirectory("codex-find-transcript")
 
   test("finds a thread's transcript under the Codex home, and nothing for another thread", async () => {
+    const thread = "01a1ecf8-823b-78b3-9c41-2f7d5e8a6b10"
     const day = join(home, "sessions", "2026", "11", "18")
     mkdirSync(day, { recursive: true })
-    const file = join(day, "rollout-2026-11-18T04-44-41-01a1ecf8-823b-78b3.jsonl")
+    const file = join(day, `rollout-2026-11-18T04-44-41-${thread}.jsonl`)
     writeFileSync(file, "")
-    expect(await findTranscript(home, "01a1ecf8-823b-78b3")).toBe(file)
-    expect(await findTranscript(home, "01a1ffff-0000-0000")).toBeNull()
+    expect(await findTranscript(home, thread)).toBe(file)
+    expect(await findTranscript(home, "01a1ffff-0000-7000-8000-000000000000")).toBeNull()
     expect(await findTranscript(home, "../escape")).toBeNull()
   })
 })

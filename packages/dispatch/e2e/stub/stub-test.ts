@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page } from "@playwright/test";
+import { test as base, type Page, type Route } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
 import {
@@ -17,8 +17,11 @@ import {
   normalise,
   READS_ROUTE,
   REPLAYED_ROUTES,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   readsBatchedAnotherWay,
   recordable,
+  recordedWrite,
   retargeted,
   written,
 } from "./recording";
@@ -51,6 +54,14 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
       const answer = answerTo(frame);
       if (answer !== undefined) socket.send(JSON.stringify(answer));
     });
+  });
+}
+
+function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
+  return route.fulfill({
+    body,
+    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+    status,
   });
 }
 
@@ -104,17 +115,24 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargetedHar,
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
+        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
-        await page.route(REPLAYED_ROUTES, (route) => {
+        const refuse = (route: Route) => {
           const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
           unanswered.push({
             body: request.postDataBuffer(),
             method: request.method(),
             url: request.url(),
           });
           return route.abort();
+        };
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          if (!recordable(request.method(), request.url())) return route.continue();
+          const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
+          if (alone !== undefined) return fulfil(route, alone);
+          return refuse(route);
         });
         await page.routeFromHAR(retargetedHar, {
           notFound: "fallback",
@@ -122,7 +140,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           url: REPLAYED_ROUTES,
         });
         await answerTheBuildPoll(page);
-        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await page.route(
           (url) => url.pathname === READS_ROUTE,
           (route) => {
@@ -131,14 +148,23 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               route.request().method(),
               route.request().url()
             );
-            if (answer === undefined) return route.fallback();
-            return route.fulfill({
-              body: answer.body,
-              headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-              status: answer.status,
-            });
+            return answer === undefined ? route.fallback() : fulfil(route, answer);
           }
         );
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          const method = request.method();
+          if (method === "GET" || method === "POST" || !recordable(method, request.url())) {
+            return route.fallback();
+          }
+          const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
+          if (answer === undefined) return refuse(route);
+          return route.fulfill({
+            body: answer.body,
+            headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
+            status: answer.status,
+          });
+        });
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);

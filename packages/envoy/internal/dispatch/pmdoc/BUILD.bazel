@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -18,6 +19,9 @@ CACHE_HEAP = [
 ]
 
 # keep
+COMMENT_TRIALS = ["TestCommentTrialWrites"]
+
+# keep
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
 
 # keep
@@ -33,6 +37,7 @@ COUNTED = [
     "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
     "TestParseIsLinearInATableOfEscapedPipes",
     "TestParseIsLinearInFootnoteReferences",
+    "TestParseIsLinearInLinkTitlesAndFootnoteLabels",
     "TestParseRefusesAMebibyteOfQuotesInBoundedTime",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
@@ -51,6 +56,7 @@ go_library(
         "block_ids.go",
         "block_path.go",
         "block_views_generated.go",
+        "block_work_testhooks.go",
         "blocks.go",
         "carry_block_ids.go",
         "code_text.go",
@@ -62,8 +68,10 @@ go_library(
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
+        "display_links.go",
         "display_places.go",
         "display_tree_version.go",
+        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -75,10 +83,12 @@ go_library(
         "fragment.go",
         "headline_tags.go",
         "html_flow.go",
+        "image_links.go",
         "layout.go",
         "line_cursor.go",
         "line_suffix.go",
         "lines.go",
+        "link_definitions.go",
         "linkify.go",
         "list_spacing.go",
         "logged_error.go",
@@ -92,6 +102,7 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
+        "nohooks.go",
         "panic.go",
         "parse.go",
         "parts_headline.go",
@@ -172,13 +183,14 @@ go_test(
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
+        "block_work_hooks_test.go",
         "blocks_test.go",
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
-        "core_attrs_inventory_test.go",
+        "comment_trials_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -199,11 +211,12 @@ go_test(
         "display_cache_heap_test.go",
         "display_encode_test.go",
         "display_json_test.go",
+        "display_links_test.go",
         "display_places_test.go",
         "display_test.go",
         "display_tree_version_test.go",
+        "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
-        "editor_node_names_test.go",
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
@@ -227,6 +240,7 @@ go_test(
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
+        "image_links_test.go",
         "indented_code_test.go",
         "insert_test.go",
         "issue_attribute_hooks_test.go",
@@ -234,6 +248,7 @@ go_test(
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
+        "link_definitions_test.go",
         "linkify_test.go",
         "list_spacing_test.go",
         "lone_cr_compat_test.go",
@@ -290,6 +305,8 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
+        "staged_manifest_bytes_hooks_test.go",
+        "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -297,6 +314,7 @@ go_test(
         "task_form_comments_test.go",
         "task_form_test.go",
         "tasks_test.go",
+        "title_lines_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
@@ -305,6 +323,7 @@ go_test(
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
+        "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -327,7 +346,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + COMMENT_TRIALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -339,7 +358,6 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
-    embedsrcs = ["schema/editor-node-names.json"],
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
@@ -357,6 +375,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
@@ -394,6 +413,27 @@ go_test_part(
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_tables_noinline_test.tsv",
+    data = glob(
+        ["testdata/corpus-display/*.md"],
+        allow_empty = False,
+    ) + [
+        "testdata/corpus/byte-order-mark-before-a-checked-task.md",
+        "testdata/corpus/byte-order-mark-before-a-nul-and-crlf-line-endings.md",
+        "testdata/corpus/byte-order-mark-before-front-matter.md",
+        "testdata/corpus/linked-images.md",
+        "testdata/corpus/list-nested-33-deep.md",
+        "testdata/corpus/mention.md",
+        "testdata/corpus/nul-characters.md",
+        "testdata/corpus/nul-in-a-directive-attribute.md",
+        "testdata/corpus/nul-in-a-fence-info-string.md",
+        "testdata/corpus/nul-in-a-link-destination.md",
+        "testdata/corpus/nul-in-an-image.md",
+        "testdata/corpus/reply-quoting-a-block.md",
+        "testdata/corpus/typed-block-with-a-server-attribute.md",
+        "testdata/corpus/typed-blocks-of-every-type.md",
+        "testdata/display.json",
+        "testdata/fixtures.json",
+    ],
     gc_goopts = ["-l"],
     tags = ["x86_64"],
 )
@@ -407,6 +447,13 @@ go_test_part(
         anchored(CACHE_HEAP),
     ],
     shared = True,
+)
+
+# keep
+go_test_by_hand(
+    name = "pmdoc_comment_trials",
+    of = "pmdoc_test",
+    tests = COMMENT_TRIALS,
 )
 
 # keep
@@ -464,6 +511,25 @@ go_test_part(
     ],
 )
 
+# pmdoc_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "pmdoc_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheProductionBuildRefusesToCreateAStagedElement"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = [],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    tags = [],
+)
+
 # keep
 go_coverage_test_binary(
     name = "pmdoc_counted_binary",
@@ -474,6 +540,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     covermode = "count",
+    gotags = ["testhooks"],
     modules = "pmdoc_counted_modules.txt",
     overlay_tool = "//packages/envoy/internal/dispatch/pmdoc/genbytealg/cmd",
     std_coverpkg = [
@@ -668,7 +735,6 @@ filegroup(
         "testdata/task-form-near/**",
     ]) + [
         "schema/blocks.json",
-        "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.json",
@@ -712,6 +778,7 @@ exports_files(
         "testdata/fixtures.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
     ],
 )
@@ -722,7 +789,7 @@ filegroup(
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
     ],
@@ -817,6 +884,7 @@ filegroup(
     srcs = glob([
         "testdata/corpus/*.md",
         "testdata/corpus-display/*.md",
+        "testdata/diffcorpus/*.md",
     ]) + ["schema/blocks.json"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

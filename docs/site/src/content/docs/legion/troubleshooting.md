@@ -387,6 +387,9 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   naming a `legion.yaml` whose `operator_token_file` holds the daemon's operator token. In an
   agent's pane, read the issue's record through the `legion` tool's `read_record`, or the state
   through the controller's `read_state`, which present the session's own registration.
+- **`legion state` answers `503: {"error":"state changed while reading"}`.**
+  The state version changed during each of the daemon's three attempts to take a consistent snapshot.
+  Run `legion state` again to read a new snapshot.
 - **`could not reach the Legion daemon at <daemon_url>: …; is the port-forward running?`** Fix
   `daemon_url`, pass `--daemon-url`, or start the tunnel; the command never tries another address.
 - **`… is readable by its group or others (mode 0640); chmod 0600 it`.** The operator token and the
@@ -797,13 +800,11 @@ in a provider error; the task is kept and sent again`, which names the model, th
 whether the provider marked the error retryable, and the send that follows it logs `supervise: this
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
-provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
-next prompt goes to the next model of its fallback chain that is not cooling
-([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
-a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
-too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
+provider answered when it answered one, and carries none of the provider's own words.
+A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
+OpenAI's refusal coded `cyber_policy` is the exception: nothing cools the model for it, so the router chooses the model of the next prompt as it does for any run (below).
+A 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like any other and the `provider-errors` notice at six (below) is what tells a person.
+A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
 the next send after a person raises the cap goes through. A turn that no model the session may
@@ -956,7 +957,7 @@ processes go on; nothing is held. Each kill is a notice of its own, and a report
 sends twice is still one notice. The notice's own reason tells the controller what to do: not to
 run the same program again unchanged, but to bound its output or send heavy work where the
 deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
@@ -1400,8 +1401,10 @@ The lines name a claim, and each says less than the whole:
 
 - **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the
   refusal under `error=`, is what each refused attempt leaves behind.
+  An attempt whose relaunch only waits for its launch to be allowed writes the same line at Warn,
+  and an attempt that only the project release holds back writes it at Debug.
   It is the nearest thing to a per-claim signal: it is written once per attempt rather than once
-  per claim, and only while something is refusing the relaunch.
+  per claim, and only while something is refusing or holding back the relaunch.
 
 So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
@@ -1764,10 +1767,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   one, the WARN line `supervise: the pending task needs a newer plugin than this session
   registered, and no relaunch of this daemon can bring one` says why instead.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
-  nothing`** (WARN) means a launch depends on a read that has not caught up. For example, GitHub
-  can return a reviewer's pull request at a different head from the assignment. The daemon retries
-  a transient read without charging a launch failure.
+  nothing`** (WARN) means the launch cannot go ahead yet, and the daemon tries it again. For
+  example, the architect's issue is stopped, Dispatch no longer allows the architect to start, the
+  issue stopped before the runtime made the process, or a read the launch needs has not caught
+  up. The daemon charges no launch failure for it.
   A timer that retries and gets the same wait logs `supervise: a timer's relaunch waits again`.
+  While the daemon runs, a start that an operator route answered while it ran and that ends in
+  this wait alone logs `api: a start answered while it ran ended in an error` at Warn, and an event
+  whose decision ends in this wait alone logs `supervise: an event failed` at Warn. Both lines stay
+  at Error when a failure comes with the wait, such as a store or Dispatch read the launch could
+  not make, and for every failure that is no wait.
   If a required pull request or input revision is missing, tell the architect which task and revision it needs.
   The plan can give the reviewer a prerequisite that prepares the checkout. An assigned review can name an existing pull request.
   If the task is already running, the architect uses `stop_task` before changing its prerequisites.
@@ -1982,6 +1991,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
   records the delivery it confirms, if any. The daemon logs no second start.
   The turn ends at its end on the agent's stream or at the end of the process.
+  Oh My Pi releases differ when the prompt meets a run the agent started itself, such as one that a
+  background job's result or an Envoy message starts. Some refuse the prompt with this busy answer.
+  Others answer nothing and hold the prompt until that run ends, and then run it. There the send's
+  wait ends with **`supervise: the prompt was lost to the transport; the delivery waits`**, nothing
+  is charged, and a send made meanwhile carries the same delivery ID, so the worker shim passes no
+  second prompt on.
+- **`supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread
+  and is sent again`** at Info, with the `delivery`, is a person stopping a run the agent started
+  itself while Oh My Pi held the task's prompt behind it. Nothing is charged. The task is sent again
+  at the next turn end, sweep or hello. An abort of the task's own turn ends the task instead, as
+  the end of any turn of it does. Nothing to do.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
@@ -2065,24 +2085,24 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 ## A pod no reader can read
 
-An issue pod that nothing uses can stay for days, on an old worker image and with an old size,
-because the daemon cannot read its workspace. Read the pod's hold and its records:
+No issue pod stays because no reader can read its workspace.
+The daemon reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
+So it records no `workspace_unread` or `workspace_no_reader` hold, and no `unowned_` form of either.
+At boot, it ends each `unpushed_work`, `workspace_unread` or `workspace_no_reader` hold, or `unowned_` form of one, that an earlier release recorded.
+It also deletes each `workspace-no-reader` notice that was not sent.
+`legion state --json` no longer has the `podReleaseRecords` key.
+
+The daemon does not shut down an issue's pod for idle time.
+When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod.
+If that pod still stands, read what keeps it:
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold, podReleaseRecords}'
+legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"].podHold'
 ```
 
-- **`workspace_unread`** or **`unowned_workspace_unread`**: a read of the workspace failed. It ran
-  out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
-  daemon reads the pod again after an hour, and a clean read ends the hold.
-- **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-  says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
-  hold, what ends the hold, and what an operator does. To record a person's confirmation, run
-  `legion issue confirm-pod-release` as
-  [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
-  shows.
+`reason` names the hold, such as `paused`, `in_turn` or `background_work`.
+For `background_work`, `detail` names the background work that a role reports.
+No confirmation lets a pod go: [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read) says what the daemon does instead.
 
 ## The work loops or stops
 
@@ -2394,16 +2414,16 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, a
-  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
-  confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
-  grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
-  listing shows behind their log, and the hold poller releases them on the consumer's own count
-  (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
-  both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
+
+With shared intake, recovery falls back to the stream's last sequence when it cannot confirm the
+last matching Dispatch event. It logs `where the Dispatch consumer's
+stored messages end is not known`.
+If a hold persists while the consumer reports no waiting messages, look for
+`read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
+hold's target sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
 
 ## A message the intake gave up
 
@@ -2416,8 +2436,14 @@ minutes. When a retry calls for a longer wait, the daemon waits that long. Each 
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. A Dispatch event takes these five steps
-before every other step, for its read-back
+the step that failed.
+
+An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
+`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
+`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+
+A Dispatch event that the issue worker does not take, such as one of a project, takes these four
+steps before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
 - `read whether the Dispatch fact is applied`: the daemon's database did not answer whether the
@@ -2430,17 +2456,24 @@ before every other step, for its read-back
   An empty issue-feed page confirms a miss instead, including for a watched foreign issue.
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
-- `delete the open failure of a Dispatch fact Dispatch does not store`: Dispatch does not store
-  the event, and the database did not take the delete of the message's recorded failure, which
-  the daemon makes before it drops the message.
 
-The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
-the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
+A failure in the transaction that applies a message logs `retryable intake processing failure`.
 
-Three more name a write of the record itself, which failed, so the message waits for its next
-delivery rather than being given up: `record the give-up of a message that does not decode`,
-`a message that does not decode has no metadata to record it under` and `give up a message whose
-delivery did not end`. A record write that fails after a failed handling writes the warning
+A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
+own:
+
+- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
+  message.
+
+A message that changes nothing by itself has one more step, such as an event that Dispatch does not
+store, and an issue event that the daemon's issue worker has settled:
+
+- `delete the open failure of a message acknowledged unapplied`: the database did not take the
+  delete of the message's recorded failure, which the daemon makes before it acknowledges the message.
+
+Two more name a write of the record itself, which failed, so the message waits for its next
+delivery rather than being given up: `record the give-up of a message that does not decode` and
+`give up a message whose delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 the warning for the step that failed.
 
@@ -2713,8 +2746,10 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
-- **A head got no `CI settled` message.** Check the head's CI state in Dispatch.
+- **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
+  Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
+  logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
@@ -2947,8 +2982,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

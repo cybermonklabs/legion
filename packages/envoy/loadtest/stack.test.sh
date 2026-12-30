@@ -2,6 +2,19 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
+cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
+  replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
+  pg-statements step-name nats-module help)
+case ${1:-} in
+  -h | --help)
+    printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
+    printf '  -h, --help  print this help\n'
+    printf '  CASE        run that case alone; with no CASE, every case runs:\n'
+    printf '                %s\n' "${cases[@]}"
+    exit 0
+    ;;
+esac
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata
 work=$(mktemp -d)
@@ -17,7 +30,7 @@ rig() {
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
-  printf '%s\n' '{"ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
+  printf '%s\n' '{"name":"loadtest-test","ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
   printf 'SET_BY_STACK_TEST=from-file\n' >"$ROOT/dispatch.env"
   export LOADTEST_DISPATCH_ENV=$ROOT/dispatch.env
   trace=$ROOT/trace
@@ -105,7 +118,7 @@ case_migrate_step() (
     'DISPATCH_AGENT_TOKEN="agent-token"' "DISPATCH_WEB_DIST=\"$ROOT/webdist\"" \
     'DISPATCH_IDENTITY="header:X-Dispatch-User"' 'DISPATCH_IDENTITY_HEADER_TRUSTED="1"' \
     'DISPATCH_PORT="10003"' 'DISPATCH_SERVER_URL="http://127.0.0.1:10003"' \
-    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_URL="http://127.0.0.1:10007"' \
+    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_MACHINE_ID="loadtest-test"' 'ENVOY_URL="http://127.0.0.1:10007"' \
     'ENVOY_TOKEN="listener-token"' "ENVOY_ACCOUNT_TOKEN_FILE=\"$RUN/dispatch-listener-token\"" \
     'SET_BY_STACK_TEST="from-file"'; do
     if ! grep -qxF "declare -x $pair" "$ROOT/migrate.env" || ! grep -qxF "declare -x $pair" "$ROOT/launch.env"; then
@@ -263,6 +276,7 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -368,7 +382,7 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
@@ -421,6 +435,7 @@ case_replay_reuse() (
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
       'vacuum analyze') : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -664,6 +679,17 @@ case_seed_reuse() (
   grep -qx dispatch "$trace" || fail 'no-record reset did not use the Dispatch checkout migrations'
 )
 
+case_seed_boot_deadline() (
+  rig seed-boot-deadline
+  launch_dispatch() { printf 'deadline %s\n' "$6" >>"$trace"; }
+  unset LOADTEST_DISPATCH_HEALTHZ_SECONDS
+  seed_step start-dispatch
+  export LOADTEST_DISPATCH_HEALTHZ_SECONDS=1800
+  seed_step start-dispatch
+  seed_step start-dispatch 7200
+  expect_trace $'deadline 120\ndeadline 1800\ndeadline 7200'
+)
+
 case_start_dispatch() (
   rig start-dispatch
   json_set "$STACK" '.dispatch_db = "dispatch_kept"'
@@ -779,6 +805,278 @@ case_seed_record() (
   done
 )
 
+case_corpus_options() (
+  rig corpus-options
+  cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
+  json_set "$BIN/envoy-dispatch.json" '.migrations = [1,2] | .newest_migration = 2'
+  identify_record
+  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
+  cat >"$PGBIN/pg_dump" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then echo 'pg_dump (PostgreSQL) 18.6'; exit 0; fi
+target=''
+while [ $# -gt 0 ]; do
+  if [ "$1" = -f ]; then target=$2; shift; fi
+  shift
+done
+mkdir -- "$target"
+printf 'corpus\n' >"$target/toc.dat"
+BASH
+  cat >"$PGBIN/pg_restore" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
+root=$(dirname -- "$(dirname -- "$0")")
+cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
+BASH
+  chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
+  running() { [ "$1" = postgres ]; }
+  stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
+  start_dispatch() { :; }
+  loadgen() {
+    case ${2:-} in
+      -h) printf '  -issues n\n'; [[ $mode == *-old-loadgen ]] || printf '  -plan-only\n' ;;
+      -plan-only) [[ " $* " != *' 400000 '* && " $* " != *' nosuch '* ]] || { echo "loadgen refuses $*" >&2; return 1; } ;;
+    esac
+  }
+  build_commit() { echo checkout; }
+  build_dirty() { echo false; }
+  dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
+  run_dispatch_seed() { :; }
+  install_commit_trigger() { printf 'trigger %s\n' "$1" >>"$trace"; }
+  local presence=1
+  sql() {
+    case "$2" in
+      'select count(*) from pg_database'*) printf '%s\n' "$presence" ;;
+      'select max(version)'*) echo 2 ;;
+      'select coalesce(json_agg'*) echo '[1,2]' ;;
+      'select json_build_object('*) echo '{}' ;;
+      'select count(*) from events') echo 8000 ;;
+      'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  local mode complaint occupied saved status meta
+  local scale_meta='{"corpus":"issue-list-scale","migration":2,"counts":{"issues":600}}'
+  for mode in wrong-corpus scale-polls scale-asks scale-min-events scale-profile scale-too-many lists-profile-unknown \
+    scale-old-loadgen lists-profile-old-loadgen \
+    kept-scale-polls kept-scale-asks kept-scale-min-events kept-scale-profile kept-scale-other-size both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
+    input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
+    output-trailing-slash output-path output-json output-booted output-booted-json \
+    output-path-link output-json-link output-booted-link output-booted-json-link output-seeded output-seeded-no-meta; do
+    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+    export LOADTEST_ISSUE_LIST_ISSUES=600
+    local -a args=(--force --corpus dispatch-seed)
+    complaint='' occupied='' saved='' meta='{"corpus":"dispatch-seed","migration":2}'
+    [[ $mode != kept-scale-* ]] || meta=$scale_meta args=()
+    printf '%s\n' "$meta" >"$SEED_META"
+    printf 'kept seed\n' >"$ROOT/seed.json"
+    case $mode in
+      wrong-corpus)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/corpus-dump
+        args=(--force)
+        complaint=--corpus
+        ;;
+      scale-polls)
+        args=(--force --corpus issue-list-scale --polls)
+        complaint=--polls
+        ;;
+      scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--force --corpus issue-list-scale --asks-census "$ROOT/asks.json")
+        complaint=--asks-census
+        ;;
+      scale-min-events)
+        args=(--force --corpus issue-list-scale --min-events 13000)
+        complaint=--min-events
+        ;;
+      scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-list-scale)
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      scale-too-many)
+        export LOADTEST_ISSUE_LIST_ISSUES=400000
+        args=(--force --corpus issue-list-scale)
+        complaint=400000
+        ;;
+      lists-profile-unknown)
+        export LOADTEST_ISSUE_LIST_PROFILE=nosuch
+        args=(--force --corpus issue-lists)
+        complaint=nosuch
+        ;;
+      scale-old-loadgen)
+        args=(--force --corpus issue-list-scale)
+        complaint=-plan-only
+        ;;
+      lists-profile-old-loadgen)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenfold
+        args=(--force --corpus issue-lists)
+        complaint=-plan-only
+        ;;
+      kept-scale-polls)
+        args=(--polls)
+        complaint=--polls
+        ;;
+      kept-scale-asks)
+        printf '{}\n' >"$ROOT/asks.json"
+        args=(--asks-census "$ROOT/asks.json")
+        complaint=--asks-census
+        ;;
+      kept-scale-min-events)
+        args=(--min-events 13000)
+        complaint=--min-events
+        ;;
+      kept-scale-profile)
+        export LOADTEST_ISSUE_LIST_PROFILE=tenth
+        complaint=LOADTEST_ISSUE_LIST_PROFILE
+        ;;
+      kept-scale-other-size)
+        export LOADTEST_ISSUE_LIST_ISSUES=178440
+        complaint='holds 600 issues'
+        ;;
+      both)
+        export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
+        mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+        printf 'kept corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+        printf '{}\n' >"$LOADTEST_CORPUS_DUMP_IN.json"
+        occupied=$LOADTEST_CORPUS_DUMP_IN.json
+        complaint=LOADTEST_CORPUS_DUMP_IN
+        ;;
+      boot-zero)
+        export LOADTEST_CORPUS_BOOT_SECONDS=0
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+      boot-large)
+        export LOADTEST_CORPUS_BOOT_SECONDS=86401
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+      input-*)
+        export LOADTEST_CORPUS_DUMP_IN=$ROOT/$mode
+        case $mode in
+          input-missing) ;;
+          input-file) printf 'not a directory\n' >"$LOADTEST_CORPUS_DUMP_IN" ;;
+          *)
+            mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+            [ "$mode" = input-no-toc ] || printf 'kept corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+            ;;
+        esac
+        [ "$mode" != input-trailing-slash ] || export LOADTEST_CORPUS_DUMP_IN=$LOADTEST_CORPUS_DUMP_IN/
+        case $mode in
+          input-missing | input-file | input-no-toc | input-trailing-slash) printf '{}\n' >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+          input-invalid-json) printf '{invalid\n' >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+          input-empty-json) : >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+        esac
+        if [ -f "$LOADTEST_CORPUS_DUMP_IN.json" ]; then occupied=$LOADTEST_CORPUS_DUMP_IN.json; fi
+        ;;
+      output-missing-parent)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/missing-parent/corpus
+        ;;
+      output-file-parent)
+        printf 'not a directory\n' >"$ROOT/file-parent"
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/file-parent/corpus
+        ;;
+      output-unwritable-parent)
+        [ "$EUID" -ne 0 ] || continue
+        mkdir -- "$ROOT/unwritable-parent"
+        chmod 500 -- "$ROOT/unwritable-parent"
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/unwritable-parent/corpus
+        ;;
+      output-trailing-slash)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/output-trailing-slash/
+        ;;
+      output-seeded | output-seeded-no-meta)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/output-seeded
+        args=(--corpus dispatch-seed)
+        complaint=--force
+        [ "$mode" != output-seeded-no-meta ] || rm -f -- "$SEED_META"
+        ;;
+      output-*)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/$mode
+        occupied=$LOADTEST_CORPUS_DUMP_OUT
+        case ${mode%-link} in
+          output-json) occupied+=.json ;;
+          output-booted) occupied+=.booted ;;
+          output-booted-json) occupied+=.booted.json ;;
+        esac
+        if [[ $mode == *-link ]]; then
+          ln -s -- "$ROOT/missing-target" "$occupied"
+        elif [ "$mode" = output-path ]; then
+          mkdir -- "$occupied"
+          printf 'kept corpus\n' >"$occupied/toc.dat"
+        else
+          printf '{"kept":true}\n' >"$occupied"
+        fi
+        ;;
+    esac
+    if [ -n "$occupied" ] && [ -f "$occupied" ]; then saved=$(<"$occupied"); fi
+    : >"$trace"
+    status=0
+    (cmd_seed "${args[@]}") 2>"$ROOT/notes" || status=$?
+    [ "$mode" != output-unwritable-parent ] || chmod 700 -- "$ROOT/unwritable-parent"
+    [ "$status" -ne 0 ] || fail "seed accepted $mode corpus options"
+    [ -z "$complaint" ] || grep -qF -- "$complaint" "$ROOT/notes" ||
+      fail "seed refused $mode without naming $complaint: $(<"$ROOT/notes")"
+    expect_trace ''
+    if [ "$mode" = output-seeded-no-meta ]; then
+      [ ! -e "$SEED_META" ] || fail 'seed wrote metadata before refusing an existing template'
+    else
+      [[ -f "$SEED_META" && $(<"$SEED_META") == "$meta" ]] ||
+        fail "seed changed its metadata before refusing $mode"
+    fi
+    [[ -f "$ROOT/seed.json" && $(<"$ROOT/seed.json") == 'kept seed' ]] ||
+      fail "seed deleted its existing inputs before refusing $mode"
+    if [[ $mode == *-link ]]; then
+      [[ -L $occupied && ! -e $occupied && $(readlink -- "$occupied") == "$ROOT/missing-target" ]] ||
+        fail "seed changed the occupied symlink before refusing $mode"
+    elif [ "$mode" = output-path ]; then
+      [[ -f $occupied/toc.dat && $(<"$occupied/toc.dat") == 'kept corpus' ]] ||
+        fail 'seed changed the occupied output directory'
+    elif [ -n "$occupied" ]; then
+      [[ -f $occupied && $(<"$occupied") == "$saved" ]] || fail "seed changed the sidecar before refusing $mode"
+    fi
+  done
+
+  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS LOADTEST_ISSUE_LIST_PROFILE
+  printf '%s\n' "$scale_meta" >"$SEED_META"
+  for LOADTEST_ISSUE_LIST_ISSUES in 600 ''; do
+    : >"$trace"
+    cmd_seed
+    expect_trace 'trigger dispatch_seed'
+  done
+
+  export LOADTEST_CORPUS_DUMP_IN=$ROOT/valid-input
+  mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+  printf 'restored corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+  printf '{"migration":2,"after_first_boot":true}\n' >"$LOADTEST_CORPUS_DUMP_IN.json"
+  cmd_seed --force --corpus dispatch-seed
+  [[ $(<"$ROOT/restored-corpus") == 'restored corpus' ]] || fail 'valid input corpus was not restored'
+  jq -e '.corpus == "dispatch-seed" and .corpus_dump_in == {migration:2,after_first_boot:true}' "$SEED_META" >/dev/null ||
+    fail 'valid input corpus was not recorded in the completed seed'
+  [[ $(<"$LOADTEST_CORPUS_DUMP_IN.json") == '{"migration":2,"after_first_boot":true}' ]] ||
+    fail 'restoring changed the input sidecar'
+
+  unset LOADTEST_CORPUS_DUMP_IN
+  local output_mode
+  for output_mode in force new; do
+    presence=1
+    local -a args=(--force --corpus dispatch-seed)
+    if [ "$output_mode" = new ]; then
+      presence=0
+      args=(--corpus dispatch-seed)
+    fi
+    export LOADTEST_CORPUS_DUMP_OUT=$ROOT/valid-output-$output_mode
+    cmd_seed "${args[@]}"
+    [[ -f $LOADTEST_CORPUS_DUMP_OUT/toc.dat && $(<"$LOADTEST_CORPUS_DUMP_OUT/toc.dat") == corpus ]] ||
+      fail "valid $output_mode output corpus was not written"
+    jq -e '.migration == 2 and .after_first_boot == true' "$LOADTEST_CORPUS_DUMP_OUT.json" >/dev/null ||
+      fail "valid $output_mode output corpus did not retain the completed first boot"
+    [[ ! -e $LOADTEST_CORPUS_DUMP_OUT.booted && ! -e $LOADTEST_CORPUS_DUMP_OUT.booted.json ]] ||
+      fail "completed $output_mode output left temporary corpus paths"
+  done
+)
+
 case_replay_manifest_reuse() (
   rig replay-manifest-reuse
   cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
@@ -799,6 +1097,61 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
+# shellcheck source=packages/envoy/loadtest/parser-flags.sh
+# shellcheck disable=SC1091
+source "$here/parser-flags.sh"
+
+case_help() (
+  local script=$1 flag status want flags
+  flags=$(parser_flags "${@/#/$here/}")
+  for want in --help -h; do
+    grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
+  done
+  for flag in --help -h; do
+    status=0
+    rm -rf -- "$work/help-root"
+    (cd -- "$here/.." && LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "loadtest/$script" "$flag") \
+      >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
+    [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
+    [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
+    head -n 1 "$work/help.out" | grep -qF -- "${script##*/}" ||
+      fail "$script $flag does not open with its usage: $(head -n 1 "$work/help.out")"
+    while read -r want; do
+      grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$work/help.out" ||
+        fail "$script $flag: the help names no $want, which its parser accepts"
+    done <<<"$flags"
+  done
+)
+
+case_help_replay_commands() (
+  local args status
+  for args in "" replay-get --wrong; do
+    status=0
+    "$here/replay.sh" ${args:+"$args"} >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 2)) || fail "replay.sh $args exited $status, not 2"
+    [ ! -s "$work/help.out" ] || fail "replay.sh $args wrote to stdout: $(<"$work/help.out")"
+    grep -qF -- 'replay.sh --help' "$work/help.err" || fail "replay.sh $args does not name its help: $(<"$work/help.err")"
+  done
+)
+
+case_help_replay_step() (
+  local flag flags said named accepted
+  "$here/run-step.sh" --help | sed -n '/run-step.sh <name> --replay/,/^From a fresh checkout/p' >"$work/replay.help"
+  install -m 755 /dev/null "$work/value"
+  flags=$(parser_flags "$here/run-step.sh")
+  while read -r flag; do
+    case $flag in -h | --help | --replay) continue ;; esac
+    said=$(env -u LOADTEST_REPLAY_ISSUE LOADTEST_ROOT="$work/help-root" \
+      "$here/run-step.sh" replay-flag --replay "$flag" "$work/value" 2>&1 </dev/null) && fail "run-step.sh --replay $flag ran a step"
+    accepted=true named=false
+    ! grep -qF -e "$flag is not a replay flag" -e "unknown flag '$flag'" <<<"$said" || accepted=false
+    ! grep -qE -- "(^|[^-A-Za-z0-9])$flag([^-A-Za-z0-9]|\$)" "$work/replay.help" || named=true
+    [ "$accepted" = "$named" ] ||
+      fail "run-step.sh --replay accepts $flag: $accepted; the help's replay flags name it: $named; it said: $said"
+  done <<<"$flags"
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -817,16 +1170,8 @@ run_case() {
 }
 
 failed=0
-for name in pg-statements step-name; do
-  [[ ${1:-all} == all || $1 == "$name" ]] || continue
-  run_case "$name" "case_${name//-/_}"
-  [[ ${1:-all} == all ]] || exit "$failed"
-done
-case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse | nats-module) ;;
-  *) fail "unknown case: $1" ;;
-esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse nats-module; do
+[[ ${1:-all} == all || " ${cases[*]} " == *" $1 "* ]] || fail "unknown case: $1"
+for name in "${cases[@]}"; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -842,6 +1187,16 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
       for layout in nested root; do
         run_case "nats-module/$layout" case_nats_module "$layout"
       done
+      ;;
+    help)
+      run_case help/stack.sh case_help stack.sh replay.sh
+      for script in replay.sh run-step.sh run-series.sh restart-step.sh read-limits.sh polls-check.sh polls-limits.sh \
+        job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
+        job/v2-tenfold-start-state.sh; do
+        run_case "help/$script" case_help "$script"
+      done
+      run_case help/replay-commands case_help_replay_commands
+      run_case help/replay-step case_help_replay_step
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;
   esac

@@ -7,6 +7,7 @@ import {
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
@@ -75,6 +76,7 @@ export interface ClaudeStreamMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
+  readonly details?: unknown
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -92,6 +94,10 @@ export function claudeRowStreamId(role: "assistant" | "user", uuid: string): str
 }
 
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
+
+export type ClaudeAppendEvent = AppendEvent & { readonly result?: unknown }
+
+export type ClaudeModEvent = Exclude<ModEvent, AppendEvent> | ClaudeAppendEvent
 
 export type ClaudeRowSender =
   | { readonly role: "user" }
@@ -131,9 +137,9 @@ export interface ClaudeAgentStreamDeps {
 }
 
 export interface ClaudeAgentStream {
-  readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
+  readonly record: (subject: string, event: ClaudeModEvent, paneCard?: string) => void
   readonly appendMessages: (
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -267,17 +273,19 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
   return content
 }
 
-function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedCard?: string) {
-  if (claimedCard?.startsWith("envoy:\n  notice: ")) {
-    return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimed?: string) {
+  const card = claimed === undefined ? undefined : withoutCardMark(claimed)
+  if (card?.startsWith("envoy:\n  notice: ")) {
+    return { origin: agentStreamCardOrigin(undefined), content: card }
   }
-  const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
-  const raw = typeof text === "string" ? (prompt ? pluginWords(text) : text) : undefined
+  const text = card ?? blocks.find((block) => block.type === "text")?.["text"]
+  const raw =
+    typeof text === "string" ? withoutCardMark(prompt ? pluginWords(text) : text) : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
     origin: agentStreamCardOrigin(projected?.from),
-    content: claimedCard === undefined ? eventText(blocks, shown) : (shown ?? claimedCard),
+    content: card === undefined ? eventText(blocks, shown) : (shown ?? card),
   }
 }
 
@@ -475,7 +483,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* appendMessages(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -495,7 +503,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* projectAppend(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode: "metadata" | undefined,
     claimedCard: string | undefined,
@@ -568,6 +576,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           timestamp: at,
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
+          ...(event.result === undefined ? {} : { details: event.result }),
         }
       }
       return
@@ -687,7 +696,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     yield row(roleOf(message), content)
   }
 
-  const recordAppend = (subject: string, event: AppendEvent, paneCard?: string): void => {
+  const recordAppend = (subject: string, event: ClaudeAppendEvent, paneCard?: string): void => {
     const { uuid } = event
     if (event.door === "response") {
       if (activeStep !== undefined && event.origin.kind === "model") {

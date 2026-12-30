@@ -8,7 +8,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { focusedName } from "../../__tests__/held-press";
+import { focusedName, tabComesBackTo } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifact,
@@ -17,6 +17,7 @@ import {
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import type { Version } from "../../api/types";
+import { pressIsArmedOwn } from "../../components/focus-place";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
@@ -30,10 +31,10 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function toolbarView(toolbar: DocumentToolbar) {
+function toolbarView(toolbar: DocumentToolbar, isClosed = false) {
   return (
     <SpecToolbar
-      isClosed={false}
+      isClosed={isClosed}
       onShowDiffChange={() => {}}
       onVersionChange={() => {}}
       reference={{ key: "CORE-1", kind: "spec" }}
@@ -79,6 +80,45 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("Name on a closed issue is held and says why, keeps the focus and opens nothing", async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  const toolbar: DocumentToolbar = {
+    artifactId: "artifact-1",
+    connection: "connected",
+    copyBlockLink: async () => false,
+    isNamingVersion: false,
+    pending: undefined,
+    requestNamedVersion: () =>
+      asked.push(pressIsArmedOwn(document.activeElement) ? "armed press" : "press"),
+    versions: [],
+  };
+  const view = render(toolbarView(toolbar, true), { wrapper: withQueryClient() });
+  try {
+    const name = screen.getByRole("button", { name: "Name version" });
+    const reason = "This issue is closed. Reopen it to name a version.";
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    expect(name).toHaveAccessibleDescription(reason);
+    expect(name).toHaveAttribute("title", reason);
+    act(() => name.focus());
+    await user.keyboard("{Enter}");
+    await user.click(name);
+    expect(name).toHaveFocus();
+    expect(asked).toEqual([]);
+    expect(await tabComesBackTo(user, name)).toBe(false);
+
+    view.rerender(toolbarView({ ...toolbar, isNamingVersion: true }));
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    expect(await tabComesBackTo(user, name)).toBe(true);
+    view.rerender(toolbarView(toolbar));
+    expect(name).not.toHaveAttribute("aria-disabled");
+    await user.click(name);
+    expect(asked).toEqual(["armed press"]);
+  } finally {
+    view.unmount();
   }
 });
 

@@ -48,7 +48,7 @@ const (
 	hourLettersStored   = `test_role_dead_letters{result="stored"}`
 	hourLettersRefused  = `test_role_dead_letters{result="refused"}`
 	hourUndecodable     = "test_role_kept_undecodable"
-	hourExpiryExplained = "No session held the role in the hour that Envoy kept the message."
+	hourExpiryExplained = "Envoy found no live session that holds the role after the hour ended."
 )
 
 type hourRig struct {
@@ -414,7 +414,8 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -866,12 +867,13 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(),
-			"The hour ended before session "+holder+", which holds the role now, took the message.")
+			"The hour ended before the session that holds the role now took the message.")
+		requireLetterText(t, letters[0], letterText{hides: []string{holder}, role: true})
 		if want := "Envoy dropped your message to role " + role + ": its hour ended before the session that holds the role now took it."; letters[0].PayloadSummary != want {
 			t.Fatalf("the dead letter's summary is %q, want %q", letters[0].PayloadSummary, want)
 		}
 		if strings.Contains(letters[0].Payload, hourExpiryExplained) {
-			t.Fatalf("the dead letter says no session held the role, while %s held it live:\n%s", holder, letters[0].Payload)
+			t.Fatalf("the dead letter says that no session holds the role, while %s holds it live:\n%s", holder, letters[0].Payload)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
 			t.Fatalf("the claimant's agent subject holds %+v, want nothing: a copy past its hour is not forwarded", stored)
@@ -1005,7 +1007,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
 	})
 
-	t.Run("j a holder that does not take the copy's delivery mode claims the role and the copy is dropped with a dead letter naming that holder and the mode", func(t *testing.T) {
+	t.Run("j a holder that does not take the copy's delivery mode claims the role and the copy is dropped with a dead letter naming the mode and not that holder", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
@@ -1031,7 +1033,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(),
-			"Session "+holder+" held the role.", "does not take the delivery mode steer.")
+			"The session that held the role does not take the delivery mode steer.")
+		requireLetterText(t, letters[0], letterText{hides: []string{holder}, role: true})
 		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || stored[0]["reason"] != "delivery_mode" {
 			t.Fatalf("the dead letter lines are %v, want one with reason delivery_mode", stored)
 		}
@@ -1298,7 +1301,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "does not take the delivery mode steer.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before session", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1344,7 +1347,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "The message may have reached that session.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before session"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before the session"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy whose forward was claimed says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1396,7 +1399,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(),
 			"does not take the delivery mode steer.", "The message may have reached that session.")
-		for _, wrong := range []string{"No session held the role", "no session held the role", "The hour ended before", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped inside its hour for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1529,9 +1532,9 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		verdict.drop.Forwarded || verdict.report == nil {
 		t.Fatalf("an expiry claim taken over by a clock inside the hour is judged %+v, want the expired dead letter with its report and no forward", verdict)
 	}
-	const refusedAfterForward = "Session " + refuser + " held the role. Session " + refuser + " does not take the delivery mode steer. " +
+	const refusedAfterForward = "The session that held the role does not take the delivery mode steer. " +
 		"Before that, Envoy started to send the message to the session that held the role then. " +
-		"Envoy did not confirm that send. The message may have reached that session."
+		"Envoy did not confirm that send. The message may have reached that session. " + rolenotice.ReadRole
 	verdict := judged(refuser, forward, 30*time.Minute)
 	if letter, _ := keptRoleDeadLetter("claimed-role", stored, verdict.item, verdict.at, verdict.drop); verdict.step != keptCopyDeadLetter ||
 		!strings.Contains(letter.Payload, "\n"+refusedAfterForward+"\n") {
@@ -1649,7 +1652,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"The event ID of the message is " + item.EventID + ".",
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
-			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again.",
+			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again. It names only the present holder.",
 			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " +
 				"If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. " +
 				"To send the message again, send it as a new message with a new key.",
@@ -1662,7 +1665,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 				t.Fatalf("line %d of the dead letter is %q, want %q", i+1, lines[i], want[i])
 			}
 		}
-		if want := "Envoy dropped your message to role " + role + ": no session held the role in the hour that Envoy kept it."; letter.PayloadSummary != want {
+		if want := "Envoy dropped your message to role " + role + ": Envoy found no live session that holds the role after its hour ended."; letter.PayloadSummary != want {
 			t.Fatalf("the dead letter's summary is %q, want %q", letter.PayloadSummary, want)
 		}
 		return lines[2], letter
@@ -2237,9 +2240,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			sender = "ses_hour_wake_sender"
 		)
 		first := rig.listeners[0]
-		reporting, stopReporting := context.WithCancel(context.Background())
-		t.Cleanup(stopReporting)
-		first.route.wakes = newWakeReporter(reporting, first.harness.client)
+		first.route.wakes = newTestWakeReporter(t, first.harness.client)
 
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {

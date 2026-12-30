@@ -67,6 +67,14 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
   A process with no set, as after a restart, skips that comparison; the suite's times still hold the answer for the quiet time.
 
+- The verify loop takes its verify requests and read requests from one queue, the longest waiting first, because a backlog can end every pass at its time limit: an order by kind, or by the state of the pull request, would then leave the last group waiting.
+
+- `verifyAnswerConcurrency` limits the answers that run at once and not the requests that they start, so the verify loop also paces its REST requests (`cireconcile.VerifyRequestPace`).
+  Every caller under an installation shares the 900 points a minute of [GitHub's secondary rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits), and eight answers with no pace could start about 1,700 requests a minute.
+
+- A GitHub read can hang until the request's time limit, and GitHub can end a slow one with a `502` after about 10 seconds.
+  So while other requests wait, the requests whose last failed attempt held its place longer than `verifyLimitedAfter` share `verifyLimitedPlaces` places; the loop still retries them and does not give them up for being slow.
+
 - GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open GitHub Actions suite alone, with its times known, must not hold the verify answer for good.
   `actionsSuiteQuiet` covers the moment between a job's end and GitHub's creation of the jobs that depend on it.
 
@@ -82,6 +90,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
+- The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
+  So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
+
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
   The client keeps no answer over `responseLimit`, so an unchanged page over that size costs a full request each time.
   The `Link` header of a kept page can be stale, so after a full page that GitHub answered `304`, some listings also ask for the next page.
@@ -90,7 +101,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
+  A read of the marks that left out a record which the stream's leader cannot read counts as no such read for an hour, and only a process that has served every period of the last hour then starts the round.
   In the pass's log line `listener_marks` is then `false`, which says nothing of the listener where `marks_read` is `false` too, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
+  `marks_read` can also be `false` because the stream's leader could not read some of the records: a WARN names their revisions, and the pass still takes the marks of the records that it did read.
   Such a listener asks for no read of a head that it holds, so, past the redelivery window, only the pass's own read brings such a head a result whose webhook was lost.
   Where the pass finishes a read through the head's own repository and leaves a record that did not overflow, it clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
@@ -112,6 +125,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   It deletes the request with no answer where it gives the episode up (`ci verify gave up an episode`) or the head no longer needs one.
   So a listener that finds its request gone must read the record again before it gives the episode up.
   An ERROR `checks verify still unanswered` points to Dispatch's verify loop: it is down, behind, or unable to read the head or write its answer.
+  At its pace the loop answers an estimated 625 heads in ten minutes, at four requests a head, so a larger burst can put it behind with no fault.
   Look first for a WARN `checks verify stream not read` or `checks verify request not read` beside it, because the listener then could not see what Dispatch did with the request.
 
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.

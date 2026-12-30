@@ -527,11 +527,19 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 	}
 }
 
+func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
+	t.Helper()
+	if r.records == nil {
+		t.Fatal("the rig's daemon handed over no workflow records")
+	}
+	return r.records
+}
+
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
 	pool.UseProject(c.Project)
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
@@ -877,7 +885,7 @@ func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Cl
 func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	ctx := t.Context()
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	cfg := r.daemon.cfg
 	engine := workflow.New(records, workflow.Config{Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -1215,6 +1223,7 @@ type scopedCodexTaskRig struct {
 	logs              *syncBuffer
 	notices           *noticeListener
 	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	records           record.Store
 	supervisor        *supervisor
 }
 
@@ -1391,7 +1400,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	url := kube.serve(t)
 	log := quietLogger()
 	opts := issueSandboxOptions(t, st, log)
-	opts.Conns = fake.NewConns()
 	opts.Project, opts.DispatchProject = project, cfg.Project
 	opts.Sandbox, err = sandboxConfig(k.Sandbox)
 	if err != nil {
@@ -1446,6 +1454,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.supervisor = sup
 		r.apply = apply
 	}
+	o.workflowRecords = func(records record.Store) { r.records = records }
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
 }

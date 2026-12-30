@@ -30,6 +30,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -561,7 +562,6 @@ func startRulesServer(t *testing.T) *rulesServer {
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})
@@ -581,8 +581,8 @@ func startRulesServer(t *testing.T) *rulesServer {
 
 func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
-	const passLine = `msg="ci reconcile pass"`
-	before := len(s.process.logLines(passLine))
+	passLine := logLine("ci reconcile pass")
+	before := len(s.process.linesMatching(passLine))
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
@@ -593,18 +593,18 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
 			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
-		return err == nil && taken || len(s.process.logLines(passLine)) > before
+		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
 	})
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
-	var lines []string
+	var lines []dispatchlog.Line
 	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
-		lines = s.process.logLines(passLine)
+		lines = s.process.linesMatching(passLine)
 		return len(lines) > before
 	})
-	t.Logf("the CI reconcile pass: %s", lines[before])
-	return lines[before]
+	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
+	return lines[before].Raw
 }
 
 func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
@@ -998,6 +998,7 @@ func (s *rulesServer) syncRepo(t *testing.T, project, repo, branch, commit strin
 	if want := fmt.Sprintf("Synced %s architecture from %s@%s: commit %s", project, repo, branch, commit); run.code != 0 || !strings.Contains(run.stdout, want) {
 		t.Fatalf("dispatch architecture-sync exited %d, want 0 and %q:\n%s", run.code, want, run.said())
 	}
+	s.process.awaitLinesQueuedSoFar(t)
 }
 
 func (s *rulesServer) importFrom(t *testing.T, project string) {
@@ -1623,8 +1624,8 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepo, "commit="+mapped)
-		t.Logf("the process's lines of the import: %q", imported)
+		imported := server.process.linesMatching(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}

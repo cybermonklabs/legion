@@ -63,7 +63,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATSReplicas = %d, want 3", boot.NATSReplicas)
 		}
 		for _, value := range []string{"0", "-1", "6", "x"} {
-			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
+			refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("ENVOY_NATS_REPLICAS=%q (expected a whole number of copies from 1 to 5)", value))
 		}
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
@@ -79,7 +79,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
 		}
 		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
+		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `ENVOY_NATS_REPLICAS="6" (expected a whole number of copies from 1 to 5)`} {
 			var stdout logtest.Buffer
 			var stderr bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
@@ -168,8 +168,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATS_NKEY_SEED: err = %v, want the seed refused", err)
 		}
 		file := writeFile(t, "seed", "  not a seed either\n")
-		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE ("+file+")") {
-			t.Errorf("both set: err = %v, want the file to win", err)
+		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": file, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE does not hold a valid nkey seed") || strings.Contains(err.Error(), file) {
+			t.Errorf("both set: err = %v, want the file to win, naming the variable alone and not the path", err)
 		}
 		if err := natsConnect(map[string]string{"NATS_NKEY_SEED_FILE": ""}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED_FILE is set but empty") {
 			t.Errorf("NATS_NKEY_SEED_FILE set but empty: err = %v, want it refused", err)
@@ -191,6 +191,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATS_SERVICE_GOOGLE_AUDIENCE: err = %v, want the empty audience refused", err)
 		}
 	},
+	"DISPATCH_SESSION_COPY_FORM": TestTheSessionCopyFormIsOffUnlessOn,
 	"DISPATCH_NATS_DISABLED": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "1"})
 		if !boot.NATSDisabled {
@@ -199,6 +200,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		boot = resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "true"})
 		if boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=true: NATS off, want only 1 to turn it off")
+		}
+	},
+	machineIDSetting: func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{machineIDSetting: " host.example "}); boot.MachineID != "host.example" {
+			t.Errorf("%s: MachineID = %q, want the trimmed id", machineIDSetting, boot.MachineID)
+		}
+		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
+			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
+		}
+		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
 		}
 	},
 })

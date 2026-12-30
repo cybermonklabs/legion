@@ -6,10 +6,11 @@ coverage response's private model-service identity.
 
 What the load hands psql is read back here as PostgreSQL reads COPY's text format, so a text holding
 a line that is only `\.`, which psql reads as the end of a COPY's data, is held to loading whole
-without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
-into a database of its own, which it drops after, and reads each value back. Its server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set it skips, and under GITHUB_ACTIONS it
-fails: the CI target //scripts/search-measure:unittest_measure_test starts its own Postgres.
+without a server. The tests of CopyIntoPostgresTest do need a server: one runs `load_fixture.copy()`
+through the real psql into a database of its own, which it drops after, and reads each value back, and
+one reads which database a URL of `load_fixture.replace_database()` selects. The server is
+SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set they skip, and under GITHUB_ACTIONS
+they fail: the CI target //scripts/search-measure:unittest_measure_test starts its own Postgres.
 """
 
 import sys
@@ -341,6 +342,31 @@ class CopyTextFormatTest(unittest.TestCase):
                     self.assertEqual(list(copy_text_rows(data)), [row])
 
 
+class ReplaceDatabaseTest(unittest.TestCase):
+    def test_the_url_names_the_new_database_alone_and_keeps_every_other_byte(self):
+        for dsn, want in (
+            ("postgres://tester:not-a-secret%40x@127.0.0.1:5999/shared?dbname=shared&sslmode=verify-full&application_name=a%26b",
+             "postgres://tester:not-a-secret%40x@127.0.0.1:5999/scratch?sslmode=verify-full&application_name=a%26b"),
+            ("postgres://[::1]:5999,db.test:5998?db%6Eame=shared", "postgres://[::1]:5999,db.test:5998/scratch"),
+            ("postgresql:///shared?host=%2Ftmp& dbname =shared", "postgresql:///scratch?host=%2Ftmp"),
+            ("postgres://127.0.0.1/shared?dbname=first&sslmode=disable&dbname=last",
+             "postgres://127.0.0.1/scratch?sslmode=disable"),
+            ("postgres://127.0.0.1/shared?database=shared", "postgres://127.0.0.1/scratch"),
+            ("postgres://127.0.0.1/shared?application_name=a#&dbname=shared",
+             "postgres://127.0.0.1/scratch?application_name=a#"),
+        ):
+            with self.subTest(dsn=dsn):
+                self.assertEqual(load_fixture.replace_database(dsn, "scratch"), want)
+
+    def test_a_database_name_is_encoded_so_that_none_of_it_reads_as_a_query(self):
+        self.assertEqual(load_fixture.replace_database("postgres://127.0.0.1/shared", "a?dbname=shared"),
+                         "postgres://127.0.0.1/a%3Fdbname%3Dshared")
+
+    def test_a_key_value_dsn_is_refused(self):
+        with self.assertRaises(SystemExit):
+            load_fixture.replace_database("host=127.0.0.1 dbname=shared application_name=a", "scratch")
+
+
 class CopyIntoPostgresTest(unittest.TestCase):
     """load_fixture.copy run by the real psql against a real server, and every value read back.
 
@@ -361,10 +387,17 @@ class CopyIntoPostgresTest(unittest.TestCase):
         environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
         environment.start()
         self.addCleanup(environment.stop)
-        database = f"search_measure_copy_{uuid.uuid4().hex}"
-        load_fixture.psql(server, f'create database "{database}"')
-        self.addCleanup(load_fixture.psql, server, f'drop database if exists "{database}"')
-        self.dsn = load_fixture.replace_database(server, database)
+        self.database = f"search_measure_copy_{uuid.uuid4().hex}"
+        load_fixture.psql(server, f'create database "{self.database}"')
+        self.addCleanup(load_fixture.psql, server, f'drop database if exists "{self.database}"')
+        self.dsn = load_fixture.replace_database(server, self.database)
+
+    def test_a_dbname_in_the_query_string_selects_no_other_database(self):
+        joint = "&" if "?" in self.dsn else "?"
+        for option in ("dbname=postgres", "db%6Eame=postgres"):
+            with self.subTest(option=option):
+                dsn = load_fixture.replace_database(f"{self.dsn}{joint}{option}", self.database)
+                self.assertEqual(pg.rows(dsn, "select current_database() as name"), [{"name": self.database}])
 
     def test_each_awkward_value_reads_back_exact(self):
         load_fixture.psql(self.dsn, "create table awkward (id integer primary key, value text, flag boolean, "
