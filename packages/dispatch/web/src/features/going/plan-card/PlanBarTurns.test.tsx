@@ -441,7 +441,7 @@ async function stoppedBeforeItStarted(): Promise<{
 test("words typed after a stop that beat the run id start the change again", async () => {
   const { bar, release } = await stoppedBeforeItStarted();
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     const before = writes(bar, "POST", "/api/v2/going-runs").length;
@@ -463,7 +463,7 @@ test("words typed after a stop that beat the run id start the change again", asy
 test("Continue after a stop that beat the run id carries on from the run the server made", async () => {
   const { bar, release } = await stoppedBeforeItStarted();
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     const end = runView().querySelector<HTMLElement>("[data-plan-end]");
@@ -484,7 +484,7 @@ test("Continue after a stop that beat the run id carries on from the run the ser
 test("a stopped correction says the plan is gone, and a stopped first request does not", async () => {
   const { bar, release } = await stoppedBeforeItStarted();
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     const end = runView().querySelector<HTMLElement>("[data-plan-end]");
@@ -989,7 +989,7 @@ async function firstStoppedBeforeItStarted(fails = false): Promise<{
 test("words typed after a stopped first request carry on from the run the server made", async () => {
   const { bar, release } = await firstStoppedBeforeItStarted();
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     await typeWords(bar, "set DEMO-16 to P2 as well");
@@ -1011,7 +1011,7 @@ test("words typed after a stopped first request carry on from the run the server
 test("words typed after a stop whose request never made a run say the earlier turn is not carried", async () => {
   const { bar, release } = await firstStoppedBeforeItStarted(true);
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     await typeWords(bar, "set DEMO-16 to P2 as well");
@@ -1032,7 +1032,7 @@ test("words typed after a stop whose request never made a run say the earlier tu
 test("Try again after a lost follow-up sends the body the first request sent", async () => {
   const { bar, release } = await firstStoppedBeforeItStarted();
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     const starts = bar.answers.get("POST /api/v2/going-runs");
@@ -1070,7 +1070,7 @@ test("Try again after a lost follow-up sends the body the first request sent", a
 test("Try again on a follow-up that carries nothing says the earlier turns are not carried", async () => {
   const { bar, release } = await firstStoppedBeforeItStarted(true);
   try {
-    release();
+    await act(async () => release());
     await flush();
     await tick(300, 50);
     bar.answers.set("POST /api/v2/going-runs", () => {
@@ -1088,6 +1088,324 @@ test("Try again on a follow-up that carries nothing says the earlier turns are n
     );
   } finally {
     release();
+    bar.restore();
+  }
+});
+
+function lastStart(bar: Bar): unknown {
+  const posts = writes(bar, "POST", "/api/v2/going-runs");
+  return posts[posts.length - 1];
+}
+
+async function sendWords(bar: Bar, words: string): Promise<void> {
+  await typeWords(bar, words);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  await tick(300, 50);
+}
+
+async function stopNow(bar: Bar): Promise<void> {
+  await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+  await flush();
+  await tick(300, 50);
+}
+
+test("Try again keeps the line that says the earlier turns were not carried", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+    posts += 1;
+    if (posts === 2) throw new TypeError("Failed to fetch");
+    if (posts === 3)
+      throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "not the latest run" });
+    if (posts === 4) throw new TypeError("Failed to fetch");
+    return starts(body);
+  });
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await sendWords(bar, "only DEMO-16");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    await tick(300, 50);
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("other words after a lost follow-up carry on from the run that follow-up named", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted();
+  try {
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    const starts = bar.answers.get("POST /api/v2/going-runs");
+    if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+    let posts = 0;
+    bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+      posts += 1;
+      if (posts === 1) throw new TypeError("Failed to fetch");
+      return starts(body);
+    });
+    await sendWords(bar, "set DEMO-16 to P2 as well");
+    await sendWords(bar, "set DEMO-17 to P2 instead");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Continue after a stopped follow-up carries on from the run that follow-up named", async () => {
+  const { bar, release } = await firstStoppedBeforeItStarted();
+  try {
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    const starts = bar.answers.get("POST /api/v2/going-runs");
+    if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+    const held = Promise.withResolvers<void>();
+    let posts = 0;
+    bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+      posts += 1;
+      if (posts === 1) {
+        await held.promise;
+        throw new ApiError(422, { code: "VALIDATION", error: "Dispatch did not take the words" });
+      }
+      return starts(body);
+    });
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await act(async () => held.resolve());
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    const press = within(end).getByRole("button", { name: "Continue" });
+    await act(async () => {
+      press.click();
+      for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    });
+    await flush();
+    await tick(300, 50);
+    await tick(700, 100);
+    await flush();
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("a follow-up stopped before Dispatch had it is named as not carried, and the rest goes on", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    posts += 1;
+    if (posts === 2) {
+      await held.promise;
+      throw new TypeError("Failed to fetch");
+    }
+    return starts(body);
+  });
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await act(async () => held.resolve());
+    await flush();
+    await tick(300, 50);
+    await sendWords(bar, "and DEMO-17 too");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
+      "Not carried: “and DEMO-16 too”. It was stopped before Dispatch had it."
+    );
+    const heading = runView().querySelector<HTMLElement>("[data-plan-turn]")?.textContent ?? "";
+    expect(heading).toContain("and DEMO-17 too");
+    expect(heading).not.toContain("and DEMO-16 too");
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("Try again after a request Dispatch still holds under its key sends that key again", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+    posts += 1;
+    if (posts === 1)
+      throw new ApiError(409, { code: "KEY_IN_FLIGHT", error: "the key's request is in flight" });
+    return starts(body);
+  });
+  try {
+    await startRun(bar);
+    await tick(300, 50);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const keys = bar.sent
+      .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+      .map((one) => one.key);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words after a stop whose call failed stop that run again before they go", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    return starts(body);
+  });
+  let stops = 0;
+  bar.answers.set("PUT /api/v2/going-runs/run-1/state", () => {
+    stops += 1;
+    if (stops <= 2) throw new ApiError(503, { code: "UNAVAILABLE", error: "try later" });
+    return { ...runOf(bar, "run-1"), state: "stopped" };
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await act(async () => held.resolve());
+    await tick(3000, 100);
+    const before = writes(bar, "PUT", "/api/v2/going-runs/run-1/state").length;
+    await sendWords(bar, "set DEMO-16 to P2 as well");
+    await tick(3000, 100);
+    const sent = bar.sent.filter(
+      (one) =>
+        (one.method === "PUT" && one.path === "/api/v2/going-runs/run-1/state") ||
+        (one.method === "POST" && one.path === "/api/v2/going-runs")
+    );
+    const after = sent.slice(-2).map((one) => `${one.method} ${one.path}`);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state").length).toBeGreaterThan(before);
+    expect(after).toEqual(["PUT /api/v2/going-runs/run-1/state", "POST /api/v2/going-runs"]);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+function losesTheResend(bar: Bar, fourth: () => Promise<void> | void = () => undefined): void {
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    posts += 1;
+    if (posts === 2) throw new TypeError("Failed to fetch");
+    if (posts === 3)
+      throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "not the latest run" });
+    if (posts === 4) {
+      await fourth();
+      throw new TypeError("Failed to fetch");
+    }
+    return starts(body);
+  });
+}
+
+test("other words after a lost resend keep the line that says the earlier turns were not carried", async () => {
+  const bar = openBar();
+  losesTheResend(bar);
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await sendWords(bar, "only DEMO-16");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+    await sendWords(bar, "only DEMO-17");
+    expect(wordsOf(lastStart(bar))).toBe("only DEMO-17");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Continue after a lost resend was stopped keeps the line that says the earlier turns were not carried", async () => {
+  const bar = openBar();
+  const held = Promise.withResolvers<void>();
+  losesTheResend(bar, () => held.promise);
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await typeWords(bar, "only DEMO-16");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await act(async () => held.resolve());
+    await flush();
+    await tick(300, 50);
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    const press = within(end).getByRole("button", { name: "Continue" });
+    await act(async () => {
+      press.click();
+      for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    });
+    await flush();
+    await tick(700, 100);
+    await flush();
+    expect(wordsOf(lastStart(bar))).toBe("only DEMO-16");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toContain("Not carried");
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("other words after a failed request keep naming the follow-up that was not carried", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    posts += 1;
+    if (posts === 2) {
+      await held.promise;
+      throw new TypeError("Failed to fetch");
+    }
+    if (posts === 3) throw new TypeError("Failed to fetch");
+    return starts(body);
+  });
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await act(async () => held.resolve());
+    await flush();
+    await tick(300, 50);
+    await sendWords(bar, "and DEMO-17 too");
+    await sendWords(bar, "and DEMO-18 too");
+    expect(wordsOf(lastStart(bar))).toBe("and DEMO-18 too");
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
+      "Not carried: “and DEMO-16 too”. It was stopped before Dispatch had it."
+    );
+  } finally {
+    held.resolve();
     bar.restore();
   }
 });

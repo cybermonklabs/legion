@@ -196,7 +196,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	worded := !goingplan.SameValue(row.Arguments, WithoutWords(row.Arguments))
 	if worded {
-		lost, err := a.S.HidesRunWords(ctx, goingVisibilityActor(caller.Actor), request.Run)
+		lost, err := a.S.HidesRunWords(ctx, caller.Actor, request.Run)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}

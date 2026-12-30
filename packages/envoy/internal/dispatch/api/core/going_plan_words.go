@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -61,7 +62,35 @@ func (b *PlanBackend) NamesHidden(ctx context.Context, typed string, texts []str
 	return hides, nil
 }
 
+const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
+	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+	join going_run_steps s on s.run_id = r.id and s.kind = $2
+	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', ''),
+		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
+	where this.id = $1::uuid`
+
+func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
+	if listed, err := runsMadeFrom(ctx, b.Q, []string{run}); err != nil || len(listed) > 0 {
+		return false, err
+	}
+	var named string
+	if err := b.Q.QueryRow(ctx, goingRunInputNames, run, agentwire.StepTool).Scan(&named); err != nil {
+		return false, err
+	}
+	if named == "" {
+		return false, nil
+	}
+	hides, err := b.NamesHidden(ctx, "", []string{named})
+	return err == nil && hides[0], err
+}
+
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
+	if hidden, err := b.InputsHidden(ctx, plan.Run); err != nil || hidden {
+		if err == nil {
+			err = PlanTargetRefusal()
+		}
+		return err
+	}
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
 	if err != nil {
 		return err

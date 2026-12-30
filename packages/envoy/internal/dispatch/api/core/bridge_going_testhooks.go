@@ -69,7 +69,7 @@ const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
 
-var GoingEndReasonForTest = goingEndReason
+var GoingEndReasonForTest = GoingEndReason
 
 type GoingGrantEndedForTest = GoingGrantEnded
 
@@ -78,8 +78,6 @@ const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
-
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
 
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
@@ -119,8 +117,6 @@ var GoingSourceListAllForTest = (*goingSourceList).all
 type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
-
-var GoingVisibilityActorForTest = goingVisibilityActor
 
 func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
 	return &changeWork{a: f.A, run: f.Run}

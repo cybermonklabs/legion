@@ -39,7 +39,6 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	if refusal != nil {
 		return false, refusal
 	}
-	caller.Actor = goingVisibilityActor(caller.Actor)
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
