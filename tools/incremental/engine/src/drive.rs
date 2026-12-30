@@ -206,7 +206,11 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
             unordered(engine, &plan, &mut now);
             return Ok(now);
         }
-        for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
+        let verdicts = engine.hold(&ready)?;
+        let names: Vec<&str> = ready.iter().map(|unit| unit.unit.as_str()).collect();
+        let number = engine.store().withdrawn()?.number;
+        let left = engine.what_is_left(&names, number, |unit| plan.needs(unit))?;
+        for (unit, verdict) in ready.iter().zip(verdicts) {
             let mut settles = false;
             // It rests on what an output that is put back holds, and nothing can say that before it is back.
             let untold = engine.untold(&unit.unit);
@@ -217,7 +221,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
                     settles = true;
                     Now::Holds(observed_by)
                 }
-                Verdict::Restore { observed_by, outputs } => match engine.foresee(&unit.unit, &outputs)? {
+                Verdict::Restore { observed_by, outputs } => match engine.foresee(&unit.unit, &outputs, &left)? {
                     Foresight::Runs(why) => Now::Runs(why),
                     Foresight::Unplaced(unplaced) => Now::Unplaced(unplaced),
                     // A unit that makes others lists them from the disk, where its outputs are not back yet: those wait.
@@ -242,6 +246,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
             }
             now.insert(unit.unit.clone(), is);
         }
+        engine.tell_what_stays(&left);
     }
 }
 
@@ -831,7 +836,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         let asked: Vec<String> =
             taken.iter().filter(|(_, is)| use_of(is).is_some()).map(|(unit, _)| unit.unit.clone()).collect();
         let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
-        let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
+        let (mut given, mut done) =
+            (self.engine.give_all(&asked, |unit| self.plan.needs(unit))?.into_iter(), Vec::with_capacity(asked.len()));
+        self.is_late |= self.engine.is_old();
         for (unit, verdict) in taken {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made = before.is_some_and(End::did_something);
