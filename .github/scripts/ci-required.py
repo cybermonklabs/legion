@@ -43,6 +43,9 @@ GUIDES = {
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
@@ -65,11 +68,7 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_released_and_closed_test',
 }
 
 
@@ -103,6 +102,9 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
     entries = False
@@ -117,6 +119,13 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
+            script_tests.add('check_biome_design')
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add('check_biome_design_test')
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
+            script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -155,6 +164,11 @@ def related_targets(changed, definitions, script_tests):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if changed & {'', 'bazel/tools'}:
+        targets['packages/daemon'] = {'worker_omp_pin_test'}
+    if 'packages/envoy/natsgrant' in changed:
+        targets['packages/envoy/infra/core'] = {'core_test'}
+        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     for package in targets.keys() & definitions.keys():
@@ -278,7 +292,8 @@ def base_tests(base, packages, related, extra_tests):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests) - KNOWN_FAILURES
+    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
+    return labels.difference(KNOWN_FAILURES)
 
 
 def check_demotions(missing, packages):
@@ -349,9 +364,9 @@ def select(base, head, mode='required'):
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
-        for label in sorted(labels & KNOWN_FAILURES):
+        for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels -= KNOWN_FAILURES
+        labels.difference_update(KNOWN_FAILURES)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])

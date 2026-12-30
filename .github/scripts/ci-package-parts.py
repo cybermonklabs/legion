@@ -45,12 +45,20 @@ def plan(packages):
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         if '' in packages and PROGRAMS + '/listener' in packages:
             return ['tools', 'programs', 'other']
-        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+        if {'', 'scripts', API} <= packages:
+            return ['tools', 'other']
+        cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
+        if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
+                {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
+            return ['programs', 'vets', 'other']
+        if cipher_daemon:
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -84,7 +92,11 @@ def plan(packages):
 def assign(label, parts, *, separate_listener, share_tools):
     package = label[2:].partition(':')[0]
     if separate_listener and package == PROGRAMS + '/listener':
-        return 'api'
+        return 'api' if 'api' in parts else 'vets'
+    if package in {'', 'scripts'} and set(parts) == {
+        'layout', 'web', 'scripts', 'infra', 'tools', 'programs', 'api', 'events', 'vets', 'other',
+    }:
+        return 'vets'
     if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
@@ -116,7 +128,7 @@ def divide(labels, parts):
         sys.exit('Expected distinct parts and a part for the remaining tests.')
     if len(set(labels)) != len(labels):
         sys.exit('Duplicate target in the required selection.')
-    separate_listener = ('programs' in parts and 'api' in parts and
+    separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     buckets = {name: [] for name in parts}
     share_tools = (set(parts) == {'layout', 'web', 'scripts', 'tools', 'other'} and
