@@ -269,7 +269,7 @@ fn signal(name: &str, pids: &[u32]) {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod watched {
     use super::*;
 
@@ -300,7 +300,7 @@ mod watched {
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod watched {
     use super::*;
     use crate::world::{Known, Stamp};
@@ -558,7 +558,7 @@ pub(crate) mod tests {
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are
     /// ([`Watch::results`]). Without that the work's own output is an input of it, and nothing that makes it again can
     /// ever be kept.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
     fn what_the_work_wrote_where_the_results_are_is_no_input() {
         use super::{Watch, recorder};

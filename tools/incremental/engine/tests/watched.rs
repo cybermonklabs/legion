@@ -1,5 +1,5 @@
 //! A plug-in under the recorder. It declares nothing, so each keep here rests on what the engine itself saw.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #![allow(missing_docs)]
 
 mod common;

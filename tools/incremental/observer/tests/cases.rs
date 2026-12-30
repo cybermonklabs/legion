@@ -3,6 +3,9 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+#[cfg(target_arch = "aarch64")]
+#[path = "../src/calls.rs"]
+mod calls;
 mod common;
 mod forms;
 mod outside;
@@ -644,6 +647,8 @@ fn cases() -> Vec<Case> {
         strace.traces = true;
         all.push(strace);
     }
+    // What this machine does not have is no case here: see `forms::is_here`.
+    all.retain(|case| forms::is_here(&case.command));
     all
 }
 
@@ -819,7 +824,9 @@ fn watched() -> Vec<(String, i64)> {
     names.dedup();
     let numbers = NUMBERS.iter().copied().collect::<BTreeMap<_, _>>();
     let number = |name: &str| *numbers.get(name).unwrap_or_else(|| panic!("{name} has no number in NUMBERS"));
-    names.into_iter().map(|name| (name.to_owned(), number(name))).collect()
+    // A call that this machine does not have is no input that a case can rest on.
+    let here = |number: &i64| cfg!(target_arch = "x86_64") || *number < 1 << 40;
+    names.into_iter().map(|name| (name.to_owned(), number(name))).filter(|(_, number)| here(number)).collect()
 }
 
 /// Calls that no case can rest on, each with the reason.
@@ -847,8 +854,15 @@ const NOT_TRIED: &[(&str, &str)] = &[
 const NOT_ON_GVISOR: &[&str] =
     &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
 
+/// libc's numbers, and on aarch64 those of `src/calls.rs` for the calls that it does not have.
+mod sys {
+    #[cfg(target_arch = "aarch64")]
+    pub use super::calls::*;
+    pub use libc::*;
+}
+
 macro_rules! numbers {
-    ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
+    ($($name:ident)*) => { &[$((stringify!($name), sys::$name)),*] };
 }
 
 const NUMBERS: &[(&str, i64)] = numbers! {

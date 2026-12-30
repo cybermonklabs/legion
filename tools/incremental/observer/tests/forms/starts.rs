@@ -9,12 +9,17 @@ use std::path::Path;
 
 const OLD: &str = "#!/bin/sh\necho old";
 const NEW: &str = "#!/bin/sh\necho new";
+/// The loader that the C library names in a program's header.
+#[cfg(target_arch = "x86_64")]
+const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+#[cfg(target_arch = "aarch64")]
+const LOADER: &str = "/lib/ld-linux-aarch64.so.1";
 
 /// A program that the C library linked, with another loader in its header.
 fn with_loader(d: &Path, at: &str, loader: &str) {
     let mut bytes = fs::read("/usr/bin/true").unwrap();
-    let known = b"/lib64/ld-linux-x86-64.so.2\0";
-    let place = bytes.windows(known.len()).position(|part| part == known).expect("a loader in the header");
+    let known = [LOADER.as_bytes(), b"\0"].concat();
+    let place = bytes.windows(known.len()).position(|part| part == known.as_slice()).expect("a loader in the header");
     assert!(loader.len() < known.len(), "{loader} is longer than the one that is there");
     bytes[place..place + known.len()].fill(0);
     bytes[place..place + loader.len()].copy_from_slice(loader.as_bytes());
@@ -61,7 +66,7 @@ pub fn forms() -> Vec<Form> {
     let with_its_loader = move |loader: &'static str| {
         move |d: &Path| {
             linked(loader)(d);
-            fs::copy("/lib64/ld-linux-x86-64.so.2", d.join("loads")).unwrap();
+            fs::copy(LOADER, d.join("loads")).unwrap();
         }
     };
     let scripts = |line: &'static str, is_there: bool| {

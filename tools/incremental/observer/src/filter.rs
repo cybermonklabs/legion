@@ -4,29 +4,30 @@
 //! seen, or on the process itself. Every other call stops, also one that no list here names, so a
 //! call this file does not know becomes a named gap and never passes unseen.
 
+pub use crate::regs::ARCH;
 use libc::*;
 
 pub const RET_TRACE: u32 = 0x7ff0_0000;
 pub const RET_ALLOW: u32 = 0x7fff_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
 pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
-pub const ARCH_X86_64: u32 = 0xc000_003e;
+#[cfg(target_arch = "x86_64")]
 const X32_BIT: u32 = 0x4000_0000;
 
 #[rustfmt::skip]
 const HARMLESS: &[c_long] = &[
     // descriptors already seen
-    SYS_read, SYS_write, SYS_close, SYS_fstat, SYS_poll, SYS_lseek, SYS_pread64, SYS_pwrite64,
-    SYS_readv, SYS_writev, SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2, SYS_select, SYS_pselect6,
-    SYS_ppoll, SYS_dup, SYS_dup2, SYS_dup3, SYS_fsync, SYS_fdatasync, SYS_ftruncate,
+    SYS_read, SYS_write, SYS_close, SYS_fstat, SYS_lseek, SYS_pread64, SYS_pwrite64,
+    SYS_readv, SYS_writev, SYS_preadv, SYS_pwritev, SYS_preadv2, SYS_pwritev2, SYS_pselect6,
+    SYS_ppoll, SYS_dup, SYS_dup3, SYS_fsync, SYS_fdatasync, SYS_ftruncate,
     SYS_fchmod, SYS_fchown, SYS_fallocate, SYS_fadvise64, SYS_readahead, SYS_sendfile, SYS_splice, SYS_tee,
     SYS_vmsplice, SYS_copy_file_range, SYS_sync_file_range, SYS_syncfs, SYS_sync, SYS_close_range,
     SYS_fsetxattr, SYS_fremovexattr,
-    SYS_epoll_create, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_wait, SYS_epoll_pwait, SYS_epoll_pwait2,
+    SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait, SYS_epoll_pwait2,
     SYS_io_setup, SYS_io_destroy, SYS_io_submit, SYS_io_cancel, SYS_io_getevents,
-    SYS_inotify_init, SYS_inotify_init1, SYS_inotify_rm_watch,
+    SYS_inotify_init1, SYS_inotify_rm_watch,
     // new descriptors that name nothing outside
-    SYS_pipe, SYS_pipe2, SYS_socketpair, SYS_eventfd, SYS_eventfd2, SYS_signalfd, SYS_signalfd4,
+    SYS_pipe2, SYS_socketpair, SYS_eventfd2, SYS_signalfd4,
     SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime, SYS_memfd_create,
     // sockets whose peer was seen at connect, or that listen
     SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockname,
@@ -39,9 +40,9 @@ const HARMLESS: &[c_long] = &[
     SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
     SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
-    SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
+    SYS_sigaltstack, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
     SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
-    SYS_getpgrp, SYS_setpgid, SYS_setsid, SYS_arch_prctl, SYS_personality,
+    SYS_setpgid, SYS_setsid, SYS_personality,
     // the identity and the limits the process was given (the record holds them from its start)
     SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups,
     SYS_getrlimit, SYS_setrlimit, SYS_getrusage, SYS_umask, SYS_ioprio_set,
@@ -55,10 +56,20 @@ const HARMLESS: &[c_long] = &[
     // (find, rm -r, grep -r), and no record holds the space (NEVER_SEEN in lib.rs)
     SYS_fstatfs,
     // clocks and random numbers: never watched, and every record says so (NEVER_SEEN in lib.rs)
-    SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep, SYS_gettimeofday, SYS_time, SYS_times,
+    SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep, SYS_gettimeofday, SYS_times,
     SYS_nanosleep, SYS_getitimer, SYS_timer_create,
     SYS_timer_gettime, SYS_timer_getoverrun, SYS_timer_delete, SYS_getrandom,
 ];
+
+/// Those of the list above that only x86_64 has: aarch64 has only their newer forms, which the list names.
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+const HARMLESS_OLD: &[c_long] = &[
+    SYS_poll, SYS_select, SYS_dup2, SYS_epoll_create, SYS_epoll_wait, SYS_inotify_init, SYS_pipe, SYS_eventfd,
+    SYS_signalfd, SYS_pause, SYS_getpgrp, SYS_arch_prctl, SYS_time,
+];
+#[cfg(target_arch = "aarch64")]
+const HARMLESS_OLD: &[c_long] = &[];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -107,13 +118,15 @@ impl Filter {
 pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     let i = |code, jt, jf, k| Insn { code, jt, jf, k };
     let mut p = vec![
-        i(LD, 0, 0, 4), // the architecture: an i386 call stops
-        i(JEQ, 1, 0, ARCH_X86_64),
-        i(RET, 0, 0, stop),
-        i(LD, 0, 0, 0), // the number: an x32 call has the x86_64 architecture and this bit
-        i(JGE, 0, 1, X32_BIT),
+        i(LD, 0, 0, 4), // the architecture: a call of a 32-bit program stops
+        i(JEQ, 1, 0, ARCH),
         i(RET, 0, 0, stop),
     ];
+    // An x32 call has the x86_64 architecture and this bit in its number.
+    #[cfg(target_arch = "x86_64")]
+    p.extend([i(LD, 0, 0, 0), i(JGE, 0, 1, X32_BIT), i(RET, 0, 0, stop)]);
+    #[cfg(target_arch = "aarch64")]
+    p.push(i(LD, 0, 0, 0));
     // The planted fault comes before every test below, so that no later rule can hide it.
     for call in blind {
         p.extend([i(JEQ, 0, 1, *call as u32), i(RET, 0, 0, RET_ALLOW)]);
@@ -192,7 +205,7 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_setsockopt, &[i(LD, 0, 0, 24), i(JEQ, 0, 2, level), i(LD, 0, 0, 32), i(JEQ, 1, 0, what), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
-    let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();
+    let mut nrs: Vec<u32> = HARMLESS.iter().chain(HARMLESS_OLD).map(|n| *n as u32).collect();
     nrs.sort_unstable();
     nrs.dedup();
     let mut at = 0;
@@ -245,7 +258,7 @@ mod tests {
     #[test]
     fn a_call_that_can_bring_something_in_stops() {
         let filter = build(RET_USER_NOTIF, &[]);
-        let answer = |call: c_long, first: u64| filter.answer(call as u32, ARCH_X86_64, [first, 0, 0, 0, 0, 0]);
+        let answer = |call: c_long, first: u64| filter.answer(call as u32, ARCH, [first, 0, 0, 0, 0, 0]);
         for call in [SYS_openat, SYS_mount, SYS_kill, SYS_capget, SYS_fgetxattr, SYS_flistxattr, SYS_pidfd_open, 9999] {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
         }
@@ -256,17 +269,13 @@ mod tests {
             assert_eq!(answer(*call, 0), RET_ALLOW, "call {call}");
             let mut args = [0; 6];
             args[*at as usize] = 77;
-            assert_eq!(filter.answer(*call as u32, ARCH_X86_64, args), RET_USER_NOTIF, "call {call}");
+            assert_eq!(filter.answer(*call as u32, ARCH, args), RET_USER_NOTIF, "call {call}");
         }
         for (signal, wants) in [(0, RET_USER_NOTIF), (SIGURG, RET_ALLOW)] {
-            assert_eq!(filter.answer(SYS_tgkill as u32, ARCH_X86_64, [1, 1, signal as u64, 0, 0, 0]), wants);
+            assert_eq!(filter.answer(SYS_tgkill as u32, ARCH, [1, 1, signal as u64, 0, 0, 0]), wants);
         }
         for (what, wants) in [(F_SETLK, RET_USER_NOTIF), (F_SETLEASE, RET_USER_NOTIF), (F_GETFD, RET_ALLOW)] {
-            assert_eq!(
-                filter.answer(SYS_fcntl as u32, ARCH_X86_64, [1, what as u64, 0, 0, 0, 0]),
-                wants,
-                "fcntl {what}"
-            );
+            assert_eq!(filter.answer(SYS_fcntl as u32, ARCH, [1, what as u64, 0, 0, 0, 0]), wants, "fcntl {what}");
         }
         for (level, what, wants) in [
             (IPPROTO_IPV6, IPV6_V6ONLY, RET_USER_NOTIF),
@@ -274,7 +283,7 @@ mod tests {
             (IPPROTO_TCP, IPV6_V6ONLY, RET_ALLOW),
         ] {
             let args = [3, level as u64, what as u64, 0, 4, 0];
-            assert_eq!(filter.answer(SYS_setsockopt as u32, ARCH_X86_64, args), wants, "option {what} of {level}");
+            assert_eq!(filter.answer(SYS_setsockopt as u32, ARCH, args), wants, "option {what} of {level}");
         }
         // What gives rights away stops, and what cannot is not waited for.
         for call in [SYS_setuid, SYS_setresgid, SYS_setgroups, SYS_capset, SYS_fchdir] {
@@ -293,8 +302,8 @@ mod tests {
         }
         // A planted fault comes before every other rule, so that nothing can hide it.
         let blind = build(RET_USER_NOTIF, &[SYS_openat]);
-        assert_eq!(blind.answer(SYS_openat as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);
-        assert_eq!(blind.answer(SYS_execve as u32, ARCH_X86_64, [0; 6]), RET_USER_NOTIF);
+        assert_eq!(blind.answer(SYS_openat as u32, ARCH, [0; 6]), RET_ALLOW);
+        assert_eq!(blind.answer(SYS_execve as u32, ARCH, [0; 6]), RET_USER_NOTIF);
         assert_eq!(filter.answer(SYS_read as u32, 0x4000_0003, [0; 6]), RET_USER_NOTIF, "a 32-bit call");
     }
 
@@ -307,7 +316,7 @@ mod tests {
             {
                 let wants = if handler == 0 || OF_A_FAULT.contains(&signal) { RET_ALLOW } else { wants };
                 let args = [signal as u64, handler, 0, 8, 0, 0];
-                let answer = filter.answer(SYS_rt_sigaction as u32, ARCH_X86_64, args);
+                let answer = filter.answer(SYS_rt_sigaction as u32, ARCH, args);
                 assert_eq!(answer, wants, "a handler at {handler:#x} for {signal}");
             }
         }
