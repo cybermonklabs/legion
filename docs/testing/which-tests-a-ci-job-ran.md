@@ -30,7 +30,8 @@ Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
-The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
+The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/`.
+For passing attempts, `test-reports/` holds the available XML reports and the Go run and pause lines from the corresponding logs.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
@@ -42,6 +43,7 @@ An applicable row in `bazel/slow-tests.tsv` can supply a limit or lower the runn
 The default is 60 seconds when neither supplies a limit.
 These checks apply to cached reports too.
 The step reports a passing attempt as unreadable when its report is missing, malformed, or contains no runner cases.
+It also reports a Go case as unreadable when its possible times fall on opposite sides of its limit and the attempt log does not show whether the test paused.
 CI keeps native Go case files beside the corresponding XML.
 The timing check reads them for a native Go action with Bazel's placeholder XML and for the native runs listed in a Bun report.
 For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.

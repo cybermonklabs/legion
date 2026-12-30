@@ -1104,7 +1104,7 @@ jobs:
               for output in result.get('testActionOutput', []):
                   name = output.get('name')
                   rig_report = isinstance(name, str) and re.fullmatch(r'test\.outputs/casecap/go-[0-9]+\.jsonl', name)
-                  if (name not in reports and not rig_report) or (name == 'test.log' and not failed_attempt):
+                  if name not in reports and not rig_report:
                       continue
                   uri = output.get('uri', '')
                   report = root / relative / suffix / name
@@ -1115,7 +1115,14 @@ jobs:
                       # A test that sets its own build options has its logs in another configuration's folder.
                       if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
-                          shutil.copyfile(source, report)
+                          if name == 'test.log' and not failed_attempt:
+                              with source.open('rb') as log:
+                                  timing = b''.join(line for line in log
+                                                    if line.lstrip(b'\x16').startswith((b'=== RUN   ', b'=== PAUSE ')))
+                              if timing:
+                                  report.write_bytes(timing)
+                          else:
+                              shutil.copyfile(source, report)
                           copied = True
                   if not copied:
                       print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
@@ -1124,7 +1131,7 @@ jobs:
                       xml = (uri, report.relative_to(dest).as_posix())
               return xml
 
-          # Copy independent XML reports concurrently and keep logs for failed attempts.
+          # Pair each report with the log evidence for the same attempt.
           with ThreadPoolExecutor(max_workers=12) as workers:
               xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')

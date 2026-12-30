@@ -12,7 +12,8 @@ with a summary but no test result. Exit status:
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
      holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
      no test.xml; an attempt with Bazel's own report alone; a build event file without Bazel's
-     last event; or no test.xml at all.
+     last event; a Go case whose log gives no run or pause evidence and whose possible times
+     straddle its limit; or no test.xml at all.
 
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
@@ -58,7 +59,6 @@ MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 RIG_REPORT = re.compile(r"test\.outputs/casecap/go-[0-9]+\.jsonl")
-MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
 GO_CASE_NAME = r"(?:Test|Fuzz|Example)\w*"
 GO_CASE_ID = re.compile(r'\["(' + GO_CASE_NAME + r')"\]')
@@ -290,33 +290,40 @@ def go_samples(root):
         yield top, longest if whole is None else whole, longest, ""
 
 
-def go_times(samples, log, threshold, caps):
-    paused = None
+def go_times(samples, log, legacy_caps, caps):
+    starts = None
     for top, whole, longest, how in samples:
         if whole is None:
             yield top, top, None, how
             continue
-        if whole > min(threshold, caps.get(top, LIMIT)) and whole > longest:
-            if paused is None:
-                paused = read_paused(log)
-            if paused is None:
-                how = MISSING_LOG
-                whole = longest
-            elif top in paused:
+        applicable = [limit for limit in (legacy_caps.get(top), caps.get(top)) if limit is not None]
+        allowed = min(applicable, default=LIMIT)
+        if whole > min(LIMIT, allowed) and whole > longest:
+            if starts is None:
+                starts = go_starts(log)
+            if top not in starts:
+                if longest <= allowed < whole:
+                    yield top, top, None, (f"{log}: test.log has no run or pause evidence for {top}; "
+                                           f"its time could be {longest:.1f} s or {whole:.1f} s against {allowed:g} s")
+                    continue
+                if longest > allowed:
+                    whole = longest
+            elif starts[top]:
                 whole = longest
         yield top, top, whole, how
 
 
-def read_paused(log):
-    if not log.is_file():
-        return None
-    names = set()
-    with log.open(errors="replace") as lines:
-        for line in lines:
-            line = line.lstrip("\x16").rstrip()
-            if line.startswith("=== PAUSE "):
-                names.add(line.removeprefix("=== PAUSE ").strip())
-    return names
+def go_starts(log):
+    starts = {}
+    if log.is_file():
+        with log.open(errors="replace") as lines:
+            for line in lines:
+                line = line.lstrip("\x16").rstrip()
+                if line.startswith("=== PAUSE "):
+                    starts[line.removeprefix("=== PAUSE ").strip()] = True
+                elif line.startswith("=== RUN   "):
+                    starts.setdefault(line.removeprefix("=== RUN   ").strip(), False)
+    return starts
 
 
 def repo_path(path):
@@ -598,13 +605,13 @@ def failed_itself(result):
 
 def judge(dirs, rows, bep=None, case_exceptions=None):
     limits = {(label, case): seconds for (label, case), (seconds, _) in rows.items() if case != TARGET}
-    lowest = defaultdict(lambda: LIMIT)
-    for (label, _), limit in limits.items():
-        lowest[label] = min(lowest[label], limit)
+    legacy_caps = defaultdict(dict)
+    for (label, case), limit in limits.items():
+        legacy_caps[label][case] = limit
     reports, bare = found_reports(dirs, bep)
     attempts, without_results, complete = read_bep(bep) if bep else ({}, [], True)
     refused, unreadable, kinds = [], [], defaultdict(int)
-    timed = over = unknown = target_timed = cached_targets = failed_named = 0
+    timed = over = target_timed = cached_targets = failed_named = 0
     if not complete:
         unreadable.append(f"{bep} ends before Bazel's last event, so the attempts after it are unknown")
     if bep:
@@ -758,7 +765,7 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                     continue
                 cap_owner, caps, directory = policy
                 if kind == "go":
-                    times = go_times(times, xml.with_suffix(".log"), lowest[cap_owner], caps)
+                    times = go_times(times, xml.with_suffix(".log"), legacy_caps[cap_owner], caps)
                 else:
                     times = junit_times(times, directory, caps)
                 for case, identity, took, how in times:
@@ -839,7 +846,6 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
                                    f"row `{label} {WHOLE}` gives: cut it to {limit} s or less")
         for (case, runner, _, cap_owner), (took, how, cached, declared) in sorted(slowest.items()):
             timed += 1
-            unknown += how == MISSING_LOG
             over += took > LIMIT
             limit = limits.get((cap_owner, case))
             source = EXCEPTIONS
@@ -880,7 +886,6 @@ def judge(dirs, rows, bep=None, case_exceptions=None):
           f"not timed: Bazel's own {kinds['bazel']}); "
           f"{native_count} native Go report(s); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
-          f"{unknown} unknown (a parallel test whose suite exceeded a timing limit and whose test.log is missing); "
           f"{target_timed} target(s) with an unreadable report and a recorded attempt time; "
           f"{failed_named} failed target(s) named, not judged; "
           f"{cached_targets} target(s) with at least one attempt from the cache")

@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -253,10 +254,65 @@ class CaseTimes(unittest.TestCase):
                                             rules={"//pkg:go_test": go_action_rule("//pkg:go_test", GO_FRAGMENT)})
                 self.assertEqual(status, expected, output)
 
-    def test_a_missing_log_reads_the_test_as_paused_and_says_so(self):
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))})
-        self.assertEqual(status, 0)
-        self.assertIn("test.log is missing", output)
+    def test_a_missing_log_leaves_an_ambiguous_go_case_unreadable(self):
+        report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
+        for log in (None, "=== RUN   TestOther\n"):
+            with self.subTest(log=log):
+                files = {"logs/pkg/go_test/test.xml": report}
+                if log is not None:
+                    files["logs/pkg/go_test/test.log"] = log
+                status, output = self.judge(files)
+                self.assertEqual(status, 2, output)
+                self.assertIn("slow tests UNREADABLE:", output)
+                self.assertIn("test.log has no run or pause evidence for TestSlow", output)
+
+    def test_hosted_archive_keeps_the_passing_go_attempts_pause_evidence(self):
+        root = Path(slow_tests.__file__).resolve().parent.parent
+        label = "//pkg:go_test"
+        report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
+        for workflow in ("ci.yaml", "main-cache.yaml"):
+            source = (root / ".github/workflows" / workflow).read_text()
+            archive = source.split("      - name: Collect test reports\n", 1)[1]
+            archive = archive.split("      - name: Check for slow test cases\n", 1)[0]
+            archive = textwrap.dedent(archive.split("        run: |\n", 1)[1])
+            for log, status, message in (
+                ("=== RUN   TestSlow\n", 1, "TestSlow took 70.0 s"),
+                ("=== PAUSE TestSlow\n", 0, "0 refused, 0 unreadable"),
+                (None, 2, "test.log has no run or pause evidence"),
+            ):
+                with self.subTest(workflow=workflow, log=log), tempfile.TemporaryDirectory() as scratch:
+                    runner = Path(scratch)
+                    testlogs = runner / "bazel-out/k8-fastbuild/testlogs"
+                    fixture = testlogs / "pkg/go_test"
+                    fixture.mkdir(parents=True)
+                    xml, test_log = fixture / "test.xml", fixture / "test.log"
+                    xml.write_text(report)
+                    if log is not None:
+                        test_log.write_text("fixture output outside the timing record\n" + log)
+                    (runner / "testlogs-path").write_text(str(testlogs))
+                    dest = runner / "bazel-bep"
+                    dest.mkdir()
+                    bep = dest / "bep.json"
+                    event = result(label, status="PASSED", testAttemptDurationMillis="71000", testActionOutput=[
+                        {"name": "test.xml", "uri": xml.as_uri()},
+                        {"name": "test.log", "uri": test_log.as_uri()},
+                    ])
+                    bep.write_text("".join(json.dumps(row) + "\n" for row in (event, summary(label, "PASSED"), LAST_EVENT)))
+                    collect = subprocess.run(["bash", "-c", archive], env={**os.environ, "RUNNER_TEMP": scratch},
+                                             capture_output=True, text=True)
+                    self.assertEqual(collect.returncode, 0, collect.stdout + collect.stderr)
+                    archived = dest / "test-reports/pkg/go_test/test.log"
+                    if log is not None:
+                        self.assertTrue(archived.is_file(), "passing Go attempt lost its timing lines during archive")
+                        self.assertEqual(archived.read_text(), log)
+                    rows = runner / "slow-tests.tsv"
+                    rows.write_text(f"{label}\t*\t80\tfixture\n")
+                    verdict = subprocess.run([
+                        sys.executable, "-I", str(root / "bazel/slow_tests.py"), "cases", "--bep", str(bep),
+                        "--exceptions", str(rows), str(dest / "test-reports"), str(dest / "failed-tests"),
+                    ], capture_output=True, text=True)
+                    self.assertEqual(verdict.returncode, status, verdict.stdout + verdict.stderr)
+                    self.assertIn(message, verdict.stdout)
 
     def test_an_unlisted_bun_case_over_60_s_is_refused_by_name(self):
         label = "//pkg:bun_test"
