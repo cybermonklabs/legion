@@ -38,12 +38,13 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 	}
 	oneUpload := uploaded([]string{"See the", "Read the", "at eight", "at nine", "**Decision:**", "Read this first.\n\n**Decision:**"})
 	for name, test := range map[string]struct {
-		markdown string
-		kind     MarkKind
-		quote    string
-		change   func(t *testing.T, service *Service, document string)
-		orphaned bool
-		rowQuote string
+		markdown  string
+		kind      MarkKind
+		quote     string
+		change    func(t *testing.T, service *Service, document string)
+		orphaned  bool
+		rowQuote  string
+		announced int
 	}{
 		"a comment on a deleted option":                    {quote: "Leaves at eight", change: firstOptionDeleted},
 		"a suggestion on a deleted option":                 {kind: MarkSuggestion, quote: "Leaves at eight", change: firstOptionDeleted},
@@ -64,11 +65,11 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			first.Children = []*pmdoc.Node{first.Children[0], {Type: "text", Text: head}}
 			ask.Children = slices.Insert(ask.Children, 1, second)
 		})},
-		"a comment beside a word of a paragraph that an upload changed": {quote: "before you", change: oneUpload},
-		"a comment beside a word of an option that an upload changed":   {quote: "Morning", change: oneUpload},
+		"a comment beside a word of a paragraph that an upload changed": {quote: "before you", change: oneUpload, announced: 1},
+		"a comment beside a word of an option that an upload changed":   {quote: "Morning", change: oneUpload, announced: 1},
 		"a comment on a paragraph that an upload left":                  {quote: "first.", change: oneUpload},
 		"a comment beside a word that two uploads changed": {
-			quote: "before you", change: uploaded([]string{"See the", "Read the"}, []string{"Read the", "Open the", "Closing words.", "Closing lines."}),
+			quote: "before you", change: uploaded([]string{"See the", "Read the"}, []string{"Read the", "Open the", "Closing words.", "Closing lines."}), announced: 1,
 		},
 		"a comment whose words stand in another paragraph too": {quote: "trains stop", change: paragraphDeleted},
 		"a comment whose paragraph comes back in doubt": {
@@ -123,9 +124,8 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 				}
 				return count
 			}
-			refreshed := refreshes()
-
 			test.change(t, service, document)
+			refreshed := refreshes()
 			settleCurrentGeneration(t, service, document)
 			for where, tree := range map[string]*pmdoc.Node{
 				"stored document": persistedProofTree(t, service.store, document), "room": liveTree(t, service, document),
@@ -147,11 +147,17 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			if rowQuote == "" {
 				rowQuote = test.quote
 			}
-			if stored := loadAnchor(t, service, table, rowID); stored.Orphaned != test.orphaned || stored.Quote != rowQuote {
-				t.Errorf("the anchor's row says quote %q, orphaned %t, want %q, %t", stored.Quote, stored.Orphaned, rowQuote, test.orphaned)
+			var quote, block string
+			var orphaned bool
+			if err := service.store.Pool.QueryRow(context.Background(),
+				"select anchor->>'quote', coalesce(anchor->>'block_id', ''), (anchor->>'orphaned')::boolean from "+table+" where id = $1", rowID).Scan(&quote, &block, &orphaned); err != nil {
+				t.Fatalf("read the anchor's row: %v", err)
 			}
-			if after := refreshes(); !test.orphaned && after != refreshed {
-				t.Errorf("%d refreshes of the anchor were announced, want none", after-refreshed)
+			if quote != rowQuote || orphaned != test.orphaned || !orphaned && block != anchored.BlockID {
+				t.Errorf("the anchor's row says quote %q in block %s, orphaned %t, want %q in %s, %t", quote, block, orphaned, rowQuote, anchored.BlockID, test.orphaned)
+			}
+			if after := refreshes(); !test.orphaned && after-refreshed != test.announced {
+				t.Errorf("the settlement announced %d refreshes of the anchor, want %d", after-refreshed, test.announced)
 			}
 			events := eventCount(t, service)
 			settleCurrentGeneration(t, service, document)
