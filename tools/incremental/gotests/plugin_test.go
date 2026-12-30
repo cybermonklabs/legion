@@ -233,6 +233,18 @@ func (h *host) environ() []string {
 	return append(append(kept, "XDG_CACHE_HOME="+h.cache), h.env...)
 }
 
+// value is what env gives to this variable.
+func (h *host) value(name string) string {
+	h.t.Helper()
+	for _, one := range slices.Backward(h.env) {
+		if value, is := strings.CutPrefix(one, name+"="); is {
+			return value
+		}
+	}
+	h.t.Fatalf("env gives no %s", name)
+	return ""
+}
+
 var buildCache = sync.OnceValue(func() string {
 	cmd := exec.Command("go", "env", "GOCACHE")
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "XDG_CACHE_HOME=") })
@@ -529,6 +541,7 @@ func edits(h *host, settle func() []string) {
 }
 
 func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	h.args = append(h.args, "-together")
 	h.settle()
@@ -543,6 +556,7 @@ func TestTestsThatDoNotChangeEachOtherAreKeptWithWhatTheyShare(t *testing.T) {
 
 // No code writes the variable: a method makes the value once, behind the pointer that the variable holds.
 func TestATestThatIsGivenAValueThatAMethodMadeDependsOnWhatMadeIt(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n\nimport \"sync\"\n\ntype cache struct {\n\tonce sync.Once\n\tsaid string\n}\n\nvar kept = &cache{}\n\nfunc (c *cache) Load() string {\n\tc.once.Do(func() { c.said = fetch() })\n\treturn c.said\n}\n\nfunc fetch() string { return \"fetched\" }\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(kept.Load()) }\n\nfunc TestSecond(t *testing.T) { t.Log(kept.Load()) }\n\nfunc TestThird(t *testing.T) {}\n",
@@ -559,6 +573,7 @@ func TestATestThatIsGivenAValueThatAMethodMadeDependsOnWhatMadeIt(t *testing.T) 
 }
 
 func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n")
 	for test, ended := range h.settle() {
@@ -572,6 +587,7 @@ func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
 }
 
 func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	h.args = append(h.args, "-together")
 	h.write("ends_test.go", "package project\n\nimport \"testing\"\n\nfunc TestPanics(t *testing.T) { panic(\"no\") }\n\nfunc TestZLast(t *testing.T) {}\n")
@@ -614,6 +630,7 @@ func TestIsKilled(t *testing.T) {
 `
 
 func TestATestThatEndsItsProcessIsSaidWithHowItEnded(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": ends})
 	h.settle()
 	for test, want := range map[string]string{
@@ -657,6 +674,7 @@ func (s *slow) Write(text []byte) (int, error) {
 
 // Whoever takes the output of the plug-in can be busy for longer than a program that a test leaves may hold the output of the test.
 func TestATestIsHeardHoweverLateItsOutputIsTaken(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": says})
 	h.args = append(h.args, "-timeout", "30s")
 	h.stderr = &slow{wait: limits{time: 30 * time.Second}.leftover() + 2*time.Second}
@@ -674,6 +692,7 @@ func (h *host) binary(of string, n int) string {
 // The engine asks about the files that a test used when it takes the end of the test, and that can be after the plug-in has said the last word
 // of the run.
 func TestTheBinaryStaysUntilTheEngineHasSaidItsLastWord(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p.go": "package project\n\nfunc one() int { return 1 }\n", "p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { t.Log(one()) }\n"})
 	of, _, _ := strings.Cut(root, " ")
 	at := func(n int) string { return h.binary(of, n) }
@@ -726,6 +745,7 @@ func TestTheBinaryStaysUntilTheEngineHasSaidItsLastWord(t *testing.T) {
 // The engine has as many run requests open at most as the plug-in says, and takes the plug-in's lines in their order. So each new request
 // says how many ends it has taken, and the binaries of these can go: a run of many packages has no room for all of them.
 func TestABinaryGoesOnceTheEngineHasTakenTheEndOfEachRunFromIt(t *testing.T) {
+	t.Parallel()
 	passes := "package p\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\nfunc TestTwo(t *testing.T) {}\n"
 	began, let := filepath.Join(t.TempDir(), "began"), filepath.Join(t.TempDir(), "go on")
 	h := only(t, map[string]string{"b/p_test.go": passes, "c/p_test.go": passes, "d/p_test.go": passes, "a/p_test.go": `package p
@@ -822,6 +842,7 @@ func TestOne(t *testing.T) {
 
 // Each test uses its binary after its own start, so the engine asks about that file at the end of the test.
 func TestTestsThatUseTheirOwnBinaryAreKeptHoweverManyPackagesThereAre(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	files := map[string]string{}
 	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
@@ -856,6 +877,7 @@ func TestStartsItself(t *testing.T) {
 // The engine kills a plug-in that takes too long and starts another, which would share the tree with the first
 // one's tests.
 func TestATestEndsWithThePluginThatStartedIt(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	h.write("waits_test.go", waits)
 	c := h.start()

@@ -13,6 +13,7 @@ import (
 // What the user sees of a run is what go test -v prints, and the outcome of a test is what the testing package said, whatever a test
 // logs.
 func TestTheOutputOfATestIsAsGoTestPrintsIt(t *testing.T) {
+	t.Parallel()
 	const how = "OF_THE_EVENTS"
 	if os.Getenv(how) != "" {
 		t.Error("two\nlines")

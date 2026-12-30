@@ -64,12 +64,15 @@ func only(t *testing.T, files map[string]string) *host {
 	return h
 }
 
+// run does both edits, each in a project of its own, beside each other and beside other tests.
 func (d doubt) run(t *testing.T) {
+	t.Parallel()
 	for _, way := range []struct {
 		name string
 		edit func(*host)
 	}{{"sees", d.sees}, {"misses", d.miss}} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
 			h := only(t, d.files)
 			h.args, h.env = append(h.args, d.args...), append(h.env, d.env...)
 			if d.make != nil {
@@ -231,6 +234,7 @@ func TestDoubtAPointerVariableThatAMethodFills(t *testing.T) {
 
 // The control of the test above: the same project with the value in the variable is seen.
 func TestDoubtControlAValueVariableThatAMethodFillsIsSeen(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"table.go":      "package project\n\ntype Table struct{ word string }\n\nvar table Table\n\nfunc (t *Table) Word() string {\n\tif t.word == \"\" {\n\t\tt.word = compute()\n\t}\n\treturn t.word\n}\n\nfunc compute() string { return \"one\" }\n",
 		"table_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(table.Word()) }\n\nfunc TestSecond(t *testing.T) {\n\tif got := table.Word(); got != \"one\" {\n\t\tt.Fatal(got)\n\t}\n}\n",
@@ -534,6 +538,7 @@ func TestLabel(t *testing.T) {
 
 // Three functions of the runtime are known. With a fourth one nobody knows what a test can ask, so none is kept.
 func TestAFourthFunctionOfTheRuntimeBehindANameKeepsNoTest(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\ntype stack struct{ of []uintptr }\n\n//go:linkname stacks runtime.pprof_goroutineProfileWithLabels\nfunc stacks(p []stack, labels []unsafe.Pointer) (n int, ok bool)\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) { put(label()) }\n",
@@ -674,6 +679,7 @@ func (h *host) green(test string) (rounds int, now string) {
 
 // Of two results under one name the last counts. The process then ends with 1, which is laid to another test.
 func TestDoubtAFailureUnderANameThatAlsoPasses(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"p.go":          "package project\n",
 		"p_test.go":     "package project\n\nimport \"testing\"\n\nfunc TestSame(t *testing.T) { t.Fatal(\"no\") }\n\nfunc TestOther(t *testing.T) { t.Fatal(\"not yet\") }\n",
@@ -698,6 +704,7 @@ func TestDoubtAFailureUnderANameThatAlsoPasses(t *testing.T) {
 
 // TestMain judges the process after its tests, and what it says is lost where some other test failed as well.
 func TestDoubtWhatTestMainSaysAfterTheTests(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nvar leaks int\n\nfunc TestMain(m *testing.M) {\n\tcode := m.Run()\n\tif code == 0 && leaks > 0 {\n\t\tcode = 1\n\t}\n\tos.Exit(code)\n}\n\nfunc TestLeaks(t *testing.T) { leaks++ }\n\nfunc TestOther(t *testing.T) { t.Fatal(\"not yet\") }\n",
@@ -727,6 +734,7 @@ func TestDoubtWhatTestMainSaysAfterTheTests(t *testing.T) {
 
 // Where tests share a process, an end with an error says nothing of the tests that passed.
 func TestAPassInAProcessThatEndedWithAnErrorIsNotKept(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestPasses(t *testing.T) {}\n\nfunc TestFails(t *testing.T) { t.Fatal(\"no\") }\n",
@@ -742,6 +750,7 @@ func TestAPassInAProcessThatEndedWithAnErrorIsNotKept(t *testing.T) {
 
 // In a shared process the end with an error is the end of all its tests, so it cannot say which name failed.
 func TestAFailureStaysUnderANameThatPassesLaterInASharedProcess(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":          "package project\n",
 		"p_test.go":     "package project\n\nimport \"testing\"\n\nfunc TestSame(t *testing.T) { t.Fatal(\"no\") }\n\nfunc TestOther(t *testing.T) { t.Fatal(\"no\") }\n",
@@ -757,6 +766,7 @@ func TestAFailureStaysUnderANameThatPassesLaterInASharedProcess(t *testing.T) {
 // What held. Each edit changes what one test sees, by a way that its own source does not show.
 
 func TestDoubtTheseEditsAreSeen(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"kit/kit.go": "package kit\n\ntype Color int\n\nconst (\n\tRed Color = iota\n\tGreen\n\tBlue\n)\n\ntype Base struct{ n int }\n\ntype Box struct {\n\tBase\n\tLabel string `json:\"label\"`\n}\n\nfunc New() any { return Box{Label: \"x\"} }\n\n" +
 			"type Inner struct{ A int32 }\n\ntype Outer struct{ In Inner }\n\nvar Limit = 1\n\nvar Twice = Limit * 2\n\nvar Table = map[string]int{\"a\": 1}\n\nvar Start = \"one\"\n\nvar Ptr = &Start\n\ntype Alias = Inner\n\nfunc Zero[T any]() (z T) { return z }\n\nconst Untyped = 7\n\n" +
@@ -838,6 +848,7 @@ func TestDoubtAVariableThatTheStandardLibraryReadsOnce(t *testing.T) {
 
 // A program that a test starts and leaves can hold the test's standard output open, and the plug-in reads that to its end.
 func TestDoubtAProgramThatATestLeavesRunning(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestStarts(t *testing.T) {\n\tcmd := exec.Command(\"sleep\", \"90\")\n\tcmd.Stdout = os.Stdout\n\tif err := cmd.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
@@ -852,6 +863,7 @@ func TestDoubtAProgramThatATestLeavesRunning(t *testing.T) {
 
 // go test waits a tenth of the time limit for the output, and so for a program that holds it for a while.
 func TestAProgramThatHoldsTheOutputAsLongAsGoTestAllowsFailsNoTest(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestStarts(t *testing.T) {\n\tcmd := exec.Command(\"sleep\", \"8\")\n\tcmd.Stdout = os.Stdout\n\tif err := cmd.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",

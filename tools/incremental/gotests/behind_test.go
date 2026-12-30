@@ -50,6 +50,7 @@ func (h *host) kept(engine, store string) {
 // A module of the workspace that no package of the binary comes from can still decide the version of one
 // that is in it.
 func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := newHost(t)
 	h.unset = []string{"GOFLAGS", "GOWORK"}
@@ -96,6 +97,7 @@ func TestTheAnalysisNamesEachPlaceWhereAWorkspaceIsLookedFor(t *testing.T) {
 
 // The go command finds the file of its settings through a variable that go env does not list.
 func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := newHost(t)
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
@@ -126,6 +128,7 @@ func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
 
 // A plug-in lives for a whole build, and somebody can edit a file at any time in it.
 func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	c := h.start()
 	const asker = "example.com/project"
@@ -143,6 +146,7 @@ func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
 // One request can hold an old question and the list of units, in either order. A source can also change just after the engine
 // found that a value still holds, which it then hands over.
 func TestAllAnswersOfOneRequestAreOfOneLook(t *testing.T) {
+	t.Parallel()
 	const asker = "example.com/project"
 	area, list := own(kindCode, "example.com/project/shape.(Square).Area"), question{kind: "units"}
 	binary := own(kindBinary, asker)
@@ -178,6 +182,7 @@ func TestAllAnswersOfOneRequestAreOfOneLook(t *testing.T) {
 // The plug-in asks the go command for its settings twice before it reads the sources, and once more before it takes the time
 // of each file. This go command changes a source just before it answers that third question.
 func TestAnEditDuringTheAnalysisIsSeenByTheNextRequest(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	goes, err := exec.LookPath("go")
 	if err != nil {
@@ -211,6 +216,7 @@ func TestAnEditDuringTheAnalysisIsSeenByTheNextRequest(t *testing.T) {
 
 // The marks are of the sources that the rewriter read, and the answers of those that the analysis read.
 func TestAnEditWhileTheBinaryIsBuiltLeavesNoCompleteRecord(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	rewriter := h.args[1]
 	h.args[1] = filepath.Join(t.TempDir(), "rewrite")
@@ -242,6 +248,7 @@ func TestAnEditWhileTheBinaryIsBuiltLeavesNoCompleteRecord(t *testing.T) {
 
 // Another rewriter marks other code, and a record made on somebody's word is worth nothing without it.
 func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	versions := map[string]string{}
 	add := func(what string) {
@@ -265,6 +272,7 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 
 // Where an analysis looked through the names of a repository's files, a new file there can change it.
 func TestAnAnalysisThatSearchedTheRepositoryRestsOnItsNames(t *testing.T) {
+	t.Parallel()
 	root := project(t)
 	for _, searched := range []string{"", root} {
 		rests, _, err := restsOn(t.Context(), root, &analysis.Binary{Repository: searched}, map[string]string{})
@@ -280,6 +288,7 @@ func TestAnAnalysisThatSearchedTheRepositoryRestsOnItsNames(t *testing.T) {
 // The answer for the names of a repository's files rests on what git reads them from, so whatever changes
 // the answer changes one of those files.
 func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("there is no git here")
 	}
@@ -327,6 +336,7 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 }
 
 func TestASettingOfGoMayBeEmpty(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n"})
 	h.env = append(h.env, "GOFLAGS=")
 	if ran := h.settle(); ran["TestP"] != "done" {
@@ -357,6 +367,7 @@ func aged(t *testing.T, root string) {
 // Whoever asks git for the state of the tree makes a lock file in .git, and the go command does so for the version that it
 // writes into a program. That is no edit, or no analysis would ever hold.
 func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("there is no git here")
 	}
@@ -397,27 +408,24 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 // go test keeps a result by the log that the test binary writes of what the test looked at. The log of a recorded binary is that
 // of the plain one, and what the hook does itself is not in it.
 func TestTheLogForGoTestIsThatOfThePlainBinary(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"data.txt":  "one",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestLooks(t *testing.T) {\n\tif _, err := os.ReadFile(\"data.txt\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(\"none\"); err == nil || os.Getenv(\"HOME\") == \"\" {\n\t\tt.Fatal(err)\n\t}\n\tif err := os.Chdir(\"..\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
 	})
 	dir := t.TempDir()
 	recorded, plain := filepath.Join(dir, "recorded.test"), filepath.Join(dir, "plain.test")
-	t.Chdir(h.root)
-	t.Setenv("GOWORK", "off")
-	if err := prepare([]string{"-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
+	if err := h.prepare("-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis")); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", "test", "-c", "-o", plain, ".").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
+	h.goes("test", "-c", "-o", plain, ".")
 	log := func(binary, marks string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		file := filepath.Join(t.TempDir(), "log")
 		cmd := exec.CommandContext(ctx, binary, "-test.count=1", "-test.testlogfile="+file)
-		cmd.Env = append(os.Environ(), hookVariables+"RAW="+marks, hookVariables+"WHOLE=1")
+		cmd.Dir, cmd.Env = h.root, append(os.Environ(), hookVariables+"RAW="+marks, hookVariables+"WHOLE=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", binary, err, out)
 		}
@@ -445,6 +453,7 @@ func TestTheLogForGoTestIsThatOfThePlainBinary(t *testing.T) {
 // The tests of the package that the hook is a copy of start their own binary with the variables of that package, and read what it
 // writes. The copy in that binary has variables of its own, so it writes nothing there.
 func TestTheVariablesOfTheHooksPackageSayNothingToItsCopy(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p_test.go": `package project
 
 import (

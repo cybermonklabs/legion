@@ -191,6 +191,7 @@ func TestHelper(t *testing.T)       { if os.Getenv("HELPER") != "" { Here() } }
 }
 
 func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
+	t.Parallel()
 	h := only(t, asking)
 	if h.settle(); len(h.records) != 28 {
 		t.Fatalf("%d of 28 tests ran", len(h.records))
@@ -252,6 +253,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 
 // A test that is told a whole path can look into the first checkout from another one. The others are kept there.
 func TestInAnotherCheckoutOnlyATestRunsThatUsesAWholePath(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"data.txt": "one",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"syscall\"\n\t\"testing\"\n)\n\n" +
@@ -276,6 +278,7 @@ func TestInAnotherCheckoutOnlyATestRunsThatUsesAWholePath(t *testing.T) {
 
 // C of the project or of a module can read PWD, and tells nobody.
 func TestInAnotherCheckoutATestWithCInItsBinaryRuns(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
 	w := watch(t, foreign)
 	w.env = append(w.env, "CGO_ENABLED=1")
@@ -297,6 +300,7 @@ func (h *host) asks(test string, q question) bool {
 }
 
 func TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem(t *testing.T) {
+	t.Parallel()
 	h := only(t, asking)
 	h.settle()
 	for name := range maps.Keys(h.records) {
@@ -313,6 +317,7 @@ func TestOnlyATestThatCanSeeTheProcessorsOfTheMachineAsksForThem(t *testing.T) {
 
 // An init function has a number for a name, and each test of the binary depends on what it was given.
 func TestAPlaceThatAPackageAskedForAsItStarted(t *testing.T) {
+	t.Parallel()
 	const asks = "package project\n\nimport \"runtime\"\n\nvar Name string\n\nfunc init() { pc, _, _, _ := runtime.Caller(0); Name = runtime.FuncForPC(pc).Name() }\n"
 	for name, edit := range map[string]func(*host){
 		"a line more":                      editing("b.go", "\nfunc init()", "\n\nfunc init()"),
@@ -332,6 +337,7 @@ func TestAPlaceThatAPackageAskedForAsItStarted(t *testing.T) {
 
 // A runtime that nobody has read can have other ways to say the same.
 func TestWithAGoThatIsNotKnownNoTestIsKept(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n"})
 	goes, err := exec.LookPath("go")
 	if err != nil {
@@ -453,6 +459,7 @@ func (h *host) removeAll(name string) {
 // The runtime asks the kernel for the processors of the machine as each program starts, and no test rests on that. So whatever
 // uses the number has to be read, and a file that uses it belongs on the list.
 func TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown(t *testing.T) {
+	t.Parallel()
 	goroot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -487,6 +494,7 @@ func TestEachFileOfTheRuntimeThatUsesTheProcessorsOfTheMachineIsKnown(t *testing
 
 // Each function of Go that is changed says so, and a way to it that is not on the list shows here as well.
 func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
+	t.Parallel()
 	ways := map[string]struct{ code, of string }{
 		"Stack":            {"runtime.Stack(make([]byte, 99), true)", kindWhole},
 		"DebugStack":       {"debug.Stack()", kindWhole},
@@ -557,8 +565,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 	// The places in a stack can make a test rest on the whole binary too, and would hide a function that says nothing.
 	dir := t.TempDir()
 	recorded := filepath.Join(dir, "recorded.test")
-	t.Chdir(h.root)
-	if err := prepare([]string{"-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
+	if err := h.prepare("-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis")); err != nil {
 		t.Fatal(err)
 	}
 	for name, way := range ways {
@@ -567,7 +574,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 		}
 		raw := filepath.Join(dir, name)
 		cmd := exec.Command(recorded, "-test.count=1", "-test.run=^Test"+name+"$")
-		cmd.Env = append(os.Environ(), hookVariables+"RAW="+raw, hookVariables+"WHOLE=1")
+		cmd.Dir, cmd.Env = h.root, append(os.Environ(), hookVariables+"RAW="+raw, hookVariables+"WHOLE=1")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
@@ -591,6 +598,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 
 // go.mod can name another Go than the installed one. What is changed of the runtime has to be of the Go that builds the test.
 func TestTheGoThatTheModuleNamesGetsTheChangedRuntime(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p_test.go": "package project\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n)\n\nfunc TestP(t *testing.T) { runtime.Caller(0) }\n"})
 	h.edit("go.mod", "go 1.24\n", "go 1.24\n\ntoolchain go1.99.0\n")
 	goroot := anotherGo(h, "")
@@ -711,6 +719,7 @@ func TestACompilerThatFailedOnceIsAskedAgain(t *testing.T) {
 }
 
 func TestWhichDeclarationsStandAtAPlace(t *testing.T) {
+	t.Parallel()
 	place := func(file string, from, to int) *analysis.Place {
 		return &analysis.Place{File: file, From: from, To: to}
 	}
@@ -752,6 +761,7 @@ func TestWhichDeclarationsStandAtAPlace(t *testing.T) {
 }
 
 func TestAModuleThatReadsTheEntryOfAFrameIsFound(t *testing.T) {
+	t.Parallel()
 	const frame, field = "func F(f runtime.Frame) uintptr { return f.PC }\n", "func G() { x.Entry = 1 }\n"
 	for name, c := range map[string]struct {
 		files    []string
@@ -783,6 +793,7 @@ func TestAModuleThatReadsTheEntryOfAFrameIsFound(t *testing.T) {
 }
 
 func TestWithTrimmedPathsAPlaceIsFoundToo(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"first.go": asking["first.go"], "sub/sub.go": asking["sub/sub.go"],
 		"p_test.go": "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/project/sub\"\n)\n\nfunc TestHere(t *testing.T) { Here() }\n\nfunc TestSub(t *testing.T) { sub.Here() }\n"})
 	h.env = append(h.env, "GOFLAGS=-trimpath")

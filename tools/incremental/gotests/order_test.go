@@ -291,12 +291,12 @@ func takesOver(t *testing.T) {
 
 // A package can change in its TestMain how many of its tests run at once. go test asks for that number after TestMain.
 func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
+	t.Parallel()
 	text := counted
 	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
 		text += "func Test" + name + "(t *testing.T) { t.Parallel(); meets(t) }\n"
 	}
-	h := only(t, map[string]string{"c_test.go": text})
-	args := h.args
+	project := only(t, map[string]string{"c_test.go": text})
 	for _, one := range []struct {
 		way         string
 		usual, with int
@@ -315,6 +315,10 @@ func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
 				want = one.with
 			}
 			t.Run(fmt.Sprintf("%s %v", one.way, given), func(t *testing.T) {
+				t.Parallel()
+				h := *project
+				h.t, h.args, h.records, h.cache = t, append(slices.Clone(h.args), given...), map[string]kept{}, t.TempDir()
+				t.Cleanup(func() { openPlaces(h.cache) })
 				there := func() []string {
 					dir := t.TempDir()
 					if err := os.Mkdir(filepath.Join(dir, "in"), 0o755); err != nil {
@@ -328,7 +332,7 @@ func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Errorf("go test: %v\n%s", err, out)
 				}
-				h.env, h.args, h.records = there(), append(slices.Clone(args), given...), map[string]kept{}
+				h.env = there()
 				words := h.settleAll()
 				if len(words) != 8 {
 					t.Errorf("%d tests ended, want 8: %v", len(words), words)
@@ -345,6 +349,7 @@ func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
 
 // The plug-in reads the number while the test runs. That is no part of what the test used, so nothing makes it run again.
 func TestATestWhoseProcessSaidItsNumberIsKept(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"n_test.go": `package project
 
 import (
@@ -377,6 +382,7 @@ func TestC(t *testing.T) { t.Parallel() }
 // go test runs as many packages beside each other as -p says. Here each test waits until three of the four are there, and fails
 // where the fourth comes too.
 func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
+	t.Parallel()
 	if runtime.GOMAXPROCS(0) < 4 {
 		t.Skip("the engine opens no more requests at once than there are processors, so three would run whatever -p says")
 	}
@@ -435,6 +441,7 @@ func TestMeets(t *testing.T) {
 
 // The engine can ask for tests of one package in several requests, with none of them ended yet.
 func TestTwoRequestsForOnePackageKeepItsOrder(t *testing.T) {
+	t.Parallel()
 	h := only(t, orderly)
 	file := filepath.Join(t.TempDir(), "order")
 	h.env = append(h.env, "ORDER="+file)

@@ -53,6 +53,7 @@ func terminal(t *testing.T) (there *os.File, end func() string) {
 // way that shows. No test sees it here: it gets a pipe, as under go test. So a caller can leave that out, and what was recorded in a
 // Job, which has no terminal, holds for a person at one.
 func TestWhatRanWithoutATerminalHoldsAtOne(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := only(t, map[string]string{"p_test.go": `package project
 
@@ -101,6 +102,7 @@ func TestAsks(t *testing.T) {
 // A pipe hides no terminal from a test that opens it by its name. A Job has none to open. A person has one, also where the standard
 // error of the engine goes to a file. So what such a test did at the one place does not hold at the other.
 func TestATestThatOpensTheTerminalItselfHoldsOnlyWhereItIsTheSame(t *testing.T) {
+	t.Parallel()
 	const none, all, noErrors = "without a terminal", "at a terminal", "at a terminal, with the standard error in a file"
 	engine := program(t)
 	for _, at := range []string{all, noErrors} {

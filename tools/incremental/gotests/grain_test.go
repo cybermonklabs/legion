@@ -127,6 +127,7 @@ func source(pkg, body string) string {
 }
 
 func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
+	t.Parallel()
 	h := newHost(t)
 	put := func(g grain, name, body string) {
 		if strings.HasSuffix(name, ".go") {

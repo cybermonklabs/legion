@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,21 +15,31 @@ import (
 // prepared builds the binary of the project as it is now, and makes it what the plug-in is started with.
 func (h *host) prepared(tests ...string) {
 	h.t.Helper()
-	h.t.Chdir(h.root)
 	out := h.t.TempDir()
 	binary, analysis := filepath.Join(out, "test"), filepath.Join(out, "analysis")
 	rewriter := h.args[1]
 	if h.rewriter != "" {
 		rewriter = h.rewriter
 	}
-	if err := prepare([]string{"-rewrite", rewriter, "-binary", binary, "-analysis", analysis, "."}); err != nil {
+	if err := h.prepare("-rewrite", rewriter, "-binary", binary, "-analysis", analysis); err != nil {
 		h.t.Fatal(err)
 	}
 	h.rewriter, h.args = rewriter, append([]string{"-binary", binary, "-analysis", analysis}, tests...)
 }
 
+// prepare runs gotests prepare for the package at the root, in a process of its own.
+func (h *host) prepare(args ...string) error {
+	cmd := exec.Command(os.Args[0], slices.Concat([]string{"prepare"}, args, []string{"."})...)
+	cmd.Dir, cmd.Env = h.root, append(h.environ(), "GOTESTS_PLUGIN=1")
+	if said, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w\n%s", err, said)
+	}
+	return nil
+}
+
 // There is no go command, no home directory and no source below the project here, as in a test action of Bazel.
 func TestAPreparedBinaryKeepsAndRunsWithNoGoCommand(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := only(t, map[string]string{
 		"p.go":      "package project\n\nimport \"os\"\n\nfunc Words() string {\n\tdata, _ := os.ReadFile(\"words.txt\")\n\treturn string(data) + os.Getenv(\"READER_ACTION\")\n}\n",
@@ -89,6 +102,7 @@ func (h *host) listed(engine, store string) (tests []string) {
 
 // A shard names its tests, and the next shard others: neither may take the list of the first for its own.
 func TestAPreparedBinaryRunsTheTestsThatAreNamed(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := only(t, map[string]string{
 		"p.go":      "package project\n",
@@ -110,6 +124,7 @@ func TestAPreparedBinaryRunsTheTestsThatAreNamed(t *testing.T) {
 
 // go test gives its binary -test.paniconexit0, so a test that ends the process with 0 fails.
 func TestAPreparedTestThatEndsTheProcessWithNoughtFails(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	for _, code := range []string{"3", "0"} {
 		t.Run(code, func(t *testing.T) {
@@ -128,6 +143,7 @@ func TestAPreparedTestThatEndsTheProcessWithNoughtFails(t *testing.T) {
 // The binary and its analysis come as two files, and only together do they say anything. A name can be one of a test that
 // is gone.
 func TestTheWrongFilesOfAPreparedBinaryAreRefused(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := only(t, map[string]string{
 		"p.go":      "package project\n\nfunc Answer() int { return 42 }\n",

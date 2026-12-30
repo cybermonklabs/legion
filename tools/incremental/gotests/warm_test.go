@@ -56,6 +56,7 @@ func warmed(run func() int) (code int, err error) {
 }
 
 func TestTheWarmDirectorySparesWork(t *testing.T) {
+	t.Parallel()
 	const imports = "package project\n\nimport (\n\t_ \"embed\"\n\t_ \"encoding/json\"\n\t_ \"go/parser\"\n\t_ \"html/template\"\n\t_ \"log/slog\"\n\t_ \"math/rand\"\n\t_ \"math/rand/v2\"\n\t_ \"net/http\"\n\t_ \"os/exec\"\n\t_ \"os/signal\"\n\t_ \"runtime/metrics\"\n\t\"testing\"\n)\n\nfunc TestAll(t *testing.T) { t.Log(Answer()) }\n"
 	run := func(t *testing.T, cache string, change func(*host)) {
 		h := only(t, map[string]string{"p.go": "package project\n\nfunc Answer() string { return \"" + t.Name() + "\" }\n", "p_test.go": imports})

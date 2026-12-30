@@ -85,6 +85,7 @@ func TestTheListOfPackagesAsksGitNothing(t *testing.T) {
 // The tests come from the test files alone, and the analysis finds them by their types. Each name that only one of them has would be a test
 // that never runs, or one that the engine asks for and that is not there.
 func TestTheListHasTheTestsThatTheAnalysisFinds(t *testing.T) {
+	t.Parallel()
 	root := tree(t, map[string]string{
 		"go.mod":      "module example.com/project\n\ngo 1.24\n",
 		"p.go":        "package project\n\nimport \"testing\"\n\nfunc TestInNoTestFile(*testing.T) {}\n",
@@ -172,6 +173,7 @@ func Example() {
 // Each package that go test refuses has to fail here too, and none of them may end the list. Where no test of it is known, one name
 // stands for the package.
 func TestTheListHasEachPackageThatTheGoCommandRefuses(t *testing.T) {
+	t.Parallel()
 	root := tree(t, map[string]string{
 		"go.mod":           "module example.com/project\n\ngo 1.24\n",
 		"embeds/p.go":      "package embeds\n\nimport _ \"embed\"\n\n//go:embed nothing.txt\nvar text string\n",

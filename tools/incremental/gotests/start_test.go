@@ -81,6 +81,7 @@ func TestHelperProcess(t *testing.T) {
 // Many projects test a program so: the test starts its own binary, and one test of it, or its TestMain, is the program. What
 // that process ran is in no mark where it ends in the middle of a test or has an environment of its own.
 func TestDoubtATestThatStartsItsOwnBinary(t *testing.T) {
+	t.Parallel()
 	for _, one := range []struct{ name, start, more string }{
 		{"with an environment of its own", "cmd := exec.Command(os.Args[0], \"-test.run=^TestHelperProcess$\")\n\tcmd.Env = []string{\"GO_WANT_HELPER_PROCESS=1\"}", helper},
 		{"that ends in the middle of a test", "cmd := exec.Command(os.Args[0], \"-test.run=^TestHelperProcess$\")\n\tcmd.Env = append(os.Environ(), \"GO_WANT_HELPER_PROCESS=1\")", helper},
@@ -150,6 +151,7 @@ func TestAnswer(t *testing.T) {
 
 // The declarations that ran stand for the binary only as far as it was used to start.
 func TestDoubtATestThatReadsItsOwnBinary(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"os.Args[0]", `"/proc/self/exe"`, `must(os.Executable())`} {
 		t.Run(name, func(t *testing.T) {
 			fixed{
@@ -193,16 +195,17 @@ type fixed struct {
 }
 
 func (f fixed) run(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	for name, edit := range map[string]func(*host){"sees": f.sees, "misses": f.miss} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h := only(t, f.files)
-			h.t.Chdir(h.root)
 			place, rewriter, store := t.TempDir(), h.args[1], t.TempDir()
 			binary, analysis := filepath.Join(place, "test"), filepath.Join(place, "analysis")
 			h.args = []string{"-binary", binary, "-analysis", analysis}
 			build := func() {
-				if err := prepare([]string{"-rewrite", rewriter, "-binary", binary, "-analysis", analysis, "."}); err != nil {
+				if err := h.prepare("-rewrite", rewriter, "-binary", binary, "-analysis", analysis); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -233,6 +236,7 @@ func (f fixed) run(t *testing.T) {
 // Each test but the first reads one file of the container, in a way of which Go's logger does not tell or tells another name.
 // Nobody can write to such a file here, so the record itself has to name it.
 func TestARecordNamesAFileOfTheContainerHoweverATestReadIt(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": helped,
 		"p_test.go": `package project
@@ -301,6 +305,7 @@ func TestFS(t *testing.T) {
 // The Go runtime reads the container's limit of processors again each second while a program runs, and that is no use of the
 // test. The number of processors stands for it.
 func TestATestThatRunsForSecondsUsesNoFileOfTheContainer(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestLong(t *testing.T) {\n\twas := runtime.GOMAXPROCS(0)\n\tfor end := time.Now().Add(4 * time.Second); time.Now().Before(end); {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n\tif now := runtime.GOMAXPROCS(0); now != was {\n\t\tt.Fatal(was, now)\n\t}\n}\n",
@@ -329,6 +334,7 @@ func (w *watching) record(test string) string {
 
 // The compiler refuses more than go/types does. Then go test runs nothing at all.
 func TestDoubtAFileThatOnlyTheCompilerRefuses(t *testing.T) {
+	t.Parallel()
 	for name, text := range map[string]string{
 		"an embedded file without the package embed": "//go:embed words.txt\nvar words string\n",
 		"a function with no body":                    "func Later() int\n",
@@ -369,6 +375,7 @@ func TestDoubtAPackageThatIsInAnotherDirectory(t *testing.T) {
 
 // The plug-in starts the binary with flags of its own, so it refuses one that go test would give to the tests.
 func TestAFlagOfTheTestsInGOFLAGSIsRefused(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	for flags, refused := range map[string]string{
 		"-mod=mod":                  "",
@@ -389,6 +396,7 @@ func TestAFlagOfTheTestsInGOFLAGSIsRefused(t *testing.T) {
 
 // A test can find out how it was started. The README names each thing that is otherwise than under go test, and no other one.
 func TestATestIsStartedAsGoTestStartsItButForWhatTheReadmeNames(t *testing.T) {
+	t.Parallel()
 	to := filepath.Join(t.TempDir(), "said")
 	h := only(t, map[string]string{"p.go": helped, "p_test.go": `package project
 
@@ -522,6 +530,7 @@ func read(t *testing.T, name string) string {
 
 // A test can ask how long it has, and how many tests run beside each other.
 func TestDoubtAnotherLimit(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	for flag, way := range map[string]struct{ holds, fails, file string }{
 		"-timeout": {"5m", "30s", `package project
@@ -572,6 +581,7 @@ func TestLimit(t *testing.T) {
 
 // -dir says where the tests of a prepared binary run.
 func TestDoubtAPreparedBinaryInAnotherDirectory(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := only(t, map[string]string{"p.go": helped, "p_test.go": reads, "words.txt": "one", "a/words.txt": "one", "b/words.txt": "two"})
 	h.prepared()
@@ -594,8 +604,8 @@ func TestDoubtAPreparedBinaryInAnotherDirectory(t *testing.T) {
 // pop. The rewriter here is a script that holds the other text in place while it works. Then the binary is of one text and
 // the analysis of the other, and prepare must not hand them out as a pair.
 func TestAnEditThatIsTakenBackWhileABinaryIsPreparedIsRefused(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p.go": helped, "p_test.go": answers})
-	h.t.Chdir(h.root)
 	dir, rewriter := t.TempDir(), h.args[1]
 	script := filepath.Join(dir, "rewrite")
 	for name, text := range map[string]string{
@@ -616,7 +626,7 @@ exit $code
 		}
 	}
 	make := func() error {
-		return prepare([]string{"-rewrite", script, "-binary", filepath.Join(dir, "test"), "-analysis", filepath.Join(dir, "analysis"), "."})
+		return h.prepare("-rewrite", script, "-binary", filepath.Join(dir, "test"), "-analysis", filepath.Join(dir, "analysis"))
 	}
 	if err := make(); err != nil {
 		t.Fatalf("with nothing taken back: %v", err)

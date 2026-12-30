@@ -89,6 +89,7 @@ func (r records) at(t *testing.T, ms uint64) (out records, was uint64) {
 // runs that count, both are, and an edit of either way runs the test. The engine once took the one whose file has the later
 // name, so that in about half of all cases the edit ran nothing.
 func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	here := only(t, ways)
 	there := *here

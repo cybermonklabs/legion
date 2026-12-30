@@ -170,6 +170,7 @@ func lookersIn(t *testing.T) *watching {
 }
 
 func TestTheEngineSeesWhatNoLoggerOfGoTells(t *testing.T) {
+	t.Parallel()
 	w := lookersIn(t)
 	link := filepath.Join(w.root, "link")
 	w.settled()
@@ -194,6 +195,7 @@ func TestTheEngineSeesWhatNoLoggerOfGoTells(t *testing.T) {
 // A test that starts a program finds that the kernel refuses it, and passes. Then the one thing changes on which that rested, and
 // the same start would do something else.
 func TestARefusedStartOfAProgramCountsByWhyItWasRefused(t *testing.T) {
+	t.Parallel()
 	const works = "#!/bin/sh\necho it runs\n"
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
@@ -262,6 +264,7 @@ func TestSearched(t *testing.T) {
 
 // A run that is not watched, and in which nobody vouches, makes no record, and uses those of the watched runs.
 func TestARunThatIsNotWatchedUsesTheRecordsOfWatchedOnes(t *testing.T) {
+	t.Parallel()
 	w := lookersIn(t)
 	w.settled()
 	w.blind = true
@@ -277,6 +280,7 @@ func TestARunThatIsNotWatchedUsesTheRecordsOfWatchedOnes(t *testing.T) {
 // The plug-in gets only the variables that the client gives. So where the list grows, the go command can build another
 // binary, though the engine itself had the same variables all the time.
 func TestAVariableThatIsNewlyGivenBuildsAnotherBinary(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":       "package project\n\nfunc Name() string { return name }\n",
 		"plain.go":   "//go:build !special\n\npackage project\n\nconst name = \"plain\"\n",
@@ -295,6 +299,7 @@ func TestAVariableThatIsNewlyGivenBuildsAnotherBinary(t *testing.T) {
 
 // In one process nobody can tell which test used what, so each use counts for all.
 func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
+	t.Parallel()
 	w := lookersIn(t)
 	w.args = append(w.args, "-together")
 	w.settled()
@@ -309,6 +314,7 @@ func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
 
 // The first is the example of tools/incremental/observer/README.md.
 func TestTheNameInAMarkIsWrittenAsTheRecorderReadsIt(t *testing.T) {
+	t.Parallel()
 	for unit, want := range map[string]string{
 		"//pkg:target":          "/marks/begin/%2F%2Fpkg%3Atarget",
 		"a.b/c_d-e[race] TestÜ": "/marks/begin/a.b%2Fc_d-e%5Brace%5D%20Test%C3%9C",
@@ -322,6 +328,7 @@ func TestTheNameInAMarkIsWrittenAsTheRecorderReadsIt(t *testing.T) {
 
 // What a named pipe gives is in no record, so a test that opens one always runs.
 func TestATestThatOpensAPipeIsNotKept(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestPipe(t *testing.T) {\n\tfile, err := os.OpenFile(\"pipe\", os.O_RDWR, 0)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tfile.Close()\n}\n\nfunc TestNoPipe(t *testing.T) {}\n",
@@ -337,6 +344,7 @@ func TestATestThatOpensAPipeIsNotKept(t *testing.T) {
 
 // The free space of the disk is in no record, and the plug-in does not answer for it.
 func TestATestThatAsksForFreeSpaceIsNotKept(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
 		"p_test.go": `package project
@@ -366,6 +374,7 @@ func TestSpace(t *testing.T) {
 // what matters to a test, and with the files in it no record would hold on another machine. A test that read one of them
 // itself has that one in its record.
 func TestARecordNamesTheCountOfProcessorsAndNotTheContainer(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
 		"p_test.go": `package project
@@ -428,6 +437,7 @@ func TestCalls(t *testing.T) {
 // Some libraries read those files as the program starts, before the recorder's hook is there, and count for themselves.
 // A package of the project is rewritten and starts after the hook, so only one of another module can do that.
 func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":      "package project\n\nimport \"example.com/early\"\n\nfunc Limit() int { return early.Limit }\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLimit(t *testing.T) { t.Log(Limit()) }\n",
@@ -446,6 +456,7 @@ func TestARecordNamesTheContainerWhereAPackageReadItAtTheStart(t *testing.T) {
 
 // A ".." after a link leads to the parent of what the link names, and not to where the text says.
 func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":         "package project\n",
 		"p_test.go":    "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestThroughALink(t *testing.T) {\n\tdata, err := os.ReadFile(\"link/../said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(data))\n}\n",
@@ -465,6 +476,7 @@ func TestAPathThroughALinkNamesTheFileThatWasRead(t *testing.T) {
 
 // A process makes such a value once, and the marks of that are the first test's alone.
 func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"once.go":      "package project\n\nimport (\n\t\"os\"\n\t\"sync\"\n)\n\nvar said = sync.OnceValue(func() string { return load() })\n\nfunc load() string {\n\tdata, _ := os.ReadFile(\"said.txt\")\n\treturn \"said \" + string(data)\n}\n\nfunc Said() string { return said() }\n",
 		"once_test.go": "package project\n\nimport \"testing\"\n\nfunc TestFirst(t *testing.T) { t.Log(Said()) }\n\nfunc TestSecond(t *testing.T) { t.Log(Said()) }\n",
@@ -481,6 +493,7 @@ func TestAValueThatIsMadeOnceCountsForEachTestThatIsGivenIt(t *testing.T) {
 
 // A package can have external tests and nothing else. Its directory has no package of that name then.
 func TestATestStartsInTheDirectoryOfItsPackage(t *testing.T) {
+	t.Parallel()
 	reads := "import (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReads%s(t *testing.T) {\n\ttext, err := os.ReadFile(\"said.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tt.Log(string(text), os.Getenv(\"PWD\"))\n}\n"
 	w := watch(t, map[string]string{
 		"p.go":            "package project\n",
@@ -500,6 +513,7 @@ func TestATestStartsInTheDirectoryOfItsPackage(t *testing.T) {
 // Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a
 // directory of its own in it and asks where that is.
 func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":      "package project\n",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestResolves(t *testing.T) {\n\tdir, err := filepath.EvalSymlinks(t.TempDir())\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(filepath.Dir(filepath.Dir(dir))); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
@@ -517,8 +531,10 @@ func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
 // is nothing to them. Where the directory of the user's cache is not the plug-in's, the place is in the directory for
 // temporary files, and there such a program sees what another run made.
 func TestATestThatListsWhatIsAboveItsTemporaryDirectoryIsKept(t *testing.T) {
+	t.Parallel()
 	for _, cached := range []bool{true, false} {
 		t.Run(map[bool]string{true: "place in the cache", false: "place in the directory for temporary files"}[cached], func(t *testing.T) {
+			t.Parallel()
 			w := watch(t, map[string]string{
 				"p.go":        "package project\n",
 				"p_test.go":   "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tfor at := os.TempDir(); at != filepath.Dir(at); at = filepath.Dir(at) {\n\t\t_, err := os.ReadDir(at)\n\t\tt.Log(at, err)\n\t\tif at == os.Getenv(\"PROJECT_ROOT\") {\n\t\t\treturn\n\t\t}\n\t}\n\tt.Fatal(\"no directory above was PROJECT_ROOT\")\n}\n",
@@ -555,6 +571,7 @@ func TestATestThatListsWhatIsAboveItsTemporaryDirectoryIsKept(t *testing.T) {
 
 // Each go command counts itself in files that all go commands of the user share.
 func TestATestThatStartsTheGoCommandIsKept(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
 		"p_test.go": `package project
@@ -620,13 +637,13 @@ func TestReadsTheCounters(t *testing.T) {
 }
 
 // goes gives what the go command says in the project.
-func (w *watching) goes(args ...string) string {
-	w.t.Helper()
+func (h *host) goes(args ...string) string {
+	h.t.Helper()
 	cmd := exec.Command("go", args...)
-	cmd.Dir, cmd.Env = w.root, w.environ()
+	cmd.Dir, cmd.Env = h.root, h.environ()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		w.t.Fatal(args, err, string(out))
+		h.t.Fatal(args, err, string(out))
 	}
 	return strings.TrimSpace(string(out))
 }
@@ -634,6 +651,7 @@ func (w *watching) goes(args ...string) string {
 // The build cache is the go command's own memory. A link writes into it each time, and no test runs for that. What another program
 // reads there is an input as any other file.
 func TestTheBuildCacheIsAnInputOnlyOfWhatIsNotTheGoCommand(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":         "package project\n",
 		"lib/lib.go":   "package lib\n\nconst Name = \"lib\"\n",
@@ -729,6 +747,7 @@ func TestHasItsOwnCache(t *testing.T) {
 
 // In some places a script has the name of the go command and starts the program beside it.
 func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
+	t.Parallel()
 	settings, err := settingsOf(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -772,7 +791,9 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 // Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. So nothing of the cache is
 // left out for a test below which any go test was, however that was started and whatever else it was told.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
-	cache, own, kept, built := ownCache(t), ownCache(t), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
+	t.Parallel()
+	// These stand for directories that each way has for itself.
+	const cache, own, kept, built = "<cache>", "<own>", "<kept>", "<built>"
 	program := cacheProgram(t)
 	goroot := madeUpGo(t, func(text []byte) []byte { return text })
 	path := filepath.Dir(goroot)
@@ -800,6 +821,11 @@ func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 		{name: "built first", inner: script + "`go test -c -o '" + built + "/in.test' ./in && cd in && exec '" + built + "/in.test'`)", names: filepath.Join(cache, expiry)},
 	} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
+			// The results of the user's own tests stay as they are.
+			cache, own := ownCache(t), ownCache(t)
+			at := strings.NewReplacer("<cache>", cache, "<own>", own, "<kept>", t.TempDir(), "<built>", t.TempDir())
+			way.inner, way.names, way.cache = at.Replace(way.inner), at.Replace(way.names), at.Replace(way.cache)
 			w := watch(t, map[string]string{
 				"p.go":     "package project\n",
 				"in/in.go": "package in\n",
@@ -874,6 +900,7 @@ func TestOuter(t *testing.T) {
 // A go test in a directory with a new name looks for entries that nobody can have made, and makes them. That they are there now is no
 // reason to run it again. The file that says from when on a result counts is one: it was not there, and somebody writes it.
 func TestAGoTestInANewDirectoryIsKeptUntilSomebodyClearsTheResults(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{"p.go": "package project\n", "p_test.go": `package project
 
 import (
@@ -1011,6 +1038,7 @@ func madeUpGo(t *testing.T, change func([]byte) []byte) (goroot string) {
 
 // Another version of Go can look elsewhere before it takes a result, and then nobody sees that it did.
 func TestTheCacheCountsWhereTheGoCommandLooksElsewhere(t *testing.T) {
+	t.Parallel()
 	other := "testexpirX.txt"
 	for _, way := range []struct {
 		name string
@@ -1018,6 +1046,7 @@ func TestTheCacheCountsWhereTheGoCommandLooksElsewhere(t *testing.T) {
 		kept bool
 	}{{"as it is", expiry, true}, {"elsewhere", other, false}} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
 			goroot := madeUpGo(t, func(text []byte) []byte {
 				if n := bytes.Count(text, []byte(expiry)); n != 1 {
 					t.Fatalf("this go command names %s %d times, so this changes something else too", expiry, n)
@@ -1051,6 +1080,7 @@ func TestTheCacheCountsWhereTheGoCommandLooksElsewhere(t *testing.T) {
 // What a go command does shows only as it runs. These scripts stand for other versions of it, and what is known of the one here
 // is said of none of them.
 func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
+	t.Parallel()
 	real, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
@@ -1070,6 +1100,7 @@ func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
 		{"it looks each time", `[ ! -e "$GOCACHE/testexpire.txt" ] || read -r line < "$GOCACHE/testexpire.txt"`, proof{Results: true, Builds: true}, ""},
 	} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
 			runs := filepath.Join(t.TempDir(), "runs")
 			command := filepath.Join(t.TempDir(), "go")
 			if err := os.WriteFile(command, []byte("#!/bin/sh\necho >> '"+runs+"'\n"+way.script+"\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
@@ -1113,6 +1144,7 @@ func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
 // What a go command runs besides its own tools must not use the cache, or such a test runs each time. With another version of Go
 // that can be another program.
 func TestNoGoCommandLeavesAFileOfTheCacheInARecord(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":         "package project\n",
 		"lib/lib.go":   "package lib\n\nfunc One() int { return 1 }\n",
@@ -1176,6 +1208,7 @@ func TestC(t *testing.T) {
 }
 
 func TestATestThatSkipsItselfIsKeptUntilWhatMadeItSkipChanges(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": "package project\n",
 		"p_test.go": `package project
@@ -1228,6 +1261,7 @@ func TestSkipsWithoutAName(t *testing.T) {
 // An earlier record counts only if it holds each question that a later run asked. So nothing that this plug-in does for a
 // test may ask of a name that is new in each run.
 func TestAnEditThatIsTakenBackKeepsTheTests(t *testing.T) {
+	t.Parallel()
 	w := lookersIn(t)
 	w.settled()
 	w.write("program.txt", "two")
@@ -1378,6 +1412,7 @@ func init() {
 // Once a day the go command starts a process that looks for counters to send, and does not wait for it. A new directory for
 // the counters looks like a new day.
 func TestAGoCommandLeavesNothingRunning(t *testing.T) {
+	t.Parallel()
 	h := home(filepath.Join(t.TempDir(), "home"))
 	if err := h.make(); err != nil {
 		t.Fatal(err)
@@ -1410,6 +1445,7 @@ func TestAGoCommandLeavesNothingRunning(t *testing.T) {
 
 // The binary has another path in each build, so what it is made from stands for it.
 func TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go": "package project\n\nfunc Used() int { return 1 }\n\nfunc Unused() int { return 1 }\n",
 		"p_test.go": `package project
@@ -1456,6 +1492,7 @@ func TestOther(t *testing.T) { t.Log(Unused()) }
 // A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it
 // has ended, as it is where init is its parent then.
 func TestWhatAnOrphanUsesCountsForTheTestThatStartedIt(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p.go":     "package project\n",
 		"late.txt": "one",
@@ -1685,6 +1722,7 @@ func TestMovesAway(t *testing.T)     { moves(t, t.TempDir()) }
 // The plug-in names the directory of a test in PWD, as go test does. A test that can know it from there, or in any other way,
 // runs in another checkout. go test there says which ones can.
 func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"data.txt":            "one",
 		"p_test.go":           placed,
@@ -1723,6 +1761,7 @@ func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
 // Nobody sees which variables a test reads, so each one that the client gives counts for every test, however it is read. One
 // that the client does not give reaches no test.
 func TestAGivenVariableCountsHoweverATestReadsIt(t *testing.T) {
+	t.Parallel()
 	w := watch(t, map[string]string{
 		"p_test.go": `package project
 
@@ -1781,6 +1820,7 @@ func TestNotGiven(t *testing.T) {
 
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
 func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})
 	c := h.start()
 	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": root + "TestWaits"}}}})
@@ -1843,6 +1883,7 @@ func (h *host) gone(number int, since string) {
 // Two tests that are not parallel, so the first has ended before the second starts. What the second then runs is another program
 // than the one that was built, and nothing that the plug-in says of the built one holds for it.
 func TestATestWhoseBinaryAnotherTestReplacedIsNotKept(t *testing.T) {
+	t.Parallel()
 	const replaces = `package project
 
 import (

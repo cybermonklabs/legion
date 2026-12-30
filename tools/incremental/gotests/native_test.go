@@ -69,6 +69,7 @@ func TestDoubtACodeOfCThatCountsTheProcessors(t *testing.T) {
 
 // The C of Go's own packages asks for no processors, and the race detector is C code too.
 func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
+	t.Parallel()
 	plain := map[string]string{"p_test.go": "package project\n\nimport (\n\t\"net\"\n\t\"testing\"\n)\n\nfunc TestForeign(t *testing.T) { t.Log(net.ParseIP(\"::1\")) }\n"}
 	for _, way := range []struct {
 		name  string
@@ -82,6 +83,7 @@ func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
 		{name: "somebody's C", files: foreign, make: withC(processorsOfC), want: true},
 	} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
 			h := only(t, way.files)
 			h.env, h.args = append(h.env, "CGO_ENABLED=1"), append(way.args, h.args...)
 			if way.make != nil {
@@ -113,6 +115,7 @@ func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
 }
 
 func TestATestIsNotKeptWhereCodeOfCRunsBeforeGo(t *testing.T) {
+	t.Parallel()
 	h := only(t, foreign)
 	h.env = append(h.env, "CGO_ENABLED=1")
 	withC(readsItself)(h)
@@ -137,6 +140,7 @@ func TestATestIsNotKeptWhereCodeOfCRunsBeforeGo(t *testing.T) {
 }
 
 func TestWhatRunsInAProgramBeforeGo(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run := func(command string, args ...string) {
 		t.Helper()

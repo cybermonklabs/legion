@@ -15,6 +15,7 @@ import (
 // test. It must not count as one of the test's last runs: else no earlier record would hold again, and all would run after an edit
 // that is taken back.
 func TestWhatARecordHoldsIsKeptOnceAnEditIsTakenBack(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := only(t, map[string]string{
 		"p.go": `package project
@@ -60,6 +61,7 @@ func TestBFinds(t *testing.T) { t.Log(Find()) }
 // counts no more until a recorded run says which. Here the first test leaves something in the process that both share where nobody
 // records.
 func TestAFailureWithTheSameContentTakesTheEarlierPassAway(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := only(t, map[string]string{"p_test.go": `package project
 
@@ -167,6 +169,7 @@ func packages(t *testing.T, names ...string) *host {
 // To analyse a package takes longer than to build it, and says only whether a record holds. So where there is none, nothing is analysed, and
 // the packages are built by one go command, as under go test.
 func TestWithoutARecordNothingIsAnalysed(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := packages(t, "a", "b", "c", "d")
 	// With one place for each package at a time nothing may wait for a package that comes later.
@@ -212,6 +215,7 @@ func howEnded(lines []string) []string {
 // go test says of a package that it does not build, and goes on with the others. So does the engine, whether it records or not. What it
 // recorded before that edit holds again once the edit is taken back.
 func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	const a, b, other, none = " example.com/project/a TestStep", " example.com/project/b TestStep", " example.com/project/c TestStep", " example.com/project/d [setup"
 	for _, c := range []struct{ what, file, text, says, fails string }{
@@ -226,6 +230,7 @@ func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 	} {
 		for _, recorded := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/recorded=%t", c.what, recorded), func(t *testing.T) {
+				t.Parallel()
 				h, store := packages(t, "a", "b", "c"), t.TempDir()
 				h.blind = !recorded
 				run := func(what string, is map[string]string) string {
@@ -277,6 +282,7 @@ func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 // An edit can make a binary one that the analysis can't follow, in code that no test uses. Nobody can say then what a test ran, so each has to
 // run. Once the edit is taken back the earlier records hold again.
 func TestNoTestIsKeptWhereNobodyKnowsWhatIsInTheBinary(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := packages(t, "a", "b")
 	run := func(what string, want ...string) {

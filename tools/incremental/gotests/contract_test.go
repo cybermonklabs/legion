@@ -92,9 +92,9 @@ func needsCompiler(t *testing.T) {
 const returnsWord = "static int count(void) { return WORD; }\n"
 
 // withCompiler gives the host this compiler, and the module of withC, whose function returns the compiler's word.
-func withCompiler(c *madeCompiler, version, word string) func(*host) {
+func withCompiler(version, word string) func(*host) {
 	return func(h *host) {
-		*c = madeCompiler{filepath.Join(h.t.TempDir(), "cc"), version, word}
+		c := madeCompiler{filepath.Join(h.t.TempDir(), "cc"), version, word}
 		c.put(h, c.file, "")
 		h.env = append(h.env, "CC="+c.file)
 		withC(returnsWord)(h)
@@ -104,36 +104,33 @@ func withCompiler(c *madeCompiler, version, word string) func(*host) {
 // Number 34: the compiler behind CC is another program, and the text of CC is the same.
 func TestDoubtAnotherCompilerBehindTheSameName(t *testing.T) {
 	needsCompiler(t)
-	var cc madeCompiler
 	doubt{
 		files: foreign,
 		env:   []string{"CGO_ENABLED=1"},
-		make:  withCompiler(&cc, "1.2", "2"),
+		make:  withCompiler("1.2", "2"),
 		test:  "TestForeign",
 		again: true,
 		sees:  editing("p_test.go", "want = 2", "want = 1 << 20"),
-		miss:  func(h *host) { madeCompiler{cc.file, "1.1", "1"}.put(h, cc.file, "") },
+		miss:  func(h *host) { madeCompiler{version: "1.1", word: "1"}.put(h, h.value("CC"), "") },
 	}.run(t)
 }
 
 // The same where only Go's own packages hold C: the analysis then rests on a list of files that is complete.
 func TestDoubtACompilerOfGosOwnPackagesThatFails(t *testing.T) {
 	needsCompiler(t)
-	var cc madeCompiler
 	doubt{
 		files: map[string]string{"p_test.go": "package project\n\nimport (\n\t\"net\"\n\t\"testing\"\n)\n\nfunc TestForeign(t *testing.T) {\n\tif net.ParseIP(\"::1\") == nil {\n\t\tt.Fatal(1)\n\t}\n}\n"},
 		env:   []string{"CGO_ENABLED=1"},
-		make:  withCompiler(&cc, "1.2", "2"),
+		make:  withCompiler("1.2", "2"),
 		test:  "TestForeign",
 		sees:  editing("p_test.go", "== nil", "!= nil"),
-		miss:  func(h *host) { h.program(cc.file, "#!/bin/sh\necho broken >&2\nexit 1\n") },
+		miss:  func(h *host) { h.program(h.value("CC"), "#!/bin/sh\necho broken >&2\nexit 1\n") },
 	}.run(t)
 }
 
 // Where CGO_ENABLED and CC are not set, the go command compiles C if it finds a compiler.
 func TestDoubtACompilerThatComes(t *testing.T) {
 	needsCompiler(t)
-	var programs string
 	doubt{
 		files: map[string]string{
 			"with.go":    "//go:build cgo\n\npackage project\n\nconst with = true\n",
@@ -142,7 +139,7 @@ func TestDoubtACompilerThatComes(t *testing.T) {
 		},
 		make: func(h *host) {
 			h.unset = append(h.unset, "CGO_ENABLED", "CC")
-			programs = h.t.TempDir()
+			programs := h.t.TempDir()
 			for _, name := range []string{"go", "git", "sh"} {
 				at, err := exec.LookPath(name)
 				if err == nil {
@@ -158,7 +155,7 @@ func TestDoubtACompilerThatComes(t *testing.T) {
 		sees: editing("without.go", "false", "true"),
 		miss: func(h *host) {
 			for _, name := range []string{"gcc", "clang", "cc"} {
-				if err := os.Symlink(realCompiler, filepath.Join(programs, name)); err != nil {
+				if err := os.Symlink(realCompiler, filepath.Join(h.value("PATH"), name)); err != nil {
 					h.t.Fatal(err)
 				}
 			}
@@ -169,15 +166,15 @@ func TestDoubtACompilerThatComes(t *testing.T) {
 // The go command knows a compiler by the version that it says. So with another compiler of the same version go test gives
 // its older result, and only one that begins from nothing gives the new one. The test runs here all the same.
 func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
-	var cc madeCompiler
 	w := watch(t, foreign)
 	// A cache of its own: Go knows a compiler by its version alone, so in the one that all tests share, what go test says
 	// below would depend on which test compiled first.
 	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+ownCache(t))
-	withCompiler(&cc, "1.2", "2")(w.host)
+	withCompiler("1.2", "2")(w.host)
 	w.settled()
-	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
+	madeCompiler{version: "1.2", word: "1"}.put(w.host, w.value("CC"), "")
 	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
 		t.Errorf("the test fails with another compiler that says the same version, and the engine says %q", lines)
 	}
@@ -191,6 +188,7 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 // Go hashes the flag that leads to a header and not the header, where that is outside the module. CC and its program stay as they
 // are, so only what the analysis notes besides them shows the change.
 func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
 	dir := t.TempDir()
 	header := func(word string) {
@@ -217,8 +215,8 @@ func TestAnotherHeaderOutsideTheModuleRunsTheTest(t *testing.T) {
 // Number 34 for what a program loads as it runs: a library comes that is found before the one that was loaded.
 func TestDoubtALibraryThatIsFoundFirst(t *testing.T) {
 	needsCompiler(t)
-	dir := ""
 	library := func(h *host, place, word string) {
+		dir := filepath.Dir(filepath.SplitList(h.value("LD_LIBRARY_PATH"))[0])
 		h.write("word.c", "int word(void) { return "+word+"; }\n")
 		if out, err := exec.Command(realCompiler, "-shared", "-fPIC", "-o", filepath.Join(dir, place, "libword.so"), filepath.Join(h.root, "word.c")).CombinedOutput(); err != nil {
 			h.t.Fatalf("%v\n%s", err, out)
@@ -229,14 +227,14 @@ func TestDoubtALibraryThatIsFoundFirst(t *testing.T) {
 		files: foreign,
 		env:   []string{"CGO_ENABLED=1"},
 		make: func(h *host) {
-			dir = h.t.TempDir()
+			dir := h.t.TempDir()
 			for _, place := range []string{"first", "second"} {
 				if err := os.Mkdir(filepath.Join(dir, place), 0o755); err != nil {
 					h.t.Fatal(err)
 				}
 			}
-			library(h, "second", "2")
 			h.env = append(h.env, "LD_LIBRARY_PATH="+filepath.Join(dir, "first")+":"+filepath.Join(dir, "second"))
+			library(h, "second", "2")
 			withC("#cgo LDFLAGS: -ldl\n#include <dlfcn.h>\nstatic int count(void) {\n\tvoid *all = dlopen(\"libword.so\", RTLD_NOW);\n\tint (*word)(void) = all ? (int (*)(void))dlsym(all, \"word\") : 0;\n\treturn word ? word() : 0;\n}\n")(h)
 		},
 		test:   "TestForeign",
@@ -336,6 +334,7 @@ func TestDoubtAFileThatIsMissingForAnotherReason(t *testing.T) {
 // Number 44: the test reads by a whole path that a file gives it. In a second checkout with the same store that path
 // still leads into the first one, whose file is another by now.
 func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
+	t.Parallel()
 	const raw = `path, here := append(at, 0), -100
 	n, _, _ := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(here), uintptr(unsafe.Pointer(&path[0])), 0, 0, 0, 0)
 	fd := int(n)`
@@ -408,6 +407,7 @@ func (h *host) meanwhile(file string) (arm func(script string), done func() bool
 // Number 45: another compiler is there while the test binary is built, and the first one again afterwards. With the first
 // one the test fails, and with the other it passes. What passed is not kept for the first.
 func TestACompilerThatIsAnotherOneOnlyWhileTheTestIsBuilt(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
 	for _, way := range []struct {
 		name string
@@ -415,10 +415,11 @@ func TestACompilerThatIsAnotherOneOnlyWhileTheTestIsBuilt(t *testing.T) {
 		again bool
 	}{{"until the run has ended", false}, {"until the binary is linked", true}} {
 		t.Run(way.name, func(t *testing.T) {
-			var first madeCompiler
+			t.Parallel()
 			h := only(t, foreign)
 			h.env = append(h.env, "CGO_ENABLED=1")
-			withCompiler(&first, "1.1", "1")(h)
+			withCompiler("1.1", "1")(h)
+			first := madeCompiler{h.value("CC"), "1.1", "1"}
 			arm, done := h.meanwhile("")
 			engine, store := program(t), t.TempDir()
 			back, then := filepath.Join(t.TempDir(), "back"), ""
@@ -446,6 +447,7 @@ func TestACompilerThatIsAnotherOneOnlyWhileTheTestIsBuilt(t *testing.T) {
 
 // The same with a source file: the binary is built from an edit that is taken back before the build ends.
 func TestAnEditThatIsTakenBackWhileTheTestIsBuilt(t *testing.T) {
+	t.Parallel()
 	h := only(t, map[string]string{
 		"p.go":      "package project\n\nfunc Word() int { return 1 }\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestWord(t *testing.T) {\n\tif Word() != 2 {\n\t\tt.Fatal(Word())\n\t}\n}\n",
@@ -503,6 +505,7 @@ func (h *host) way(program, store string) string {
 
 // A test that takes another way from run to run rests on what its earlier runs used too.
 func TestATestThatTookAnotherWayRunsForAnEditOfTheOther(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	h := only(t, ways)
 	store := t.TempDir()
@@ -646,6 +649,7 @@ func TestMv(t *testing.T) {
 
 // TestAFileReachedByAnotherWayThanItsName: cases 47 and 48 of the contract.
 func TestAFileReachedByAnotherWayThanItsName(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"p_test.go": otherWays, "other.txt": "one"}
 	at := map[string]string{}
 	for _, one := range regexp.MustCompile(`(?m)^func Test(\w+)`).FindAllStringSubmatch(otherWays, -1) {

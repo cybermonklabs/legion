@@ -23,6 +23,7 @@ func endsOf(lines []string) (all []string) {
 // Where nobody records a run, nothing of it is kept, so the tests of a package share a process as under go test: what they make once
 // for all of them is made once. The records of single tests, which a recorded run made, hold in such a run all the same.
 func TestWhatNobodyRecordsRunsInOneProcessForEachPackage(t *testing.T) {
+	t.Parallel()
 	engine, store := program(t), t.TempDir()
 	h := only(t, map[string]string{"p.go": "package project\n\nfunc One() int { return 1 }\n\nfunc Two() int { return 2 }\n", "p_test.go": `package project
 
@@ -74,6 +75,7 @@ func TestTwo(t *testing.T) {
 // In one process a test can pass because of what another one left there. Such a result is never kept: the recorded run gives the
 // test a process of its own, and it fails.
 func TestATestThatPassesBecauseOfItsNeighbourIsNotKept(t *testing.T) {
+	t.Parallel()
 	engine := program(t)
 	for what, way := range map[string]struct{ leaves, needs string }{
 		"a variable":  {`os.Setenv("LEFT_BEHIND", "x")`, `os.Getenv("LEFT_BEHIND") == "x"`},

@@ -151,6 +151,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 
 // Nobody can tell what a script runs. A link to a program is none.
 func TestACompilerThatIsAScriptHasNoDigest(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
 	dir := t.TempDir()
 	settings, err := settingsOf(t.Context(), dir)
@@ -176,6 +177,7 @@ func TestACompilerThatIsAScriptHasNoDigest(t *testing.T) {
 }
 
 func TestAScriptAsTheCompilerMakesEachTestRunAndIsNamed(t *testing.T) {
+	t.Parallel()
 	needsCompiler(t)
 	h := only(t, foreign)
 	withC("static int count(void) { return 2; }\n")(h)
@@ -193,6 +195,7 @@ func TestAScriptAsTheCompilerMakesEachTestRunAndIsNamed(t *testing.T) {
 
 // Only a build whose objects can be those of another compiler gets a define, so that all others share the cache of go test.
 func TestOnlyWhereTheCacheCanHoldAnObjectOfAnotherCompilerIsCCompiledAgain(t *testing.T) {
+	t.Parallel()
 	settings := map[string]string{"GOCACHE": t.TempDir(), "CGO_CPPFLAGS": "-DOURS"}
 	of := func(version, programs, headers string) *compiler {
 		return &compiler{Says: "cc: cc version " + version, Programs: programs, Packages: map[string]string{"net": headers}}

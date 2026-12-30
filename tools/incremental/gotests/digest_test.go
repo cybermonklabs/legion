@@ -83,6 +83,7 @@ func TestTheDigestOfABinaryChangesWithItsBytes(t *testing.T) {
 
 // go env does not list some variables that the go command puts into its keys. Its source names them.
 func TestEachVariableInAKeyOfTheGoCommandIsASetting(t *testing.T) {
+	t.Parallel()
 	settings, err := settingsOf(t.Context(), ".")
 	if err != nil {
 		t.Fatal(err)
