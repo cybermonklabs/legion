@@ -62,7 +62,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if _, ok := live[target.Key]; !ok {
 				continue
 			}
-			locked, err := a.lockOrOwePass(ctx, tx, issue)
+			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)
 			if err != nil {
 				return passRead{}, err
 			}

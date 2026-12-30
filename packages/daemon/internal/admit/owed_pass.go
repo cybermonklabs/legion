@@ -80,6 +80,9 @@ func (a *Admission) keepUnadopted(ctx context.Context, roots []string) {
 		defer a.mu.Unlock()
 		a.leftQueued = roots
 	})
+	if len(roots) != 0 {
+		a.oweOnce(ctx, false, false)
+	}
 }
 
 func (a *Admission) leftUnadopted() []string {

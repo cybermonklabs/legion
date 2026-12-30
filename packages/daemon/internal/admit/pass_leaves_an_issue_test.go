@@ -257,6 +257,40 @@ func TestAPassLeavesAQueuedRootThatAStopMarksAfterItsRead(t *testing.T) {
 }
 
 // A paused project adopts nothing. Its resume settles the trees again, so nothing stays owed for the pause.
+type passAtTheDebt struct{ pass func() }
+
+func (p *passAtTheDebt) Owe(uint64) {
+	if pass := p.pass; pass != nil {
+		p.pass = nil
+		pass()
+	}
+}
+
+func (*passAtTheDebt) Passed(PassReport) {}
+
+func TestAPassThatBeginsAsASettlementTellsItsDebtPaysForNoAdoption(t *testing.T) {
+	t.Parallel()
+	const root, tree = "LEGION-168", "LEGION-200"
+	pool := migratedPool(t)
+	seedNoRankRoute(t, pool)
+	seedOpenTree(t, pool, tree)
+	putIssue(t, pool, queuedRoot(root, tree, "B", 1))
+	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission.store = &leavingPass{Store: admission.store, issue: root, leave: 1}
+	beside := &passAtTheDebt{pass: func() { runPass(t, pool, admission, aTick) }}
+	admission.UseOwedPassTimer(beside)
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees); err != nil {
+		t.Fatalf("settle the retained trees: %v", err)
+	}
+	owed, paid, last := admission.OwedPasses()
+	if beside.pass != nil || last.Began.IsZero() {
+		t.Fatal("no pass ran as the settlement told its debt")
+	}
+	if owed <= paid || issue(t, pool, root).Tree != root {
+		t.Fatalf("%d passes owed and %d paid with %+v, want the root left and a pass owed", owed, paid, issue(t, pool, root))
+	}
+}
+
 func TestASettlementOfAPausedProjectOwesNoAdoption(t *testing.T) {
 	t.Parallel()
 	const root, tree = "LEGION-168", "LEGION-200"
