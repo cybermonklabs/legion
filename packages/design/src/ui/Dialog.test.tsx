@@ -34,6 +34,14 @@ test("a narrow side sheet leaves some of the page beside it at every size", () =
   expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
 });
 
+test("a full sheet covers the window and draws no line, corner or shadow", () => {
+  const sheet = classesOf({ placement: "full" });
+  expect(sheet).toContain("inset-0");
+  expect(
+    sheet.filter((name) => /^(?:border(?:-[lrtb])?$|rounded|shadow|max-w-)/.test(name))
+  ).toEqual([]);
+});
+
 test("a popup without the package's surface carries none of its colours", () => {
   const own = classesOf({ className: "bg-page-pane", surface: false });
   expect(own).toContain("bg-page-pane");

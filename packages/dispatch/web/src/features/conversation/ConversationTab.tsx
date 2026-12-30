@@ -51,7 +51,8 @@ import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { standsFailed } from "../refs/reference-target";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
@@ -276,17 +277,15 @@ export const ConversationTab = memo(function ConversationTab({
           ),
     [phone.id, shown]
   );
-  const phoneThreadDialog = useDialog<HTMLElement>({
-    onClose: phone.leave,
-    open: phoneThread !== undefined,
-  });
+  const [threadSheet, setThreadSheet] = useState<HTMLElement | null>(null);
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
   const threadComposerLeft = useFocusHandOff(() => {
-    const view = phoneThreadDialog.containerRef.current;
-    if (view === null) return undefined;
-    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (threadSheet === null) return undefined;
+    const reply = firstFocusableIn(threadSheet, (control) =>
+      control.hasAttribute("data-comment-reply")
+    );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
     if (back !== null && !back.disabled) return back;
@@ -630,13 +629,14 @@ export const ConversationTab = memo(function ConversationTab({
           ) : null}
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (
-            <section
-              aria-label="Thread"
-              aria-modal="true"
-              className={`fixed inset-0 z-20 flex flex-col ${card}`}
-              hidden={phoneThread === undefined}
-              ref={phoneThreadDialog.containerRef}
-              role="dialog"
+            <AppDialog
+              className="flex flex-col p-0!"
+              keepMounted
+              label="Thread"
+              onClose={phone.leave}
+              open={phoneThread !== undefined}
+              placement="full"
+              popupRef={setThreadSheet}
             >
               <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
                 <button
@@ -721,7 +721,7 @@ export const ConversationTab = memo(function ConversationTab({
                   />
                 </div>
               )}
-            </section>
+            </AppDialog>
           )}
           {}
           {shown.length === 0 && !commentsFailed && failures.length === 0 && !hasNextPage ? (

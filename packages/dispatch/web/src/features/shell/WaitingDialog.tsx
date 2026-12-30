@@ -11,7 +11,7 @@ import { DIALOG_SCOPE, MODIFIER_KEYS, takesText, useKeymapScope } from "./keymap
 import { NotOpened } from "./NotOpened";
 import { focusReturnTarget, type ReturnTarget, useDialog } from "./useDialog";
 
-type FailedDialogProps = Pick<
+export type FailedDialogProps = Pick<
   AppDialogProps,
   "backdrop" | "label" | "onClose" | "placement" | "width"
 >;
