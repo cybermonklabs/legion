@@ -16,6 +16,7 @@ import { type Experiment, type ExperimentList, experimentSchema } from "./contra
 import * as experimentRead from "./read";
 import { readExperiment, readExperimentList } from "./read";
 import {
+  certify,
   costHour,
   day,
   experimentModel,
@@ -23,6 +24,7 @@ import {
   hour,
   measured,
   mergesRead,
+  noCoverage,
   prepared,
   proofMerged,
   publishMessages,
@@ -32,6 +34,7 @@ import {
   tieOutside,
   toolHour,
   uncounted,
+  unmeasured,
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
@@ -485,6 +488,7 @@ const fullWindow = { from: iso(day.from), to: iso(day.to) };
 test("the item distinguishes an older work-sums generation from genuinely absent work", async () => {
   using model = experimentModel();
   model.db.run("DELETE FROM uncounted_work");
+  for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
   prepared(model, experimentSurface, "g", day.to);
   const absent = (await item(model, fullWindow)).body;
   workHour(model, measured, day.from + hour);

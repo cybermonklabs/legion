@@ -10,6 +10,9 @@ import { issueModel, parityHours, paritySessions } from "./v2-issues.fixture";
 const label = "ACME/experiment:forest-exp-a";
 const uncertified =
   "work certification does not cover all the time this session may have been active in the window";
+// The role and the total take the reader's reason, which counts the sessions.
+const counted =
+  "work certification does not cover all the time 1 session may have been active in the window";
 
 type Part = { part: string; reason: string };
 type Figure = { parts: { work: number | null }; parts_unknown: Part[] };
@@ -47,7 +50,7 @@ test("a member whose work no certification covers, and that is not listed as unm
     [
       "sess-a with no certification",
       ["DELETE FROM session_work_coverage WHERE session_id = 'sess-a'"],
-      { implementer: uncertified, reviewer: "known", total: uncertified },
+      { implementer: counted, reviewer: "known", total: counted },
     ],
     // A session that the census lists as not measured is counted apart, as `unmeasured`.
     [
@@ -79,8 +82,8 @@ test("a member whose work no certification covers, and that is not listed as unm
       expect(session === undefined ? "absent" : work(session)).toBe(uncertified);
       // The issue samples take the total's reason: no hour of sess-a counts as 0 work.
       expect([samples?.["part_share:work"], samples?.["role_share:implementer"]]).toEqual([
-        { reason: uncertified },
-        { reason: uncertified },
+        { reason: counted },
+        { reason: counted },
       ]);
     } else expect(samples?.["part_share:work"]).not.toHaveProperty("reason");
   }

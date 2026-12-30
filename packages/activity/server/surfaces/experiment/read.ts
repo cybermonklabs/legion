@@ -136,7 +136,12 @@ export type WorkGap = "short" | "recovery" | "transcript";
 type WorkGaps = Record<WorkGap, number>;
 const noWorkGaps = (): WorkGaps => ({ short: 0, recovery: 0, transcript: 0 });
 
-/** The incomplete work of the selected sessions, with each cause kept as a separate row. */
+/**
+ * The incomplete work of the selected sessions, with each cause kept as a separate row. The work
+ * read takes a session's hours only through its certification, and the census lists a session
+ * whose work is not measured; a member that has neither may hold work no read took, so its work
+ * is unknown, as a short certification's is.
+ */
 export function readWorkGaps(db: Database, members: string, bindings: Bindings) {
   return db
     .query<{ role: string; host: string; sessionId: string; gap: WorkGap }, Bindings>(
@@ -146,6 +151,8 @@ export function readWorkGaps(db: Database, members: string, bindings: Bindings) 
            CASE
              WHEN coalesce(w.recovery_unavailable, ${workRecoveryUnavailable("s")}) THEN 'recovery'
              WHEN w.host IS NOT NULL AND (${workIncomplete}) THEN 'short'
+             WHEN w.host IS NULL AND ${workSumsCurrentSql} AND NOT ${workNotMeasuredSql("s")}
+               THEN 'short'
            END AS gap
          FROM members s LEFT JOIN verified_work_coverage w USING (host, session_id)
        ) WHERE gap IS NOT NULL

@@ -657,22 +657,6 @@ function readSessions(
     gaps.add(gap);
     workGaps.set(sessionKey(host, sessionId), gaps);
   }
-  // The work read takes a session's hours only through its certification, and the census lists a
-  // session whose work is not measured; a member that has neither may hold work no read took, so
-  // its work is unknown, as a short certification's is.
-  if (workCurrent)
-    for (const { host, sessionId } of db
-      .query<{ host: string; sessionId: string }, Bindings>(
-        `SELECT DISTINCT s.host, s.session_id AS sessionId FROM ${sessions} s
-         WHERE NOT EXISTS (
-           SELECT 1 FROM session_work_coverage c WHERE (c.host, c.session_id) = (s.host, s.session_id)
-         ) AND NOT ${workNotMeasuredSql("s")}`
-      )
-      .all({ from: read.from, to: read.to })) {
-      const gaps = workGaps.get(sessionKey(host, sessionId)) ?? new Set();
-      gaps.add("short");
-      workGaps.set(sessionKey(host, sessionId), gaps);
-    }
   const cutNotes = readCutNotes(db, generation, sessions, read);
 
   const callsReason = item.tools.state === "costed" ? null : item.tools.reason;

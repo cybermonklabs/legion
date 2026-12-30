@@ -231,6 +231,20 @@ export const workHour = (
     workTimeClassification.classifierVersion,
     ms,
   ]);
+/**
+ * Certifies the member's work through `through`. A member with neither a certification nor a census
+ * row may hold work no read took, so a test that sums a member's work certifies it.
+ */
+export const certify = (
+  model: Model,
+  [host, session]: readonly [string, string],
+  through: number
+) =>
+  model.db.run("INSERT OR REPLACE INTO session_work_coverage VALUES (?, ?, ?)", [
+    host,
+    session,
+    through,
+  ]);
 export const measured = ["box-1", "measured"] as const;
 export const noCoverage = ["box-1", "no-coverage"] as const;
 export const unmeasured = ["box-2", "unmeasured"] as const;

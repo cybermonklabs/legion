@@ -14,6 +14,7 @@ import { mergeFactsSurface } from "./merges";
 import * as experimentRead from "./read";
 import {
   at,
+  certify,
   costHour,
   day,
   experimentModel,
@@ -576,6 +577,7 @@ describe("an experiment read of the read model", () => {
     using model = experimentModel();
     removeFixtureRecoveryFailure(model);
     removeFixtureRecoveryFailure(model, unmeasured);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     mergesRead(model);
     proofMerged(model, 1, day.from + 3 * hour);
     proofMerged(model, 2, day.from + 9 * hour);
@@ -1193,6 +1195,7 @@ describe("the count, the cost and both figures for each proof over a window's wh
     const model = experimentModel();
     removeFixtureRecoveryFailure(model);
     removeFixtureRecoveryFailure(model, unmeasured);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     mergesRead(model);
     prepared(model, experimentSurface, "g", day.to);
     proofMerged(model, 1, window.from - 1);
@@ -1346,12 +1349,6 @@ describe("the count, the cost and both figures for each proof over a window's wh
 });
 
 describe("work certified for only part of a session's time in the window", () => {
-  const certify = (model: Model, [host, session]: readonly [string, string], through: number) =>
-    model.db.run("INSERT OR REPLACE INTO session_work_coverage VALUES (?, ?, ?)", [
-      host,
-      session,
-      through,
-    ]);
   const spanOf = (
     model: Model,
     [host, session]: readonly [string, string],
@@ -1509,6 +1506,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("a failed work recovery with no certificate makes the kept work unknown, as one with a certificate does", () => {
     using model = workModel();
     intervalsComplete(model);
+    certify(model, noCoverage, day.to);
     prepared(model, experimentSurface, "g", day.to);
     workHour(model, measured, day.from + hour);
     workHour(model, uncounted, day.from + hour);
@@ -1621,6 +1619,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("a role with no recorded work has no state totals and gives a reason", () => {
     using model = workModel();
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     workHour(model, measured, day.from + hour);
     const result = read(model);
     expect(roleOf(result, "reviewer")).toMatchObject({
@@ -1638,6 +1637,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("a verified lagging cutoff of a non-idle host is stated beside the work it limits, and the work stays known", () => {
     using model = workModel();
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     wholePeriods(model);
     spanOf(model, measured, day.from + 2 * hour, day.from + 6 * hour);
     spanOf(model, noCoverage, day.from, day.from + 6 * hour);
@@ -1714,6 +1714,7 @@ describe("work certified for only part of a session's time in the window", () =>
     using model = workModel();
     intervalsComplete(model);
     wholePeriods(model);
+    certify(model, noCoverage, day.to);
     certify(model, unmeasured, day.to);
     workHour(model, unmeasured, day.from + hour);
     model.db.run(
@@ -1753,6 +1754,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("failed work recovery outside the selected experiment or window leaves measured zero known", () => {
     using model = workModel();
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     const window = { from: day.from + hour, to: day.to };
     const outside = ["box-3", "elsewhere"] as const;
     spanOf(model, uncounted, day.from, window.from);
@@ -1777,6 +1779,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("work stays unknown when a session may have continued past its certification", () => {
     using model = workModel();
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     spanOf(model, measured, day.from + 2 * hour, day.from + 5 * hour);
     for (const start of [2, 3, 4]) workHour(model, measured, day.from + start * hour);
     workHour(model, uncounted, day.from + hour);
@@ -1828,6 +1831,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("a session whose certified time stops inside its time in the window makes the total, its role's, its own and the per-proof work unknown, each with a reason, and its host's intervals receipt partial; another role and another host's receipt stay known", () => {
     using model = workModel();
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     for (const start of [0, 1]) workHour(model, measured, day.from + start * hour);
     for (const start of [0, 1, 2]) workHour(model, uncounted, day.from + start * hour);
     const control = read(model);
@@ -1881,6 +1885,7 @@ describe("work certified for only part of a session's time in the window", () =>
     using model = workModel();
     wholePeriods(model);
     intervalsComplete(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     const experiment = read(model);
     expect(receiptOf(experiment, "intervals")).toEqual({
       "box-1": { state: "complete", detail: null },
@@ -1909,6 +1914,7 @@ describe("work certified for only part of a session's time in the window", () =>
   test("certification that stops inside the period of the session that ends early makes its role unknown, and the other role stays known; its host's unknown intervals receipt stays unknown and names the cause", () => {
     using model = workModel();
     wholePeriods(model);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     model.db.run("DELETE FROM uncounted_work");
     const detail = "The second fixture host kept its previous interval receipt.";
     model.db.run("INSERT INTO coverage VALUES ('intervals', 'box-2', NULL, 'unknown', ?, NULL)", [
@@ -1949,6 +1955,7 @@ describe("work certified for only part of a session's time in the window", () =>
     using model = workModel();
     removeFixtureRecoveryFailure(model);
     removeFixtureRecoveryFailure(model, unmeasured);
+    for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     for (const start of [0, 1, 2]) workHour(model, measured, day.from + start * hour);
     model.db.run(
       "INSERT INTO session_work_history VALUES ('g', 'box-1', 'measured', ?, ?, 0, NULL, NULL)",
@@ -1981,6 +1988,7 @@ test("the work for each proof is the total work shown over the delivered proofs,
   using model = experimentModel();
   removeFixtureRecoveryFailure(model);
   removeFixtureRecoveryFailure(model, unmeasured);
+  for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
   mergesRead(model);
   proofMerged(model, 1, day.from + 3 * hour);
   proofMerged(model, 2, day.from + 9 * hour);
