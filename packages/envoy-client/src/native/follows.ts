@@ -285,22 +285,23 @@ function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "k
   const isAsking = state.hostQuestion !== undefined;
   if (!isAsking && state.base !== undefined && state.base.log_id !== word.log_id)
     return signIn(state, "log");
-  const isNone = word.list_seq === null;
+  const next = isAsking ? state : withNumber(state, word);
+  return state.debts.start === undefined &&
+    (word.replaces_wanted || (word.list_seq === null && state.base === undefined))
+    ? signIn(next, "start")
+    : next;
+}
+
+function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): Follows {
   if (
-    state.debts.start === undefined &&
-    (word.replaces_wanted || (isNone && state.base === undefined))
-  )
-    return signIn(state, "start");
-  if (
-    isAsking ||
     state.base === undefined ||
-    (isNone && isSignInOwed(state)) ||
-    word.list_seq === state.base.list_seq ||
-    word.list_seq === state.otherList?.listSeq
+    (list_seq === null && isSignInOwed(state)) ||
+    list_seq === state.base.list_seq ||
+    list_seq === state.otherList?.listSeq
   )
     return state;
   const { after = state.calls } = state.otherList ?? {};
-  return { ...state, otherList: { after, listSeq: word.list_seq } };
+  return { ...state, otherList: { after, listSeq: list_seq } };
 }
 
 export function heartbeat(

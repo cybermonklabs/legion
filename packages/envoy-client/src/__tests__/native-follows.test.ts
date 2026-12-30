@@ -1344,6 +1344,16 @@ test("rule 13: a sign-in for replaces_wanted takes the place of a list that is o
   expect(nextList(done, 0)).toMatchObject({ start: false, add: ["T"] });
 });
 
+test("rule 13: a sign-in that goes for replaces_wanted answers the number of that heartbeat too, so a second number asks nothing more", () => {
+  const moved = (state: Follows, list_seq: bigint, replaces_wanted = false) =>
+    heartbeat(state, state, knownMail({ log_id: "l1", list_seq, replaces_wanted }));
+  const start = send(moved(signed(), 8n, true));
+  expect(start.call.start).toBe(true);
+  const again = send(retryList(moved(start.state, 9n)));
+  const done = saved(takeAnswer(again.state, start.call, stored(list(20)), 0, () => 0));
+  expect(nextList(done, 0)).toBeUndefined();
+});
+
 test("rule 13: an answer of another log ends the question for a number of the old one, so a number of the new log asks anew", () => {
   const start = send(remembered(hostList()));
   const named = heartbeat(

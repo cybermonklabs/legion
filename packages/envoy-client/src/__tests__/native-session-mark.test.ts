@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { SessionMailGap, SessionMailPage } from "@legion/contracts/envoy-native";
+import type {
+  SessionCallRefusal,
+  SessionMailGap,
+  SessionMailPage,
+} from "@legion/contracts/envoy-native";
 import {
   ack,
   copy,
@@ -286,6 +290,46 @@ for (const hasBase of [true, false])
     rig.advance(rig.now + 60_000);
     expect(rig.calls("mail")).toHaveLength(reads + 4);
   });
+
+test.each([
+  { what: "a read that was refused for want of a list holds it back no longer", refusal: { code: "no_list" }, first: 0 },
+  { what: "it keeps to a wait that the service has named", refusal: { code: "unavailable", retry_after_ms: 60_000 }, first: 60_000 },
+] as const)("rule 3: once the sign-in of a recovery is stored, one read goes at once: $what", ({ refusal, first }) => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList });
+  const rig = host.start().answer("list", stored(10n));
+  host.saveAll(rig);
+  const refuse = (word: SessionCallRefusal) =>
+    rig
+      .event({
+        kind: "answer",
+        call: rig.last("mail").call,
+        answer: { request_id: "x", refusal: word },
+      })
+      .run();
+  refuse(refusal);
+  if (refusal.code !== "no_list") beat(rig, { list_seq: 9n });
+  rig.answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  rig.answer("list", stored(11n));
+  host.saveAll(rig);
+  if (first > 0) {
+    rig.advance(first - 1);
+    expect(rig.calls("mail")).toHaveLength(1);
+    rig.advance(first);
+  }
+  expect(rig.calls("mail")).toHaveLength(2);
+
+  for (const [count, wait] of [5_000, 10_000, 20_000].entries()) {
+    refuse({ code: "no_list" });
+    rig.answer("list", stored(11n));
+    host.saveAll(rig);
+    const at = rig.now + wait;
+    rig.advance(at - 1);
+    expect(rig.calls("mail")).toHaveLength(2 + count);
+    rig.advance(at);
+    expect(rig.calls("mail")).toHaveLength(3 + count);
+  }
+});
 
 test("FO4: a program that stops once the host has saved that its follows are gone follows none of them after the start", () => {
   const host = new SessionRecord({ changes: [], isNew: false, savedList });
