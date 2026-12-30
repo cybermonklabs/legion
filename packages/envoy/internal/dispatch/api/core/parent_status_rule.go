@@ -77,11 +77,16 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 	if err != nil {
 		return IssueWriter{}, "", err
 	}
+	writer, err := s.issueWriterAs(r, caller, actor)
+	return writer, noted, err
+}
+
+func (s *Server) issueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		return IssueWriter{}, "", err
+		return IssueWriter{}, err
 	}
-	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, noted, nil
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
 }
 
 type statusChangeOptions struct {
