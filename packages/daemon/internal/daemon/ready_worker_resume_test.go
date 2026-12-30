@@ -522,7 +522,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newTaskReadyWorkerRig(t)
 			rig.workTheLaunch("completed")
-			rig.reportTheLaunch()
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
