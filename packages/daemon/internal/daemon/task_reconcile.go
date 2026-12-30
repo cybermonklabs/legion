@@ -1005,8 +1005,10 @@ type missedStopScan struct {
 	took    bool
 }
 
+var controlSkipMissedStopScan = true
+
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
-	if q.work.records == nil {
+	if q.work.records == nil || controlSkipMissedStopScan {
 		return nil
 	}
 	local, err := q.readTaskIssue(ctx, "read the issue before recovering a stop it missed", snapshot.Issue)
