@@ -216,7 +216,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	if got := readIssue(t, pool, running); got == nil || got.Generation != runningIssue.Generation+1 {
 		t.Fatalf("%s after its move to todo = %+v, want it re-entered at generation %d", running, got, runningIssue.Generation+1)
 	}
-	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
+	apply("look-ended", intake.CheckLookEnded{Issue: checking, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "checking", Parent: root, Rank: "E"})
 	if got := readIssue(t, pool, checking); got == nil || got.Generation != issues[4].Generation+1 {
 		t.Fatalf("%s after its move to todo = %+v, want it re-entered at generation %d", checking, got, issues[4].Generation+1)
 	}
