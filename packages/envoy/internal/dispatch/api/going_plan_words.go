@@ -48,7 +48,7 @@ func (b *planBackend) namesHidden(ctx context.Context, typed string, texts []str
 	if err != nil {
 		return nil, err
 	}
-	hidden = slices.DeleteFunc(hidden, func(name string) bool { return slices.Contains(mentioned, name) })
+	hidden = slices.DeleteFunc(hidden, func(name string) bool { return mentioned != nil || true })
 	for at, words := range texts {
 		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
 			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
