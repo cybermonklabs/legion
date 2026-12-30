@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An authorized reopen of an issue whose merged work verifies starts one next change that carries
+// An authorized reopen of an issue whose merged work verified starts one next change that carries
 // the plan in force, so only the requested work runs (R22: "Authorized reopen starts only the
-// requested work."). Under the task workflow the issue stands in verifying at generation 3, its
-// plan holding a, done, and x, waiting on a. A person's request starts the change at generation 4,
-// and its plan holds a still done and x still waiting: a does not run again.
+// requested work."). Under the task workflow the issue stands at its verified close at generation
+// 3 (workflow.StartRequestedChange starts a change only from there), its plan holding a, done, and
+// x, waiting on a. A person's request starts the change at generation 4, and its plan holds a still
+// done and x still waiting: a does not run again.
 //
 // The fault it catches is a next change that carries no plan (workflow.Engine.pendingVersion or
 // carryVersion), under which generation 4 holds no a and no x.
@@ -29,8 +30,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	const root = "LEGION-898"
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
-		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 15,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+		Generation: 3, Status: "done", DispatchStatus: "done", LastDispatchSeq: 15, ClosedOnChecksAt: new(fixedNow),
 	})
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
