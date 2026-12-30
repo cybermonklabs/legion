@@ -10,8 +10,8 @@ import {
   known,
   messages,
   page,
-  reconnect,
   Rig,
+  reconnect,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";
@@ -353,17 +353,40 @@ test("rule 9: so it does where the copies around it are put off and have to be r
 });
 
 test("rule 9: a gap that is put off after the copy before it has to be read again comes after its own five seconds", () => {
-  const rig = new Rig().start().answer("mail", page([copy(5)]));
-  reconnect(rig).answer("mail", page([copy(3), copy(5)], 5n, { gaps: [gap()] }));
-  rig.word("m3", "not-now");
-  rig.word("m5", "not-now");
-  rig.advance(1_000);
+  const rig = new Rig().start().answer("mail", page([copy(3)]));
+  reconnect(rig).answer("mail", page([copy(3)], 3n, { gaps: [gap()] }));
+  rig.word("m3", "not-now").advance(1_000);
   giveGap(rig, "not-now");
   const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
   rig.advance(5_999);
   expect(gaps()).toBe(1);
   rig.advance(6_000);
   expect(gaps()).toBe(2);
+});
+
+test("rule 9: a gap that was put off keeps its own five seconds beside a copy that was put off later and comes in by a page", () => {
+  const rig = new Rig().start().answer("mail", page([copy(3), copy(4)]));
+  beat(rig, { ...known(4n), gaps: true }).answer("mail", page([], 4n, { gaps: [gap()] }));
+  giveGap(rig.advance(100), "not-now");
+  beat(rig, { ...known(), mailbox_id: "m2" }).answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  rig.advance(200).word("m3", "not-now");
+  beat(rig, known(4n))
+    .answer("mail", page([copy(3), copy(4)]))
+    .word("m4", "handled");
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  rig.advance(5_099);
+  expect(gaps()).toBe(1);
+  rig.advance(5_100);
+  expect(gaps()).toBe(2);
+});
+
+test("rule 9: a page's new gap goes at once, though the one before it is open at the host behind a copy that was put off", () => {
+  const rig = new Rig().start().answer("mail", page([copy(2)]));
+  beat(rig, { ...known(2n), gaps: true }).answer("mail", page([], 2n, { gaps: [gap(10)] }));
+  rig.word("m2", "not-now");
+  reconnect(rig).answer("mail", page([copy(2)], 2n, { gaps: [gap(10), gap(20)] }));
+  const gaps = rig.given().flatMap(({ item }) => (item.kind === "gap" ? [item.gap.since] : []));
+  expect(gaps).toEqual([10, 20]);
 });
 
 test("rule 9: a gap that waits behind a full row goes at once when the host puts off a message before it that comes again from memory", () => {

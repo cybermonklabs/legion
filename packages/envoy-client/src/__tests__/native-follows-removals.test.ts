@@ -401,6 +401,28 @@ describe("rule 10: a removal is told once", () => {
     expect(words(next)).toEqual([BACK]);
   });
 
+  for (const [what, seq, log] of [
+    ["from another log", 3, "l2"],
+    ["with a lower number", 5, "l1"],
+  ] as const)
+    for (const isStored of [true, false])
+      test(`the answer to a try that went out after it was heard brings the topic back, also ${what}, ${isStored ? "stored" : "changed"}`, () => {
+        const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
+        expect(call.savedNews).toBeLessThan(state.newsCount);
+        const word = list(seq, isStored ? ["T", "X"] : ["T"], log);
+        const taken = takeAnswer(state, call, (isStored ? stored : changed)(word), 0, () => 0);
+        const next = taken.hostQuestion === undefined ? taken : wholeListAfterMark(taken, []);
+        expect(words(next).at(-1)).toEqual(BACK);
+        expect(saved(next).savedList?.topics).toEqual(word.topics);
+      });
+
+  test("a list that names the removal once more does not bring the topic back, whenever its try went out", () => {
+    const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
+    const next = takeAnswer(state, call, stored(without(3, ["X"])), 0, () => 0);
+    expect(words(next)).toEqual([OFF]);
+    expect(saved(next).savedList?.topics).toEqual(["X"]);
+  });
+
   test("a new follow of it stays a change over an older list that has it, and its own answer ends it", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const heard = change(saved(tell(state, 12)), [follow("new", "T")]);
@@ -412,12 +434,12 @@ describe("rule 10: a removal is told once", () => {
     ]);
   });
 
-  test("one stored list of another log keeps the topic that its try added and loses the other that was taken off", () => {
+  test("one stored list of another log has the topic that its try added, and the other that was taken off is on again", () => {
     const heard = beat(lost(), 11, off(["T", "U"]));
     const state = wholeListAfterMark(heard, [follow("new", "T")]);
     const next = answer(state, stored(list(3, ["T", "U"], "l2")));
-    expect(words(next)).toEqual([OFF, `U off: ${reason}`]);
-    expect(saved(next).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T"] });
+    expect(words(next)).toEqual([OFF, `U off: ${reason}`, `U on: ${elsewhere}`]);
+    expect(saved(next).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T", "U"] });
   });
 
   for (const isKnown of [false, true])
