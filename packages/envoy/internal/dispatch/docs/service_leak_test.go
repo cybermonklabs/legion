@@ -76,6 +76,9 @@ func liveServices(built []builtService) (live []liveService) {
 const flushedTimers = 1000
 
 func flushStoppedTimers() {
+	if len(os.Args) > 0 {
+		return
+	}
 	procs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(procs)
 	var timers [flushedTimers]*time.Timer
