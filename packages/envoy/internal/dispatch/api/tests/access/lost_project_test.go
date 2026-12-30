@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -78,6 +78,21 @@ func projectLosses() []projectLoss {
 		{name: "a limited member's person token that keeps a project", listed: two, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
 		{name: "a limited member's person token that lost both its projects", listed: two, lost: two, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
 	}
+}
+
+func lossNamed(t *testing.T, name string) projectLoss {
+	t.Helper()
+	losses := projectLosses()
+	at := slices.IndexFunc(losses, func(loss projectLoss) bool { return loss.name == name })
+	if at < 0 {
+		t.Fatalf("no loss is named %q", name)
+	}
+	return losses[at]
+}
+
+func (loss projectLoss) of(project string) projectLoss {
+	loss.listed, loss.lost = []string{project}, []string{project}
+	return loss
 }
 
 func seedLossMembers(t *testing.T, database *store.Store, deps core.Deps, public string) {
@@ -193,42 +208,42 @@ func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, 
 
 func TestALostProjectOpensNoRouteForAWorkflow(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[0])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a workflow's named token"))
 }
 
 func TestALostProjectOpensNoRouteForAClusterAccount(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[1])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a cluster account's named token"))
 }
 
 func TestALostProjectOpensNoRouteForAFullMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[2])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a full member's named token"))
 }
 
 func TestALostProjectOpensNoRouteForALimitedMembersNamedToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[3])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's named token"))
 }
 
 func TestALostProjectOpensNoRouteForAFullMembersPersonToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[4])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a full member's person token"))
 }
 
 func TestALostProjectOpensNoRouteForALimitedMembersPersonToken(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[5])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token"))
 }
 
 func TestALostProjectOpensNoRouteForALimitedMemberWhoKeepsAProject(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[6])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token that keeps a project"))
 }
 
 func TestALostProjectOpensNoRouteForALimitedMemberWhoLostBothProjects(t *testing.T) {
 	t.Parallel()
-	walkTheRoutesAfterALoss(t, projectLosses()[7])
+	walkTheRoutesAfterALoss(t, lossNamed(t, "a limited member's person token that lost both its projects"))
 }
 
 func walkTheRoutesAfterALoss(t *testing.T, loss projectLoss) {
@@ -269,60 +284,34 @@ func walkTheRoutesAfterALoss(t *testing.T, loss projectLoss) {
 	t.Logf("before the loss %d requests of %s reached a handler and %d were refused", reached, loss.name, refused)
 }
 
-const withoutAProjectFile = "testdata/allowed-without-a-project.json"
-
-func withoutAProject(jkt string) map[string]ciphertoken.Introspection {
-	person := personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)(jkt)
-	person.Projects = nil
-	return map[string]ciphertoken.Introspection{"account": apitest.PersonlessAccountToken(jkt), "person": person}
-}
-
-func TestATokenThatNeverNamedAProjectIsAllowedWhatItWas(t *testing.T) {
+func TestATokenThatNeverNamedAProjectIsHeldToNone(t *testing.T) {
 	t.Parallel()
-	encoded, err := os.ReadFile(withoutAProjectFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recorded map[string]map[string]string
-	if err := json.Unmarshal(encoded, &recorded); err != nil {
-		t.Fatalf("read %s: %v", withoutAProjectFile, err)
-	}
 	walk := newGateWalk(t)
-	for caller, answer := range withoutAProject(walk.rig.Caller.Jkt) {
-		walk.rig.Broker.Says(caller, answer)
+	person := personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)(walk.rig.Caller.Jkt)
+	person.Projects = nil
+	walk.rig.Broker.Says("account", apitest.PersonlessAccountToken(walk.rig.Caller.Jkt))
+	walk.rig.Broker.Says("person", person)
+	held := func(answer gateAnswer) bool {
+		return answer.code == apicode.ProjectScope.V1Name() || answer.code == apicode.ProjectScopeDeployment.V1Name()
 	}
-	allowed, compared := walk.allowed(t), 0
-	for route, callers := range recorded {
-		for caller, targets := range callers {
-			now, held := allowed[route]
-			if !held {
-				continue
-			}
-			compared++
-			if now[caller] != targets {
-				t.Errorf("%s by the %s without a project reaches its handler at %q, and did at %q", route, caller, now[caller], targets)
-			}
-		}
-	}
-	if compared == 0 {
-		t.Fatalf("%s names no route of the table", withoutAProjectFile)
-	}
-	t.Logf("compared %d answers", compared)
-}
-
-func (walk *gateWalk) allowed(t *testing.T) map[string]map[string]string {
-	t.Helper()
-	allowed := map[string]map[string]string{}
+	bound, deployments := map[core.ApiVersionForTest]int{}, 0
 	walk.each(t, func(route core.ApiRouteForTest, target gateTarget, send func(string) gateAnswer) {
-		name := route.Method + " " + route.Pattern
-		if allowed[name] == nil {
-			allowed[name] = map[string]string{"account": "", "person": ""}
+		if held(send(apitest.ScopedToken)) {
+			bound[route.Version]++
 		}
-		for caller, targets := range allowed[name] {
-			if send(caller).reached {
-				allowed[name][caller] = strings.TrimPrefix(targets+", "+target.name, ", ")
+		for _, caller := range []string{"account", "person"} {
+			answer := send(caller)
+			if held(answer) {
+				t.Errorf("%s %s at %s answers the %s that never named a project %s", route.Method, route.Pattern, target.name, caller, answer)
+			}
+			if answer.reached && route.Scope == core.ScopeDeploymentForTest {
+				deployments++
 			}
 		}
 	})
-	return allowed
+	if bound[core.ApiV1] == 0 || bound[core.ApiV2] == 0 || deployments == 0 {
+		t.Fatalf("a token of one project was held to it %d times on v1 and %d on v2, and %d writes of the deployment were allowed, so the walk proves nothing",
+			bound[core.ApiV1], bound[core.ApiV2], deployments)
+	}
+	t.Logf("a token of one project was held to it %d times on v1 and %d on v2; %d writes of the deployment were allowed", bound[core.ApiV1], bound[core.ApiV2], deployments)
 }
