@@ -8,6 +8,7 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,6 +29,8 @@ func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnpl
 func (r Reader) seesSession(id string) bool { return id == r.Session || r.seesUnplaced() }
 
 // Failure is a panic of the code that cuts a Dispatch event, with the event that it was cutting.
+// It goes to a log, so EventID is a whole number or a fixed text, and Kind a type of
+// contracts.DispatchEventTypes or a fixed text.
 type Failure struct {
 	EventID, Kind string
 	Cause         any
@@ -40,7 +43,15 @@ func (f *Failure) Error() string {
 
 func recoverCut(event *map[string]json.RawMessage, err *error) {
 	if cause := recover(); cause != nil {
-		*err = &Failure{EventID: string((*event)["id"]), Kind: roleframe.JSONText((*event)["type"]), Cause: cause, Stack: debug.Stack()}
+		failure := &Failure{EventID: "not-a-number", Kind: "not-a-known-type", Cause: cause, Stack: debug.Stack()}
+		var id *int64
+		if json.Unmarshal((*event)["id"], &id) == nil && id != nil {
+			failure.EventID = strconv.FormatInt(*id, 10)
+		}
+		if kind := roleframe.JSONText((*event)["type"]); slices.Contains(contracts.DispatchEventTypes, kind) {
+			failure.Kind = kind
+		}
+		*err = failure
 	}
 }
 
