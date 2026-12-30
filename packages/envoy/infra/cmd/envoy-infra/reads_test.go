@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 var readFloor = strings.Repeat("a", 40)
@@ -69,7 +71,7 @@ func (f fakeReleases) Compare(context.Context, string, string) (barrierread.Comp
 }
 func (fakeReleases) TagCommit(context.Context, string) (string, error) { return readCommit, nil }
 
-const readLevel = 2
+var readLevel, _ = natslevel.FirstDeny(bus.MailboxHoldBarrier)
 
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()

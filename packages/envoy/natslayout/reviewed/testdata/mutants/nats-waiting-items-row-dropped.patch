@@ -1,0 +1,20 @@
+# nats-waiting-items-row-dropped: the reviewed table loses the store of the items that wait for an answer, so nothing refuses a crossing from the clients into it.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/waiting-items-crossed-outside-the-closed-list
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -369,14 +369,6 @@
+     "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
+   },
+   {
+-    "pattern": "$KV.envoy_waiting_items.>",
+-    "writers": ["listener", "webhook-listener", "held-operator"],
+-    "except": [],
+-    "class": "may-join",
+-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
+-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+-  },
+-  {
+     "pattern": "$KV.envoy_session_records.>",
+     "writers": ["catchup-store", "held-operator"],
+     "except": [],

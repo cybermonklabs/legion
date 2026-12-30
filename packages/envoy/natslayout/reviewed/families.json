@@ -124,7 +124,7 @@
     "writers": ["listener", "webhook-listener", "dispatch-listener", "role-move"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
@@ -132,7 +132,7 @@
     "writers": ["listener", "webhook-listener", "dispatch-listener", "role-move"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
@@ -304,8 +304,8 @@
     "except": [],
     "class": "may-join",
     "writer_accounts": {
-      "first-hold": ["CLIENTS", "FANOUT"],
-      "containment": ["CLIENTS", "FANOUT"]
+      "first-hold": ["CLIENTS", "FANOUT", "ROLE"],
+      "containment": ["CLIENTS", "FANOUT", "ROLE"]
     },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
@@ -315,8 +315,8 @@
     "except": [],
     "class": "may-join",
     "writer_accounts": {
-      "first-hold": ["CLIENTS", "FANOUT"],
-      "containment": ["CLIENTS", "FANOUT"]
+      "first-hold": ["CLIENTS", "FANOUT", "ROLE"],
+      "containment": ["CLIENTS", "FANOUT", "ROLE"]
     },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
@@ -367,6 +367,14 @@
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
+  },
+  {
+    "pattern": "$KV.envoy_waiting_items.>",
+    "writers": ["listener", "webhook-listener", "held-operator"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
     "pattern": "$KV.envoy_session_records.>",

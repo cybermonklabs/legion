@@ -30,6 +30,7 @@ go_test(
         "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",
+        "writer_accounts_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:go.mod",  # keep

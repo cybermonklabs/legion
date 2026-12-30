@@ -31,9 +31,10 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
     envoy-infra release that rendered --expected-render, names --render-floor or a later commit, and
     --expected-render, the auth.conf the apply writes, sets that level or a higher one and holds
     only users that refuse the same four subjects.
-  The level is at least 2: the levels below it leave the mailbox barrier to each writer of a
-  mailbox, and level 2 to the held operator alone. --deny and --rule name a further deny or sign-in
-  rule that the caller rests on, as a login level's record names it, which can need a higher one.
+  The level is at least the first that leaves the mailbox barrier to the held operator alone: each
+  level below it leaves that barrier to each writer of a mailbox. --deny and --rule name a further
+  deny or sign-in rule that the caller rests on, as a login level's record names it, which can need
+  a higher one.
   --hold-id is the id of the caller's own writer hold, which must stand.
   Each command starts one census, which creates and deletes the Job nats-census-read, and reads the
   hub through the same --kubeconfig; step-read also reads GitHub through gh api. Exit 0 when its

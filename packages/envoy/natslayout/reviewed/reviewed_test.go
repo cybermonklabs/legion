@@ -1,6 +1,7 @@
 package reviewed
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -201,8 +202,8 @@ func namesEachWakeWriter(family Family) error {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
 	}
 	for _, step := range steps {
-		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT"}) {
-			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS and FANOUT", family.Pattern, accounts, step)
+		if accounts := family.WriterAccounts[step]; !sameSet(accounts, []string{"CLIENTS", "FANOUT", "ROLE"}) {
+			return fmt.Errorf("the row %s puts its writers in %q at %s, not CLIENTS, FANOUT and ROLE", family.Pattern, accounts, step)
 		}
 	}
 	return nil
@@ -332,7 +333,9 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 }
 
 // The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
-// Each row that differs, or that one of the two lacks, is named here.
+// Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier:
+// this table judges a store by one row for all its keys, so only the deny knows the barrier. The
+// store of role claims has no row at all, and its denies are the only guard of its keys.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	const unused = "role storage has a crossing that no program uses, and each login is denied the family"
 	wanted := map[string]string{
@@ -346,16 +349,16 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wantReviewedAlone := []string{
 		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
 		"notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
-		"notifications.envoy.fanout.>",
 	}
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
-		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_session_marks.complete", "$KV.envoy_waiting_items",
-		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.fanout.owner", "notifications.envoy.kept.cutoff",
+		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_session_marks.complete",
+		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 	}
+	captures := map[string]string{"notifications.envoy.fanout.>": "notifications.envoy.fanout.owner.>"}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
@@ -398,7 +401,8 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		}
 		slices.Sort(writers)
 		writers = slices.Compact(writers)
-		denied, both := released[stem(family.Pattern)]
+		capture := cmp.Or(captures[family.Pattern], family.Pattern)
+		denied, both := released[stem(capture)]
 		if !both {
 			alone = append(alone, family.Pattern)
 			continue
@@ -406,7 +410,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
 			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
 		}
-		delete(released, stem(family.Pattern))
+		delete(released, stem(capture))
 	}
 	slices.Sort(alone)
 	if !slices.Equal(alone, wantReviewedAlone) {

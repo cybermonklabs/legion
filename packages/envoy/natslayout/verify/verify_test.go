@@ -416,6 +416,9 @@ func verifierRows() []verifierRow {
 		{"session-records-crossed-outside-the-closed-list", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_session_records.>", "")
 		}, RuleClosedCrossing, "$KV.envoy_session_records.>", false},
+		{"waiting-items-crossed-outside-the-closed-list", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_waiting_items.>", "")
+		}, RuleClosedCrossing, "$KV.envoy_waiting_items.>", false},
 		{"intake-crossing-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, intakeDeliveries, "")
 		}, RuleClassification, bus.IntakeDeliverySubjects + ".>", false},

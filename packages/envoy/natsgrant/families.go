@@ -138,7 +138,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+"envoy_role_groups.proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_privacy_answer.>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.MarksBucket+".>", writerOwner, writerFanout, writerEndTool, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.MarksBucket+"."+native.MarkKindComplete+".*", writerOwner, writerHeldOperator, writerStoreOperator),
@@ -186,8 +186,7 @@ func ProtectedFamilies() []ProtectedFamily {
 
 // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
 func holdMarkedBuckets() []string {
-	return append(copiedBuckets(), consumernames.SessionBucket, topology.MergeStateBucket, bus.DPoPProofBucket, bus.LegionAgentBucket,
-		bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
 }
 
 type FamilyGrant uint8

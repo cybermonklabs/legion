@@ -19,6 +19,9 @@ body: |-
 
   A hub whose static users take these denies rolls its clustered pods once, or replaces its VM once
   with NATS unavailable until the replacement starts. A user with `permissions` of its own takes none.
+  Where such a user may publish `notifications.>` or another subject that a new deny covers, add that
+  deny to its own rules, for example `notifications.legion.*.input.v1.>`. Until then `staticcensus`,
+  which a deployment can run over its hub's `auth.conf`, refuses that file and names the user.
 
   `envoy-infra barrier-read` and `step-read` now need a hub at `loginLevel: 2`: the levels below it leave
   the mailbox barrier to each writer of a mailbox, and level 2 to the held operator alone. A hub

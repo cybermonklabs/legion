@@ -22,8 +22,8 @@ type earlyFamilyRow struct {
 
 func barrierStores() []string {
 	return []string{
-		"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state", "envoy_session_consumers",
-		"envoy_merge_state", "envoy_dpop_proofs", "legion_agents", "envoy_consumer_repairs", "envoy_webhook_redelivery", "envoy_context_records",
+		"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "legion_agents", "envoy_ci_state",
+		"envoy_merge_state", "envoy_dpop_proofs", "envoy_session_consumers", "envoy_consumer_repairs", "envoy_webhook_redelivery", "envoy_context_records",
 		"envoy_presence", "envoy_waiting_items", "envoy_session_records", "envoy_fanout", "envoy_fanout_liveness", "envoy_role_leases", "envoy_role_succession",
 		"envoy_role_outcomes", "envoy_role_groups", "envoy_role_groups_copy", "envoy_transfers", "envoy_private_projects",
 		"envoy_privacy_answer", "envoy_access_list", "envoy_session_marks",
