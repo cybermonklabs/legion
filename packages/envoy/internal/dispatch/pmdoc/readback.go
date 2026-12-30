@@ -76,10 +76,10 @@ const rendererBeforeImageLinks = 12
 
 // MayHold reports whether stored, a text a build of renderer stamp wrote, can read as the
 // document that this build writes as rendering, so that a caller reads stored again only where it
-// can. Renderer 12 writes a document as this build does but for two things: the links of its
-// images, which reading its text again does not bring back, and the line feeds of titles, which
-// some of its builds write as they are. The texts of an older renderer differ in other ways, and
-// of those it always answers true.
+// can. Renderer 12 writes a document as this build does but for three things: the links of its
+// images, and an address or a last line break that a person typed, none of which reading its text
+// again brings back, and the line feeds of titles, which some of its builds write as they are.
+// The texts of an older renderer differ in other ways, and of those it always answers true.
 func MayHold(stamp *int, stored, rendering string) bool {
 	return stamp == nil || *stamp != rendererBeforeImageLinks || strings.Contains(rendering, "&#10;") || SameRendering(stored, rendering)
 }
