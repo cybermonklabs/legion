@@ -73,17 +73,20 @@ type RoleServiceCaller struct {
 	ContextID string
 }
 
-// RoleSendRequest is a role send. PublicationID is the id that the stream drops a repeat by. It is
+// RoleSendRequest is a role send. PublicationID is the id that Envoy drops a repeat by. It is
 // the envelope's dedupe_key, where one that begins with "publish." is the listener's publish
 // route's idempotency_key without that prefix and any other is the route's dedupe_key; or, from a
-// caller of kind dispatch alone, the message id of a second or later kept attempt of that key. The
-// role service holds this rule, since a decoder does not know the caller. Projects is every project
-// that the message names, sorted by their bytes, each once, at most MarkProjectsMax. It is no right:
-// the caller's rights are in Authority alone. The Envelope bytes are carried unchanged; the stored
-// message keeps the envelope's event_id for a caller of kind dispatch alone, and for every other
-// caller the listener makes one, which the answer names.
+// caller of kind dispatch alone, the publication id of a second or later attempt at keeping that
+// message. Attempt is that attempt, from 2 up, and 0 where the request states none, as each first
+// attempt does. A later attempt's PublicationID counts without it, and one that is stated must be the
+// one that the id names. The role service holds these rules, since a decoder does not know the caller.
+// Projects is every project that the message names, sorted by their bytes, each once, at most
+// MarkProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
+// carried unchanged; the stored message keeps the envelope's event_id for a caller of kind dispatch
+// alone, and for every other caller the listener makes one, which the answer names.
 type RoleSendRequest struct {
 	PublicationID string
+	Attempt       int
 	Role          string
 	Project       string
 	Projects      []string
@@ -124,11 +127,12 @@ type RoleSendAnswer struct {
 	RetryAfterMS  uint64
 }
 
-// RolePassRequest is a role send that the role service hands to a listener. PublicationID, Envelope
-// and DeliveryMode are the send request's, and Caller is the caller that the role service verified,
-// which is never a listener: a listener names the caller that it delegates.
+// RolePassRequest is a role send that the role service hands to a listener. PublicationID, Attempt,
+// Envelope and DeliveryMode are the send request's, and Caller is the caller that the role service
+// verified, which is never a listener: a listener names the caller that it delegates.
 type RolePassRequest struct {
 	PublicationID string
+	Attempt       int
 	Envelope      []byte
 	DeliveryMode  string
 	Caller        VerifiedDelegatedCaller
@@ -444,6 +448,19 @@ func readRoleEnvelope(r *recordReader) []byte {
 	return []byte(envelope)
 }
 
+func readRoleAttempt(r *recordReader) int {
+	if !r.has("attempt") {
+		return 0
+	}
+	return int(r.integerWithin("attempt", RoleAttemptMin, JSONSequenceMax))
+}
+
+func setRoleAttempt(wire map[string]any, attempt int) {
+	if attempt != 0 {
+		wire["attempt"] = attempt
+	}
+}
+
 func readStatedAuthority(r *recordReader) RoleRequestAuthority {
 	stated := r.fields["authority"]
 	switch {
@@ -470,7 +487,7 @@ func readStatedAuthority(r *recordReader) RoleRequestAuthority {
 // an ordinary error, also beside a fault of the authority.
 func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 	r := readRecord("role send request", raw, RoleServiceRequestMaxBytes)
-	r.keys([]string{"publication_id", "role", "project", "projects", "envelope", "delivery_mode"}, "authority")
+	r.keys([]string{"publication_id", "role", "project", "projects", "envelope", "delivery_mode"}, "attempt", "authority")
 	var request RoleSendRequest
 	r.decode("role", &request.Role, "a string")
 	r.decode("project", &request.Project, "a string")
@@ -478,6 +495,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 		r.fail("%v", err)
 	}
 	request.PublicationID = r.text("publication_id", RoleServiceTextMaxBytes, true)
+	request.Attempt = readRoleAttempt(r)
 	request.Envelope = readRoleEnvelope(r)
 	request.Projects = readProjects(r, MarkProjectsMax)
 	request.DeliveryMode = r.word("delivery_mode", roleDeliveryModes)
@@ -502,7 +520,7 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 	if projects == nil {
 		projects = []string{}
 	}
-	return checkedRoleRecord(map[string]any{
+	wire := map[string]any{
 		"publication_id": request.PublicationID,
 		"role":           request.Role,
 		"project":        request.Project,
@@ -510,7 +528,9 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 		"envelope":       string(request.Envelope),
 		"delivery_mode":  request.DeliveryMode,
 		"authority":      json.RawMessage(authority),
-	}, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
+	}
+	setRoleAttempt(wire, request.Attempt)
+	return checkedRoleRecord(wire, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
 }
 
 func wordsOf[T ~string](values []T) []string {
@@ -638,6 +658,7 @@ func DecodeRolePassRequest(raw []byte) (RolePassRequest, error) {
 	r.keys([]string{"publication_id", "envelope", "delivery_mode", "caller"})
 	request := RolePassRequest{
 		PublicationID: r.text("publication_id", RoleServiceTextMaxBytes, true),
+		Attempt:       readRoleAttempt(r),
 		Envelope:      readRoleEnvelope(r),
 		DeliveryMode:  r.word("delivery_mode", roleDeliveryModes),
 		Caller:        readRoleDelegated(r.object("caller", r.fields["caller"])),
@@ -653,13 +674,15 @@ func EncodeRolePassRequest(request RolePassRequest) ([]byte, error) {
 	if err := checkRoleCallerText(request.Caller); err != nil {
 		return nil, err
 	}
-	return checkedRoleRecord(map[string]any{
+	wire := map[string]any{
 		"protocol":       rolePassProtocol,
 		"publication_id": request.PublicationID,
 		"envelope":       string(request.Envelope),
 		"delivery_mode":  request.DeliveryMode,
 		"caller":         request.Caller,
-	}, DecodeRolePassRequest, request.PublicationID, string(request.Envelope))
+	}
+	setRoleAttempt(wire, request.Attempt)
+	return checkedRoleRecord(wire, DecodeRolePassRequest, request.PublicationID, string(request.Envelope))
 }
 
 // DecodeRolePassAnswer decodes a listener's answer to a hand-over. It ignores a key that it does not
