@@ -11,7 +11,7 @@ A condition that no text meets can leave an operator query with no match, althou
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
 
-Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that reach their bound or that an administrator cancels.
+Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that had their whole half of the time and reach that bound, or that an administrator cancels: a read that had less ends in a 503 without that line.
 Their search records do not distinguish that timed-out retry from a retry that found nothing.
 A search by an author runs its capped count before each read, in all of the time left, so a count that runs out ends the search in a 503.
 Its broadened read then has half of the time that was left before that count, or what the count left, if that is less; where it had less and runs out, the search ends in a 503 too, because the first, empty answer would hide items that the search may hold.

@@ -329,6 +329,7 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 
 type slowBroadenedSearch struct {
 	*firstReadAhead
+	countTakes              time.Duration
 	countSleeps, readSleeps string
 	timeout, counted        atomic.Int64
 }
@@ -352,7 +353,9 @@ func (d *slowBroadenedSearch) TraceBatchStart(ctx context.Context, conn *pgx.Con
 	const count = "select count(*) from ("
 	for _, queued := range data.Batch.QueuedQueries {
 		if d.moved.Load() && strings.HasPrefix(queued.SQL, count) {
-			d.counted.CompareAndSwap(0, d.timeout.Load())
+			if d.counted.CompareAndSwap(0, d.timeout.Load()) {
+				d.ahead.Add(int64(d.countTakes))
+			}
 			queued.SQL = "select count(*) from (select pg_sleep(" + d.countSleeps + ")) held, (" + strings.TrimPrefix(queued.SQL, count)
 		}
 	}
@@ -374,24 +377,26 @@ func slowBroadenedRead(t *testing.T, w *fallbackWorld) {
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsBroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 	t.Parallel()
-	const ahead = 9 * time.Second
 	for _, keywordsOnly := range []string{"true", "false"} {
 		for _, row := range []struct {
-			name, countSleeps, readSleeps string
-			finds                         bool
+			name                    string
+			firstTakes, countTakes  time.Duration
+			countSleeps, readSleeps string
+			finds                   bool
 		}{
-			{"a quick count", "0", "0", true},
-			{"a count that takes more than half of the time left", "3.8", "0", true},
-			{"a count that takes more than the time left", "60", "0", false},
-			{"a count and a read that fit the time left alone, not together", "3.8", "2.7", false},
+			{"a quick count", 0, 0, "0", "0", true},
+			{"a count that takes more than half of the time left", 0, core.SearchStatementBound * 6 / 10, "0", "0", true},
+			{"a count that takes more than the time left", core.SearchStatementBound * 7 / 10, 0, "60", "0", false},
+			{"a count and a read that fit the time left alone, not together", 0, core.SearchStatementBound * 8 / 10, "0", "5", false},
 		} {
 			t.Run("keywords_only="+keywordsOnly+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				recorder := &storetest.StatementRecorder{}
-				slow := &slowBroadenedSearch{firstReadAhead: &firstReadAhead{StatementRecorder: recorder, by: ahead}, countSleeps: row.countSleeps, readSleeps: row.readSleeps}
+				slow := &slowBroadenedSearch{firstReadAhead: &firstReadAhead{StatementRecorder: recorder, by: row.firstTakes}, countTakes: row.countTakes, countSleeps: row.countSleeps, readSleeps: row.readSleeps}
 				options := testserver.TestServerOptions{Tracer: slow, Clock: slow.clock()}
 				options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 				w := newFallbackWorldTraced(t, options, recorder)
+				(*api.ServerSearchFallbackBudgetForTest(w.served)) = time.Nanosecond
 				slowBroadenedRead(t, w)
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				query := apitest.Keywords(`"` + fallbackAbsentPhrase + `" lighthouse keeper tide`)
@@ -399,7 +404,7 @@ func TestAnAuthorsBroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) 
 				query.Set("kind", "comment")
 				query.Set("keywords_only", keywordsOnly)
 				response := apitest.ServeSearch(w.handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", ""))
-				left := (api.ServerStatementBoundForTest(w.served) - ahead).Milliseconds()
+				left := (api.ServerStatementBoundForTest(w.served) - row.firstTakes).Milliseconds()
 				if timeout := slow.counted.Load(); timeout == 0 || timeout > left {
 					t.Errorf("the broadened search's count ran under a timeout of %d ms, want one, of at most the %d ms left after the first read", timeout, left)
 				}
@@ -416,6 +421,9 @@ func TestAnAuthorsBroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) 
 					t.Fatalf("the search answered %d %s, want alice's three comments", response.Code, response.Body.String())
 				}
 				answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+				if answer.Degraded != "" {
+					t.Fatalf("the search answered degraded %q, so its meaning half did not run", answer.Degraded)
+				}
 				if answer.Total != 3 || len(answer.Results) != 3 || !answer.Query.Broadened {
 					t.Fatalf("the search answered %d of %d, broadened %t; want alice's three comments, broadened", len(answer.Results), answer.Total, answer.Query.Broadened)
 				}
