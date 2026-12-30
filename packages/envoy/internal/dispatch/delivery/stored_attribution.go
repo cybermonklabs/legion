@@ -711,8 +711,8 @@ func writeHistoryCompletion(ctx context.Context, tx pgx.Tx, row DeliveryPullRequ
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `update delivery_pull_requests set attribution_inputs_stale = $3 where repo = $1 and number = $2`,
-		spelling, row.Number, credit.stale); err != nil {
+	if _, err := tx.Exec(ctx, `update delivery_pull_requests set attribution_inputs_stale = $3, attribution_title_only_keys = $4 where repo = $1 and number = $2`,
+		spelling, row.Number, credit.stale, nonNil(inputs.TitleOnlyKeys)); err != nil {
 		return "", err
 	}
 	return spelling, nil
