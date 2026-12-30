@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -42,6 +44,32 @@ func (view *deliveryView) presentReader() *deliverySub {
 		}
 	}
 	return nil
+}
+
+var liveViewOwnerRules = []store.OwnerRule{
+	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences, store.OwnerReadsIssueInheritance,
+	delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+}
+
+func (h *DeliveryHub) viewContext(ctx context.Context, spec deliveryLiveSpec) context.Context {
+	ctx = store.WithOwnerRules(ctx, "GET "+LiveSocketPattern, liveViewOwnerRules)
+	if spec.reader == nil {
+		return AsServer(ctx)
+	}
+	return h.Server.RequestContext(socketReaderContext(ctx, *spec.reader))
+}
+
+func (s *Server) projectLiveAnswer(ctx context.Context, answer any) (any, error) {
+	switch answer := answer.(type) {
+	case deliveryTimelineWithMeasures:
+		return s.ProjectDeliveryTimeline(ctx, answer)
+	case deliveryMeasuresResponse:
+		return s.ProjectDeliveryMeasures(ctx, answer)
+	case deliveryPipelineResponse:
+		return s.ProjectDeliveryPipeline(ctx, answer)
+	default:
+		return answer, nil
+	}
 }
 
 func (h *DeliveryHub) refreshSocketReaders(g *hubGeneration) {
