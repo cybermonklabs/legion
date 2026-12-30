@@ -151,6 +151,7 @@ class Notes:
         self.asked = 0
         """When they were read, by the system's clock in nanoseconds."""
         self._at = self._lost = 0
+        self._torn = list[int]()
         self._has_others = False
 
     def read(self) -> tuple[list[tuple[str, str]], int]:
@@ -164,7 +165,8 @@ class Notes:
         self.goes_on = self._has_others if is_shared is None else is_shared
         said = lost - self._lost + len(torn)
         # One that is not whole yet comes with the next ones, unless its writer was killed.
-        self._at = min([end, *(at for at in torn if at != self._at)])
+        self._at = min([end, *(at for at in torn if at not in self._torn)])
+        self._torn = torn
         self._lost = lost
         if not self.goes_on:
             os.unlink(self.path)
