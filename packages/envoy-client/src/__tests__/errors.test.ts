@@ -443,44 +443,53 @@ test.each([
   }
 });
 
-test("the raw CLI hides URL credentials in server error text", async () => {
-  const token = fixtureSecret("present");
-  const suffix = token.slice(-12);
-  const bearer = fixtureSecret("bearer");
-  const user = fixtureSecret("user");
-  const password = `${fixtureSecret("pass")}%40key`;
-  const queryValue = fixtureSecret("query");
-  let requests = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      requests++;
-      return Response.json(
-        {
-          code: "ISSUE_INPUT",
-          error:
-            `Sign in at https://${user}:${password}@login.example.invalid/sign-in?code=${queryValue}. ` +
-            `Previous token suffix ${suffix}. Authorization: Bearer ${bearer}`,
-        },
-        { status: 400 }
-      );
-    },
-  });
-  try {
-    const shown = await runRawPost(server.url.origin, "/api/v1/issues", rawCreationBody, token);
-    expect(requests).toBe(1);
-    expect(shown.exit).toBe(1);
-    const diagnostic = shown.stdout + shown.stderr;
-    expect(diagnostic).toContain("login.example.invalid/sign-in?code=");
-    expect(diagnostic).toContain("Authorization: Bearer [redacted]");
-    for (const value of [suffix, bearer, user, password, queryValue]) {
-      expect(diagnostic).not.toContain(value.slice(-10));
+test.each([
+  ["ordinary HTTPS", "https", "/sign-in", ""],
+  ["an apostrophe in the HTTPS path", "https", "/team's/sign-in", ""],
+  ["a quoted HTTPS address", "https", "/team's/sign-in", "'"],
+  ["a non-HTTP absolute URL", "postgresql", "/database", ""],
+])(
+  "the raw CLI hides URL credentials in server error text for %s",
+  async (_, scheme, path, quote) => {
+    const token = fixtureSecret("present");
+    const suffix = token.slice(-12);
+    const bearer = fixtureSecret("bearer");
+    const user = fixtureSecret("user");
+    const password = `${fixtureSecret("pass")}%40key`;
+    const queryValue = fixtureSecret("query");
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++;
+        return Response.json(
+          {
+            code: "ISSUE_INPUT",
+            error:
+              `Sign in at ${quote}${scheme}://${user}:${password}@login.example.invalid${path}?code=${queryValue}${quote}. ` +
+              `Previous token suffix ${suffix}. Authorization: Bearer ${bearer}`,
+          },
+          { status: 400 }
+        );
+      },
+    });
+    try {
+      const shown = await runRawPost(server.url.origin, "/api/v1/issues", rawCreationBody, token);
+      expect(requests).toBe(1);
+      expect(shown.exit).toBe(1);
+      const diagnostic = shown.stdout + shown.stderr;
+      for (const value of [suffix, bearer, user, password, queryValue]) {
+        expect(diagnostic).not.toContain(value.slice(-10));
+      }
+      expect(diagnostic).toContain(`${quote}${scheme}://login.example.invalid${path}?code=`);
+      if (quote) expect(diagnostic).toContain("'. Previous token suffix");
+      expect(diagnostic).toContain("Authorization: Bearer [redacted]");
+    } finally {
+      server.stop(true);
     }
-  } finally {
-    server.stop(true);
   }
-});
+);
 
 test.each([
   [404, "NOT_FOUND"],
