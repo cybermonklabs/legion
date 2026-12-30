@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Scratch, free, run, settings};
+use common::{Scratch, apart, free, run, settings};
 use observer::Way;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -281,11 +281,13 @@ fn a_handler_for_a_signal_changes_nothing_of_that() {
 
 /// The address of a server that ended its last connection itself. The kernel keeps it for a minute.
 fn ended() -> std::net::SocketAddr {
-    let server = TcpListener::bind(free()).unwrap();
-    let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-    drop(server.accept().unwrap());
-    assert_eq!(client.read(&mut [0]).unwrap(), 0);
-    server.local_addr().unwrap()
+    apart(|| {
+        let server = TcpListener::bind(free()).unwrap();
+        let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        drop(server.accept().unwrap());
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+        server.local_addr().unwrap()
+    })
 }
 
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told

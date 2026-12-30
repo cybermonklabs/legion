@@ -636,13 +636,15 @@ impl World {
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
         let known = self.digests().get(&was).map(|sum| content(sum));
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
-        // now.
+        // now. That is not so of a file that is young when somebody begins to read it: it can change within the same tick of the
+        // clock, behind the reader, and no digest of it may stand for the stamp.
+        let is_steady = mem::age_ms(was.ctime) >= 20;
         had.file = Some(match known {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
             None => match answer::hash(&had.path) {
                 Ok(sum) if is_same() => {
-                    if mem::age_ms(was.ctime) >= 20 {
+                    if is_steady {
                         self.digests().note(was, &sum);
                         let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
@@ -1065,9 +1067,10 @@ impl World {
     }
 
     /// The recorder could not read the call's memory. EFAULT is the call's own fault: the kernel refuses it too, so the
-    /// call asked nothing. Nor did that of a thread that has died since, for which the kernel can give any other error too.
+    /// call asked nothing. Nor did that of a thread that has died since or is ending, for which the kernel can give any other
+    /// error too.
     fn unread(&self, call: &Call, error: i32) {
-        if error != EFAULT && error != ESRCH && !mem::is_dead(call.tid) {
+        if error != EFAULT && error != ESRCH && !mem::is_ending(call.tid) {
             let what = format!("error {error} at a read of a process's memory, at call {}", call.nr);
             self.gap(call.tid, "process", what);
         }
@@ -2458,6 +2461,45 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
 mod tests {
     use super::*;
     use crate::span::Target;
+
+    /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
+    /// read it is old, and it was not when that began.
+    #[test]
+    fn no_digest_is_kept_of_a_file_that_was_young_when_the_read_began() {
+        use std::os::unix::fs::FileExt;
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-young-{}", std::process::id()));
+        std::fs::write(&at, vec![b'a'; 16 << 20]).unwrap();
+        let path = at.as_os_str().as_encoded_bytes();
+        let begins_with = |byte: u8| {
+            std::fs::File::options().write(true).open(&at).unwrap().write_all_at(&[byte], 0).unwrap();
+        };
+        let mut kept_its_stamp = 0;
+        for time in 0..40 {
+            begins_with(time * 2);
+            let there = answer::stat(path, true).unwrap();
+            let stamp = answer::stamp(&there);
+            let mut had = Answers { path: path.to_vec(), stamp: Some((stamp, there.st_mode)), ..Answers::default() };
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(300));
+                    begins_with(time * 2 + 1);
+                });
+                world.settle(&mut had);
+            });
+            if answer::stamp(&answer::stat(path, true).unwrap()) != stamp {
+                continue; // the stamp says that it is another one now
+            }
+            kept_its_stamp += 1;
+            let known = world.digests().get(&stamp).cloned();
+            assert!(
+                known.is_none_or(|sum| Ok(sum) == answer::hash(path)),
+                "time {time}: the digest of what it held before"
+            );
+        }
+        std::fs::remove_file(&at).unwrap();
+        println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+    }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
     #[test]
