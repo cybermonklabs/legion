@@ -96,6 +96,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results. It reports identical failures on both schemas as uncovered cases.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source. The check reports how many passing tests used that template.

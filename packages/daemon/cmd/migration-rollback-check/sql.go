@@ -134,11 +134,10 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		return nil, !typed.ViewStmt.GetReplace()
 	case *pgquery.Node_CreateSchemaStmt:
 		return nil, len(typed.CreateSchemaStmt.GetSchemaElts()) == 0
-	case *pgquery.Node_CreateEnumStmt, *pgquery.Node_CompositeTypeStmt,
-		*pgquery.Node_InsertStmt, *pgquery.Node_UpdateStmt, *pgquery.Node_DeleteStmt,
-		*pgquery.Node_MergeStmt, *pgquery.Node_CommentStmt:
+	case *pgquery.Node_CreateEnumStmt, *pgquery.Node_CompositeTypeStmt, *pgquery.Node_CommentStmt:
 		return nil, true
 	}
+	// The replay migrates before tests seed rows, so it cannot certify writes to retained data.
 	return nil, false
 }
 
