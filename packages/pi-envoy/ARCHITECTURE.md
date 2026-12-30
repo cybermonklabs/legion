@@ -194,7 +194,7 @@ claude-envoy is the same design for Claude Code.
   The error of that wait carries the worker's later reply, because a stop that the worker reports then counts too.
   A later answer counts only once the parent has saved it.
   Until then the message is still at the worker, and the end of the subagent waits for that save, so the parent is not told of a message that was answered.
-  A link that closes while a message is still at the worker is such a stop too, because the parent cannot tell whether the child had shown it.
+  A link that closes while a message is still unanswered at the worker is such a stop too, because the parent cannot tell whether the child had shown it.
   A subagent that stopped twice without an answer to one message keeps its address too, and only that message goes to the parent.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
   That includes a message that an earlier worker thread held, because a thread that died sends no reply.

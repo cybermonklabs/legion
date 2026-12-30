@@ -613,6 +613,29 @@ async function returningSubagent(
   return { parent, revival, back: await parent.startChild() };
 }
 
+async function parentWithHeldSave(clock: PassClock, listener: MailListener, files: Files) {
+  const held = Promise.withResolvers<void>();
+  let isHeld = false;
+  let isSaving = false;
+  const parent = await startParent(clock, listener, files, [], true, async () => {
+    if (!isHeld) return;
+    isSaving = true;
+    await held.promise;
+  });
+  return {
+    parent,
+    holdSave: () => {
+      isHeld = true;
+    },
+    isSaving: () => isSaving,
+    endSave: (refusal?: Error) => {
+      isHeld = false;
+      if (refusal === undefined) held.resolve();
+      else held.reject(refusal);
+    },
+  };
+}
+
 async function subagentWithTwoCopies(clock: PassClock, listener: MailListener, files: Files) {
   const parent = await startParent(clock, listener, files);
   const session: unknown[] = [];
@@ -2010,27 +2033,18 @@ describe("mail for a task subagent that has ended", () => {
       `a message that a subagent on a worker thread answers late is handed over once and never told to its parent when it ${does}`,
       row(async (clock, files) => {
         const listener = mailListener(LISTENER_WINDOW);
-        const held = Promise.withResolvers<void>();
-        let isHeld = false;
-        let isSaving = false;
-        const parent = await startParent(clock, listener, files, [], true, async () => {
-          if (!isHeld) return;
-          isSaving = true;
-          await held.promise;
-        });
-        const endSave = () => {
-          isHeld = false;
-          if ("fails" in save) held.reject(new Error("the disk is full"));
-          else held.resolve();
-        };
+        const store = await parentWithHeldSave(clock, listener, files);
+        const { parent } = store;
+        const endSave = () =>
+          store.endSave("fails" in save ? new Error("the disk is full") : undefined);
         const thread = await parent.startThread();
         listener.send("ses_peer", "are you there?");
         await thread.steps(8_000);
         expect(settledSeqs(listener)).toEqual([]);
 
-        isHeld = true;
+        store.holdSave();
         await thread.modelEnds("stop");
-        await clock.wait("the parent's save of the answer", () => isSaving);
+        await clock.wait("the parent's save of the answer", store.isSaving);
         if (save.ms === 0) {
           endSave();
           await clock.steps(1_000, 100);
@@ -2049,6 +2063,40 @@ describe("mail for a task subagent that has ended", () => {
       })
     );
   }
+
+  test(
+    "a message that a subagent on a worker thread answers late, after one stop without an answer, is not told to its parent when it parks and comes back while the parent saves that",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const { parent, holdSave, isSaving, endSave } = await parentWithHeldSave(
+        clock,
+        listener,
+        files
+      );
+      const first = await parent.startThread();
+      listener.send("ses_peer", "are you there?");
+      await first.steps(8_000);
+      await first.modelEnds("error");
+      await first.end("parked");
+
+      const second = await parent.startThread();
+      await second.steps(45_000);
+      expect(await second.copies()).toEqual([expect.stringContaining(MAY_BE_A_REPEAT)]);
+      holdSave();
+      await second.modelEnds("stop");
+      await clock.wait("the parent's save of the answer", isSaving);
+      await second.end("parked");
+
+      const third = await parent.startThread();
+      await third.steps(40_000);
+      expect(parent.cards).toEqual([]);
+      endSave();
+      await third.steps(60_000);
+      expect(await third.copies()).toEqual([]);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+    })
+  );
 
   test(
     "a message that a subagent on a worker thread left unanswered at two stops, each after a try had timed out, is told to its parent once",

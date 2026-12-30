@@ -385,6 +385,7 @@ export class EndedSubagentMail {
     try {
       await write(
         async (saved) => {
+          copy.stopped = true;
           mail.writing += 1;
           try {
             await saved;
