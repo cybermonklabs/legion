@@ -94,6 +94,7 @@ const ENVOY_INVENTORY = {
     session_switch: 1,
     session_tree: 2,
     tool_call: 1,
+    tool_execution_start: 1,
     tool_result: 1,
     turn_start: 1,
   },

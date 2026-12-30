@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -27,7 +27,6 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   focusVisibleRing,
-  inputClasses,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
@@ -182,7 +181,6 @@ export function InPlaceField({
   const setKept = onKeptChange ?? setOwnKept;
   const timer = useRef<number | undefined>(undefined);
   const noticeId = useId();
-  const fieldId = useId();
   const [opened, setOpened] = useState(false);
   const returningFocus = useRef(false);
   const box = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
@@ -297,8 +295,6 @@ export function InPlaceField({
     write: took,
   });
   const typing = {
-    "aria-describedby": describedBy,
-    "aria-label": label,
     maxLength,
     onBlur: saveAndClose,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -327,6 +323,8 @@ export function InPlaceField({
           <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
             <textarea
               {...typing}
+              aria-describedby={describedBy}
+              aria-label={label}
               className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               ref={headingBox}
               rows={1}
@@ -359,24 +357,19 @@ export function InPlaceField({
 
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
   const field = (
-    <input
-      {...typing}
-      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md border px-2 text-sm text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
-      id={fieldId}
-      list={listId}
-      title={draft === "" ? undefined : draft}
-      type="text"
-    />
+    <Field describedBy={describedBy} label={label} labelHidden>
+      <Input {...typing} list={listId} title={draft === "" ? undefined : draft} />
+    </Field>
   );
   return (
     <>
       {closed === undefined ? (
         field
       ) : opened ? (
-        <span className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
-          <label htmlFor={fieldId}>{label}</label>
-          {field}
-        </span>
+        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+          <span aria-hidden="true">{label}</span>
+          <div className="w-48 max-w-full">{field}</div>
+        </div>
       ) : (
         <button
           aria-describedby={describedBy}
@@ -385,7 +378,7 @@ export function InPlaceField({
           ref={focusClosed}
           type="button"
         >
-          <span className="font-normal">{label}</span>
+          <span className="shrink-0 font-normal">{label}</span>
           <span>{draft === "" ? placeholder : draft}</span>
         </button>
       )}
