@@ -2269,7 +2269,7 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     deadline = 60,
-    env = _LISTENER_TEST_ENV,
+    env = _FANOUT_ENV,
     filter = "TestADurableHoldTakesNoForgedStoredFrame",
     library = ":listener_lib",
     message = "of the copy for ses_door_hold, want its acknowledgement",
