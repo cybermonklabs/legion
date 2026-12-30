@@ -12,6 +12,12 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
+type NamedFields<Value> = Value extends readonly unknown[]
+  ? Value
+  : Value extends object
+    ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+    : Value;
+
 export const PersonIdentitySchema = z
   .object({
     resource: z.enum(["message", "comment"]),
@@ -23,13 +29,14 @@ export const PersonIdentitySchema = z
     direct: z.literal(true).optional(),
   })
   .passthrough();
-export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;
+export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
 export const HandledIdentitySchema = z
   .object({
     sessionId: z.string().min(1),
     source: z.string().min(1),
     sessionMail: z.boolean().optional(),
     eventId: z.string().min(1).optional(),
+    moreEventIds: z.array(z.string().min(1)).optional(),
     sourceEventId: z.string().min(1).optional(),
     dedupeKey: z.string().min(1).optional(),
     publicationDigest: z.string().min(1).optional(),
@@ -39,7 +46,7 @@ export const HandledIdentitySchema = z
     person: PersonIdentitySchema.optional(),
   })
   .passthrough();
-export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
 export function digestOfWords(words: string): string {
   return createHash("sha256").update(words).digest("hex");
@@ -80,7 +87,8 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   const names: Name[] = [];
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
-  if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  for (const eventId of [identity.eventId, ...(identity.moreEventIds ?? [])])
+    if (eventId !== undefined) names.push(name("event", origin, eventId));
   const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
     const { id, target, attempt } = person;
@@ -124,6 +132,31 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
       return false;
     return held.holds(name);
   });
+}
+
+export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean {
+  if (repeats(heldAs(held, STILL_HELD), next, 0)) return true;
+  const { person } = next;
+  const earlier = held.person;
+  return (
+    earlier !== undefined &&
+    person !== undefined &&
+    earlier.resource === person.resource &&
+    earlier.id === person.id &&
+    earlier.target === person.target &&
+    earlier.attempt < person.attempt &&
+    (person.edited_at === undefined ||
+      (earlier.edited_at !== undefined &&
+        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+  );
+}
+
+export function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
 }
 
 export function findRepeat<Candidate>(
@@ -197,9 +230,12 @@ export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
   const held = heldAs(identity, seenAt);
-  return seenAt === undefined && outcome.kind === "passed-over"
-    ? { ...held, mode: identity.person?.mode }
-    : held;
+  if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
+  return {
+    ...held,
+    mode: identity.person?.mode,
+    silent: outcome.heldElsewhere ?? held.silent,
+  };
 }
 
 export type RecordedOutcome = ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome;

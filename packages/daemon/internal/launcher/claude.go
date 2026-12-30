@@ -578,8 +578,14 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 			k.logf("%s holds %d bytes, written %s, and its saved row %d bytes, written %s; neither begins with the other: the %s is taken",
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
 			if localWins {
+				if whole := f.complete(local); len(whole) < len(local) {
+					return writeRestored(f.path, whole, nil)
+				}
 				return nil
 			}
+		}
+		if !f.grows {
+			rest = f.complete(rest)
 		}
 		if f == k.transcript && k.fence == nil {
 			if err := os.Remove(k.sources.path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -632,10 +638,11 @@ func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 		f = k.hostRecords
 	}
 	rest, agrees := f.behind(row, local.content)
-	if !agrees || bytes.Equal(row, local.content) {
+	added := storable(f.complete(rest))
+	if !agrees || len(added) == 0 && bytes.HasPrefix(local.content, row) {
 		return nil, time.Time{}
 	}
-	return storable(f.complete(rest)), local.written
+	return added, local.written
 }
 
 func storable(lines []byte) []byte {
