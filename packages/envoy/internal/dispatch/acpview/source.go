@@ -433,7 +433,6 @@ type view struct {
 	joining *joining
 	client  *client
 	fold    *fold
-	early   []line
 	sent    int64
 	sentAt  time.Time
 	timer   clock.Timer
@@ -501,7 +500,16 @@ func (v *view) connect(j *joining) {
 }
 
 func (v *view) start(ctx context.Context) error {
-	c, err := v.source.join(ctx, v.sessionID, "", v.take)
+	joined, early := false, []line(nil)
+	c, err := v.source.join(ctx, v.sessionID, "", func(l line) {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if !joined {
+			early = append(early, l)
+			return
+		}
+		v.take(l)
+	})
 	if err != nil {
 		return err
 	}
@@ -525,12 +533,12 @@ func (v *view) start(ctx context.Context) error {
 		_ = c.conn.Close()
 		return errors.New("the page left")
 	}
-	for _, l := range v.early {
+	for _, l := range early {
 		if l.number > c.last {
 			f.add(l)
 		}
 	}
-	v.client, v.fold, v.early, v.sent = c, f, nil, f.last
+	v.client, v.fold, v.sent, joined = c, f, f.last, true
 	go v.waitForLoss(c)
 	return nil
 }
@@ -559,12 +567,6 @@ func (v *view) close() {
 }
 
 func (v *view) take(l line) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.fold == nil {
-		v.early = append(v.early, l)
-		return
-	}
 	v.fold.add(l)
 	if v.timer != nil {
 		return

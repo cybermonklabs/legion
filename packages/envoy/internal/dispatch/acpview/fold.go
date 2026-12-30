@@ -44,6 +44,7 @@ type fold struct {
 	moved     bool
 	message   string
 	turnLine  int64
+	startless int64
 	turnID    string
 	started   bool
 	model     string
@@ -127,10 +128,15 @@ type subagent struct {
 }
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
-	return &fold{
+	f := &fold{
 		log: log, session: session, from: from, whole: whole,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{},
 	}
+	f.turn(0, "")
+	f.plan(line{}, nil)
+	f.subagents(0)
+	f.state["context"] = stateFrame{0, f.head("context-cleared", 0)}
+	return f
 }
 
 func (f *fold) add(l line) {
@@ -518,6 +524,9 @@ func (f *fold) endTurn(l line, stopped bool) {
 	f.turn(l.number, "")
 	if !stopped {
 		return
+	}
+	if f.turnLine == 0 {
+		f.startless = l.number
 	}
 	for _, c := range f.calls {
 		if c.ended == 0 && c.row != nil && c.first >= f.turnLine {

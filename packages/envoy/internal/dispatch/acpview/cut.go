@@ -59,9 +59,12 @@ func (f *fold) page(rows, size int, enough bool) (cut, bool) {
 func (f *fold) cleanCuts(records []record, wholeCalls, enough bool) []bool {
 	clean := make([]bool, len(records))
 	var reached int64
-	for _, c := range f.calls {
-		if !enough && !f.whole && c.row == nil {
-			reached = max(reached, c.shown)
+	if !enough && !f.whole {
+		reached = f.startless
+		for _, c := range f.calls {
+			if c.row == nil {
+				reached = max(reached, c.shown)
+			}
 		}
 	}
 	for i, r := range records {
