@@ -595,7 +595,7 @@ export function answerNotKept(status: number, replayed: boolean, body: unknown):
   );
 }
 
-/** The shortest time that Dispatch keeps a key's answer: 24 hours. */
+/** The shortest time that Dispatch keeps a key that holds an answer, counted from the key's first request: 24 hours. */
 export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
