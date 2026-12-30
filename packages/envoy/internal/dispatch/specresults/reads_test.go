@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,7 +28,7 @@ func pushRead() RunRead {
 func resultOf(read RunRead, check, verdict string) Row {
 	return Row{
 		Project: read.Project, Check: check, ProcedureDigest: "sha256:" + strings.Repeat("d", 64), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: read.Repository, WorkflowRef: read.Repository + "/.github/workflows/ci-results.yaml@refs/heads/main",
 			JobWorkflowSHA: strings.Repeat("b", 40), Ref: "refs/heads/topic", SHA: read.HeadSHA, EventName: read.Event,
 			RunnerEnvironment: "github-hosted", Workflow: ".github/workflows/ci-results.yaml",

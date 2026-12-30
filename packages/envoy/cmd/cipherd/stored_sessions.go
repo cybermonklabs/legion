@@ -41,6 +41,7 @@ var storedSessionColumns = []storedSessionColumn{
 var loginStoredSessionColumns = []storedSessionColumn{
 	{"session_paths", "session", `concat('path=', path, ' used=', ` + utcText("used_at") + `)`},
 	{"session_path_changes", "session", `concat('place=', place, ' transfer=', transfer, ' at=', ` + utcText("at") + `)`},
+	{"session_lists", "session", `concat('ends=', ` + utcText("ends_at") + `)`},
 	{"session_path_refusals", "session", `concat('transfer=', transfer, ' to=', to_path, ' error=', error, ' at=', ` + utcText("at") + `)`},
 }
 

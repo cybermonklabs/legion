@@ -29,6 +29,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.unseen"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
@@ -49,6 +50,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_privacy_answer.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
@@ -120,6 +122,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.for.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.cursor.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.unseen"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
       {"service": {"account": "JETSTREAM", "subject": "envoy.private.direct_send.>"}}
@@ -140,6 +143,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_refusals.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_privacy_answer.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}

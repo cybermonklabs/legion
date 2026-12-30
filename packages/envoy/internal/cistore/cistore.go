@@ -635,11 +635,11 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	return s, nil
 }
 
-// Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordHeadEvidence, RecordHeadRuns, RecordWorkflowRuns, RecordSuite, RecordStatus, CarriesHead, ReadHead, HasRecord,
-// MaxAge, ReadMarks, VerifyRequests, VerifyRequest, VerifyPlaces, MarkVerified, MarkHeld,
-// DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading, and no way
-// to reach the store behind it. Everything else on Store belongs to the listener's store and would
+// Writer gives a process access to write and read CI records without a local cache. It offers
+// RecordRuns, RecordHeadEvidence, RecordHeadRuns, RecordWorkflowRuns, CarriesHead, ReadHead,
+// ReadHeadFromLeader, HasRecord, MaxAge, ReadMarks, VerifyRequests, VerifyRequest, VerifyPlaces,
+// MarkVerified, MarkHeld, DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading,
+// and no way to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
 // caller is given offers none of them rather than a comment telling it which to leave alone. The
@@ -871,23 +871,6 @@ func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, 
 		}
 		return changed
 	}))
-}
-
-// RecordSuite folds one check_suite observation into the head's record and reports whether that
-// changed it, as RecordRuns does.
-func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	changed, _, err := w.store.recordSuite(ctx, observation, byRead)
-	return changed, err
-}
-
-// RecordStatus folds one commit status into the head's record and reports whether that changed
-// it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
-// record keeps for its context, and one the record's bounds refuse (write) change nothing. It
-// refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.NormalizeStatusObservation maps no other, so a
-// caller that sends one has skipped that mapping.
-func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	return w.store.recordStatus(ctx, observation)
 }
 
 type writeSource int
@@ -2900,10 +2883,10 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 // staleBefore, which the caller reads from the claim's window (claimWindow). It is a
 // compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
 // the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
+// (due). It preserves the claim's ID, generation, hash and Verify, so the successor can recover
+// the same prepared publication or use the same verify request (ask). It rejects a legacy claim
+// or one whose ID an older writer dropped. ReclaimSettlement first moves the generation to fence
+// a holder that checks only generation and hash.
 // For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
@@ -2979,6 +2962,10 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
+	return s.markSettled(key, published, settlementPublication{})
+}
+
+func (s *Store) markSettled(key string, published State, publication settlementPublication) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
@@ -2995,7 +2982,11 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.SettledHash = ""
 			}
-			if !sameMergeWindowRuns(*state, published) {
+			windowChanged := !sameMergeWindowRuns(*state, published)
+			if publication.revision != 0 {
+				windowChanged = mergeWindowHash(*state) != publication.MergeWindowHash
+			}
+			if windowChanged {
 				rearm(state)
 			}
 		}
@@ -3019,13 +3010,34 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
+func mergeWindowHash(st State) string {
+	var runs map[string]Check
+	for name, check := range st.Checks {
+		if check.MergeWindow {
+			if runs == nil {
+				runs = make(map[string]Check)
+			}
+			runs[name] = check
+		}
+	}
+	if len(runs) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(runs)
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
 func resettles(settledHash, hash string) bool {
 	return settledHash != "" && settledHash == hash
 }
 
-func (s *Store) markOverflowed(key string) error {
+func (s *Store) markOverflowed(key string, claim *SettlementClaim) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Overflowed {
+			return false, nil
+		}
+		if claim != nil && (state.Generation != claim.Generation || !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt)) {
 			return false, nil
 		}
 		state.Overflowed = true

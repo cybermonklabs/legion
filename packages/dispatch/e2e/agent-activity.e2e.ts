@@ -674,10 +674,20 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
       .toBe(true);
     const scrolled = () => list.evaluate((box) => box.scrollTop);
     const end = await list.evaluate((box) => box.scrollHeight - box.clientHeight);
+    await list.evaluate((box) => {
+      box.dataset["scrollEnded"] = "no";
+      box.addEventListener("scrollend", () => {
+        if (box.scrollTop === 0) box.dataset["scrollEnded"] = "yes";
+      });
+    });
     await page.keyboard.press("Home");
     await expect
       .poll(scrolled, { message: "Home does not scroll the open list to its top" })
       .toBe(0);
+    await expect(
+      list,
+      "the scroll to the top of the open list has not ended, so a key pressed now can be lost in it"
+    ).toHaveAttribute("data-scroll-ended", "yes");
     await page.keyboard.press("End");
     await expect
       .poll(scrolled, { message: "End does not scroll the open list to its end" })

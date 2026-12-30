@@ -9,7 +9,8 @@ It can also be at an older commit, since two pushes can arrive out of order and 
 Then the newer changes are released with the next push, or sooner if you rerun the newest push run with `gh run rerun <run-id>`.
 The price is time: releases go one after another, and a change waits for the whole run under way before its own release starts.
 Each manual chosen-commit build is in a group of its own, named by its run id, so it neither waits for a release nor replaces one.
-A push run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`; the AWS provider's reservation waits in the same queue.
+The `plan_and_reserve` job holds `release-production` with `queue: max` and `cancel-in-progress: false` while it calls `dispatch-grant-backfill.yaml` to plan and reserve tags.
+The AWS provider's reservation waits in the same queue.
 Every later production job requires that workflow to succeed; manual chosen-commit builds are independent of it and of its lock.
 The workflow's read-only job allocates the seven automatic-version families together from one checkout.
 It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
