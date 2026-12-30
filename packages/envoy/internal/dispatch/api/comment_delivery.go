@@ -470,6 +470,23 @@ func (s *server) mentionResolutionFor(
 	if pending.ResolveError != nil {
 		resumed.ResolveError = *pending.ResolveError
 	}
+	// A stored failure carries no mark of why it was given, and the writer rule's refusal reads
+	// like the role's own no-holder answer, so the rule is asked again for a role whose attempt
+	// resumes with a failure and no session: an attempt that is resumed after its resolution was
+	// written and its send never recorded would otherwise reach the role service unmarked.
+	if pending.SessionID == nil && resumed.ResolveError != "" {
+		refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target.Target)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed as an attempt resumed; the attempt is left to the next pass",
+				"target", target.Target, "writer", writer.author.ID, "error", err)
+			failure := storeReadPrefix + err.Error()
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: failure, reachHeld: true}, &failure
+		case denied:
+			resumed.ResolveError, resumed.reachHeld = refused, true
+			return resumed, &resumed.ResolveError
+		}
+	}
 	if pending.SessionID != nil {
 		refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target.Target)
 		switch {

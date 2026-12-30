@@ -108,6 +108,42 @@ func TestAnAnswerKeepsEveryPartyItNamesWhenAReachReadFails(t *testing.T) {
 	}
 }
 
+// A comment attempt resumes from its stored row where its resolution was written and its send was
+// never recorded, and the stored failure says only what the writer was told, which the writer rule's
+// refusal and a role's own no-holder answer share word for word. The rule is therefore asked again
+// as such an attempt resumes: carol's resumed attempt carries the refusal with the mark that holds
+// it back from every send, where bob's, resumed from the same stored row, carries the stored
+// failure unmarked, so an attempt for a role nobody holds still reaches the role service.
+func TestAResumedAttemptForARoleAsksTheWriterRuleAgain(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, privateAndPublicHolders())
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	served := directServer(deps)
+	stored := listenerwire.NoRoleHolderError(privateReachRole)
+	target := ResolvedMention{Target: "role:" + privateReachRole, Delivery: "aside"}
+	for _, row := range []struct {
+		writer string
+		held   bool
+	}{
+		{writer: "bob"},
+		{writer: restrictedCarol, held: true},
+	} {
+		t.Run(row.writer, func(t *testing.T) {
+			pending := &model.CommentDelivery{Delivery: "aside", ResolveError: &stored}
+			resumed, failure := served.mentionResolutionFor(t.Context(),
+				postWriter{author: model.Actor{Kind: "user", ID: row.writer}}, target, pending)
+			if deref(failure) != stored || resumed.ResolveError != stored || resumed.SessionID != nil {
+				t.Fatalf("the resumed attempt of %s is %q (failure %q, session %q), want the stored %q with no session",
+					row.writer, resumed.ResolveError, deref(failure), deref(resumed.SessionID), stored)
+			}
+			if resumed.reachHeld != row.held {
+				t.Errorf("the resumed attempt of %s holds the reach mark %v, want %v", row.writer, resumed.reachHeld, row.held)
+			}
+		})
+	}
+}
+
 // The role service keeps what is for a role nobody holds, so a post whose target did not resolve
 // still goes to it - but not one the writer rule refused, which reaches nobody of that role. Carol
 // writes to the reviewer of PRIV-1, which she does not see, and both her message and her comment's
