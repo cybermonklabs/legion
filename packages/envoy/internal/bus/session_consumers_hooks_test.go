@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
@@ -672,9 +670,9 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 
 	land := sync.OnceFunc(func() {
 		unhold()
-		testwait.Until(t, "the held delete to land", func() (string, bool) {
-			_, err := owner.JS().ConsumerInfo(Stream, name)
-			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
+		testwait.Until(t, "the server's answer to the held delete", func() (bool, bool) {
+			answered := deletes.HeldAnswered()
+			return answered, answered
 		})
 	})
 	consumers.SetRequeueFault(func() bool {

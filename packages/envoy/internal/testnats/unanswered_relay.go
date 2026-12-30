@@ -51,6 +51,8 @@ type UnansweredRelay struct {
 	cut                       bool
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
+	heldReply                 string
+	heldAnswered              bool
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	answersAhead              time.Duration
@@ -195,6 +197,24 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.sends = 0
 	r.to = ""
 	r.release = release
+	r.heldReply = ""
+	r.heldAnswered = false
+}
+
+// HeldAnswered tells whether the server has answered the request that HoldNext held. A test that creates a
+// consumer again after a held delete waits for this and not for the consumer to be gone: the server says that
+// it does not exist before its store is deleted, and a create of the same name then takes over the stored
+// positions, with each unconfirmed message as delivered. The answer to the delete comes after that.
+func (r *UnansweredRelay) HeldAnswered() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.heldAnswered
+}
+
+func (r *UnansweredRelay) answered(reply string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.heldAnswered = r.heldAnswered || r.heldReply != "" && reply == r.heldReply
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -202,7 +222,7 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
-func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
+func (r *UnansweredRelay) send(subject, reply string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject || !bytes.Contains(payload, r.carries) {
 		return false, "", nil
 	}
@@ -222,6 +242,9 @@ func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to
 		return true, "", nil
 	}
 	release, r.release = r.release, nil
+	if release != nil {
+		r.heldReply = reply
+	}
 	return false, "", release
 }
 
@@ -323,7 +346,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1], payload)
+		dropped, to, release := r.send(fields[1], fields[2], payload)
 		if dropped {
 			continue
 		}
@@ -382,6 +405,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
+			r.answered(fields[1])
 			line, payload = r.overcount(r.shifted(line, payload))
 		}
 		if _, err := io.WriteString(client, line); err != nil {
