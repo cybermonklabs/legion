@@ -12,6 +12,14 @@ export const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 export const NOTHING_READ = "nothing read:";
 
+const COVERED = /'s press square(?: \(\d+ times\))?$/u;
+
+export async function coveredPresses(page: Page, roots: string): Promise<string[]> {
+  return (await designFindings(page, roots, "presses")).filter(
+    (finding) => finding.startsWith(NOTHING_READ) || COVERED.test(finding)
+  );
+}
+
 export async function expectFieldRow(row: Locator): Promise<void> {
   const box = await row.boundingBox();
   expect(Math.round(box?.height ?? 0)).toBe(CONTROL_HEIGHT.coarse);

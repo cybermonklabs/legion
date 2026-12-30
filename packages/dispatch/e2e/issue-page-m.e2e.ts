@@ -78,7 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { designFindings, NOTHING_READ, PRESS_SQUARE } from "./design-audits";
+import { coveredPresses, PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -5628,11 +5628,7 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
       tmux.boundingBox(),
     ]);
     expect(last?.y, "the tmux target is not on a line of its own").toBeGreaterThan(first?.y ?? 0);
-    expect(
-      (await designFindings(page, "dd:has([aria-label^='Copy session ID'])", "presses")).filter(
-        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-      )
-    ).toEqual([]);
+    expect(await coveredPresses(page, "dd:has([aria-label^='Copy session ID'])")).toEqual([]);
   } finally {
     await alice.close();
   }
