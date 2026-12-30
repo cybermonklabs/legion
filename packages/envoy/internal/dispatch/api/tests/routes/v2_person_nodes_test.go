@@ -107,9 +107,10 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 }
 
 // requirePersonNodesFollowTheGraph holds the page to the ties and the nodes that stand. Of Dave's
-// page: a tie of either kind taken back, a session that is his no more and a gone node give no row; a node that he
-// wrote and received is one row; what stands on a check's result is shown only to a reader who sees
-// the project that recorded the result; a comment on a project document is of the document's
+// page: a tie of either kind taken back, a session that is his no more and a gone node give no row; a
+// node that he wrote and two sessions of his received is one row that names each relation once; a
+// comment with no node row is live; what stands on a check's result is shown only to a reader who
+// sees the project that recorded the result; a comment on a project document is of the document's
 // project; and the rows stand newest first, those of one time by kind and then by ID, so that no
 // page repeats a row of the page before. Erin's nodes are all of kinds the list never shows, so her
 // page is there and has no row.
@@ -120,7 +121,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		t.Helper()
 		return apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": body}, author).ID
 	}
-	both, received := remark("dave", "Written and received."), remark("bob", "Received.")
+	nodeless, both, received := remark("dave", "It has no node row."), remark("dave", "Written and received."), remark("bob", "Received.")
 	document := testserver.CreateProjectDocument(t, handler, "OTHER", "Charter", "# Charter\n\nA passage.\n")
 	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "On a document."}, "dave")
 	if written.Code != http.StatusCreated {
@@ -133,6 +134,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	apitest.SeedExec(t, database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 	apitest.SeedExec(t, database, "the gone comment", `update graph_nodes set state = 'gone' where kind = 'comment' and id = $1`, gone)
+	apitest.SeedExec(t, database, "the comment with no node row", `delete from graph_nodes where kind = 'comment' and id = $1`, nodeless)
 	result, lens, risk, constraint, onIssue, goneConstraint := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	finding := "lens/" + lens + "#f1"
 	apitest.SeedExec(t, database, "a check's result that the private project recorded", `
@@ -147,9 +149,11 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	ties := []tie{
 		{"comment", takenBack, "authored_by", "person", "dave", false},
 		{"session", "dave-now", "alias_of", "person", "dave", true},
+		{"session", "dave-too", "alias_of", "person", "dave", true},
 		{"session", "dave-former", "alias_of", "person", "dave", true},
 		{"session", "dave-former", "alias_of", "person", "dave", false},
 		{"comment", both, "delivered_to", "session", "dave-now", true},
+		{"comment", both, "delivered_to", "session", "dave-too", true},
 		{"comment", received, "delivered_to", "session", "dave-now", true},
 		{"comment", former, "delivered_to", "session", "dave-former", true},
 		{"comment", undelivered, "delivered_to", "session", "dave-now", true},
@@ -193,6 +197,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		{graphstore.KindComment, onDocument, "authored_by"},
 		{graphstore.KindComment, received, "delivered_to"},
 		{graphstore.KindComment, both, "authored_by delivered_to"},
+		{graphstore.KindComment, nodeless, "authored_by"},
 	}
 	ofOneTime := []row{
 		{graphstore.KindLens, lens, "authored_by"},
@@ -230,6 +235,9 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 			var got []row
 			for _, item := range slices.Concat(answer.Rows, answer.Items) {
 				got = append(got, row{item.Kind, item.ID, strings.Join(item.Relations, " ")})
+				if item.State != graphstore.StateLive {
+					t.Errorf("GET %s as %s shows the %s %s as %q, want it live", target, page.reader, item.Kind, item.ID, item.State)
+				}
 				if want := "/projects/OTHER/documents/" + document.Slug + "?comment=" + onDocument; item.ID == onDocument && item.Href != want {
 					t.Errorf("GET %s as %s opens the comment on a document at %q, want %q", target, page.reader, item.Href, want)
 				}
