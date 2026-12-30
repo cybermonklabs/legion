@@ -35,7 +35,11 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatal(err)
 	}
 	moved := r.seq + 1
+	// The issue worker reads the child's Dispatch history from its recorded sequence through the event's,
+	// so the stand-in serves that history and shows the move's revision, as Dispatch does.
+	r.board.feed(r.child, r.seq)
 	r.board.place(r.child, "in_progress", r.key, false)
+	r.board.sequence(r.child, "U", moved)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "in_progress", Seq: moved})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Status != "done" || child.DispatchStatus != "done" || mirror.Status != "in_progress" || mirror.Seq != moved {
