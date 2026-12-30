@@ -59,7 +59,7 @@ func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.View
 	if err != nil || !misses {
 		return projects, err
 	}
-	projects = slices.DeleteFunc(projects, func(block legion.AdmissionBlock) bool { return !core.ViewerReads(reader, block.Project) })
+	projects = slices.DeleteFunc(projects, func(block legion.AdmissionBlock) bool { return !reader.Reads(block.Project) })
 	var keys []string
 	admissions := make([]*legion.Admission, len(projects))
 	for index, block := range projects {

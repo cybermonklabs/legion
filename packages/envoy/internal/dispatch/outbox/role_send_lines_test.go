@@ -58,6 +58,18 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		}
 		return event
 	}
+	skippedBehind := func(id int64, earlier outcome) *batchEvent {
+		event := withForward(id, skipped, false)
+		before := commentCreated(id - 1)
+		before.outcome = earlier
+		event.sends = append(event.sends, &chainSend{
+			event:  event,
+			dest:   destination{subject: "notifications.dispatch.issue.T-1.comment.created", label: "topic", id: "T-1"},
+			state:  held,
+			heldBy: before,
+		})
+		return event
+	}
 	for _, row := range []struct {
 		event *batchEvent
 		want  outcomeState
@@ -69,6 +81,8 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 		{withForward(5, skipped, true), released},
 		{withForward(6, skipped, false), published},
 		{withForward(7, waiting, false), blocked},
+		{skippedBehind(9, outcome{state: released}), released},
+		{skippedBehind(11, outcome{state: backedOff, delay: new(time.Second)}), blocked},
 	} {
 		if got := (Deps{}).settleEvent(row.event, false); got.state != row.want {
 			t.Fatalf("event %d settled %v, want %v", row.event.event.ID, got.state, row.want)
@@ -80,7 +94,7 @@ func TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute(t *testing.T) {
 			written = append(written, fmt.Sprintf("%v %v %v", entry["event_id"], entry["role_route"], entry["actor"]))
 		}
 	}
-	want := []string{"2 role:reviewer alice", "3 role:reviewer alice", "4 role:reviewer alice", "6 role:reviewer alice"}
+	want := []string{"2 role:reviewer alice", "3 role:reviewer alice", "4 role:reviewer alice", "6 role:reviewer alice", "11 role:reviewer alice"}
 	if !slices.Equal(written, want) {
 		t.Fatalf("the role-send lines are %q, want %q: none for a released event's failed or skipped forward or for a forward that waits on a mention, one for each role route a pass settled", written, want)
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
@@ -135,7 +136,7 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 				scope.urgencyNone = true
 				continue
 			}
-			if !core.ValidUrgency(name) {
+			if !slices.Contains(askroutes.Urgencies, name) {
 				return scope, core.Errorf(apicode.InvalidQuery,
 					"urgency takes low, med, high, blocking and %s", inboxReadNone)
 			}

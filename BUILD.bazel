@@ -123,6 +123,27 @@ harness_test(
 
 # keep
 tool_harness_test(
+    name = "build_service_test",
+    size = "small",
+    src = ".github/scripts/build-service.test.sh",
+    data = [
+        ".bazelrc",
+        ".github/scripts/build-service.sh",
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "zstd",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "check_ci_workflow_steps",
     size = "small",
     src = ".github/scripts/check-ci-workflow-steps.sh",
@@ -157,6 +178,7 @@ tool_harness_test(
         "main_cache_parts_test",
     ],
     data = [
+        ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
@@ -220,11 +242,13 @@ tool_harness_test(
             "ci_build_and_test_test." + case,
         ],
         data = [
+            ".github/scripts/build-service.sh",
             ".github/scripts/ci-build-and-test.sh",
             ".github/scripts/ci-disk-floor.py",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
             ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
@@ -238,6 +262,7 @@ tool_harness_test(
     )
     for name, case in [
         ("ci_build_and_test_test", "RecorderTest"),
+        ("ci_build_and_test_cancel_test", "CancelledStepTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),
     ]
@@ -274,6 +299,7 @@ harness_test(
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [
+        ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
@@ -309,10 +335,12 @@ _CI_REQUIRED_PARTS = [
         args = [".github/scripts"] + suites,
         data = [
             ".github/changelog-packages",
+            ".github/scripts/ci-merge.py",
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_package_parts_test.py",
             ".github/scripts/ci_required_test.py",
+            ".github/scripts/full-ci-earlier-run.py",
             ".github/workflows/ci.yaml",
             ".github/workflows/ci-full.yaml",
         ],
@@ -351,10 +379,33 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_merge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_merge_test",
+    ],
+    data = [
+        ".github/scripts/ci-merge.py",
+        ".github/scripts/ci_merge_test.py",
+        ".github/workflows/ci.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_trusted_helpers_test",
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
+        ".github/scripts/ci-merge.py",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
@@ -411,6 +462,21 @@ harness_test(
     data = [
         ".github/scripts/bazel-cache-reuse.py",
         ".github/scripts/bazel_cache_reuse_test.py",
+    ],
+)
+
+# keep
+harness_test(
+    name = "full_ci_earlier_run_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "full_ci_earlier_run_test",
+    ],
+    data = [
+        ".github/scripts/full-ci-earlier-run.py",
+        ".github/scripts/full_ci_earlier_run_test.py",
     ],
 )
 
@@ -728,6 +794,7 @@ _RELEASE_PROGRAMS = {
         "//packages/daemon/cmd/legion-harness",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
+        "//tools/moves/cmd/legion-carry",
     ],
     "legion_envoy": [
         "//packages/envoy/cmd/cipher",
@@ -874,6 +941,21 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
+        (
+            "release_publish_merge_proofs_image_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_is_required_before_listener_publication",
+        ),
+        (
+            "release_publish_merge_proofs_image_present_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_publishes_with_attestation",
+        ),
+        (
+            "release_publish_merge_proofs_image_failed_build_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
+        ),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
     ]
 ]
@@ -953,7 +1035,10 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/claude-code-cipher:package.json",
+        "//plugins/codex-cipher:package.json",
         "//plugins/host-abi:package.json",
+        "//plugins/pi-cipher:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
@@ -1038,11 +1123,6 @@ workspace_sources(name = "tree")
 workspace_sources(
     name = "architecture_tree",
     kind = "architecture",
-)
-
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
 )
 
 filegroup(

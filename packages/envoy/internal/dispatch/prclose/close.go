@@ -29,11 +29,11 @@ type Closer struct {
 	github     *githubapp.Client
 	broker     *events.Broker
 	attributor *delivery.Attributor
-	envoy      *envoy.Client
+	envoy      envoy.Directory
 }
 
-func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *envoy.Client) *Closer {
-	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: envoyClient}
+func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, directory envoy.Directory) *Closer {
+	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: directory}
 }
 
 var _ delivery.PullRequestCloses = (*Closer)(nil)

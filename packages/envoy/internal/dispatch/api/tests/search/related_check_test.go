@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -626,7 +627,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}
 	entered := make(chan struct{})
-	answered := make(chan []core.DecisionBlockCheckForTest, 1)
+	answered := make(chan []displaymodel.DecisionBlockCheck, 1)
 	go func() {
 		answered <- api.ServerDecisionBlockChecksForTest(srv, t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(),
 			func(ctx context.Context) (model.Viewer, error) {
@@ -691,7 +692,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		{ID: "window", Question: "Which zymurgy ledger drift closes the quarter?"},
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
-	answered := make(chan []core.DecisionBlockCheckForTest, 1)
+	answered := make(chan []displaymodel.DecisionBlockCheck, 1)
 	go func() {
 		answered <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), artifact, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
@@ -1019,7 +1020,7 @@ func TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced(t *testing.T) {
 	fixture := newAskStateFixture(t, "LATEST")
 	first := fixture.Answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}, "text": "Keep the brass one."})
 	fixture.Answer(t, "twice", "alice", map[string]any{
-		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": core.TimestampValueForTest(first.Answer.At),
+		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": apiform.Timestamp(first.Answer.At),
 	})
 
 	target := apitest.CreateSearchIssue(t, fixture.handler, "LATEST", "Hangar assignments", "")

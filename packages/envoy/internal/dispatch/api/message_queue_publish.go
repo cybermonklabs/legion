@@ -6,15 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +41,20 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	msgID := bus.StoredMsgID(envelope)
+	placed, err := s.Deps.SessionCopyForm.Place(pending.project, pending.resolved.attemptSessionID)
+	if err != nil {
+		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
+			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
+	}
+	envelope.Topic = placed.Topic
+	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	if errors.Is(err, bus.ErrTooLarge) {
+		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
+			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
+		envelope.Payload = model.StandInFrame(envelope.Payload)
+		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	}
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
@@ -53,7 +62,7 @@ func (s *server) queueForUnknownSession(
 		if errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{sendMade: true}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
+		return sendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
 	}
 	if duplicate {
 		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
@@ -68,9 +77,9 @@ var (
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
 	exit := s.NatsExit.Ctx
-	publish := s.Deps.AgentPublisher.PublishReportingDuplicateWithin
+	publish := s.Deps.AgentPublisher.PublishSessionCopy
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -80,7 +89,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publish(publishing, subject, envelope, msgID)
 	})
 	cancel()
 	if answered {
@@ -89,7 +98,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	if admitted.CompareAndSwap(false, true) {
 		return false, errQueuedPublishNotStartedAtExit
 	}
-	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	slog.Warn(queuedPublishExitWarning, "subject", subject, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
 	return false, errQueuedPublishWaitAtExit
 }
 
@@ -99,71 +108,4 @@ func queueFailure(failure string, err error) string {
 
 func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
 	return contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
-}
-
-type AgentPublishRecorder struct {
-	mu        sync.Mutex
-	envelopes []contracts.Envelope
-}
-
-func NewAgentPublishRecorder() *AgentPublishRecorder {
-	return &AgentPublishRecorder{}
-}
-
-func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, stored := range r.envelopes {
-		if stored.Topic == envelope.Topic && stored.DedupeKey == envelope.DedupeKey {
-			return true, nil
-		}
-	}
-	r.envelopes = append(r.envelopes, envelope)
-	return false, nil
-}
-
-func (r *AgentPublishRecorder) Published() []contracts.Envelope {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.envelopes)
-}
-
-type queuedMessages struct {
-	Queued []queuedMessage `json:"queued"`
-}
-
-type queuedMessage struct {
-	Subject        string `json:"subject"`
-	DedupeKey      string `json:"dedupe_key"`
-	EventID        string `json:"event_id"`
-	Source         string `json:"source"`
-	PayloadSummary string `json:"payload_summary"`
-	Payload        string `json:"payload"`
-	Urgency        string `json:"urgency,omitempty"`
-}
-
-func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	recorder, ok := s.Deps.AgentPublisher.(*AgentPublishRecorder)
-	if !ok {
-		core.WriteError(w, r, apicode.QueuedOnBus,
-			"this process queues targeted messages on the bus, not in a test hook's recorder")
-		return
-	}
-	stored := recorder.Published()
-	queued := make([]queuedMessage, len(stored))
-	for index, envelope := range stored {
-		queued[index] = queuedMessage{
-			Subject:        envelope.Topic,
-			DedupeKey:      envelope.DedupeKey,
-			EventID:        envelope.EventID,
-			Source:         envelope.Source,
-			PayloadSummary: envelope.PayloadSummary,
-			Payload:        envelope.Payload,
-			Urgency:        envelope.Urgency,
-		}
-	}
-	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

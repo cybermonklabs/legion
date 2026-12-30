@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -800,26 +802,6 @@ func sendRaw(t *testing.T, peer *docstest.Peer, update []byte) {
 	if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 		t.Fatalf("send the browser's update: %v", err)
 	}
-}
-
-func elementOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int, error) {
-	var found *crdt.YXmlElement
-	at := -1
-	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
-		element, ok := child.(*crdt.YXmlElement)
-		if !ok {
-			return true
-		}
-		if value, _ := element.GetAttributeValue(pmdoc.BlockIDAttr); value == id {
-			found, at = element, index
-			return false
-		}
-		return true
-	})
-	if found == nil {
-		return nil, -1, fmt.Errorf("the document holds no top-level block %q", id)
-	}
-	return found, at, nil
 }
 
 func textOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlText, error) {
