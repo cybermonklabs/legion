@@ -102,4 +102,6 @@ CLUSTER_TEST_PARTS = [
     "ci-lane-backfill-run",
     "ci-lane-incluster-check",
     "ci-lane-outside",
+    "scrub-identity-start",
+    "scrub-identity-reuse",
 ]
