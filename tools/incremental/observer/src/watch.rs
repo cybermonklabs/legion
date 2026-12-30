@@ -57,7 +57,7 @@ pub enum News {
 pub struct Counts {
     pub watches: u64,
     pub refused: u64,
-    pub why: BTreeMap<i32, u64>,
+    pub why: BTreeMap<i32, (u64, Vec<String>)>,
     pub ways: u64,
     pub reads: u64,
     pub events: u64,
@@ -73,11 +73,20 @@ pub struct Watch {
     dirs: HashMap<i32, Dir>,
     /// The watch at each path.
     at: HashMap<Vec<u8>, i32>,
-    /// The directories whose way is watched up to the root.
-    ways: HashSet<Vec<u8>>,
+    /// The directories whose way is watched up to the root, each with the first one on it that is not.
+    ways: HashMap<Vec<u8>, Option<Unwatched>>,
     /// Where a directory is that the work asked for by a link: the place, and the path by which it asked.
     led: HashSet<(Vec<u8>, Vec<u8>)>,
     pub counts: Counts,
+}
+
+/// A directory that the kernel does not watch, and why. It has no name where the kernel watches no other one either.
+pub type Unwatched = (Vec<u8>, i32);
+
+/// What the kernel makes up has rules of its own, and it tells of no name there.
+fn unwatched(dir: &[u8], error: i32) -> Option<Unwatched> {
+    let is_full = matches!(error, ENOSPC | EMFILE | ENFILE | ENOMEM);
+    (error != ENOSYS).then(|| (if is_full { Vec::new() } else { dir.to_vec() }, error))
 }
 
 impl Watch {
@@ -104,7 +113,11 @@ impl Watch {
         if number < 0 {
             let error = Error::last_os_error().raw_os_error().unwrap_or(EIO);
             self.counts.refused += u64::from(error != ENOENT);
-            *self.counts.why.entry(error).or_default() += 1;
+            let (times, of) = self.counts.why.entry(error).or_default();
+            *times += 1;
+            if of.len() < 6 {
+                of.push(answer::text(path));
+            }
             return Err(error);
         }
         self.counts.watches += 1;
@@ -118,52 +131,70 @@ impl Watch {
         Ok(number)
     }
 
-    /// The answer `place` holds the names of a directory. Whoever asked for them still waits.
-    pub fn lists(&mut self, path: &[u8], place: usize) {
-        if let Ok(number) = self.dir(path)
-            && let Some(dir) = self.dirs.get_mut(&number)
-        {
-            dir.listed.push(place);
+    /// The answer `place` holds the names of a directory. Whoever asked for them still waits. This and the next three give the first
+    /// directory that the kernel does not watch.
+    pub fn lists(&mut self, path: &[u8], place: usize) -> Option<Unwatched> {
+        match self.dir(path) {
+            Ok(number) => self.dirs.entry(number).or_default().listed.push(place),
+            Err(error) => return unwatched(path, error),
         }
+        self.goes_through(path)
     }
 
     /// A unit lists a directory that it made itself.
-    pub fn lists_own(&mut self, path: &[u8], target: usize) {
-        if let Ok(number) = self.dir(path)
-            && let Some(dir) = self.dirs.get_mut(&number)
-            && !dir.of.contains(&target)
-        {
-            dir.of.push(target);
+    pub fn lists_own(&mut self, path: &[u8], target: usize) -> Option<Unwatched> {
+        match self.dir(path) {
+            Ok(number) => {
+                let of = &mut self.dirs.entry(number).or_default().of;
+                if !of.contains(&target) {
+                    of.push(target);
+                }
+                None
+            }
+            Err(error) => unwatched(path, error),
         }
     }
 
     /// The work asks for something in a directory that is there. Another one can be in its place for a while, or in that of one above
     /// it, or above the one to which a link on the way leads.
-    pub fn goes_through(&mut self, dir: &[u8]) {
-        if self.ways.contains(dir) {
-            return;
+    pub fn goes_through(&mut self, dir: &[u8]) -> Option<Unwatched> {
+        if let Some(known) = self.ways.get(dir) {
+            return known.clone();
         }
         let real = crate::mem::realpath(dir).filter(|real| real != dir);
         self.led.extend(real.iter().map(|real| (real.clone(), dir.to_vec())));
-        for from in std::iter::once(dir).chain(real.as_deref()) {
-            let mut at = from;
-            while at.len() > 1 && !self.ways.contains(at) {
-                let (above, name) = split(at);
-                if let Ok(number) = self.dir(above)
-                    && let Some(dir) = self.dirs.get_mut(&number)
-                {
-                    self.counts.ways += 1;
-                    dir.on_the_way.insert(name.to_vec());
-                }
-                self.ways.insert(at.to_vec());
-                at = above;
-            }
+        let there = real.and_then(|real| self.watches_way(&real));
+        let lacks = self.watches_way(dir).or(there);
+        self.ways.insert(dir.to_vec(), lacks.clone());
+        lacks
+    }
+
+    /// Watches each directory from the root to this one, as a name in the one above it.
+    fn watches_way(&mut self, dir: &[u8]) -> Option<Unwatched> {
+        let mut new = Vec::new();
+        let mut at = dir;
+        while at.len() > 1 && !self.ways.contains_key(at) {
+            new.push(at);
+            at = split(at).0;
         }
+        let mut lacks = self.ways.get(at).cloned().flatten();
+        for at in new.into_iter().rev() {
+            let (above, name) = split(at);
+            match self.dir(above) {
+                Ok(number) => {
+                    self.counts.ways += 1;
+                    self.dirs.entry(number).or_default().on_the_way.insert(name.to_vec());
+                }
+                Err(error) => lacks = lacks.or_else(|| unwatched(above, error)),
+            }
+            self.ways.insert(at.to_vec(), lacks.clone());
+        }
+        lacks
     }
 
     /// The answer `place` says that nothing is at a path. Whoever asked still waits. Where directories on the way are missing too, the
     /// first of them that comes says that this can be another answer.
-    pub fn lacks(&mut self, path: &[u8], place: usize) {
+    pub fn lacks(&mut self, path: &[u8], place: usize) -> Option<Unwatched> {
         let mut at = path;
         loop {
             let (dir, name) = split(at);
@@ -176,8 +207,9 @@ impl Watch {
                     }
                     return self.goes_through(dir);
                 }
-                Err(ENOENT) if dir.len() > 1 => at = dir,
-                Err(_) => return,
+                // Nothing is there, or a file is, and a directory can come in its place.
+                Err(ENOENT | ENOTDIR) if dir.len() > 1 => at = dir,
+                Err(error) => return unwatched(dir, error),
             }
         }
     }

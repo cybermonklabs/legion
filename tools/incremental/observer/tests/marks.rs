@@ -611,7 +611,7 @@ fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
 
 /// What somebody can make where a unit found nothing, or change in a directory that it listed, and take back: the question of the unit,
 /// both changes, and the path that the gap is about.
-const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 14] = [
+const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 15] = [
     ("a file", "read n", "echo z > n", "rm n", "n"),
     ("a file that is moved there", "read n", "echo z > old; mv old n", "mv n old", "n"),
     ("a link", "read n", "ln -s a.txt n", "rm n", "n"),
@@ -642,6 +642,13 @@ const CAME_AND_WENT: [(&str, &str, &str, &str, &str); 14] = [
         "mv up old; mkdir -p up/b; echo z > up/b/a",
         "rm -r up; mv old up",
         "far/a",
+    ),
+    (
+        "a file with a directory where a file is",
+        "read a.txt/n",
+        "mv a.txt old; mkdir a.txt; echo z > a.txt/n",
+        "rm -r a.txt; mv old a.txt",
+        "a.txt/n",
     ),
     (
         "the same by two links",
@@ -693,6 +700,30 @@ fn what_came_and_went_while_a_unit_ran_is_a_gap_for_that_unit() {
             worker.end();
         }
     }
+}
+
+/// A directory that the user may go through and not read is one that the kernel does not watch. The record says so and stays complete.
+#[test]
+fn a_directory_that_the_kernel_does_not_watch_is_named() {
+    let (scratch, settings) = ready("not-watched");
+    sh(&scratch.at, "mkdir shut; echo a > shut/a; chmod 111 shut");
+    let mut worker = start(&settings, &scratch.at);
+    let mut says = |unit: &str, order: &str| {
+        for order in [&format!("begin {unit}"), order, &format!("end {unit}")] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let seen = worker.watched.seen(unit, &[], &[]);
+        assert_eq!(seen.gaps, Vec::<String>::new(), "{unit}");
+        seen.accepted.into_iter().filter(|what| what.starts_with("not watched: ")).collect::<Vec<_>>()
+    };
+    for unit in ["one", "two"] {
+        let said = says(unit, "read shut/n");
+        assert!(matches!(&said[..], [one] if one.starts_with("not watched: shut: ")), "{unit}: {said:?}");
+    }
+    // What is there has a stamp, and the directory itself is watched as a name in the one above it.
+    assert_eq!(says("three", "read shut/a"), Vec::<String>::new());
+    worker.end();
+    sh(&scratch.at, "chmod 755 shut");
 }
 
 /// After a directory on the way was replaced for good, the one below it is watched in the new one.

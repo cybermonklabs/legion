@@ -19,7 +19,7 @@ use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
-use crate::watch::{News, Watch};
+use crate::watch::{News, Unwatched, Watch};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
@@ -96,6 +96,8 @@ struct Answers {
     passed: Vec<Vec<u8>>,
     /// The kernel tells of a name that comes to where nothing was.
     is_watched: bool,
+    /// The directory on which it depends and that the kernel does not watch.
+    unwatched: Option<Unwatched>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -477,8 +479,11 @@ impl World {
             Owner::Own if state.owned.is_alone_in(path, target) => {
                 state.use_own(path, who);
                 state.spans.targets[target].own_listed.insert(path.to_vec());
-                if self.is_watching {
-                    state.watch.lists_own(path, target);
+                if self.is_watching
+                    && let Some(unwatched) = state.watch.lists_own(path, target)
+                {
+                    let (at, what) = (unwatched.0.clone(), self.not_watched(&unwatched));
+                    state.spans.gap(target, NOT_WATCHED, &at, what);
                 }
                 drop(state);
                 self.links_to(tid, path, kind);
@@ -512,16 +517,16 @@ impl World {
         let had = &mut watched.answers[place];
         if self.is_watching {
             let from = std::time::Instant::now();
-            if !was_listed && had.names.is_some() {
-                watched.watch.lists(&had.path, place);
-            }
             let absent = Some(&Got::Absent);
-            if !had.is_watched && [had.file.as_ref(), had.link.as_ref(), had.may.as_ref()].contains(&absent) {
+            let unwatched = if !was_listed && had.names.is_some() {
+                watched.watch.lists(&had.path, place)
+            } else if !had.is_watched && [had.file.as_ref(), had.link.as_ref(), had.may.as_ref()].contains(&absent) {
                 had.is_watched = true;
-                watched.watch.lacks(&had.path, place);
-            } else if !had.is_watched {
-                watched.watch.goes_through(if had.names.is_some() { &had.path } else { split(&had.path).0 });
-            }
+                watched.watch.lacks(&had.path, place)
+            } else {
+                watched.watch.goes_through(split(&had.path).0)
+            };
+            had.unwatched = had.unwatched.take().or(unwatched);
             watched.watch.counts.spent += from.elapsed();
         }
         let had = &state.answers[place];
@@ -2300,6 +2305,9 @@ impl World {
             let now = now.get(&place);
             self.settle_with(&mut state.answers[place], now.map(|(end, _)| end));
             let had = &state.answers[place];
+            if let Some(unwatched) = &had.unwatched {
+                moved.push(Gap { kind: NOT_WATCHED, at: Vec::new(), what: self.not_watched(unwatched) });
+            }
             // What the client accepts by its name is named and is no question. What the kernel makes up is another one at each
             // read, so that never is one then, also where it was the same by chance.
             let name = self.named(&path);
@@ -2384,6 +2392,12 @@ impl World {
     fn accepts_by_name(&self, kind: &str, what: &str) -> bool {
         let mut named = self.settings.accepted.iter().filter(|one| one.contains(": ")).peekable();
         named.peek().is_some() && accept::takes(named, &format!("{kind}: {what}"))
+    }
+
+    fn not_watched(&self, (dir, error): &Unwatched) -> String {
+        let why = std::io::Error::from_raw_os_error(*error);
+        let at = if dir.is_empty() { "the user has no more watches of the kernel".to_owned() } else { self.named(dir) };
+        format!("{at}: a name can come there and go again while the unit runs, and nobody sees it: {why}")
     }
 
     /// Whether the client accepted this gap: by its kind, by its very text, or by a beginning that ends with `*`.
@@ -2584,7 +2598,7 @@ impl World {
                 (_, true) => self.named(&at),
                 _ => format!("{}: {what}", self.named(&at)),
             };
-            if self.accepts(kind, &what) {
+            if kind == NOT_WATCHED || self.accepts(kind, &what) {
                 seen.accepted.insert(format!("{kind}: {what}"));
             } else if times > 1 {
                 seen.gaps.push(format!("{kind}: {what} ({times} times)"));
@@ -2598,6 +2612,9 @@ impl World {
         seen
     }
 }
+
+/// What the record names where the kernel does not watch a directory. The record is complete, as where nobody watches.
+const NOT_WATCHED: &str = "not watched";
 
 /// Whether a path outside `/proc` leads through a link there, or to what the kernel says about the process that looks. What it
 /// says about the whole machine or about its mounts is the same for the recorder.
