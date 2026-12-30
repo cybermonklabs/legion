@@ -665,7 +665,8 @@ sh_test rule //pkg/nested:unit
         self.write('missing-gazelle')
         self.results('workspace_gazelle_test rule //:gazelle_renamed', path='legacy-gazelle')
         head = self.commit()
-        rows = 'source file //:BUILD.bazel\n'
+        # A changed root BUILD file also selects //scripts:broker_role_inputs_test.
+        rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results(rows + 'workspace_gazelle_test rule //:gazelle_renamed\n', path='present')
         self.assertIn("no such target '//:gazelle_test'", self.select(head, rows, fails=True).stderr)
