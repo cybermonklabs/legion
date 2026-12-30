@@ -146,7 +146,7 @@ func (world *compatibilityWorld) prepareSessionDrive(
 		return compatibilitySessionExpected{check: true, status: drive.status}
 	}
 	path := strings.TrimPrefix(strings.TrimPrefix(drive.route.Pattern, "/api/v1"), "/api/v2")
-	if api.CallerRuleAuthForTest(drive.route.Caller) == "browser" || api.CallerRuleAuthForTest(drive.route.Caller) == "sign-in" || len(api.CallerRuleScopesForTest(drive.route.Caller)) > 0 || strings.HasPrefix(path, "/me/") {
+	if api.CallerRuleAuthForTest(drive.route.Caller) == "browser" || api.CallerRuleAuthForTest(drive.route.Caller) == "sign-in" || len(api.CallerRuleScopesForTest(drive.route.Caller)) > 0 || strings.HasPrefix(path, "/me/") && path != "/me/capability-checks" {
 		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
 	}
 	if _, upload := sent.Body.(apitest.TourUpload); upload {
