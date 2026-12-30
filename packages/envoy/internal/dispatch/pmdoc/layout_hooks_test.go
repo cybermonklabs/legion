@@ -18,8 +18,15 @@ func schemaCopy(t *testing.T) (value BlockSchema) {
 
 //nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
 func TestASpliceDeclinesUnderAnotherSchema(t *testing.T) {
+	install := func(value BlockSchema) {
+		t.Helper()
+		if err := Install(value); err != nil {
+			t.Fatal(err)
+		}
+	}
 	served := schemaCopy(t)
 	useTestBlockSchema(t, served)
+	install(served)
 	before, err := Parse("First paragraph.\n\n:::callout{kind=\"note\" title=\"Kept\"}\nBody.\n:::\n\nLast paragraph.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +54,7 @@ func TestASpliceDeclinesUnderAnotherSchema(t *testing.T) {
 		t.Fatal("no splice under the schema of the render")
 	}
 
-	useTestBlockSchema(t, served)
+	install(served)
 	if mark != ServedSchema() {
 		t.Error("an equal schema installed again reads as another one")
 	}
@@ -60,7 +67,7 @@ func TestASpliceDeclinesUnderAnotherSchema(t *testing.T) {
 		t.Fatal("the schema has no callout")
 	}
 	slices.Reverse(other.Types[at].Attributes)
-	useTestBlockSchema(t, other)
+	install(other)
 	if again, err := Render(before); err != nil || again == markdown {
 		t.Fatalf("the callout is written the same under the other schema (%v): %q", err, again)
 	}
