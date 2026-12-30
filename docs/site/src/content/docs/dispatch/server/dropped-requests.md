@@ -7,6 +7,7 @@ When a client ends its request while one of the request's statements runs, Dispa
 It keeps the database connection for the next request if Postgres takes the cancel and the statement ends, on a cancel or with its own result, both within 3 seconds (`store.AbortedStatementBound`).
 Postgres has taken the cancel once it closes the cancel's own connection.
 Otherwise, or where the cancel's own connection is refused or reset, Dispatch closes the database connection, as it does at a statement's own deadline.
+Over TLS, a reset can also count as that close ([A cancel that comes late](#a-cancel-that-comes-late)).
 The request's [access line](/legion/dispatch/server/access-log/) reads `499`.
 [`dispatch_db_dropped_statements_total`](/legion/dispatch/server/metrics/#dropped-statements-and-foreign-cancels) counts what became of each such statement's connection.
 
@@ -16,6 +17,7 @@ When a live socket ends, the statements of its subscriptions keep their connecti
 So does the read, every 15 seconds, of whether a document socket's caller may still see the document's project.
 The read of who a socket's caller is runs to its end, because other requests can wait for the same answer.
 The socket's access line still reads `101`.
+
 ### A connection that closes while its statement runs
 
 The connection keeps its place in the pool until Postgres has ended the session, for up to 15 seconds more.
