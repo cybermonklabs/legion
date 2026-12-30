@@ -631,9 +631,9 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 
 // Cause 1: the give-up's read (wakeIssueReconcile, reconcileIssues, reconcileTaskAdmission) took
 // nothing from a listing that is not todo (task_admission.go, the !AdmissionBound branch), so a
-// status a lost event set stayed unapplied. This read takes the stop from the workflow alone
-// (recoverTaskStop): where the workflow does not name who set the status, the stop keeps the actor
-// dispatch, which no session can clear (stopActorOfRead).
+// status a lost event set stayed unapplied. This read takes the stop (recoverTaskStop) at its own
+// event in the issue's event log, so the stop keeps the mover that event names, as the delivered
+// event's stop does, also where the workflow does not name who set the status.
 func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -692,12 +692,8 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			if got != want {
 				t.Fatalf("%s after the give-up's read = %+v, want it as the delivered event leaves it, %+v", backlogStopRoot, got, want)
 			}
-			readActor := tc.actor
-			if tc.unnamed {
-				readActor = record.StopActorDispatch
-			}
-			if actor != readActor || wantActor != tc.actor {
-				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q and %q", actor, wantActor, readActor, tc.actor)
+			if actor != tc.actor || wantActor != tc.actor {
+				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, tc.actor)
 			}
 		})
 	}
