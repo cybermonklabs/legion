@@ -124,6 +124,7 @@ export interface IssueThreadList {
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
   readonly pending: boolean;
+  readonly refreshFailed: boolean;
   readonly retry: () => void;
   readonly retrying: boolean;
   readonly rows: readonly IssueThreadsEntry[];
@@ -363,9 +364,15 @@ export function useIssueThreads(
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
+  const stale =
+    reads.some((read) => read.isRefetchError) ||
+    (section === "agents" && handoffs.isRefetchError) ||
+    (section === "waiting" && (replies.isRefetchError || inbox.isRefetchError));
   const retrying =
-    reads.some((read) => lostRead(read) && read.isFetching) ||
-    (handoffsLost && handoffs.isFetching);
+    reads.some((read) => (lostRead(read) || read.isRefetchError) && read.isFetching) ||
+    ((handoffsLost || handoffs.isRefetchError) && handoffs.isFetching) ||
+    (section === "waiting" &&
+      ((replies.isError && replies.isFetching) || (inbox.isError && inbox.isFetching)));
   const asked = reads.length + (section === "agents" ? 1 : 0);
   const failed =
     section === "waiting"
@@ -400,6 +407,7 @@ export function useIssueThreads(
     moreFailed,
     more: next.length === 0 || loadingMore ? undefined : fetchNext,
     partFailed: !failed && lost > 0,
+    refreshFailed: !failed && lost === 0 && stale,
     pending: merged === undefined && !failed,
     retry: () => {
       if (section === "waiting") {
