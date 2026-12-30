@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -400,14 +401,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	labels, labelsAdd := read.labels, read.labelsAdd
 	parent, parentProvided := read.parent, read.parentProvided
-	repo, repoProvided := read.repo, read.repoProvided
 	key, closes, p0 := call.key, read.closes, read.p0
 	fold, err := parseIssueFold(input, key, read.status)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	var verifiedRead *verifiedCloseCheckRead
-	if closes && fold == nil {
+	readsChecks := closes && fold == nil
+	if readsChecks {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -429,38 +429,60 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				settleCtx = ctx
 			}
 			s.settleIssueBeforeClose(settleCtx, key)
-			read, err := s.readVerifiedCloseChecks(ctx, key)
-			if err != nil {
-				return issueWriteResult{}, err
-			}
-			verifiedRead = read
-		} else if call.closeRead == nil {
-			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
-			if err != nil {
-				return issueWriteResult{}, err
-			}
-			read, err := s.readCloseChecks(ctx, key, edit, false)
-			if err != nil {
-				return issueWriteResult{}, err
-			}
-			call.closeRead = read
-			if read != nil && read.refusal == nil {
-				s.settleIssueBeforeClose(call.outliving, key)
-			}
 		}
 	}
-	if verifiedRead.readsExactBranches() {
-		if err := s.confirmVerifiedCloseExactBranches(ctx, verifiedRead); err != nil {
-			return issueWriteResult{}, err
+	facts := newGitHubFacts()
+	if call.closeRead != nil {
+		facts = call.closeRead.facts
+	}
+	return docs.UnderTransactionSchema(requestCtx, func(schemaCtx context.Context) (issueWriteResult, error) {
+		readingClose = true
+		var verifiedRead *verifiedCloseCheckRead
+		if readsChecks {
+			readCtx := requestCtx
+			if call.closeRetry != nil && call.closeRetry.ctx != nil {
+				readCtx = call.closeRetry.ctx
+			}
+			var err error
+			if verifiedRead, err = s.readChecksOfClose(withGitHubFacts(readCtx, facts), &call, read); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		return s.writeIssueTransaction(schemaCtx, call, read, fold, verifiedRead, &readingClose)
+	})
+}
+
+func (s *server) readChecksOfClose(ctx context.Context, call *issueWriteCall, write issueWriteRead) (*verifiedCloseCheckRead, error) {
+	if call.close != nil {
+		call.close.cancelled, call.close.record = false, nil
+		read, err := s.readVerifiedCloseChecks(ctx, call.key)
+		if err != nil || !read.readsExactBranches() {
+			return read, err
+		}
+		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+			return nil, err
 		}
 		if call.closeRetry.ctx == nil {
 			call.closeRetry.ctx, call.closeRetry.stop = s.clock().WithTimeout(ctx, closeLockRetryWindow)
 		}
+		return read, nil
 	}
-	return docs.UnderTransactionSchema(requestCtx, func(ctx context.Context) (issueWriteResult, error) {
-		readingClose = true
-		return s.writeIssueTransaction(ctx, call, read, fold, verifiedRead, &readingClose)
-	})
+	if call.closeRead != nil && call.closeRead.schema == pmdoc.ServedSchema() {
+		return nil, nil
+	}
+	edit, err := newCloseBasisEdit(call.fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentProvided)
+	if err != nil {
+		return nil, err
+	}
+	read, err := s.readCloseChecks(ctx, call.key, edit, false)
+	if err != nil {
+		return nil, err
+	}
+	call.closeRead = read
+	if read != nil && read.refusal == nil {
+		s.settleIssueBeforeClose(call.outliving, call.key)
+	}
+	return nil, nil
 }
 
 func (s *server) writeIssueTransaction(

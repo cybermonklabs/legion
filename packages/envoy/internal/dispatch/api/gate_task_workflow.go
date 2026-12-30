@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -147,7 +148,7 @@ const maxEvidenceLockRounds = 3
 func restartOnNewOwners[T any](round func() (T, error)) (T, error) {
 	for range maxEvidenceLockRounds {
 		answer, err := round()
-		if !errors.Is(err, errEvidenceOwnersChanged) {
+		if !errors.Is(err, errEvidenceOwnersChanged) && !docs.IsTransactionSchemaChanged(err) {
 			return answer, err
 		}
 	}

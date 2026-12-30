@@ -82,6 +82,12 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.postIssueMessage(w, r, actor, human, input)
+		})
+		return
+	}
 	var err error
 	if !human {
 		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
@@ -139,6 +145,12 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.sendAgentMessage(w, r, actor, input)
+		})
+		return
+	}
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,

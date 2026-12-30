@@ -135,10 +135,20 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 }
 
 func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner store.Owner) (restored, copies int, err error) {
+	type counts struct{ restored, copies int }
+	made, err := UnderTransactionSchema(ctx, func(ctx context.Context) (counts, error) {
+		restored, copies, err := s.restoreDecidedWordingAttempt(ctx, id, owner)
+		return counts{restored, copies}, err
+	})
+	return made.restored, made.copies, err
+}
+
+func (s *Service) restoreDecidedWordingAttempt(ctx context.Context, id string, owner store.Owner) (restored, copies int, err error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
 	}
+	tx = FenceTransactionSchema(ctx, tx)
 	defer func() {
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), decidedWordingRollbackTimeout)
 		defer cancel()

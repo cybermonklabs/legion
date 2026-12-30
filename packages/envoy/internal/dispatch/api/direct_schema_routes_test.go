@@ -32,16 +32,33 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 		"PUT /api/v2/issues/{key}/decisions/{block_id}/state": false,
 		"POST /api/v2/issues/{key}/results":                   false,
 		"POST /api/v2/issues/{key}/result-carries":            false,
+		"POST /api/v2/issues/{key}/notice-comments":           false,
+		"POST /api/v2/issues/{key}/parent-approvals":          false,
+		"POST /api/v2/artifacts/{id}/reviews":                 false,
+		"POST /api/v2/artifacts/{id}/approval-requests":       false,
 		"PUT /api/v2/issues/{key}/runs/{run}/reports":         false,
 	}
 	refusals := map[string]string{
-		"PATCH /api/v2/asks/{id}: the reword of an answered ask":            "ASK_NOT_OPEN",
-		"POST /api/v2/issues/{key}/asks: on a closed issue":                 "ISSUE_CLOSED",
-		"POST /api/v2/issues/{key}/asks: with two equal labels":             "INVALID_ASK",
-		"PUT /api/v2/asks/{id}/state: the second answer of an answered ask": "ASK_ANSWERED",
+		"PATCH /api/v2/asks/{id}: the reword of an answered ask":                                         "ASK_NOT_OPEN",
+		"POST /api/v2/issues/{key}/asks: on a closed issue":                                              "ISSUE_CLOSED",
+		"POST /api/v2/issues/{key}/asks: with two equal labels":                                          "INVALID_ASK",
+		"PUT /api/v2/asks/{id}/state: the second answer of an answered ask":                              "ASK_ANSWERED",
+		"POST /api/v2/artifacts/{id}/approval-requests: another summary while the human has the request": "APPROVAL_WAITS_ON_HUMAN",
+	}
+	notice := tourStep{
+		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			project := projectOfKey(t, issue.Key)
+			request := outageByItsDaemon(t, tour, project, map[string]any{
+				"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": daemonSessionOf(project),
+			})
+			request.Path = map[string]string{"key": issue.Key}
+			return request
+		},
 	}
 	steps, refused := 0, 0
-	for _, step := range tourSteps() {
+	for _, step := range append(tourSteps(), notice) {
 		if _, held := routes[step.route()]; !held {
 			continue
 		}

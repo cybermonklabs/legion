@@ -19,6 +19,7 @@ type serverWriteState struct {
 	receiving                                              receivingBodies
 	repeatFoundInFlight                                    func()
 	statusChangeAfterStep                                  func(ctx context.Context, step int)
+	decodedWriteStepped                                    func()
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex

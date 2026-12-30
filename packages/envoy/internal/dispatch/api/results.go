@@ -738,6 +738,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}

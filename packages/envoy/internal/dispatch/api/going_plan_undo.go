@@ -457,8 +457,14 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 				return goingplan.Call{}, nil, errGoingMutation
 			}
 			m.reject = effect
-			m.keptRejection = func() { line.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)} }
-			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
+			m.markRejection = func(kept bool) {
+				field := undoneGoingField("suggestion")
+				if kept {
+					field = keptGoingField("suggestion", nil)
+				}
+				line.Fields = []goingplan.UndoField{field}
+			}
+			m.markRejection(false)
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -148,6 +149,39 @@ func TestRestoreDecidedWordingsCommitsEachAskOnItsOwn(t *testing.T) {
 		t.Fatalf("resumed restore = %d asks, %d copies, %v; want only the later ask", restored, copies, err)
 	}
 	require(ctx, asks[1], "Ship on Monday?", true)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestARestorationAnInstallOvertakesIsMadeAgainAndStoredOnce(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	service, original := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
+	settleCurrentGeneration(t, service, original)
+	answer, _ := decidedShip("answered")
+	if err := closeSource(ctx, service, original, "ship", blockAskOn(t, service, original, "ship"), answer, nil); err != nil {
+		t.Fatal(err)
+	}
+	rewordAsAnEarlierRelease(t, service, original, blockAskOn(t, service, original, "ship"))
+
+	checks := 0
+	OnTransactionSchemaCheckForTest(func() {
+		checks++
+		if checks == 1 {
+			installRespellingSchema(t)
+		}
+	})
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
+	if restored, copies, err := service.RestoreDecidedWordings(ctx); err != nil || restored != 1 || copies != 0 {
+		t.Fatalf("the restoration an install overtook restored %d asks and marked %d copies owed (%v), want the one ask and no copy", restored, copies, err)
+	}
+	if checks != 2 {
+		t.Fatalf("the restoration reached %d commits, want 2: the one the install overtook and its repeat", checks)
+	}
+	if decided := blockAskOn(t, service, original, "ship"); decided.Question != "Ship on Monday?" {
+		t.Fatalf("the ask reads %q after the restoration, want the wording it was decided on", decided.Question)
+	}
 }
 
 // On a closed issue, an earlier build's delete of a document rewrote each ask the close withdrew

@@ -452,16 +452,18 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := validateCreateMessage(&input); err != nil {
-		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
-		return sideAnswer{}
-	}
-	input.recordWith = func(b *store.WriteBatch, messageID string) {
-		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
-	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
+		target, delivery := "session:"+subject.Writer, "btw"
+		input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
+		if _, err := validateCreateMessage(&input); err != nil {
+			return model.Message{}, err
+		}
+		input.recordWith = func(b *store.WriteBatch, messageID string) {
+			b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
+		}
+		message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+		return message, err
+	})
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}

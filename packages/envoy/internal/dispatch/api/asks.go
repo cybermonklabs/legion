@@ -205,6 +205,7 @@ func (s *server) openAsk(
 		})
 		return made.ask, made.advice, made.suggestions, made.ok
 	}
+	input.Options = slices.Clone(input.Options)
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
 		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)

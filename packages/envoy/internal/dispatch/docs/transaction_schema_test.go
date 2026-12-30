@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
@@ -48,6 +49,62 @@ func TestATransactionSchemaRetryRollsBackItsRowsBeforeRetrying(t *testing.T) {
 	}
 	if rows != 1 || attempt != 2 {
 		t.Fatalf("stored rows=%d attempt=%d, want only the second attempt", rows, attempt)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnInstallDuringABeforeCommitStepRepeatsTheTransaction(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+	}{
+		{"the step succeeds", nil},
+		{"the step fails", errors.New("the step wrote no mark")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := serveCalloutKindUncreatable(t)
+			if _, err := database.Pool.Exec(context.Background(), `create table transaction_schema_probe (attempt integer, marked boolean not null default false)`); err != nil {
+				t.Fatal(err)
+			}
+			attempts, steps := 0, 0
+			ctx := store.WithBeforeCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+				steps++
+				if _, err := tx.Exec(ctx, `update transaction_schema_probe set marked = true`); err != nil {
+					return err
+				}
+				if steps > 1 {
+					return nil
+				}
+				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+					return err
+				}
+				return tc.failure
+			})
+			_, err := UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+				attempts++
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					return struct{}{}, err
+				}
+				tx = FenceTransactionSchema(ctx, tx)
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `insert into transaction_schema_probe (attempt) values ($1)`, attempts); err != nil {
+					return struct{}{}, err
+				}
+				return struct{}{}, tx.Commit(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows, attempt int
+			var marked bool
+			if err := database.Pool.QueryRow(context.Background(), `select count(*), min(attempt), bool_and(marked) from transaction_schema_probe`).Scan(&rows, &attempt, &marked); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || attempt != 2 || !marked || steps != 2 {
+				t.Fatalf("stored rows=%d attempt=%d marked=%t after %d steps, want only the second attempt, marked by the second step", rows, attempt, marked, steps)
+			}
+		})
 	}
 }
 

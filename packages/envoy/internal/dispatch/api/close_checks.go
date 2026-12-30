@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -237,6 +238,8 @@ type closeCheckRead struct {
 	basisRefused bool
 	comparisons  closeCheckComparisons
 	refusal      error
+	schema       pmdoc.Schema
+	facts        *gitHubFacts
 }
 
 type closeCheckComparisons struct {
@@ -247,6 +250,22 @@ type closeCheckComparisons struct {
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
+	facts, shared := ctx.Value(gitHubFactsKey{}).(*gitHubFacts)
+	if !shared {
+		facts = newGitHubFacts()
+		ctx = withGitHubFacts(ctx, facts)
+	}
+	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*closeCheckRead, error) {
+		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly)
+	})
+	if err != nil || read == nil {
+		return nil, err
+	}
+	read.schema, read.facts = schema, facts
+	return read, nil
+}
+
+func (s *server) readCloseChecksUnderSchema(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -488,9 +507,13 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		if read == nil {
 			continue
 		}
+		readCtx := ctx
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		if err == nil && read.schema != pmdoc.ServedSchema() {
+			readCtx, err = withGitHubFacts(ctx, read.facts), errStaleCloseChecks
+		}
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, read.edit, false)
+			read, err = s.readCloseChecks(readCtx, step.key, read.edit, false)
 			if err == nil && read != nil {
 				err = read.refusal
 			}

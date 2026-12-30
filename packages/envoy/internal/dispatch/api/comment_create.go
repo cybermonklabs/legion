@@ -565,7 +565,9 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
+		suggestion := *input.Suggestion
+		suggestion.ReplaceWith = lineending.ToLF(suggestion.ReplaceWith)
+		input.Suggestion = &suggestion
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

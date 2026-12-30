@@ -19,6 +19,7 @@ func decodedWriteSchema(r *http.Request) bool {
 var _ routing.JSONWriter = (*schemaAnswer)(nil)
 
 type schemaAnswer struct {
+	request   http.ResponseWriter
 	header    http.Header
 	status    int
 	body      bytes.Buffer
@@ -27,6 +28,9 @@ type schemaAnswer struct {
 }
 
 func (answer *schemaAnswer) Header() http.Header { return answer.header }
+
+// Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
+func (answer *schemaAnswer) Unwrap() http.ResponseWriter { return answer.request }
 
 func (answer *schemaAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
@@ -52,9 +56,12 @@ func underDecodedWriteSchema[T any](s *server, w http.ResponseWriter, r *http.Re
 		value  T
 	}
 	made, err := docs.UnderTransactionSchema(r.Context(), func(ctx context.Context) (attempted, error) {
-		answer := &schemaAnswer{header: w.Header().Clone()}
+		answer := &schemaAnswer{request: w, header: w.Header().Clone()}
 		ctx = context.WithValue(ctx, decodedWriteSchemaKey{}, true)
 		value := step(answer, r.WithContext(ctx))
+		if s.decodedWriteStepped != nil {
+			s.decodedWriteStepped()
+		}
 		return attempted{answer: answer, value: value}, nil
 	})
 	if err != nil {

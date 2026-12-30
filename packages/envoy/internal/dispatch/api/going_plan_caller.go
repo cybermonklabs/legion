@@ -255,12 +255,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		landing.Answer = goingLandedAnswer(status, effect)
+		kept := landing
+		kept.Answer = goingLandedAnswer(status, effect)
 		if mutation.answerBody != nil {
-			landing.Answer.Body = mutation.answerBody
+			kept.Answer.Body = mutation.answerBody
 		}
-		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		kept.Effect = effect
+		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
 	}
 	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
