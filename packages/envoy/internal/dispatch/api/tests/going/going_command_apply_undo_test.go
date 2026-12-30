@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -36,10 +37,14 @@ func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 func newHeaderCommandWitnessWithOptions(t *testing.T, options testserver.TestServerOptions) testserver.CommandWitness {
 	t.Helper()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
+	return headerCommandWitness(mux, db, served, t.Context())
+}
+
+func headerCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) testserver.CommandWitness {
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(t.Context()))
+			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 	return testserver.CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}

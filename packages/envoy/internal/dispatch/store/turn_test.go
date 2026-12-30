@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -726,4 +728,156 @@ func TestTheTurnMetricsServeTheLimitFromTheStartAndEachWaitByWriter(t *testing.T
 	if text := string(registry.Text("envoy_dispatch_owner_turn_longest_wait_seconds")); strings.Contains(text, `writer="`+turnOfServer+`"} 0`+"\n") {
 		t.Errorf("the longest wait of a writer that waited reads\n%s", text)
 	}
+}
+
+type probeSight struct {
+	Role string
+	IDs  []int
+}
+
+func seeProbeAndLock(seen *[]probeSight, owner Owner) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		var sight probeSight
+		if err := tx.QueryRow(ctx, `select current_user::text, (`+probeRows+`)`).Scan(&sight.Role, &sight.IDs); err != nil {
+			return err
+		}
+		*seen = append(*seen, sight)
+		return LockOwner(ctx, tx, owner)
+	}
+}
+
+func TestAWriterOnTheRequestPoolKeepsItsViewerAndWaitsInTheServersOrder(t *testing.T) {
+	t.Parallel()
+	system, request := openRequestProbe(t)
+	server, app := &turnProcess{t: t, name: "the server's pool", pool: system.Pool}, &turnProcess{t: t, name: "the request pool", pool: request}
+	var login string
+	if err := system.Pool.QueryRow(t.Context(), `select current_user::text`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueOwner("TRN-1")
+	requireConnections := func(when string, inServer, inApp int32) {
+		t.Helper()
+		if gotServer, gotApp := server.connections(), app.connections(); gotServer != inServer || gotApp != inApp {
+			t.Errorf("%s: %d connections of the server's pool and %d of the request pool are in use, want %d and %d", when, gotServer, gotApp, inServer, inApp)
+		}
+	}
+	requireTries := func(what string, got []probeSight, want ...probeSight) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s saw %+v in its tries, want %+v", what, got, want)
+		}
+	}
+
+	holder := server.begin(turnBackground(t), "the server's write", issue)
+	var asRequest, asServer []probeSight
+	var sees atomic.Pointer[[]string]
+	sees.Store(&[]string{"PUB", "PRIV"})
+	viewed := WithViewerSource(turnRequestContext(t), func(context.Context) (*PreparedViewer, error) {
+		return Prepare(Viewer{Person: "carol@example.com", Sees: *sees.Load()})
+	})
+	waiting := app.start(viewed, "the request's write", seeProbeAndLock(&asRequest, issue))
+	server.awaitCounts("the request behind the server's write", turnCounts{inMemory: 1, working: 1})
+	requireConnections("while the request waits", 1, 0)
+	sees.Store(&[]string{"PUB"})
+	requireTurnCommit(t, holder)
+	written := app.granted(waiting, "the request's write")
+	requireTries("the request's write", asRequest, probeSight{Role: RequestRole, IDs: []int{1, 2}}, probeSight{Role: RequestRole, IDs: []int{1}})
+
+	behind := app.start(WithSystemWork(turnBackground(t)), "the server's own work", seeProbeAndLock(&asServer, issue))
+	server.awaitCounts("the server's own work behind the request", turnCounts{inMemory: 1, working: 1})
+	requireConnections("while the server's own work waits", 0, 1)
+	if _, err := written.Exec(viewed, `insert into rls_probe values (4, 'PRIV')`); !refusedByPolicy(err) {
+		t.Errorf("the request wrote a row of a project that its viewer lost while it waited: %v", err)
+	}
+	if err := written.Rollback(viewed); err != nil {
+		t.Fatal(err)
+	}
+	own := app.granted(behind, "the server's own work")
+	requireConnections("while the server's own work has its turn", 1, 0)
+	requireTurnCommit(t, own)
+	all := probeSight{Role: login, IDs: []int{1, 2, 3}}
+	requireTries("the server's own work", asServer, all, all)
+	server.requireNobodyLeft()
+}
+
+func TestAWriterKeepsItsPlaceWhenItsOpeningRollsBack(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-rolled-back", defaultTurnLimits)
+	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
+	first := process.start(turnRequestContext(t), "the first writer", func(ctx context.Context, tx pgx.Tx) error {
+		err := LockOwner(ctx, tx, issues[0])
+		if err != nil {
+			return errors.Join(err, tx.Rollback(ctx))
+		}
+		return nil
+	})
+	process.awaitCounts("the first writer behind the holder", turnCounts{inMemory: 1, working: 1})
+	second := process.start(turnRequestContext(t), "the second writer", lockEach(issues[0]))
+	process.awaitCounts("both writers behind the holder", turnCounts{inMemory: 2, working: 1})
+	requireTurnCommit(t, holder)
+	working := process.granted(first, "the first writer")
+	process.awaitCounts("the second writer behind the first", turnCounts{inMemory: 1, working: 1})
+	requireTurnCommit(t, working)
+	requireTurnCommit(t, process.granted(second, "the second writer"))
+	process.requireNobodyLeft()
+}
+
+func TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
+	t.Parallel()
+	_, request := openRequestProbe(t)
+	viewer := Viewer{Person: "carol@example.com", Sees: []string{"PUB"}}
+	prepared, err := Prepare(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type resolvedKey struct{}
+	ctx := WithTransactionViewerSource(WithViewer(turnRequestContext(t), viewer),
+		func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return context.WithValue(ctx, resolvedKey{}, "in the transaction"), prepared, nil
+		})
+	require := func(tx pgx.Tx) error {
+		if resolved := TransactionContext(tx); resolved == nil || resolved.Value(resolvedKey{}) == nil {
+			return errors.New("the transaction does not tell the context that its viewer's source returned")
+		}
+		var owner, ownerIn, after []int
+		read := func(ids *[]int) func(Queryer) error {
+			return func(q Queryer) error { return q.QueryRow(ctx, probeRows).Scan(ids) }
+		}
+		if err := errors.Join(
+			AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { return read(&owner)(tx) }),
+			AsOwnerIn(ctx, tx, probeRule, read(&ownerIn)),
+			read(&after)(tx),
+		); err != nil {
+			return err
+		}
+		if all := []int{1, 2, 3}; !slices.Equal(owner, all) || !slices.Equal(ownerIn, all) || !slices.Equal(after, []int{1}) {
+			return fmt.Errorf("as the owner it read %v and %v, and as the request %v; want %v twice and [1]", owner, ownerIn, after, all)
+		}
+		return nil
+	}
+	requireAlsoInASavepoint := func(tx pgx.Tx) error {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := require(savepoint); err != nil {
+			return fmt.Errorf("in a savepoint: %w", err)
+		}
+		return errors.Join(savepoint.Commit(ctx), require(tx))
+	}
+	tx, err := request.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := requireAlsoInASavepoint(tx); err != nil {
+			return fmt.Errorf("in the opening: %w", err)
+		}
+		return LockOwner(ctx, tx, IssueOwner("TRN-1"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requireAlsoInASavepoint(tx); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("after the opening: %v", err)
+	}
+	requireTurnCommit(t, tx)
 }

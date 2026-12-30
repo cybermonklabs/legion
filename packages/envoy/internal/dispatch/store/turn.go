@@ -188,10 +188,11 @@ func (p *Pool) TurnLimits() TurnLimits {
 // connection, and runs opening again in a new one. So opening does nothing outside its
 // transaction, and returns the error of a lock as it got it, wrapped or not.
 //
-// Writers of one process go in the order in which they came, and a writer waits for each earlier
-// one that needs a lock of its own, and for each that is at work on one. Only when no writer of
-// this process stands before it and another process has the lock does it wait in Postgres, as one
-// of TurnLimits.Places writers. While these places are taken, it tries again from time to time.
+// Writers of one process go in the order in which they came, those of a request pool and of its
+// system pool in one order. A writer waits for each earlier one that needs a lock of its own, and
+// for each that is at work on one. Only when no writer of this process stands before it and another
+// process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
+// places are taken, it tries again from time to time.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
 // transaction, or with the last HoldTurn after it.
@@ -443,6 +444,10 @@ type turnSavepoint struct {
 	root *turnTx
 }
 
+func (t *turnTx) Unwrapped() pgx.Tx { return t.Tx }
+
+func (s *turnSavepoint) Unwrapped() pgx.Tx { return s.Tx }
+
 func (t *turnTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return beginTurnSavepoint(ctx, t.Tx, t)
 }
@@ -465,7 +470,9 @@ func (t *turnTx) Commit(ctx context.Context) error {
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
-	defer t.writer.queue.end(t.writer.turn)
+	if !t.opening {
+		defer t.writer.queue.end(t.writer.turn)
+	}
 	return t.Tx.Rollback(ctx)
 }
 

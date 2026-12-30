@@ -138,6 +138,7 @@ go_library(
         "issue_claim.go",
         "issue_close.go",
         "issue_close_asks.go",
+        "issue_close_deploys.go",
         "issue_close_unloadable.go",
         "issue_collaborators.go",
         "issue_components.go",
