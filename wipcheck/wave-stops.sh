@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# wave-stops.sh HEAD DISK CLASS MORE (PLAN SESSIONS REPS LENGTHS PLACE)...: waves with a standstill made on purpose, or watched for one.
+# The plan "native" takes its values of commit_delay as LENGTHS, and off or half as PLACE (the waves with a new access list). DISK is local, network or any.
+# The plan "kinds" is "native" with a third kind of wave, whose lists are over. MORE names their further sides as NAME=COMMIT, with commas between them, or is -.
+set -uo pipefail
+export GOMAXPROCS=8 LEGION_FOLLOWER_RUN_CLASS=$3 LEGION_FOLLOWER_RUN_CPUS=16 LEGION_FOLLOWER_RUN_MEMORY=40Gi LEGION_FOLLOWER_RUN_POSTGRES_CPUS=8 LEGION_FOLLOWER_RUN_POSTGRES_MEMORY=4Gi LEGION_FOLLOWER_RUN_POSTGRES_DISK=24Gi
+E=/work/follower-evidence; mkdir -p "$E"; head=$1 disk=$2 sides=$4; [ "$sides" != - ] || sides=; shift 4
+echo "STOPS_TREE $(git diff --name-only "$head" HEAD -- . ':!wipcheck' | tr '\n' ' ')"
+df -h /work | sed 's/^/STOPS_DISK /'; grep ' /work ' /proc/mounts | cut -c1-200 | sed 's/^/STOPS_DISK /'
+here=network; grep -q '^/dev/md[0-9]* /work ' /proc/mounts && here=local; echo "STOPS_HERE $here $(ls /sys/block | tr '\n' ' ')"; [ "$disk" = any ] || [ "$disk" = $here ] || { echo STOPS_WRONG_DISK; exit 75; }
+rc=0
+while [ $# -ge 5 ]; do
+  n=$1-$2; more=; [ "$1" = stops ] && more='c65258bb=65258bb2fefa40652fbdaddb3faa5b8662d0a88c cd7c39ff=d7c39fffa4a9ccdb801acebe5a50991aca0e7e2f'
+  lengths=$4 place=$5; unset LEGION_FOLLOWER_COMMIT_DELAYS LEGION_FOLLOWER_APPLY LEGION_FOLLOWER_PEOPLE LEGION_FOLLOWER_KIND LEGION_FOLLOWER_PHASES; plan=$1
+  if [ "$1" = native ] || [ "$1" = kinds ]; then plan=native more=${sides//,/ } lengths=0 place=1000; export LEGION_FOLLOWER_COMMIT_DELAYS=$4 LEGION_FOLLOWER_APPLY=$5 LEGION_FOLLOWER_PEOPLE=40 LEGION_FOLLOWER_KIND=full; [ "$1" = native ] || export LEGION_FOLLOWER_PHASES=first,stored,over; fi
+  LEGION_FOLLOWER_PLAN=$plan LEGION_FOLLOWER_REPS=$3 LEGION_FOLLOWER_LENGTHS=$lengths LEGION_FOLLOWER_MIDDLE_MS=$place LEGION_FOLLOWER_MORE=$more \
+    bash scripts/e2e/login-dispatch-follower.sh --case wave --baseline 411d3e33feb49c622ec6e179eda24139238fcd2c --sessions "$2" --rounds 1 --evidence-dir "$E/$n" >"$E/$n.log" 2>&1
+  grep -aE '^(FOLLOWER .*"kind":"stop"|--- (PASS|FAIL):|FAIL|panic:|login-dispatch-follower:)|^[^ ]*\.go:[0-9]+:[0-9]+:|^    zz_follower_(stops|measure)_test\.go:[0-9]+: [^>]' "$E/$n.log" | cut -c1-900
+  grep -q '^--- PASS: TestFollowerLoad' "$E/$n.log"; r=$?; echo "STOPS_${n}_EXIT $r"; [ "$r" = 0 ] || rc=1
+  gzip -f "$E/$n.log" "$E/$n/driver.log"; shift 5
+done
+exit $rc

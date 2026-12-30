@@ -1,0 +1,616 @@
+package main
+
+import (
+	"cmp"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type followerAttempt struct {
+	session     int
+	sent, ended time.Time
+	cause       string
+}
+
+// followerRows is one compressed file of the evidence, a line for each row.
+type followerRows struct {
+	mu   sync.Mutex
+	file *os.File
+	out  *gzip.Writer
+}
+
+func newFollowerRows(t *testing.T, name string) *followerRows {
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), name+".gz"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &followerRows{file: file, out: gzip.NewWriter(file)}
+	t.Cleanup(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err := r.out.Close(); err != nil {
+			t.Errorf("end %s: %v", name, err)
+		}
+		_ = r.file.Close()
+	})
+	return r
+}
+
+func (r *followerRows) add(row string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, _ = io.WriteString(r.out, row+"\n")
+}
+
+// followerStop is one standstill: of every commit of the server ("commits"), or of the writes to the two
+// tables that keep Dispatch's answer about a person ("person").
+type followerStop struct {
+	what         string
+	length       time.Duration
+	once         sync.Once
+	active, over chan struct{}
+	began, ended time.Time
+	err          error
+}
+
+func newFollowerStop(what string, length time.Duration) *followerStop {
+	return &followerStop{what: what, length: length, active: make(chan struct{}), over: make(chan struct{})}
+}
+
+type followerWatch struct {
+	control  *pgx.Conn
+	place    time.Duration
+	number   int
+	attempts *followerRows
+	waving   atomic.Pointer[followerWaving]
+	notes    map[string]any
+}
+
+type followerWaving struct {
+	number    int
+	addresses []string
+}
+
+// newFollowerWatch probes the server and the disk; pace makes the probes that write rarer.
+func newFollowerWatch(t *testing.T, pace time.Duration) *followerWatch {
+	t.Helper()
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	connect := func() *pgx.Conn {
+		conn, err := pgx.Connect(t.Context(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	w := &followerWatch{control: connect(), attempts: newFollowerRows(t, "attempts.csv"), place: time.Duration(followerInt(t, "LEGION_FOLLOWER_MIDDLE_MS", 1000)) * time.Millisecond}
+	if _, err := w.control.Exec(t.Context(), `create table if not exists follower_probe (number bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	probes, series, activity := newFollowerRows(t, "probes.csv"), newFollowerRows(t, "series.jsonl"), newFollowerRows(t, "activity.jsonl")
+	disk, err := os.OpenFile(filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), "probe.bin"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = disk.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	every := func(name string, wait time.Duration, probe func() error) {
+		running.Go(func() {
+			for ctx.Err() == nil {
+				began := time.Now()
+				err := probe()
+				if err != nil {
+					if ctx.Err() == nil {
+						t.Errorf("probe %s: %v", name, err)
+					}
+					return
+				}
+				probes.add(fmt.Sprintf("%d,%s,%d", began.UnixMicro(), name, time.Since(began).Microseconds()))
+				testwait.Pause(wait)
+			}
+		})
+	}
+	commits, reads, sample := connect(), connect(), connect()
+	every("commit", pace*10*time.Millisecond, func() error {
+		_, err := commits.Exec(ctx, `insert into follower_probe values (1)`)
+		return err
+	})
+	every("read", 10*time.Millisecond, func() error {
+		var one int
+		return reads.QueryRow(ctx, `select 1`).Scan(&one)
+	})
+	page := make([]byte, 8192)
+	every("disk", pace*20*time.Millisecond, func() error {
+		if _, err := disk.WriteAt(page, 0); err != nil {
+			return err
+		}
+		return syscall.Fdatasync(int(disk.Fd()))
+	})
+	every("sleep5ms", 0, func() error {
+		testwait.Pause(5 * time.Millisecond)
+		return nil
+	})
+	every("activity", 50*time.Millisecond, func() error {
+		at := time.Now().UnixMicro()
+		rows, err := sample.Query(ctx, `select backend_type, coalesce(state, ''), coalesce(wait_event_type || ':' || wait_event, 'none'),
+			left(regexp_replace(query, '\s+', ' ', 'g'), 60), count(*), coalesce(max(extract(epoch from clock_timestamp() - query_start) * 1000), 0)::bigint
+			from pg_stat_activity where pid <> pg_backend_pid() and (state <> 'idle' or backend_type in ('checkpointer', 'walwriter', 'background writer')) group by 1, 2, 3, 4`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, state, waits, query string
+			var count, longest int64
+			if err := rows.Scan(&kind, &state, &waits, &query, &count, &longest); err != nil {
+				return err
+			}
+			line, err := json.Marshal([]any{at, kind, state, waits, query, count, longest})
+			if err != nil {
+				return err
+			}
+			activity.add(string(line))
+		}
+		return rows.Err()
+	})
+	client := &http.Client{Timeout: 5 * time.Second}
+	every("metrics", 100*time.Millisecond, func() error {
+		waving := w.waving.Load()
+		if waving == nil {
+			return nil
+		}
+		for i, address := range waving.addresses {
+			at := time.Now().UnixMicro()
+			answer, err := client.Get("http://" + address + "/metrics")
+			if err != nil {
+				return err
+			}
+			body, err := io.ReadAll(answer.Body)
+			_ = answer.Body.Close()
+			if err != nil {
+				return err
+			}
+			values := map[string]string{}
+			for line := range strings.Lines(string(body)) {
+				if name, value, found := strings.Cut(strings.TrimSpace(line), "} "); found && strings.HasPrefix(name, "broker_nats_callout_") {
+					values[strings.TrimPrefix(name, "broker_nats_callout_")+"}"] = value
+				} else if name, value, found := strings.Cut(strings.TrimSpace(line), " "); found && strings.HasPrefix(name, "broker_nats_callout_seconds_") {
+					values[strings.TrimPrefix(name, "broker_nats_callout_")] = value
+				}
+			}
+			row, err := json.Marshal(map[string]any{"wave": waving.number, "process": i, "at": at, "values": values})
+			if err != nil {
+				return err
+			}
+			series.add(string(row))
+		}
+		return nil
+	})
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+	})
+	t.Cleanup(func() {
+		if err := w.commits(context.Background(), false); err != nil {
+			t.Errorf("let the commits go on: %v", err)
+		}
+	})
+	return w
+}
+
+// commits stops every commit of the server, or lets them go on. A commit then waits for a standby that does
+// not exist, after its own flush, as it waits for a disk that does not answer; reads go on.
+func (w *followerWatch) commits(ctx context.Context, stop bool) error {
+	setting := `alter system reset synchronous_standby_names`
+	if stop {
+		setting = `alter system set synchronous_standby_names = 'follower_stop'`
+	}
+	if _, err := w.control.Exec(ctx, setting); err != nil {
+		return err
+	}
+	if _, err := w.control.Exec(ctx, `select pg_reload_conf()`); err != nil {
+		return err
+	}
+	for range 200 {
+		var waiting int
+		if err := w.control.QueryRow(ctx, `select count(*) from pg_stat_activity where wait_event = 'SyncRep'`).Scan(&waiting); err != nil {
+			return err
+		}
+		if (waiting > 0) == stop {
+			return nil
+		}
+		testwait.Pause(time.Millisecond)
+	}
+	return fmt.Errorf("no commit followed the setting %q within 200 looks", setting)
+}
+
+func (w *followerWatch) run(s *followerSide, stop *followerStop) {
+	defer close(stop.over)
+	var opened sync.Once
+	open := func() { opened.Do(func() { stop.began = time.Now(); close(stop.active) }) }
+	defer open()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if stop.length == 0 {
+		return
+	}
+	release := func() error { return w.commits(ctx, false) }
+	if stop.what == "commits" {
+		stop.err = w.commits(ctx, true)
+	} else {
+		var conn *pgx.Conn
+		if conn, stop.err = pgx.Connect(ctx, s.mainURL); stop.err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(context.Background()) }()
+		var tx pgx.Tx
+		if tx, stop.err = conn.Begin(ctx); stop.err != nil {
+			return
+		}
+		if _, stop.err = tx.Exec(ctx, `lock table person_standing, person_member_kind in exclusive mode`); stop.err != nil {
+			return
+		}
+		release = func() error { return tx.Rollback(ctx) }
+	}
+	if stop.err != nil {
+		return
+	}
+	open()
+	testwait.Pause(stop.length)
+	stop.err = release()
+	stop.ended = time.Now()
+}
+
+type followerServer struct {
+	Commits      int64   `json:"commits"`
+	WALBytes     int64   `json:"wal_bytes"`
+	Syncs        int64   `json:"wal_syncs"`
+	SyncMS       float64 `json:"wal_sync_ms"`
+	WriteMS      float64 `json:"wal_write_ms"`
+	Checkpoints  int64   `json:"checkpoints"`
+	CheckpointMS float64 `json:"checkpoint_ms"`
+	CPUUS        int64   `json:"cpu_us"`
+	ThrottledUS  int64   `json:"throttled_us"`
+}
+
+func (w *followerWatch) server(t *testing.T) followerServer {
+	t.Helper()
+	var now followerServer
+	if err := w.control.QueryRow(t.Context(), `select (select sum(xact_commit)::bigint from pg_stat_database), (select wal_bytes::bigint from pg_stat_wal),
+		(select coalesce(sum(fsyncs), 0)::bigint from pg_stat_io where object = 'wal'), (select coalesce(sum(fsync_time), 0)::float8 from pg_stat_io where object = 'wal'),
+		(select coalesce(sum(write_time), 0)::float8 from pg_stat_io where object = 'wal'),
+		(select num_timed + num_requested from pg_stat_checkpointer), (select (write_time + sync_time)::float8 from pg_stat_checkpointer),
+		coalesce((regexp_match(cpu.stat, '(?n)^usage_usec (\d+)'))[1]::bigint, 0), coalesce((regexp_match(cpu.stat, '(?n)^throttled_usec (\d+)'))[1]::bigint, 0)
+		from (select pg_read_file('/sys/fs/cgroup/cpu.stat', true)) as cpu(stat)`).
+		Scan(&now.Commits, &now.WALBytes, &now.Syncs, &now.SyncMS, &now.WriteMS, &now.Checkpoints, &now.CheckpointMS, &now.CPUUS, &now.ThrottledUS); err != nil {
+		t.Fatal(err)
+	}
+	return now
+}
+
+// wave is one wave with its standstill. The standstill begins when a broker asks Dispatch about the person
+// after the wave's start (atQuestion), whose kept answer then runs out w.place into the wave, or at w.place.
+func (w *followerWatch) wave(t *testing.T, s *followerSide, plan, phase, what string, length time.Duration, atQuestion bool) {
+	t.Helper()
+	w.number++
+	number, stop := w.number, newFollowerStop(what, length)
+	from := time.Now()
+	if atQuestion {
+		starts, newest := s.aged(t, w.place)
+		from = newest
+		s.hold = func() { testwait.Pause(time.Until(starts)) }
+		s.asksCall(func() {
+			stop.once.Do(func() { go w.run(s, stop) })
+			<-stop.active
+		})
+	} else {
+		s.during = func() {
+			testwait.Pause(w.place)
+			stop.once.Do(func() { w.run(s, stop) })
+		}
+	}
+	addresses := make([]string, len(s.brokers))
+	for i, broker := range s.brokers {
+		addresses[i] = broker.MetricsAddr(t)
+	}
+	before := w.server(t)
+	w.waving.Store(&followerWaving{number: number, addresses: addresses})
+	s.round(t, phase, number, phase == "first", "wave")
+	w.waving.Store(nil)
+	stop.once.Do(func() { close(stop.over) })
+	testwait.Receive(t, "the end of the standstill", stop.over)
+	s.hold, s.during = nil, nil
+	s.asksCall(nil)
+	if stop.err != nil {
+		t.Fatalf("the standstill of %s: %v", what, stop.err)
+	}
+	after := w.server(t)
+	since := func(at time.Time) any {
+		if at.IsZero() {
+			return nil
+		}
+		return at.Sub(s.began).Microseconds()
+	}
+	asks := []map[string]any{}
+	for i, a := range s.asks {
+		for _, ask := range a.since(from) {
+			asks = append(asks, map[string]any{"process": i, "at_us": ask.at.Sub(s.began).Microseconds(), "answered_us": ask.answered.Sub(s.began).Microseconds()})
+		}
+	}
+	for _, a := range s.tries {
+		w.attempts.add(fmt.Sprintf("%d,%d,%d,%d,%s", number, a.session, a.sent.Sub(s.began).Microseconds(), a.ended.Sub(s.began).Microseconds(), a.cause))
+	}
+	row := map[string]any{
+		"kind": "stop", "plan": plan, "side": s.name, "phase": phase, "index": number, "what": what, "length_ms": length.Milliseconds(), "at_question": atQuestion,
+		"wave_began_us": s.began.UnixMicro(), "stop_began_us": since(stop.began), "stop_ended_us": since(stop.ended), "asks": asks,
+		"server_before": before, "server_after": after,
+	}
+	maps.Copy(row, w.notes)
+	followerEmit(t, row)
+}
+
+func (s *followerSide) asksCall(call func()) {
+	for _, a := range s.asks {
+		a.mu.Lock()
+		a.call = call
+		a.mu.Unlock()
+	}
+}
+
+// aged lets each broker's answer about the person grow old, and says when a wave must begin for the answer to
+// run out middle after its start, and when the newest of the two questions was asked.
+func (s *followerSide) aged(t *testing.T, middle time.Duration) (starts, newest time.Time) {
+	t.Helper()
+	oldest, newest := s.ages()
+	if primed := time.Until(oldest.Add(projectaccess.CacheTTL-middle)) > 2*time.Second && newest.Sub(oldest) < 100*time.Millisecond; !primed {
+		testwait.Pause(time.Until(newest.Add(projectaccess.CacheTTL + 200*time.Millisecond)))
+		subset := *s
+		subset.sessions = slices.Clone(s.sessions[:min(300, len(s.sessions))])
+		subset.wave(t, false)
+		oldest, newest = s.ages()
+	}
+	return oldest.Add(projectaccess.CacheTTL - middle), newest
+}
+
+func followerPlan(t *testing.T, plan string, count int) {
+	t.Helper()
+	reps := followerInt(t, "LEGION_FOLLOWER_REPS", 1)
+	var lengths []time.Duration
+	for text := range strings.SplitSeq(os.Getenv("LEGION_FOLLOWER_LENGTHS"), ",") {
+		n, err := strconv.Atoi(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lengths = append(lengths, time.Duration(n)*time.Millisecond)
+	}
+	side := func(name, binary string) *followerSide {
+		s := newFollowerSide(t, name, binary, "wave", count)
+		s.mint()
+		return s
+	}
+	candidate := os.Getenv("LEGION_FOLLOWER_CANDIDATE_BINARY")
+	baseline := os.Getenv("LEGION_FOLLOWER_BASELINE_BINARY")
+	if plan == "native" {
+		sides := []*followerSide{side("baseline", baseline)}
+		for more := range strings.FieldsSeq(os.Getenv("LEGION_FOLLOWER_MORE")) {
+			name, _, _ := strings.Cut(more, "=")
+			sides = append(sides, side(name, filepath.Join(filepath.Dir(candidate), name)))
+		}
+		followerNative(t, append(sides, side("candidate", candidate)), reps)
+		return
+	}
+	w := newFollowerWatch(t, 1)
+	switch plan {
+	case "stops":
+		sides := []*followerSide{side("baseline", baseline)}
+		for more := range strings.FieldsSeq(os.Getenv("LEGION_FOLLOWER_MORE")) {
+			name, _, _ := strings.Cut(more, "=")
+			sides = append(sides, side(name, filepath.Join(filepath.Dir(candidate), name)))
+		}
+		sides = append(sides, side("candidate", candidate))
+		for rep := range reps + 1 {
+			phase := "first"
+			if rep == reps {
+				phase = "stored"
+			}
+			for l, length := range lengths {
+				for i := range sides {
+					w.wave(t, sides[(rep+l+i)%len(sides)], plan, phase, "commits", length, false)
+				}
+			}
+		}
+	case "expiries":
+		s := side("candidate", candidate)
+		for range reps {
+			for _, length := range lengths {
+				for _, what := range []string{"commits", "person"} {
+					if length == 0 && what == "person" {
+						continue
+					}
+					w.wave(t, s, plan, "first", what, length, true)
+					w.wave(t, s, plan, "first", what, length, false)
+				}
+			}
+		}
+	case "hunt":
+		sides := []*followerSide{side("baseline", baseline), side("candidate", candidate)}
+		for rep := range reps {
+			for i := range sides {
+				w.wave(t, sides[(rep+i)%len(sides)], plan, "first", "commits", 0, false)
+			}
+		}
+	default:
+		t.Fatalf("unknown plan %q", plan)
+	}
+}
+
+// followerNative compares the sides without a standstill, for each value of commit_delay: PostgreSQL waits so
+// long before each sync of its log that a commit waits for, as on a disk whose sync takes that much longer.
+func followerNative(t *testing.T, sides []*followerSide, reps int) {
+	t.Helper()
+	server, err := pgx.Connect(t.Context(), os.Getenv("LEGION_TEST_PG_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(context.Background())
+	if _, err := server.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sides {
+		followerCosts(t, server, s)
+	}
+	w := newFollowerWatch(t, 10)
+	defer func() {
+		if err := followerCommitDelay(context.Background(), w.control, "0"); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, delay := range strings.Split(cmp.Or(os.Getenv("LEGION_FOLLOWER_COMMIT_DELAYS"), "0"), ",") {
+		if err := followerCommitDelay(t.Context(), w.control, delay); err != nil {
+			t.Fatal(err)
+		}
+		for rep := range reps {
+			for phase := range strings.SplitSeq(cmp.Or(os.Getenv("LEGION_FOLLOWER_PHASES"), "first,stored"), ",") {
+				for i := range sides {
+					s := sides[(rep+i)%len(sides)]
+					s.still = os.Getenv("LEGION_FOLLOWER_APPLY") != "half" || rep%2 == 0
+					w.notes = map[string]any{"commit_delay_us": delay, "applied": s.source != nil && !s.still}
+					w.wave(t, s, "native", phase, "commits", 0, false)
+				}
+			}
+		}
+	}
+}
+
+func followerCommitDelay(ctx context.Context, server *pgx.Conn, delay string) error {
+	for _, statement := range []string{`alter system set commit_siblings = 0`, `alter system set commit_delay = ` + delay, `select pg_reload_conf()`} {
+		if _, err := server.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	for range 200 {
+		var now string
+		if err := server.QueryRow(ctx, `select setting from pg_settings where name = 'commit_delay'`).Scan(&now); err != nil {
+			return err
+		}
+		if now == delay {
+			return nil
+		}
+		testwait.Pause(10 * time.Millisecond)
+	}
+	return fmt.Errorf("commit_delay did not become %s", delay)
+}
+
+// followerCosts counts what a sign-in asks of the database, with one sign-in after another and nothing else at
+// work: a sync of the log by a client's backend is then one commit that waits. The pass "touched" changes each
+// page one time after the checkpoint, so that the pass "stored" writes no page image. Before the pass "over" each
+// list is made to end, so that every sign-in has a list to write.
+func followerCosts(t *testing.T, server *pgx.Conn, s *followerSide) {
+	t.Helper()
+	count := min(1000, len(s.sessions))
+	s.forget(t)
+	if _, err := server.Exec(t.Context(), `checkpoint`); err != nil {
+		t.Fatal(err)
+	}
+	databases := []string{}
+	for _, address := range []string{s.mainURL, s.loginURL} {
+		config, err := pgx.ParseConfig(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		databases = append(databases, config.Database)
+	}
+	type counters struct {
+		wal                   string
+		syncs, walSyncs, xact int64
+	}
+	read := func() (now counters) {
+		if err := server.QueryRow(t.Context(), `select pg_current_wal_insert_lsn()::text,
+			(select coalesce(sum(fsyncs), 0)::bigint from pg_stat_io where object = 'wal' and backend_type = 'client backend'),
+			(select coalesce(sum(fsyncs), 0)::bigint from pg_stat_io where object = 'wal'),
+			(select coalesce(sum(xact_commit), 0)::bigint from pg_stat_database where datname = any($1))`, databases).
+			Scan(&now.wal, &now.syncs, &now.walSyncs, &now.xact); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	const flushed = 11 * time.Second // an idle backend hands in its counters within 10 seconds
+	testwait.Pause(flushed)
+	for _, pass := range []string{"idle", "first", "touched", "stored", "over"} {
+		if pass == "over" {
+			s.outlive(t)
+		}
+		if _, err := server.Exec(t.Context(), `select pg_stat_statements_reset()`); err != nil {
+			t.Fatal(err)
+		}
+		before, began := read(), time.Now()
+		var connections []net.Conn
+		for _, session := range s.sessions[:count] {
+			if pass == "idle" {
+				break
+			}
+			connection, _, err := followerSignIn(t.Context(), s.direct, session)
+			if err != nil {
+				t.Fatalf("%s: a sign-in alone (%s) = %v", s.name, pass, err)
+			}
+			connections = append(connections, connection)
+		}
+		took := time.Since(began)
+		testwait.Pause(flushed)
+		after := read()
+		var wal int64
+		if err := server.QueryRow(t.Context(), `select ($1::text::pg_lsn - $2::text::pg_lsn)::bigint`, after.wal, before.wal).Scan(&wal); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := server.Query(t.Context(), `select d.datname = $2 and $1 <> $2, regexp_replace(s.query, '\s+', ' ', 'g'), s.calls, s.wal_bytes::bigint, s.wal_fpi, s.wal_records
+			from pg_stat_statements s join pg_database d on d.oid = s.dbid where d.datname in ($1, $2) order by s.calls desc, s.wal_bytes desc`, databases[0], databases[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls, written, images int64
+		statements := []map[string]any{}
+		for rows.Next() {
+			var login bool
+			var query string
+			var n, bytes, pages, records int64
+			if err := rows.Scan(&login, &query, &n, &bytes, &pages, &records); err != nil {
+				t.Fatal(err)
+			}
+			calls, written, images = calls+n, written+bytes, images+pages
+			statements = append(statements, map[string]any{"login_database": login, "query": query[:min(400, len(query))], "calls": n, "wal_bytes": bytes, "wal_fpi": pages, "wal_records": records})
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		followerEmit(t, map[string]any{
+			"kind": "costs", "side": s.name, "pass": pass, "sign_ins": len(connections), "took_ms": took.Milliseconds(), "statements": calls, "statement_wal_bytes": written, "page_images": images,
+			"wal_bytes": wal, "commits_that_wait": after.syncs - before.syncs, "wal_syncs": after.walSyncs - before.walSyncs, "transactions": after.xact - before.xact, "each": statements,
+		})
+		for _, connection := range connections {
+			_ = connection.Close()
+		}
+	}
+}
