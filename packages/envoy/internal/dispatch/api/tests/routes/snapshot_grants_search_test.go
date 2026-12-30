@@ -105,7 +105,7 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 // after that read, the search runs, and its own snapshot holds both back.
 func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 	t.Parallel()
-	const byMeaning, missing = "A lantern for the harbour", "MISSING"
+	const byMeaning, missing, inTitle = "A lantern for the harbour", "MISSING", "orrery"
 	for _, search := range []struct {
 		name, path string
 		beside     []string
@@ -127,7 +127,7 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 				Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
 			})
 			apitest.SeedSnapshotReader(t, rig.Database)
-			wordsFind := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" orrery", nil)
+			wordsFind := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" "+inTitle, nil)
 			meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
 			rig.MakePrivate(t)
 			apitest.ProcessAllPending(t, rig.Database, embedder)
@@ -138,9 +138,9 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 				apitest.FillTextVersionsPast(t, rig.Database, cut)
 				at = func(path string) string { return testserver.WithAsOf(t, path, cut) }
 			}
-			ask := func(project string) (answer string, steps []string) {
+			ask := func(words, project string, kinds ...string) (answer string, steps []string) {
 				t.Helper()
-				path := at(search.path + "?" + url.Values{"q": {snapshotSearchWord}, "project": append([]string{project}, search.beside...)}.Encode())
+				path := at(search.path + "?" + url.Values{"q": {words}, "project": append([]string{project}, search.beside...), "kind": kinds}.Encode())
 				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s as %s: %d %s", path, apitest.SnapshotReader, response.Code, response.Body.String())
@@ -154,7 +154,7 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 					t.Fatal(err)
 				}
 				testserver.AwaitBackgroundWrites(t, rig.Served)
-				records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", snapshotSearchWord)
+				records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", words)
 				for _, step := range records[len(records)-1].Steps {
 					steps = append(steps, step.Name)
 				}
@@ -165,19 +165,22 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 				hook.Act = act
 				hook.Ran.Store(false)
 				hook.Armed.Store(true)
-				answer, steps = ask(apitest.PrivateTestProject)
+				answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject)
 				if !hook.Ran.Load() {
 					t.Fatal("the search read nothing of what its reader sees, so nothing changed after that read")
 				}
 				return answer, steps
 			}
 
-			none, steps := ask(missing)
+			none, steps := ask(snapshotSearchWord, missing)
 			if len(steps) != 0 {
 				t.Errorf("a search of a project that does not exist runs %q, want no step", steps)
 			}
-			if answer, steps := ask(apitest.PrivateTestProject); answer != none || len(steps) != 0 {
+			if answer, steps := ask(snapshotSearchWord, apitest.PrivateTestProject); answer != none || len(steps) != 0 {
 				t.Errorf("a search of a project its reader may not see runs %q and answers\n%s\nwant no step and the answer for a project that does not exist\n%s", steps, answer, none)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); strings.Contains(answer, inTitle) || len(steps) != 0 {
+				t.Errorf("a search of a project its reader may not see for the key of its issue runs %q and answers\n%s\nwant no step and nothing found", steps, answer)
 			}
 			answer, steps := during(func() {
 				apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
@@ -189,9 +192,12 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 			if answer != none || len(steps) != 0 {
 				t.Errorf("a search whose reader is given the project after its first read runs %q and answers\n%s\nwant no step and\n%s", steps, answer, none)
 			}
-			if answer, steps = ask(apitest.PrivateTestProject); !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) ||
+			if answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject); !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) ||
 				strings.Contains(answer, `"degraded"`) || !slices.Contains(steps, core.SearchStepEmbedForTest) {
 				t.Errorf("the next search runs %q and answers %s, want %s, which its words find, and %s, which its meaning finds, and no mark", steps, answer, wordsFind, meaningFinds)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); !strings.Contains(answer, inTitle) || len(steps) == 0 {
+				t.Errorf("the search for the key of that issue runs %q and answers %s once the project is open, want %s found", steps, answer, wordsFind)
 			}
 			answer, steps = during(func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) })
 			if strings.Contains(answer, wordsFind) || strings.Contains(answer, meaningFinds) || !slices.Contains(steps, core.SearchStepStatementForTest) {
