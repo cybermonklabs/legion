@@ -755,17 +755,24 @@ class DecisionTest(unittest.TestCase):
                 self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
 
     def test_a_masked_closing_line_lets_the_re_run_build_and_says_so(self):
-        # Review rounds 2 and 3 of this pull request: a test's output can register a mask such as "124" or "24", and the
-        # runner then writes "***" for it in its closing line. The exit is unknown, so the re-run builds, and the verdict
-        # says why.
+        # Review rounds 2 to 4 of this pull request: a test's output can register a mask such as "124", "24" or "Build",
+        # and the runner then writes "***" for it in its closing lines. The exit is unknown, so the re-run builds, and the
+        # verdict says why.
         jobs, attempt, _, _ = CASES["exit 124 when the tests ran out of time"]
         exits = [f"##[error]Process completed with exit code {code}." for code in ("***", "1***", "***4", "1***4")]
-        for line in [*exits, "##[error]The action 'Build and test' has timed out after *** minutes."]:
-            with self.subTest(line):
-                given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log(None, "[1 / 2] Compiling", closing=[line])}))
+        for closing in ([line] for line in [*exits, "##[error]The action 'Build and test' has timed out after *** minutes.",
+                                             "##[error]The action '*** and test' has timed out after 60 minutes.",
+                                             "##[error]The *** was canceled."]):
+            with self.subTest(closing[0]):
+                given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log(None, "[1 / 2] Compiling", closing=closing)}))
                 self.assertFalse(given.stop)
                 self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
-                self.assertIn("could not be judged: the runner masked part of the step's last line", given.message)
+                self.assertIn("could not be judged: the runner masked part of the step's closing line", given.message)
+        # A masked timed-out line before an exit line that is not masked.
+        timed_out = ["##[error]The action '*** and test' has timed out after 60 minutes.",
+                     "##[error]Process completed with exit code 124."]
+        given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log(None, "[1 / 2] Compiling", closing=timed_out)}))
+        self.assertIn("the runner masked part of the step's closing line", given.message)
 
     def test_an_error_while_judging_names_its_class_and_prints_no_text_of_the_log(self):
         # Review round 19: no text of the log, which a pull request's tests can write, reaches the output.
