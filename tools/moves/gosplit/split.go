@@ -54,7 +54,7 @@ type layout struct {
 	decls  []ast.Decl
 	partOf map[ast.Node]string
 	pieces []piece
-	cut    []*ast.GenDecl
+	opened []*ast.GenDecl
 }
 
 func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
@@ -65,7 +65,7 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	claimed, more := f.claim(rows)
 	l := f.assign(claimed)
 	u := f.findImportUse(l)
-	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.namedEmbeds(u))
+	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.detachedEmbeds(u), f.namedEmbeds(u))
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -168,8 +168,8 @@ func (f *sharedFile) assign(claimed map[ast.Node]row) *layout {
 			partOf[n] = current
 		}
 	}
-	pieces, cut := f.cutPieces(decls, partOf)
-	return &layout{decls: decls, partOf: partOf, pieces: pieces, cut: cut}
+	pieces, opened := f.cutPieces(decls, partOf)
+	return &layout{decls: decls, partOf: partOf, pieces: pieces, opened: opened}
 }
 
 type partKind struct {
@@ -182,8 +182,6 @@ func cutBetweenParts(g *ast.GenDecl, partOf map[ast.Node]string) bool {
 }
 
 func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]piece, []*ast.GenDecl) {
-	// A part file shows a run of a cut block and a whole block without a doc comment in one form, so
-	// the joiner cannot tell them apart there: the skeleton keeps such a whole block's parentheses.
 	hasInnerRun := map[partKind]bool{}
 	for _, d := range decls {
 		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && cutBetweenParts(g, partOf) {
@@ -201,7 +199,7 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		return own
 	}
 	var pieces []piece
-	var cut []*ast.GenDecl
+	var opened []*ast.GenDecl
 	for _, d := range decls {
 		if !isBlock(d) {
 			pieces = append(pieces, piece{start: f.line(firstPos(d)), part: partOf[d]})
@@ -213,18 +211,18 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 			pieces = append(pieces, piece{start: f.line(firstPos(g)), part: first})
 			continue
 		}
-		cut = append(cut, g)
+		opened = append(opened, g)
 		pieces = append(pieces, piece{start: f.line(firstPos(g)), part: "-", kind: header})
 		for k, s := range g.Specs {
-			start := f.line(firstPos(s))
+			start := f.line(g.Lparen) + 1
 			if k > 0 {
-				start = below(f.line(g.Specs[k-1].End()), start)
+				start = below(f.line(g.Specs[k-1].End()), f.line(firstPos(s)))
 			}
 			pieces = append(pieces, piece{start: start, part: partOf[s], kind: inside, block: g})
 		}
 		pieces = append(pieces, piece{start: f.line(g.Rparen), part: "-", kind: closer})
 	}
-	return slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part }), cut
+	return slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part }), opened
 }
 
 func (f *sharedFile) runsAfterBlankLines(l *layout) []string {
@@ -252,7 +250,7 @@ func (f *sharedFile) partLines(l *layout) []string {
 
 func (f *sharedFile) placeBoundCuts(l *layout) []string {
 	var problems []string
-	for _, g := range l.cut {
+	for _, g := range l.opened {
 		if g.Tok == token.CONST && cutBetweenParts(g, l.partOf) && slices.ContainsFunc(g.Specs, placeBound) {
 			problems = append(problems, fmt.Sprintf("%s:%d: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it: such a value depends on its place in the block", f.path, f.line(g.Pos())+1))
 		}
@@ -327,7 +325,7 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		})
 	}
 	for _, d := range l.decls {
-		if g, ok := d.(*ast.GenDecl); ok && slices.Contains(l.cut, g) {
+		if g, ok := d.(*ast.GenDecl); ok && slices.Contains(l.opened, g) {
 			for _, s := range g.Specs {
 				inspect(s)
 			}
@@ -336,6 +334,18 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		inspect(d)
 	}
 	return u
+}
+
+func (f *sharedFile) detachedEmbeds(u importUse) []string {
+	var problems []string
+	for _, doc := range f.file.Comments {
+		c := embedDirective(doc)
+		if c == nil || slices.ContainsFunc(u.directives, func(d directive) bool { return d.line == f.line(c.Pos()) }) {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive with no variable right below it, which a part that takes the variable would lose: put it on the line above its variable", f.path, f.line(c.Pos())+1))
+	}
+	return problems
 }
 
 func (f *sharedFile) namedEmbeds(u importUse) []string {
@@ -416,6 +426,10 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 			problems = append(problems, fmt.Sprintf("%s: go/format does not format the file it would write at %s: %v", f.path, p, err))
 			return
 		}
+		if n := movedLine(splitLines(content), splitLines(string(formatted))); n > 0 {
+			problems = append(problems, fmt.Sprintf("%s: go/format adds or drops a blank line at line %d of the file it would write at %s, so the parts would not join back into the file's bytes", f.path, n, p))
+			return
+		}
 		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
 	}
 	for _, part := range parts {
@@ -430,6 +444,21 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 		return nil, problems
 	}
 	return out.Bytes(), nil
+}
+
+func movedLine(before, after []string) int {
+	words := func(lines []string, i int) string {
+		if i >= len(lines) {
+			return ""
+		}
+		return strings.Join(strings.Fields(lines[i]), "")
+	}
+	for i := range max(len(before), len(after)) {
+		if words(before, i) != words(after, i) {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func placeBound(s ast.Spec) bool {
