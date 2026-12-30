@@ -6,8 +6,8 @@ body: |-
   hub would refuse it, as it refuses a held person. A stored `legacy` does not lapse while a listener
   says it each day. So an update of the session's program does not take it to `native` without a move.
   Only the caller name `listener` may say it. A new name, `token-reader`, is for every other service that
-  reads tokens back: give it to them once every auth pod runs this release, since an older one refuses to
-  start with it. A path on `legacy` lapses after 33 days without use.
+  reads tokens back: give it to them once every auth pod, and every copy that gives out tokens, runs this
+  release, since an older one refuses to start with it. A path on `legacy` lapses after 33 days without use.
 
   A session whose entry in `BROKER_EXCHANGE_INTROSPECTORS` leaves out `nats` stays on the old path. It is
   never told `native` before it has a path, and the listener that its entry names can store `legacy` for

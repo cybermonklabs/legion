@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -124,13 +125,20 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
 		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
 		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
+		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}},
 		{"nothing left", hub, 0, time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
-			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}, nil)
+			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued, Received: now}
+			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}
+			ends, live := loginEnd(req.IssuedAt, req.Received, decision)
+			require.Equal(t, !row.want.IsZero(), live)
+			if live {
+				require.Equal(t, row.want, ends)
+			}
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now)
 			if row.want.IsZero() {
 				require.NotNil(t, refused, "admitted until %v", user)
 				require.Equal(t, labelTokenNotLive, refused.Label)
@@ -261,7 +269,7 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 			fromPathEnds := wall.Now().Add(10 * time.Minute)
 			wall.Advance(time.Minute)
 			close(goOn)
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, wall.Now(), testwait.Receive(t, "the sign-in's decision", decided), nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, testwait.Receive(t, "the sign-in's decision", decided), nil, wall.Now())
 			require.Nil(t, refused)
 			ends := time.Unix(user.Expires, 0)
 			require.False(t, ends.After(fromPathEnds), "the login on the old path ends at %s, after from_path_ends at %s", ends, fromPathEnds)
@@ -332,4 +340,128 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 			require.False(t, ended.Stop.After(fromPathEnds), "the server ended the login on the old path at %s, after from_path_ends, which with this test's login is %s", ended.Stop, fromPathEnds)
 		})
 	}
+}
+
+// TestALoginKeepsTheTimeItsDecisionTakes gives each login a cutoff of its own, whole seconds after
+// the second the service takes the request in, and a decision that takes 805ms of the service's
+// clock. The span the hub reads, from its own request to the login's end, counts from the receipt:
+// the time the decision takes is not taken out of the login.
+func TestALoginKeepsTheTimeItsDecisionTakes(t *testing.T) {
+	t.Parallel()
+	const decisionTook = 805 * time.Millisecond
+	const shortLife = 30 * time.Second
+	cutoffs := map[string]time.Duration{"cutoff": shortLife, "hour": time.Hour}
+	for name, moved := range map[string]time.Duration{
+		"the clocks agree": 0,
+		"a clock of the auth service 2 minutes ahead":  2 * time.Minute,
+		"a clock of the auth service 2 minutes behind": -2 * time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			wire := newAuthWire(t, keys)
+			url := testnats.StartWithCallout(t, keys, wire.static)
+			wire.listen(t, url)
+			grant, err := natsgrant.Session("ses_cutoff")
+			require.NoError(t, err)
+			clock := clocktest.New(time.Now().Add(moved).Truncate(time.Second))
+			startServiceWith(t, serviceSettings(t, url, keys), Deps{Now: clock.Now},
+				func(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
+					cutoff, named := cutoffs[req.Password]
+					if !named {
+						return Decision{}, fmt.Errorf("the test names no cutoff for %q", req.Password)
+					}
+					decision := Decision{Name: "session/ses_cutoff", Grant: grant,
+						Expires: clock.Now().Truncate(time.Second).Add(cutoff)}
+					clock.Advance(decisionTook)
+					return decision, nil
+				})
+			for _, row := range []struct {
+				name   string
+				into   time.Duration
+				cutoff string
+				want   time.Duration
+			}{
+				{"a cutoff 30 seconds away taken 300ms into the second", 300 * time.Millisecond, "cutoff", shortLife},
+				{"a cutoff 30 seconds away taken 800ms into the second", 800 * time.Millisecond, "cutoff", shortLife},
+				{"an hour-long login", 300 * time.Millisecond, "hour", userLife},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					clock.Set(time.Now().Add(moved).Truncate(time.Second).Add(row.into))
+					request, user := wire.login(t, connectWithPassword(t, url, natscred.ServiceUser, row.cutoff))
+					require.Equal(t, row.want, time.Duration(user.Expires-request.IssuedAt)*time.Second,
+						"the login's end after the hub's request, with %s of it taken by the decision", decisionTook)
+				})
+			}
+		})
+	}
+}
+
+func TestAQueuedLoginCountsItsLifeFromReceipt(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	wire := newAuthWire(t, keys)
+	url := testnats.StartWithCallout(t, keys, wire.static)
+	wire.listen(t, url)
+	start := time.Now().Truncate(time.Second)
+	clock := clocktest.New(start)
+	holder := newSession(t, "ses_receipt_holder", 15*time.Minute)
+	waiter := newSession(t, "ses_receipt_waiter", 15*time.Minute)
+	waiter.answer.ExpiresAt = start.Add(30 * time.Second).Unix()
+	decide, entered, release := holdingDecision(holder)
+	service := startTuned(t, url, keys, Deps{Introspect: introspector(holder, waiter), Now: clock.Now}, decide, replicaSlots(1))
+	releaseHolderAtCleanup(t, service, release)
+	held := connectSessionInBackground(t, url, holder)
+	testwait.Receive(t, "the first request entered the only decision slot", entered)
+
+	type dialResult struct {
+		conn *nats.Conn
+		err  error
+	}
+	waited := make(chan dialResult, 1)
+	go func() {
+		conn, err := connectSession(t, url, waiter, nil)
+		waited <- dialResult{conn, err}
+	}()
+	testwait.Until(t, "the second request waiting for the slot", func() (int64, bool) {
+		n := service.waiting.Load()
+		return n, n == 1
+	})
+	clock.Advance(time.Second)
+	release()
+	require.NoError(t, testwait.Receive(t, "the first login", held))
+	dial := testwait.Receive(t, "the queued login", waited)
+	require.NoError(t, dial.err)
+	t.Cleanup(dial.conn.Close)
+	request, user := wire.login(t, dial.conn)
+	require.EqualValues(t, 30, user.Expires-request.IssuedAt, "the queued login lasts 30 seconds from the hub's request")
+}
+
+func TestAServiceTokenThatEndsDuringTheHoldReadIsRefused(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	server, url := startPatientDebugCalloutServer(t, keys)
+	start := time.Now().Truncate(time.Second)
+	clock := clocktest.New(start)
+	signer := newHoldSigner(t)
+	released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
+	const token = "listener-token"
+	settings := serviceSettings(t, url, keys)
+	settings.Services = holdServices
+	startServiceWith(t, settings, Deps{
+		Now:          clock.Now,
+		ServiceToken: serviceTokens(map[string]platformToken{token: {account: listenerAccount, issued: start, expiry: start.Add(30 * time.Second)}}),
+		Hold: NewHoldView(func(context.Context) (natshold.Reading, bool, error) {
+			clock.Advance(31 * time.Second)
+			return released, true, nil
+		}, signer.HoldKeys, nil, nil),
+	}, Decide)
+	conn, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, token), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+	if conn != nil {
+		conn.Close()
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the token had expired by the end of the hold read")
+	testwait.Eventually(t, "the hub's line of the refusal", func() bool {
+		return hubReadRefusals(server, "the login has no time left") == 1
+	})
 }

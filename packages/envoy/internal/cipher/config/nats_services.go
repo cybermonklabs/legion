@@ -127,6 +127,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
+	edges := map[string]string{}
 	entries := strings.Fields(raw)
 	for index, text := range entries {
 		if bus.HoldsSeed(text) {
@@ -149,6 +150,12 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
+		}
+		if entry.Kind == NATSEdgeListener {
+			if other, twice := edges[entry.MachineID]; twice {
+				return nil, fmt.Errorf("%s gives the machine id %s to both %q and %q; an edge listener's subjects and reply addresses are its machine's own, so each would read the other's answers: give each edge a machine id of its own", NATSServicesVariable, entry.MachineID, other, text)
+			}
+			edges[entry.MachineID] = text
 		}
 		for _, user := range users {
 			seen[asked{user, entry.Account.Address}] = text

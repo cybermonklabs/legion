@@ -314,6 +314,10 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 }
 
 func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
+	return firstLockTables(ctx, q, sql[leadingAccessShareNowait(sql):])
+}
+
+func firstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
 	code, matches := matchedTouches(sql)
 	var keys []foreignKey
 	if dropsTables(matches) {

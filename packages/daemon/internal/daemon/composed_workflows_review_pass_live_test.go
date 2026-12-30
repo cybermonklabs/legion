@@ -91,25 +91,25 @@ func (a composedReviewAttempt) launchedAt(start composedWorkerStart, head string
 }
 
 func composedReviewPassFirst(t *testing.T) {
-	r := composedReviewFailure(t, "review-pass-first")
+	r := composedReviewFailure(t, "review-pass-first", true)
 	r.fixture.finish([]composedWorkerStart{r.work.start, r.review.start, r.next.start}, []report.Receipt{r.implementation, r.failure})
 }
 
 func composedReviewPassMergeOnly(t *testing.T) {
-	composedReviewPassSecond(t, "review-pass-merge-only", false, false)
+	composedReviewPassSecond(t, "review-pass-merge-only", false, false, nil)
 }
 
 func composedReviewPassCIOK(t *testing.T) {
-	composedReviewPassSecond(t, "review-pass-ci-ok", true, false)
+	composedReviewPassSecond(t, "review-pass-ci-ok", true, false, nil)
 }
 
 func composedReviewPassCIOKAfterMerge(t *testing.T) {
-	composedReviewPassSecond(t, "review-pass-ci-ok-after-merge", true, true)
+	composedReviewPassSecond(t, "review-pass-ci-ok-after-merge", true, true, nil)
 }
 
-func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeCompletion bool) {
+func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeCompletion bool, afterClose func(*composedOutside, string)) {
 	t.Helper()
-	r := composedReviewFailure(t, name)
+	r := composedReviewFailure(t, name, afterClose == nil)
 	f, listener, original := r.fixture, r.listener, r.pull
 	pull := original
 	pull.head = f.gitHome.Commit(t, pull.branch, map[string]string{"widget.txt": "the corrected widget case\n"}, "Correct the returned implementation")
@@ -191,11 +191,13 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 	if !ciOK && !t.Failed() {
 		requireOwner("owner-start-before-merge-checks-conclude")
 	}
-	f.reviewPassGitHubReview(listener, pull, "submitted", composedPersonReview(pull.head, "changes_requested", 813))
-	dismissal := r.appApproval
-	dismissal.State = "dismissed"
-	f.reviewPassGitHubReview(listener, pull, "dismissed", dismissal)
-	requireAssessment("after-external-request-and-dismissal", &accepted, !ciOK, reason, pending...)
+	if afterClose == nil {
+		f.reviewPassGitHubReview(listener, pull, "submitted", composedPersonReview(pull.head, "changes_requested", 813))
+		dismissal := r.appApproval
+		dismissal.State = "dismissed"
+		f.reviewPassGitHubReview(listener, pull, "dismissed", dismissal)
+		requireAssessment("after-external-request-and-dismissal", &accepted, !ciOK, reason, pending...)
+	}
 	if ciOK {
 		if mergeBeforeCompletion {
 			f.landDeliveryPull(listener, "merged-while-review-waits", pull, true)
@@ -225,6 +227,9 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 			frame := requireOwner("owner-start-after-ci-ok-concludes")
 			if mergeBeforeCompletion {
 				f.reportOwnerAcceptanceAndObserveClose(pull, frame)
+				if afterClose != nil {
+					afterClose(f, pull.issue)
+				}
 			}
 		}
 		f.finish(starts, []report.Receipt{r.implementation, r.failure, second, accepted})
@@ -453,10 +458,13 @@ func (f *composedOutside) reviewPassChecks(listener *statesListener, pull compos
 	composedCapture(f.t, fmt.Sprintf("%s-check-records-%s.json", f.name, checks[0].state), persisted)
 }
 
-func composedReviewFailure(t *testing.T, name string) composedFailedReview {
+func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) composedFailedReview {
 	t.Helper()
 	reviews := new(githubReviews)
 	f := newComposedOutsideWithGitHub(t, name, func(w http.ResponseWriter, req *http.Request) bool {
+		if !checkGitHubReviews && stepReaderGitHub(w, req) {
+			return true
+		}
 		if !strings.HasPrefix(req.URL.Path, "/repos/"+composedSourceRepo+"/pulls/") || !strings.HasSuffix(req.URL.Path, "/reviews") {
 			return false
 		}
@@ -473,33 +481,65 @@ func composedReviewFailure(t *testing.T, name string) composedFailedReview {
 		map[string]any{"permission": "write", "user": map[string]string{"login": "fixture-writer"}})
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(issue.Key), composedSourceRepo)
 	f.home.boot()
-	f.admitWithApprovedSpec(f.home, issue)
 	var ownerPrompts <-chan composedOwnerAcceptance
-	if name != "review-pass-first" {
-		ownerPrompts = f.watchOwnerPrompts(issue.Key)
+	if checkGitHubReviews {
+		f.admitWithApprovedSpec(f.home, issue)
+		if name != "review-pass-first" {
+			ownerPrompts = f.watchOwnerPrompts(issue.Key)
+		}
 	}
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	f.reviewPassRequireMergeWindow(pull)
-	testwait.Eventually(t, "the opened pull to reach the running daemon", func() bool {
-		var stored bool
-		err := f.home.pool.QueryRow(t.Context(), `select exists (
-			select 1 from pull_requests where lower(repo) = $1 and number = $2 and head_sha = $3 and issue = $4
-		)`, composedSourceRepo, pull.number, pull.head, issue.Key).Scan(&stored)
+	if checkGitHubReviews {
+		testwait.Eventually(t, "the opened pull to reach the running daemon", func() bool {
+			var stored bool
+			err := f.home.pool.QueryRow(t.Context(), `select exists (
+				select 1 from pull_requests where lower(repo) = $1 and number = $2 and head_sha = $3 and issue = $4
+			)`, composedSourceRepo, pull.number, pull.head, issue.Key).Scan(&stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		})
+	} else {
+		db, err := pgx.Connect(t.Context(), f.board.database)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return stored
-	})
+		defer db.Close(t.Context())
+		testwait.Eventually(t, "Dispatch to store the opened pull's head", func() bool {
+			var stored bool
+			err := db.QueryRow(t.Context(), `select exists (
+				select from pull_request_heads where lower(repo) = $1 and number = $2 and head_sha = $3 and state = 'open'
+			)`, composedSourceRepo, pull.number, pull.head).Scan(&stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		})
+	}
 	build := composedOutsideTask("a")
 	build["repository"], build["pull_request"], build["merges"] = composedSourceRepo, pull.number, true
 	technical := composedTaskAs("review", "reviewer")
 	technical["attests"] = []string{"a"}
 	owner := composedTaskAs(composedReviewOwner, "acceptance")
 	owner["agent"], owner["attests"] = "owner", []string{"review"}
-	team := f.planTeam(f.home, issue.Key)
-	plan := f.publishPlan("review-pass-plan-document", team, issue.Key, composedPlanMarkdown("a", "review", composedReviewOwner))
-	f.selectAs("review-pass-selected-plan", team, issue.Key, uuid.NewString(),
-		composedPlanBody("owner", plan, 1, build, technical, owner), http.StatusOK)
+	if checkGitHubReviews {
+		team := f.planTeam(f.home, issue.Key)
+		plan := f.publishPlan("review-pass-plan-document", team, issue.Key, composedPlanMarkdown("a", "review", composedReviewOwner))
+		f.selectAs("review-pass-selected-plan", team, issue.Key, uuid.NewString(),
+			composedPlanBody("owner", plan, 1, build, technical, owner), http.StatusOK)
+	} else {
+		plan := f.document(issue.Key, "a", "review", composedReviewOwner)
+		f.ownerPlan("review-pass-selected-plan", issue.Key, plan, 1, build, technical, owner)
+		f.admitWithApprovedSpec(f.home, issue)
+		if !slices.ContainsFunc(f.workflow("bound-pull", issue.Key).PullRequests, func(observed composedOutsidePull) bool {
+			return observed.Repository == composedSourceRepo && observed.Number == pull.number && observed.Head == pull.head
+		}) {
+			t.Fatalf("the selected plan did not bind %s#%d at head %s", composedSourceRepo, pull.number, pull.head)
+		}
+		ownerPrompts = f.watchOwnerPrompts(issue.Key)
+	}
 	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
 	f.assertStart(work, issue.Key, f.workflow("first-implementation", issue.Key).slot(t, "a"))
 	implementation := f.submitWorkerReport(work, composedWorkerReportInput{AwaitNextTask: true,
@@ -507,21 +547,28 @@ func composedReviewFailure(t *testing.T, name string) composedFailedReview {
 	reviewer := f.worker(f.home, issue.Key, claim.RoleReviewer)
 	f.assertStart(reviewer, issue.Key, f.workflow("first-review", issue.Key).slot(t, "review"))
 
-	appApproval := f.reviewPassAppApproval(reviewer, pull)
-	f.reviewPassGitHubReview(listener, pull, "submitted", appApproval)
-	before := f.workflow("after-app-approval", issue.Key)
-	if a := composedReviewAttemptAt(t, before, reviewer.start.Attempt); a.Report != nil || a.PassStands ||
-		before.slot(t, composedReviewOwner).Ready || before.slot(t, "a").Attempt != work.start.Attempt {
-		t.Fatalf("the review App approval settled an unreported review: %+v", a)
+	var appApproval githubReviewAnswer
+	if checkGitHubReviews {
+		appApproval = f.reviewPassAppApproval(reviewer, pull)
+		f.reviewPassGitHubReview(listener, pull, "submitted", appApproval)
+		before := f.workflow("after-app-approval", issue.Key)
+		if a := composedReviewAttemptAt(t, before, reviewer.start.Attempt); a.Report != nil || a.PassStands ||
+			before.slot(t, composedReviewOwner).Ready || before.slot(t, "a").Attempt != work.start.Attempt {
+			t.Fatalf("the review App approval settled an unreported review: %+v", a)
+		}
 	}
 	failed := f.submitWorkerReport(reviewer, composedWorkerReportInput{AwaitNextTask: name != "review-pass-first",
 		Facts: report.Facts{Summary: "Fix the missing widget case", Commit: pull.head, Verdict: "fail", FailedTasks: []string{"a"}, Body: `{"finding":"No widget case"}`}})
-	f.reviewPassGitHubReview(listener, pull, "submitted", composedPersonReview(pull.head, "approved", 812))
-	after := f.workflow("after-person-approval", issue.Key)
+	label := "after-authored-failure"
+	if checkGitHubReviews {
+		f.reviewPassGitHubReview(listener, pull, "submitted", composedPersonReview(pull.head, "approved", 812))
+		label = "after-person-approval"
+	}
+	after := f.workflow(label, issue.Key)
 	outcome := composedReviewAttemptAt(t, after, reviewer.start.Attempt)
 	if outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" || outcome.Report.Commit != pull.head ||
 		outcome.Decision != "fail" || outcome.PassStands || after.slot(t, composedReviewOwner).Ready || after.slot(t, composedReviewOwner).Attempt != "" {
-		t.Fatalf("the person's approval after the authored failure changed its original verdict or started acceptance: %+v", outcome)
+		t.Fatalf("the authored failure did not retain its original verdict or held acceptance: %+v", outcome)
 	}
 	next := f.nextWorkerDelivery(work)
 	returned := f.workflow("returned-implementation", issue.Key)

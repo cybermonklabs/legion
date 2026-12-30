@@ -324,7 +324,7 @@ export async function copiedRowsScenario(
       "--no-skills",
       "--no-lsp",
       "--no-title",
-      "--no-tools",
+      "--tools=",
       "--cwd",
       cwd,
       "--session-dir",

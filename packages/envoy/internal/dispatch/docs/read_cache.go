@@ -46,6 +46,19 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
+		return read, "", nil, false, err
+	}
+	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
+	return read, markdown, blocks, hasState, err
+}
+
+func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {
+	now, err := readDocumentStamp(ctx, tx, artifactID)
+	return now != read, err
+}
+
 const (
 	ColdReadBudgetDefault = 256 << 20
 	ColdReadBudgetDivisor = memorybudget.Divisor
@@ -93,6 +106,10 @@ func whileLoading(ctx context.Context, load func() error) error {
 	if !joined {
 		return load()
 	}
+	return idleWhileLoading(ctx, tx, load)
+}
+
+func idleWhileLoading(ctx context.Context, tx store.OpenTransaction, load func() error) error {
 	var loadErr error
 	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() { loadErr = load() })
 	switch {

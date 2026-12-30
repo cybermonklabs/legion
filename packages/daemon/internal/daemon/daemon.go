@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -264,6 +265,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now)
+	if cfg.DispatchURL == "" {
+		if err := store.Transact(boot, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return publication.records.DisableSelectedClaims(ctx, tx)
+		}); err != nil {
+			abandonStart()
+			return err
+		}
+	}
 	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
 		abandonStart()
 		return err
@@ -361,7 +371,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
-		publishClaimStates(st, workflow, runID)
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
@@ -482,8 +491,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if bound == 0 {
 				bound = admissionReconcileBound
 			}
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+			err = workflow.admitAtBoot(probing, log, bound)
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
@@ -517,6 +525,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
+		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
 		}
 	}
 

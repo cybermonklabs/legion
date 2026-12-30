@@ -130,32 +130,18 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	s.runBlockIndexReconciliation(ctx, leases, interval, nil)
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
 }
 
-// RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
-// waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
-func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runBlockIndexReconciliation(ctx, leases, 0, wake)
-}
-
-func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration, wake <-chan struct{}) {
+func (s *Service) blockIndexPass() func(context.Context) time.Duration {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	pass := func(ctx context.Context) time.Duration {
+	return func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
 	}
-	if wake != nil {
-		duty.RunWoken(poolguard.WithTransactionTracking(ctx), duty.WokenLoop{
-			Lease: BlockIndexLease, Leases: leases, Logger: s.logger, Wake: wake, Retry: blockIndexStep,
-			Pass: func(ctx context.Context) time.Time { return time.Now().Add(pass(ctx)) },
-		})
-		return
-	}
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, pass)
 }
 
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
@@ -492,7 +478,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -533,9 +519,12 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	switch {
 	case unreadable || !hasState:
+		if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
+			return false, err
+		}
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
+		if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
 			return false, newerContent(err)
 		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
@@ -827,7 +816,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -886,6 +875,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	switch {
 	case unreadable != nil || !hasState:
+		if replaced, err := documentReplaced(queued, tx, document.id, read); err != nil || replaced {
+			return false, false, err
+		}
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
 				"artifact", document.id, "error", LoggedError(unreadable))
@@ -922,7 +914,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err

@@ -1,0 +1,3 @@
+v1 v2 APPROVAL_WAITS_ON_HUMAN 409, v1 APPROVAL_WAITS_ON_HUMAN 409	409	application/json	{}	{"code":"APPROVAL_WAITS_ON_HUMAN","error":"m"}
+v2 problem v2 APPROVAL_WAITS_ON_HUMAN 409, v1 APPROVAL_WAITS_ON_HUMAN 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approval_waits_on_human","title":"Conflict","status":409,"detail":"m","code":"APPROVAL_WAITS_ON_HUMAN","error":"m"}
+v2 v2 APPROVAL_WAITS_ON_HUMAN 409, v1 APPROVAL_WAITS_ON_HUMAN 409	409	application/json	{}	{"code":"APPROVAL_WAITS_ON_HUMAN","error":"m"}
