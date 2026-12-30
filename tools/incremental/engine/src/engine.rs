@@ -2978,15 +2978,17 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether the directory that stands at the place of an output is one that this unit wrote itself, and may go to put
-    /// a file or a link of another result of it there: one of all records of this unit has a directory at that place, and
-    /// what stands there now is that directory, each entry of it and its bytes. As soon as one entry is somebody else's, it
-    /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
-    /// file or a link at the place of an output is replaced, as it was before.
+    /// a file or a link of another result of it there: one of all records of this unit, of whichever version, has a
+    /// directory at that place, and what stands there now is that directory, each entry of it and its bytes. As soon as one
+    /// entry is somebody else's, it stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands
+    /// there, nothing is asked: a file or a link at the place of an output is replaced, as it was before.
     fn dir_is_its_own(&self, unit: &str, path: &Below, at: &Path) -> bool {
         if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
             return true;
         }
-        self.outputs_of(unit).flat_map(BTreeMap::values).filter(|kept| is_at(kept, path)).any(|kept| match kept {
+        let waiting = self.store.waiting(unit);
+        let all = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
+        all.filter(|kept| is_at(kept, path)).any(|kept| match kept {
             Kept::Path(_, content) => {
                 world::kind_of(content).0 == world::Kind::Tree && matches!(self.world.has(path, content), Ok(true))
             }
