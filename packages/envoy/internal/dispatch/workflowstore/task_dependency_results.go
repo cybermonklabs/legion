@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,6 +27,7 @@ type dependencyResultsReader struct {
 	closed    map[string]*TaskDependencyResult
 	active    map[DependencyNode]bool
 	blockers  map[string]resolvedTaskDependencies
+	planning  map[string]resolvedTaskDependencies
 	legacy    map[string]map[string]legacyBlockerBasis
 }
 
@@ -41,6 +41,7 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	return &dependencyResultsReader{
 		q: q, workflows: make(map[string]*TaskWorkflow), closed: make(map[string]*TaskDependencyResult),
 		blockers: make(map[string]resolvedTaskDependencies),
+		planning: make(map[string]resolvedTaskDependencies),
 		active:   make(map[DependencyNode]bool),
 		legacy:   make(map[string]map[string]legacyBlockerBasis),
 	}
@@ -398,52 +399,32 @@ func (r *dependencyResultsReader) issueInputs(ctx context.Context, workflow *Tas
 }
 
 func (r *dependencyResultsReader) planningInputs(ctx context.Context, workflow *TaskWorkflow) ([]TaskDependencyResult, bool, error) {
+	if held, read := r.planning[workflow.Issue]; read {
+		return slices.Clone(held.inputs), held.ready, nil
+	}
 	var inputs []TaskDependencyResult
 	for _, blocker := range workflow.blockedBy {
 		delivery, err := r.issueDelivery(ctx, blocker)
 		if err != nil {
 			return nil, false, err
 		}
-		if len(delivery) == 0 {
-			completed, err := r.personCompletedPlanless(ctx, blocker)
-			if err != nil || !completed {
-				return nil, false, err
-			}
+		if len(delivery) == 0 && !r.workflows[blocker].personClosedPlanless() {
+			r.planning[workflow.Issue] = resolvedTaskDependencies{}
+			return nil, false, nil
 		}
 		inputs = append(inputs, delivery...)
 	}
-	return inputs, true, nil
+	r.planning[workflow.Issue] = resolvedTaskDependencies{inputs: inputs, ready: true}
+	return slices.Clone(inputs), true, nil
 }
 
-func (r *dependencyResultsReader) personCompletedPlanless(ctx context.Context, issue string) (bool, error) {
-	visible, err := r.visible(ctx, issue)
-	if err != nil || !visible {
-		return false, err
-	}
-	blocker, err := r.workflow(ctx, issue)
-	if err != nil || blocker == nil || blocker.Plan != nil {
-		return false, err
-	}
-	var completed bool
-	err = r.q.QueryRow(ctx, `
-		select coalesce((
-			select (closer.payload->>'closed_at')::timestamptz = i.closed_at
-			       and closer.payload #>> '{close,disposition}' = $2
-			       and closer.actor->>'kind' = 'user' and coalesce(closer.actor->'act', 'null'::jsonb) = 'null'::jsonb
-			from events closer
-			where closer.issue_key = i.key and closer.type = 'issue.closed'
-			order by closer.seq desc limit 1), false)
-		from issues i
-		where i.key = $1 and i.status = 'done' and i.closed_at is not null`, issue, model.IssueCloseOrdinary).Scan(&completed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return completed, err
+func (w *TaskWorkflow) personClosedPlanless() bool {
+	return w != nil && w.Plan == nil && !w.Open && w.personClose
 }
 
 func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
 	current, ready, err := r.issueInputs(ctx, workflow)
-	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") {
+	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") && !task.ProducesWork() {
 		current, ready, err = r.planningInputs(ctx, workflow)
 	}
 	if err != nil || !ready {

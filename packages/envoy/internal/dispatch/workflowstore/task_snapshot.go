@@ -157,6 +157,7 @@ type TaskWorkflow struct {
 	verificationArtifact  string
 	verificationVersion   int
 	cancelledClose        bool
+	personClose           bool
 	nextChangeHeld        bool
 	mergeInclusions       map[MergeInclusion]bool
 }
@@ -294,23 +295,27 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
-		       case when i.closed_at is null then false else coalesce((
-		           select (e.payload->>'closed_at')::timestamptz = i.closed_at
-		                  and e.payload->'close'->>'disposition' = $2
-		           from events e where e.issue_key = i.key and e.type = 'issue.closed'
-		           order by e.seq desc limit 1), false) end,
+		       coalesce(closer.standing and closer.disposition = $2, false),
+		       coalesce(closer.standing and closer.disposition = $3 and closer.direct and i.status = 'done', false),
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
 		       coalesce(v.id, ''), coalesce(v.version, 0)
 		from issues i
 		join projects p on p.key = i.project_key
+		left join lateral (
+			select (e.payload->>'closed_at')::timestamptz = i.closed_at as standing,
+			       e.payload->'close'->>'disposition' as disposition,
+			       e.actor->>'kind' = 'user' and coalesce(e.actor->'act', 'null'::jsonb) = 'null'::jsonb as direct
+			from events e where i.closed_at is not null and e.issue_key = i.key and e.type = 'issue.closed'
+			order by e.seq desc limit 1
+		) closer on true
 		left join lateral (
 			select a.id::text as id, `+inboxsql.VerificationInputVersion+` as version
 			from artifacts a
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` limit 1
 		) v on true
-		where i.key = $1`, issue, model.IssueCloseCancelled).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose,
-		&w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
+		where i.key = $1`, issue, model.IssueCloseCancelled, model.IssueCloseOrdinary).Scan(&w.Project, &w.Open, &w.Revision, &w.Status,
+		&w.cancelledClose, &w.personClose, &w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
 		return nil, err
 	}
 	var err error

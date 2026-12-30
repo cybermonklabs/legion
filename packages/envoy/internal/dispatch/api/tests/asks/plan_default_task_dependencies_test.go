@@ -164,7 +164,7 @@ type planningBlocker struct {
 	waiter  testserver.TaskWorkflowRig
 }
 
-func openPlanningBlocker(t *testing.T, planned bool) planningBlocker {
+func openPlanningBlocker(t *testing.T, planned bool, more ...map[string]any) planningBlocker {
 	t.Helper()
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
@@ -177,12 +177,13 @@ func openPlanningBlocker(t *testing.T, planned bool) planningBlocker {
 	if err != nil || (plan != nil) != planned {
 		t.Fatalf("premise: the plan of %s is %+v (err %v); want a plan %t", c.blocker.Issue.Key, plan, err, planned)
 	}
-	c.waiter.SetPlan(t, map[string]any{"id": "planner", "role": "planner", "needs": []string{}, "merges": false}, apitest.GraphTask("work"))
+	tasks := append([]map[string]any{{"id": "planner", "role": "planner", "needs": []string{}, "merges": false}, apitest.GraphTask("work")}, more...)
+	c.waiter.SetPlan(t, tasks...)
 	apitest.WantStatus(t, "link the waiter to its blocker", c.waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]any{"blocked_by": []string{c.blocker.Issue.Key}}), http.StatusOK)
-	for _, task := range []string{"planner", "work"} {
-		if slot := defaultTaskSlot(t, c.waiter, task); slot.Ready {
-			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", c.waiter.Issue.Key, task, c.blocker.Issue.Key, slot)
+	for _, task := range tasks {
+		if slot := defaultTaskSlot(t, c.waiter, task["id"].(string)); slot.Ready {
+			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", c.waiter.Issue.Key, task["id"], c.blocker.Issue.Key, slot)
 		}
 	}
 	return c
@@ -207,9 +208,9 @@ func (c planningBlocker) recordedClose(t *testing.T) (model.Actor, string, bool)
 	return actor, disposition, byPerson
 }
 
-func closedPlanningBlocker(t *testing.T, planned bool) planningBlocker {
+func closedPlanningBlocker(t *testing.T, planned bool, more ...map[string]any) planningBlocker {
 	t.Helper()
-	c := openPlanningBlocker(t, planned)
+	c := openPlanningBlocker(t, planned, more...)
 	c.closeAs(t, testserver.TourPerson("alice"))
 	if actor, disposition, _ := c.recordedClose(t); actor.Kind != "user" || actor.Act != nil || disposition != model.IssueCloseOrdinary {
 		t.Fatalf("premise: the close of %s recorded actor %+v and disposition %q; want a person's own ordinary close", c.blocker.Issue.Key, actor, disposition)
@@ -311,6 +312,58 @@ func TestAPlanningTaskWaitsOnASessionsCloseThroughAPersonScopedToken(t *testing.
 	apitest.EnablePlannedBlockerDelivery(t, c.tour.Database)
 	c.admissionUnmet(t)
 	c.wantWaiting(t, "was closed done by the session "+answer.Session+" through a person-scoped token, under the planned delivery rule")
+}
+
+func TestAPlanningTaskWaitsOnAPersonalTokensCloseOfAPlanlessBlocker(t *testing.T) {
+	c := openPlanningBlocker(t, false)
+	c.closeAs(t, testserver.TourBearer(testserver.PersonalTokenOwnedBy(t, c.tour.Database, "alice", model.ScopePerson)))
+	actor, disposition, _ := c.recordedClose(t)
+	if actor.Kind != "user" || actor.Act == nil || actor.Act.TokenID == "" || disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor %+v, act %+v and disposition %q; want alice's ordinary close through her personal token",
+			c.blocker.Issue.Key, actor, actor.Act, disposition)
+	}
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "was closed done through alice's personal token")
+}
+
+func TestATaskThatProducesWorkWaitsOnAPersonsOwnCloseOfAPlanlessBlocker(t *testing.T) {
+	c := closedPlanningBlocker(t, false,
+		map[string]any{"id": "implementer-planning", "role": "implementer", "type": "planning", "needs": []string{}, "merges": false},
+		map[string]any{"id": "planner-implementation", "role": "planner", "type": "implementation", "needs": []string{}, "merges": false})
+	c.admissionUnmet(t)
+	if slot := defaultTaskSlot(t, c.waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("premise: %s/planner = %+v once a person closed %s, which has no plan, done; want it ready with no input", c.waiter.Issue.Key, slot, c.blocker.Issue.Key)
+	}
+	for _, task := range []string{"implementer-planning", "planner-implementation", "work"} {
+		if slot := defaultTaskSlot(t, c.waiter, task); slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("%s/%s, which produces work, = %+v once a person closed %s, which has no plan, done; want it waiting",
+				c.waiter.Issue.Key, task, slot, c.blocker.Issue.Key)
+		}
+	}
+}
+
+func TestAPlanningTaskKeepsADeliveredBlockersEvidenceBesideAPersonsOwnClose(t *testing.T) {
+	c := openPlanningBlocker(t, false)
+	delivered := planningBlocker{tour: c.tour, blocker: testserver.DefaultDependencyIssue(t, c.tour), waiter: c.waiter}
+	apitest.WantStatus(t, "link the waiter to both blockers", c.waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"blocked_by": []string{c.blocker.Issue.Key, delivered.blocker.Issue.Key}}), http.StatusOK)
+	c.closeAs(t, testserver.TourPerson("alice"))
+	delivered.closeAs(t, testserver.TourPerson("alice"))
+	delivered.rewriteClose(t, `payload = jsonb_set(jsonb_set(payload, '{close,disposition}', to_jsonb($2::text)), '{close,request_id}', to_jsonb($3::text))`,
+		model.IssueCloseVerified, uuid.NewString())
+	if actor, disposition, _ := c.recordedClose(t); actor.Kind != "user" || actor.Act != nil || disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor %+v and disposition %q; want a person's own ordinary close", c.blocker.Issue.Key, actor, disposition)
+	}
+	c.admissionUnmet(t)
+	planner := defaultTaskSlot(t, c.waiter, "planner")
+	if !planner.Ready || len(planner.DependencyInputs) != 1 || planner.DependencyInputs[0].Issue != delivered.blocker.Issue.Key ||
+		planner.DependencyInputs[0].Evidence == "" {
+		t.Fatalf("%s/planner = %+v once a person closed %s, which has no plan, and %s was closed verified; want it ready with the evidence of %s alone",
+			c.waiter.Issue.Key, planner, c.blocker.Issue.Key, delivered.blocker.Issue.Key, delivered.blocker.Issue.Key)
+	}
+	if slot := defaultTaskSlot(t, c.waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("%s/work = %+v while %s has no delivery; want it waiting", c.waiter.Issue.Key, slot, c.blocker.Issue.Key)
+	}
 }
 
 func TestAPlanningTaskTakesADeliveredBlockerAsItsInput(t *testing.T) {
