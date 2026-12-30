@@ -247,9 +247,15 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	}
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
-	key := strings.Join(append(parts, c.Env...), "\x00")
+	key := strings.Join(append(parts, buildEnv(c.Env)...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
+}
+
+func buildEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, "DISPATCH_") || strings.HasPrefix(entry, "ENVOY_") || strings.HasPrefix(entry, "CMD_DISPATCH_")
+	})
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
