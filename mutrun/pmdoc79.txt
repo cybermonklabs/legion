@@ -1,0 +1,79 @@
+codeBlockFields:614 [text changed] "" -> "mutrun\x01"
+codeBlockFields:614 [true to false] true -> false
+emphasisFields:679 [text changed] "*" -> "mutrun\x01"
+footnoteFields:663 [text changed] "" -> "mutrun\x01"
+footnoteFields:663 [true to false] true -> false
+hardbreakFields:626 [false to true] false -> true
+hardbreakFields:626 [true to false] true -> false
+htmlFields:631 [text changed] "" -> "mutrun\x01"
+htmlFields:631 [true to false] true -> false
+imageFields:619 [text changed] "" -> "mutrun\x01"
+imageFields:619 [true to false] true -> false
+imageFields:620 [text changed] "" -> "mutrun\x01"
+imageFields:620 [true to false] true -> false
+imageFields:621 [text changed] "" -> "mutrun\x01"
+imageFields:621 [true to false] true -> false
+listItemFields:650 [true to false] true -> false
+markAttrCodecs:817 [text changed] "human:unknown" -> "mutrun\x01"
+orderedListFields:641 [true to false] true -> false
+orderedListFields:642 [false to true] false -> true
+orderedListFields:642 [true to false] true -> false
+recordCodec:803 [text changed] "unknown" -> "mutrun\x01"
+recordMarkFields:703 [false to true] false -> true
+recordMarkFields:705 [false to true] false -> true
+strongFields:674 [text changed] "*" -> "mutrun\x01"
+suggestionFields:684 [false to true] false -> true
+suggestionFields:685 [false to true] false -> true
+suggestionFields:685 [text changed] "replace" -> "mutrun\x01"
+suggestionFields:686 [false to true] false -> true
+suggestionFields:686 [text changed] "unknown" -> "mutrun\x01"
+suggestionFields:687 [call to its argument 1] visitAttr(&v, def("content", nil, false), &a.Content, valueAs[string]) -> (def("content", nil, false))
+suggestionFields:687 [false to true] false -> true
+suggestionFields:687 [statement dropped] visitAttr(&v, def("content", nil, false), &a.Content, valueAs[string]) -> if false { visitAttr(&v, def("content", nil, false), &a.Content, valueAs[string]) }
+suggestionFields:687 [text changed] "content" -> "mutrun\x01"
+suggestionFields:688 [call to its argument 1] visitAttr(&v, def("status", nil, false), &a.Status, valueAs[string]) -> (def("status", nil, false))
+suggestionFields:688 [false to true] false -> true
+suggestionFields:688 [statement dropped] visitAttr(&v, def("status", nil, false), &a.Status, valueAs[string]) -> if false { visitAttr(&v, def("status", nil, false), &a.Status, valueAs[string]) }
+suggestionFields:688 [text changed] "status" -> "mutrun\x01"
+suggestionFields:689 [call to its argument 1] visitAttr(&v, def("createdAt", nil, false), &a.CreatedAt, valueAs[string]) -> (def("createdAt", nil, false))
+suggestionFields:689 [false to true] false -> true
+suggestionFields:689 [statement dropped] visitAttr(&v, def("createdAt", nil, false), &a.CreatedAt, valueAs[string]) -> if false { visitAttr(&v, def("createdAt", nil, false), &a.CreatedAt, valueAs[string]) }
+suggestionFields:689 [text changed] "createdAt" -> "mutrun\x01"
+suggestionFields:690 [call to its argument 1] visitAttr(&v, def("runId", nil, false), &a.RunID, valueAs[string]) -> (def("runId", nil, false))
+suggestionFields:690 [false to true] false -> true
+suggestionFields:690 [statement dropped] visitAttr(&v, def("runId", nil, false), &a.RunID, valueAs[string]) -> if false { visitAttr(&v, def("runId", nil, false), &a.RunID, valueAs[string]) }
+suggestionFields:690 [text changed] "runId" -> "mutrun\x01"
+suggestionFields:691 [call to its argument 1] visitAttr(&v, def("focusAreaId", nil, false), &a.FocusAreaID, valueAs[string]) -> (def("focusAreaId", nil, false))
+suggestionFields:691 [false to true] false -> true
+suggestionFields:691 [statement dropped] visitAttr(&v, def("focusAreaId", nil, false), &a.FocusAreaID, valueAs[string]) -> if false { visitAttr(&v, def("focusAreaId", nil, false), &a.FocusAreaID, valueAs[string]) }
+suggestionFields:691 [text changed] "focusAreaId" -> "mutrun\x01"
+suggestionFields:692 [call to its argument 1] visitAttr(&v, def("focusAreaName", nil, false), &a.FocusAreaName, valueAs[string]) -> (def("focusAreaName", nil, false))
+suggestionFields:692 [false to true] false -> true
+suggestionFields:692 [statement dropped] visitAttr(&v, def("focusAreaName", nil, false), &a.FocusAreaName, valueAs[string]) -> if false { visitAttr(&v, def("focusAreaName", nil, false), &a.FocusAreaName, valueAs[string]) }
+suggestionFields:692 [text changed] "focusAreaName" -> "mutrun\x01"
+suggestionFields:693 [call to its argument 1] visitAttr(&v, def("agentId", nil, false), &a.AgentID, valueAs[string]) -> (def("agentId", nil, false))
+suggestionFields:693 [false to true] false -> true
+suggestionFields:693 [statement dropped] visitAttr(&v, def("agentId", nil, false), &a.AgentID, valueAs[string]) -> if false { visitAttr(&v, def("agentId", nil, false), &a.AgentID, valueAs[string]) }
+suggestionFields:693 [text changed] "agentId" -> "mutrun\x01"
+suggestionFields:694 [call to its argument 1] visitAttr(&v, def("proposalId", nil, false), &a.ProposalID, valueAs[string]) -> (def("proposalId", nil, false))
+suggestionFields:694 [false to true] false -> true
+suggestionFields:694 [statement dropped] visitAttr(&v, def("proposalId", nil, false), &a.ProposalID, valueAs[string]) -> if false { visitAttr(&v, def("proposalId", nil, false), &a.ProposalID, valueAs[string]) }
+suggestionFields:694 [text changed] "proposalId" -> "mutrun\x01"
+suggestionFields:695 [call to its argument 1] visitAttr(&v, def("provisional", nil, false), &a.Provisional, valueAs[bool]) -> (def("provisional", nil, false))
+suggestionFields:695 [false to true] false -> true
+suggestionFields:695 [statement dropped] visitAttr(&v, def("provisional", nil, false), &a.Provisional, valueAs[bool]) -> if false { visitAttr(&v, def("provisional", nil, false), &a.Provisional, valueAs[bool]) }
+suggestionFields:695 [text changed] "provisional" -> "mutrun\x01"
+suggestionFields:696 [call to its argument 1] visitAttr(&v, def("orchestrator", nil, false), &a.Orchestrator, valueAs[bool]) -> (def("orchestrator", nil, false))
+suggestionFields:696 [false to true] false -> true
+suggestionFields:696 [statement dropped] visitAttr(&v, def("orchestrator", nil, false), &a.Orchestrator, valueAs[bool]) -> if false { visitAttr(&v, def("orchestrator", nil, false), &a.Orchestrator, valueAs[bool]) }
+suggestionFields:696 [text changed] "orchestrator" -> "mutrun\x01"
+suggestionFields:697 [call to its argument 1] visitAttr(&v, def("debugAutoFixedQuotes", nil, false), &a.DebugAutoFixedQuotes, valueAs[bool]) -> (def("debugAutoFixedQuotes", nil, false))
+suggestionFields:697 [false to true] false -> true
+suggestionFields:697 [statement dropped] visitAttr(&v, def("debugAutoFixedQuotes", nil, false), &a.DebugAutoFixedQuotes, valueAs[bool]) -> if false { visitAttr(&v, def("debugAutoFixedQuotes", nil, false), &a.DebugAutoFixedQuotes, valueAs[bool]) }
+suggestionFields:697 [text changed] "debugAutoFixedQuotes" -> "mutrun\x01"
+suggestionFields:698 [call to its argument 1] visitAttr(&v, def("debugAutoFixedQuotesReason", nil, false), &a.DebugAutoFixedQuotesReason, valueAs[string]) -> (def("debugAutoFixedQuotesReason", nil, false))
+suggestionFields:698 [false to true] false -> true
+suggestionFields:698 [statement dropped] visitAttr(&v, def("debugAutoFixedQuotesReason", nil, false), &a.DebugAutoFixedQuotesReason, valueAs[string]) -> if false { visitAttr(&v, def("debugAutoFixedQuotesReason", nil, false), &a.DebugAutoFixedQuotesReason, valueAs...
+suggestionFields:698 [text changed] "debugAutoFixedQuotesReason" -> "mutrun\x01"
+tableCellFields:658 [false to true] false -> true
+tableCellFields:658 [text changed] "none" -> "mutrun\x01"
