@@ -73,7 +73,9 @@ pinned_go_module_proxy is for a single module. Its repository rule acquires and 
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
 The downloader's TMPDIR there is a directory of the repository. The rule deletes it after the
-download, and when Bazel interrupts the fetch, it deletes the repository's directory with it.
+download. When Bazel cancels the fetch, the downloader can run on and end without its EXIT trap
+(Bazel 8.9.0 left one running for about ten minutes); Bazel then deletes the directory, with the
+rest of the repository's, before it fetches the repository again.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
