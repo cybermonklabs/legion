@@ -70,11 +70,11 @@ func (h *harness) noSettlementAt(sub *nats.Subscription, why, owner, repo, numbe
 func (h *harness) subjectRecords(owner, repo, number string) ([]nats.KeyValueEntry, error) {
 	h.t.Helper()
 	keys := cirecord.Key(owner, repo, number, "") + ">"
-	_, records, err := h.ci.HeldEntries(h.giveUp, keys)
+	held, err := h.ci.HeldEntries(h.giveUp, keys)
 	if err != nil {
 		return nil, fmt.Errorf("list the CI records %s: %w", keys, err)
 	}
-	return records, nil
+	return held.Entries, nil
 }
 
 func (h *harness) waitForNoSettlement(sub *nats.Subscription, why, owner, repo, number string) ([]string, error) {

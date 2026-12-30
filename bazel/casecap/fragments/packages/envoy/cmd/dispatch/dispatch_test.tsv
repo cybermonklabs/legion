@@ -79,7 +79,6 @@
 ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
-["TestAStepOnServerStartsNoDeferredIndexBuild"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
 ["TestAStepOnServerWritesNoAssetBytes"]	120
 ["TestAStepOnServerWritesNothingOverADatabaseMissingAMigration"]	120
@@ -171,7 +170,6 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
-["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120

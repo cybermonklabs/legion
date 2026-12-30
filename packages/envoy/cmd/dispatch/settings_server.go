@@ -17,7 +17,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no", Integer: poolConnections,
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the search index build and the meaning-vector index build each read their lock watch on a second shared connection while the build runs on the first. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the index retirement and, in a process whose roles do not include `worker`, the background index builds read their lock watch on a second shared connection while their statement runs on the first. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 2+store.IndexBuildConnections)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no", Integer: poolConnections,
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no", Integer: poolConnections,
