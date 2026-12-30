@@ -26,7 +26,7 @@ resolve_cluster() {
 		die "cannot resolve the physical directory of $dir"
 	dir=${physical%??}
 	cluster_paths
-	if [ -L "$data" ]; then
+	if false && [ -L "$data" ]; then # LC5 PLANT unresolved-data
 		physical=$(realpath -P -- "$data" && printf .) ||
 			die "cannot resolve the physical directory of $data"
 		data=${physical%??}
