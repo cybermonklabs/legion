@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -265,75 +264,4 @@ func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 			t.Fatalf("with no approval check configured the ask is %+v; want none", ask)
 		}
 	})
-}
-
-// A view an older build stored names no cievents.WindowProjection, and the window serves it as no
-// view. The next CI event the intake applies at that head takes the view again from the record,
-// though the event changes none of the head's evidence (cievents.Applied.EvidenceChanged false).
-// The test hands recordWindow such results itself: a webhook delivered again under a new delivery
-// id writes its delivery to the record, so its Applied reads changed. The control: such a result
-// leaves a view of this build's projection as it is, so an event that changes nothing writes no
-// view of a head whose view is current.
-// Mutants: recordWindow recording only heads whose evidence changed (#7's view keeps no projection;
-// fails); recordWindow recording every head an event names (#9's marker is gone; fails).
-func TestAnEventThatChangesNoEvidenceTakesAgainTheViewAnOlderBuildStored(t *testing.T) {
-	t.Parallel()
-	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	cieventstest.ServeForTest(t, r.pool)
-	ctx := context.Background()
-	const repo = "octo-org/octo-repo"
-	window := []string{repo}
-	older, current := strings.Repeat("1", 40), strings.Repeat("2", 40)
-	seedWindowLanePull(t, ctx, r.pool, window, repo, 7, older, "build")
-	seedWindowLanePull(t, ctx, r.pool, window, repo, 9, current, "build")
-	intake := startWindowIntake(r, CIWindow{Repos: window})
-	viewOf := func(number int, sha string) cievents.WindowChecks {
-		t.Helper()
-		return testwait.Until(t, fmt.Sprintf("the window's view of #%d", number), func() (cievents.WindowChecks, bool) {
-			return windowViewRow(t, ctx, r.pool, repo, number, sha)
-		})
-	}
-	for _, run := range []windowLaneRun{{sha: older, id: 901}, {sha: current, id: 902}} {
-		r.publish(windowLaneEnvelope(t, windowLaneRun{repo: repo, sha: run.sha, name: "build", id: run.id, app: 15368,
-			status: "completed", conclusion: "success"}, fmt.Sprintf("delivery-%d", run.id)))
-	}
-	first := viewOf(7, older)
-	for number, view := range map[int]cievents.WindowChecks{7: first, 9: viewOf(9, current)} {
-		if view.Projection != cievents.WindowProjection || len(view.Runs) != 1 {
-			t.Fatalf("the first view of #%d = %+v; want projection %d and its one build run", number, view, cievents.WindowProjection)
-		}
-	}
-	if tag, err := r.pool.Exec(ctx, `update pull_request_event_window_checks set settlement = settlement - 'projection'
-		where repo = $1 and number = 7`, repo); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("store the view an older build stored: %v, %v", tag, err)
-	}
-	if tag, err := r.pool.Exec(ctx, `update pull_request_event_window_checks set settlement = settlement || '{"marker": true}'
-		where repo = $1 and number = 9`, repo); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("mark the current view: %v, %v", tag, err)
-	}
-	if view, _ := windowViewRow(t, ctx, r.pool, repo, 7, older); view.Projection == cievents.WindowProjection {
-		t.Fatalf("the view an older build stored names this build's projection: %+v", view)
-	}
-	unchanged := []cievents.Applied{{Repo: repo, SHA: older}, {Repo: repo, SHA: current}}
-	for _, applied := range unchanged {
-		if applied.EvidenceChanged() {
-			t.Fatalf("the result %+v reads changed", applied)
-		}
-	}
-	intake.recordWindow(ctx, []cievents.Result{{Applied: unchanged}})
-	if view, _ := windowViewRow(t, ctx, r.pool, repo, 7, older); view.Projection != cievents.WindowProjection ||
-		!reflect.DeepEqual(view.Runs, first.Runs) || !reflect.DeepEqual(view.NotPassed, first.NotPassed) || !reflect.DeepEqual(view.Passed, first.Passed) {
-		t.Errorf("after an event that changes no evidence the view of #7 = %+v; want it taken again, projection %d, as the first view %+v read",
-			view, cievents.WindowProjection, first)
-	}
-	var marked bool
-	if err := r.pool.QueryRow(ctx, `select settlement ? 'marker' from pull_request_event_window_checks where repo = $1 and number = 9`, repo).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	if !marked {
-		t.Error("an event that changes no evidence wrote the view of #9, whose view names this build's projection; want it left as it was")
-	}
-	if failures := r.metricValue("envoy_dispatch_ci_intake_window_failures_total"); failures != "" && failures != "0" {
-		t.Errorf("the intake counted %s window failures, want none", failures)
-	}
 }

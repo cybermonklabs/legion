@@ -249,9 +249,10 @@ By that selection:
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
-- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
-  (`merge-window`, `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and
-  the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
+- in event serving, a run Dispatch writes itself proves nothing: a run of any of the six checks
+  that Dispatch's or Legion's own processes post (`Dispatch verification`, `Legion verification`,
+  `legion-verdict`, `Legion merge order`, `merge-window` and `merge-bot`), whichever App posted it,
+  and the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
   `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`);
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run

@@ -229,10 +229,6 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of a head with a gap")
 }
 
-// ciApprovalCheck is the merge window's approval check of these tests. Its name is none of the
-// checks Dispatch's or Legion's own processes post, which no ci_check may name (INVALID_CI_CHECK):
-// the approval check's run is left out by the server's settings (cievents.DispatchChecks), not by
-// its name.
 var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "team-approval", AppID: 5341240}
 
 // TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is team-approval, and the CI checks map

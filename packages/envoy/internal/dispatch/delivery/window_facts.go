@@ -846,24 +846,19 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.approvalCheck.run = run
 			}
 		}
-		olderView := false
 		if checksHead != nil {
+			f.ChecksHead = *checksHead
 			if f.EventCIEvidence {
 				var view cievents.WindowChecks
 				if err := json.Unmarshal(settlement, &view); err != nil {
 					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 				}
-				if olderView = view.Projection != cievents.WindowProjection; olderView {
-					checksUnread = true
-				} else {
-					f.ChecksHead = *checksHead
-					f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-					f.CheckRuns = windowPullRequestCheckRuns(view)
-					f.checkRuns = view.Runs
-					f.NotPassedChecks = view.NotPassed
-				}
+				view.RedecideSelfPosted()
+				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+				f.CheckRuns = windowPullRequestCheckRuns(view)
+				f.checkRuns = view.Runs
+				f.NotPassedChecks = view.NotPassed
 			} else {
-				f.ChecksHead = *checksHead
 				var view cistore.Summary
 				if err := json.Unmarshal(settlement, &view); err != nil {
 					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
@@ -877,9 +872,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if olderView {
-				f.addCause(mergewindow.UnreadChecks, windowOlderViewCause)
-			} else if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
+			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
 			}
 		}

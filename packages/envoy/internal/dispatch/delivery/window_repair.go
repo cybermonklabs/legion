@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -120,8 +118,7 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole. The first pass of each process also takes again each stored view
-// that an older build took by other rules (takeOlderViews).
+// it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return r.sweep(ctx, r.events == nil)
 }
@@ -183,11 +180,6 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		} else {
 			files = append(files, full)
 		}
-		if ctx.Err() == nil {
-			if err := r.takeOlderViews(ctx, full); err != nil {
-				errs = append(errs, fmt.Errorf("merge window %s: take again the views an older build stored: %w", full, err))
-			}
-		}
 	}
 	caughtUp := false
 	if !complete {
@@ -215,83 +207,6 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
-}
-
-// windowOlderViewCause is why a head's checks read unread while its stored view is one an older
-// build took by other rules (cievents.WindowProjection).
-const windowOlderViewCause = "an older build stored the view of its checks by rules this build does not keep; " +
-	"the window's first repair pass of this process, or the next CI event Dispatch applies at the head, takes it again from Dispatch's CI record"
-
-// takeOlderViews takes again from Dispatch's CI record each stored view of an open head of full
-// that an older build took by other rules (its Projection is not cievents.WindowProjection), which
-// the window serves none of (readWindowPullRequests). It runs in the first repair pass of each
-// process, at the process's start, and in a later pass only for a repository where a read or a
-// write failed: the sweep is the one place that runs at a process's start. The next CI event the
-// intake applies at a head takes its view again too, though the event changes none of the head's
-// evidence (CIIntake.recordWindow, olderWindowView). A head the record holds no row of, and a view
-// whose write newer evidence refused, are left to that head's next event, its checks unread until
-// then. With legacy serving no event view is read, and the work waits for event serving.
-func (r *WindowReconcile) takeOlderViews(ctx context.Context, full string) error {
-	r.olderViewsMu.Lock()
-	taken := r.olderViewsTaken[full]
-	r.olderViewsMu.Unlock()
-	if taken {
-		return nil
-	}
-	if r.legacyCI != nil {
-		if event, err := cievents.Serving(ctx, r.pool); err != nil || !event {
-			return err
-		}
-	}
-	repo, err := settingRepo(full)
-	if err != nil {
-		return err
-	}
-	rows, err := r.pool.Query(ctx, `
-		select c.number, c.head_sha from pull_request_event_window_checks c
-		where c.repo = $1 and (c.settlement->>'projection') is distinct from $2
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(c.repo) and h.number = c.number
-				and h.head_sha = c.head_sha and h.state = 'open')
-		order by c.number`, full, strconv.Itoa(cievents.WindowProjection))
-	if err != nil {
-		return err
-	}
-	type olderView struct {
-		number int
-		head   string
-	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (olderView, error) {
-		var v olderView
-		return v, row.Scan(&v.number, &v.head)
-	})
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, v := range held {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(errs, err)...)
-		}
-		record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, v.head, r.verdictAppID)
-		if err == nil && record.Known {
-			_, err = recordWindowObservation(ctx, r.pool, repo.full, v.number, v.head, view, func(tx pgx.Tx) error {
-				return clearChecksReasons(ctx, tx, repo, v.number, false)
-			})
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("#%d at %s: %w", v.number, v.head, err))
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	r.olderViewsMu.Lock()
-	if r.olderViewsTaken == nil {
-		r.olderViewsTaken = map[string]bool{}
-	}
-	r.olderViewsTaken[full] = true
-	r.olderViewsMu.Unlock()
-	return nil
 }
 
 const windowUnknownReads = 3

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,29 +33,13 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 		return
 	}
 	type head struct{ repo, sha string }
-	var heads, asked []head
+	var heads []head
 	for _, result := range results {
 		for _, applied := range result.Applied {
 			repo, window := windowRepoOf(c.window.Repos, applied.Repo)
-			named := head{repo, applied.SHA}
-			if !window || applied.SHA == "" || slices.Contains(heads, named) {
-				continue
+			if changed := (head{repo, applied.SHA}); applied.EvidenceChanged() && window && applied.SHA != "" && !slices.Contains(heads, changed) {
+				heads = append(heads, changed)
 			}
-			if !applied.EvidenceChanged() {
-				if slices.Contains(asked, named) {
-					continue
-				}
-				asked = append(asked, named)
-				older, err := olderWindowView(ctx, c.pool, repo, applied.SHA)
-				if err != nil && ctx.Err() == nil {
-					c.windowFailures.Inc()
-					c.tuning.log.Error(ciWindowFailed, "repo", repo, "sha", applied.SHA, "error", err)
-				}
-				if !older {
-					continue
-				}
-			}
-			heads = append(heads, named)
 		}
 	}
 	reader := cievents.StoreReader{Queryer: c.pool}
@@ -66,23 +49,6 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 			c.tuning.log.Error(ciWindowFailed, "repo", changed.repo, "sha", changed.sha, "error", err)
 		}
 	}
-}
-
-// olderWindowView is whether an open pull request of repo, as the window spells it, whose head is
-// sha holds a stored view an older build took by other rules (its projection is not
-// cievents.WindowProjection), which the window serves none of. The intake records such a head
-// again on any event it applies there, though the event changes none of the head's evidence.
-func olderWindowView(ctx context.Context, q store.Queryer, repo, sha string) (bool, error) {
-	var older bool
-	err := q.QueryRow(ctx, `
-		select exists (select from pull_request_heads h
-			join pull_request_event_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
-			where lower(h.repo) = lower($1) and h.head_sha = $2 and h.state = 'open'
-				and (c.settlement->>'projection') is distinct from $3)`, repo, sha, strconv.Itoa(cievents.WindowProjection)).Scan(&older)
-	if err != nil {
-		return false, fmt.Errorf("read whether an older build stored the view of %s at %s: %w", repo, sha, err)
-	}
-	return older, nil
 }
 
 // RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells

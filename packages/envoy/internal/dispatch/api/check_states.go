@@ -698,9 +698,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)],
 			KeepExpired: !subject.Current, ResultStore: c.pool}
 		var cis map[string]core.CheckStateCI
-		err := mapFailed
+		err := cichecks.ErrorOf(mapFailed, refs.RepoKey(subject.Repo))
 		switch {
-		case mapFailed != nil:
+		case err != nil:
 		case event:
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		default:
