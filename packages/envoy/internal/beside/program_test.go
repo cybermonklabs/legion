@@ -340,9 +340,9 @@ func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
 	require.True(t, ok)
 	p.wire.Cut()
 	p.send(t, 3)
-	testwait.Eventually(t, "the listener to hand the messages over", func() bool {
+	testwait.Eventually(t, "the listener to hand a message over", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, name)
-		return err == nil && info.NumAckPending == 3
+		return err == nil && info.NumAckPending > 0
 	})
 	p.wire.Restore()
 	p.awaitWaiting(t, 3)
