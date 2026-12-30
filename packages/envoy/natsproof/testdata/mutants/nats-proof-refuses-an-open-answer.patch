@@ -3,8 +3,8 @@
 # must fail: TestLiveAccountsThatHoldAnOpenAnswerAreProved
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -41,7 +41,6 @@
- 	// nats-server writes the type of an open answer as a number, which its own type of an import refuses.
+@@ -40,7 +40,6 @@
+ 	decoder.DisallowUnknownFields()
  	var info struct {
  		natsserver.AccountInfo
 -		Responses json.RawMessage `json:"responses"`

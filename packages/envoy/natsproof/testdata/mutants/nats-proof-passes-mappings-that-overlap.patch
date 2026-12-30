@@ -4,9 +4,9 @@
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_of_the_global_account
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -163,7 +163,7 @@
- 		if strings.Contains(source, "{{") {
- 			h.add(at + ": a mapping of a subject with a placeholder")
+@@ -206,7 +206,7 @@
+ 		if mappings[source] == "" {
+ 			h.add(at + ": a mapping: an empty destination")
  		}
 -		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
 +		if slices.ContainsFunc(sources[:i], func(other string) bool { return source == other }) {

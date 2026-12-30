@@ -38,7 +38,6 @@ func accountsOf(raw map[string]json.RawMessage) (map[string]account, error) {
 func accountOf(name string, raw json.RawMessage) (account, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	// nats-server writes the type of an open answer as a number, which its own type of an import refuses.
 	var info struct {
 		natsserver.AccountInfo
 		Responses json.RawMessage `json:"responses"`
@@ -95,10 +94,10 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 	return rows, nil
 }
 
-type difference struct{ server, account, kind, shown, text string }
+type difference struct{ server, account, kind, label, text string }
 
-func (d difference) shownBy(earlier []difference) bool {
-	return slices.ContainsFunc(earlier, func(e difference) bool {
+func (d difference) among(others []difference) bool {
+	return slices.ContainsFunc(others, func(e difference) bool {
 		return e.server == d.server && e.account == d.account && e.kind == d.kind
 	})
 }
@@ -110,7 +109,7 @@ func byServer(found []difference) []string {
 			texts[len(texts)-1] += ", " + d.text
 			continue
 		}
-		texts = append(texts, d.shown+" "+d.text)
+		texts = append(texts, d.label+" "+d.text)
 	}
 	return texts
 }
@@ -122,30 +121,50 @@ type findings struct {
 
 func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 }
 
-func (f findings) refusal(earlier []difference) (final bool, err error) {
-	var again, once []difference
+func (f findings) uncompared() error {
+	why := slices.Concat(f.missing, f.unknown)
+	if len(why) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(why, "; "))
+}
+
+type standing struct{ counted, once []difference }
+
+func (s standing) after(f findings) standing {
+	if !f.complete() {
+		return s
+	}
+	var next standing
 	for _, d := range f.accounts {
-		if d.shownBy(earlier) {
-			again = append(again, d)
+		if d.among(s.counted) || d.among(s.once) {
+			next.counted = append(next.counted, d)
 		} else {
-			once = append(once, d)
+			next.once = append(next.once, d)
 		}
 	}
-	differing := slices.Concat(f.otherFile, byServer(again))
-	uncompared := slices.Concat(f.missing, f.unknown)
-	if len(once) > 0 {
-		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
+	return next
+}
+
+func (s standing) refusal(otherFile []string, uncompared error) error {
+	differing := strings.Join(slices.Concat(otherFile, byServer(s.counted)), "; ")
+	if len(s.once) > 0 {
+		once := "no second reading shows again that " + strings.Join(byServer(s.once), "; ")
+		if uncompared == nil {
+			uncompared = errors.New(once)
+		} else {
+			uncompared = fmt.Errorf("%w; %s", uncompared, once)
+		}
 	}
-	final = f.complete() && len(once) == 0
 	switch {
-	case len(differing)+len(uncompared) == 0:
-		return false, nil
-	case len(differing) == 0:
-		return final, errors.New("natsproof: could not compare: " + strings.Join(uncompared, "; "))
-	case len(uncompared) > 0:
-		differing = append(differing, "and could not compare: "+strings.Join(uncompared, "; "))
+	case differing == "" && uncompared == nil:
+		return nil
+	case differing == "":
+		return fmt.Errorf("natsproof: could not compare: %w", uncompared)
+	case uncompared == nil:
+		return fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
 	}
-	return final, fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, strings.Join(differing, "; "))
+	return fmt.Errorf("%w, as nats-server %s reads it: %s; and could not compare: %w", ErrDiffers, natsserver.VERSION, differing, uncompared)
 }
 
 func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) findings {
@@ -210,7 +229,7 @@ func fileNamed(entry string) string {
 func differences(server natscensus.ServerAccounts, declared, live map[string]account) []difference {
 	var found []difference
 	add := func(account, kind, text string) {
-		found = append(found, difference{server: server.Name, account: account, kind: kind, shown: versioned(server), text: text})
+		found = append(found, difference{server: server.Name, account: account, kind: kind, label: versioned(server), text: text})
 	}
 	names := maps.Clone(declared)
 	maps.Copy(names, live)

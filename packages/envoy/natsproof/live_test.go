@@ -61,24 +61,26 @@ func TestLiveAccountsAreProvedInEachLayout(t *testing.T) {
 }
 
 // A hub in use has requests that cross into another account and are not answered yet. A server keeps an
-// entry for each in the account that has to answer, which the hub's file does not hold.
+// entry for each in the account that has to answer, which the hub's file does not hold. nats-server
+// writes the type of such an entry as a number, which its own type of an import does not read.
 func TestLiveAccountsThatHoldAnOpenAnswerAreProved(t *testing.T) {
 	t.Parallel()
 	const subject = "example.project-7.one"
 	text := openText(t)
-	users, seeds := map[string]string{}, map[string]string{}
+	seeds := map[string]string{}
 	for _, account := range []string{"EXAMPLE_A", "EXAMPLE_B"} {
-		seeds[account], users[account] = testnats.User(t)
-		text = replacedOnce(t, text, "  "+account+" {\n", fmt.Sprintf("  %s {\n    users: [\n      {\"nkey\": %q}\n    ]\n", account, users[account]))
-		text = replacedOnce(t, text, "auth_users: [", fmt.Sprintf("auth_users: [%q, ", users[account]))
+		seed, user := testnats.User(t)
+		seeds[account] = seed
+		text = replacedOnce(t, text, "  "+account+" {\n", fmt.Sprintf("  %s {\n    users: [\n      {\"nkey\": %q}\n    ]\n", account, user))
+		text = replacedOnce(t, text, "auth_users: [", fmt.Sprintf("auth_users: [%q, ", user))
 	}
 	r := startRig(t, text)
 	ctx := testwait.Context(t)
-	responds := r.connect(t, users["EXAMPLE_A"], seeds["EXAMPLE_A"])
+	responds := r.connect(t, seeds["EXAMPLE_A"])
 	requests, err := responds.SubscribeSync(subject)
 	require.NoError(t, err)
 	require.NoError(t, responds.FlushWithContext(ctx))
-	asks := r.connect(t, users["EXAMPLE_B"], seeds["EXAMPLE_B"])
+	asks := r.connect(t, seeds["EXAMPLE_B"])
 	inbox := asks.NewRespInbox()
 	answers, err := asks.SubscribeSync(inbox)
 	require.NoError(t, err)

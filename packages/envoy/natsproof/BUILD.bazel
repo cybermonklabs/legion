@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/natscensus",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/verify",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
@@ -38,7 +39,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
 )

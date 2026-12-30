@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -134,7 +134,7 @@
- 	differing := slices.Concat(f.otherFile, byServer(again))
- 	uncompared := slices.Concat(f.missing, f.unknown)
- 	if len(once) > 0 {
--		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
-+		differing = append(differing, byServer(once)...)
+@@ -140,7 +140,7 @@
+ 		if d.among(s.counted) || d.among(s.once) {
+ 			next.counted = append(next.counted, d)
+ 		} else {
+-			next.once = append(next.once, d)
++			next.counted = append(next.counted, d)
+ 		}
  	}
- 	final = f.complete() && len(once) == 0
- 	switch {
+ 	return next

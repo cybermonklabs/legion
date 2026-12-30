@@ -78,14 +78,13 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 }
 
 func refusalOf(errs []error) error {
-	silent := func(err error) bool { return errors.Is(err, ErrServerSilent) }
-	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !silent(err) }) {
+	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !errors.Is(err, ErrServerSilent) }) {
 		return errors.Join(errs...)
 	}
 	named := slices.Clone(errs)
 	for i, err := range named {
-		if silent(err) {
-			named[i] = errors.New(err.Error())
+		if unanswered, ok := errors.AsType[silent](err); ok {
+			named[i] = unanswered.error
 		}
 	}
 	return errors.Join(named...)

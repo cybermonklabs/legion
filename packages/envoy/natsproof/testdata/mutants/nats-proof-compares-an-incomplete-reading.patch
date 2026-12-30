@@ -4,12 +4,12 @@
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -120,7 +120,7 @@
+@@ -119,7 +119,7 @@
  	accounts                    []difference
  }
  
 -func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 }
 +func (f findings) complete() bool { return true }
  
- func (f findings) refusal(earlier []difference) (final bool, err error) {
- 	var again, once []difference
+ func (f findings) uncompared() error {
+ 	why := slices.Concat(f.missing, f.unknown)

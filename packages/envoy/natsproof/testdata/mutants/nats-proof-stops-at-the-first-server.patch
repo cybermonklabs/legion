@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -189,6 +189,9 @@
+@@ -208,6 +208,9 @@
  			continue
  		}
  		found.accounts = append(found.accounts, differences(server, d.accounts, live)...)

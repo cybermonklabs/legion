@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -165,15 +164,13 @@ func startRig(t *testing.T, text string) *rig {
 	r := &rig{censusKey: census, ready: ready, servers: []string{"n1", "n2", "n3"}, proofs: &proofs{data: map[string]string{"other": "kept"}}}
 	r.file = named(t, configMap, r.withUsers(t, text))
 	r.cluster = testnats.StartClusterConfigWithSeed(t, 3, string(r.file), readySeed)
-	r.census = r.connect(t, census, censusSeed, nats.CustomInboxPrefix(natsgrant.HoldCensusInbox))
+	r.census = r.connect(t, censusSeed, nats.CustomInboxPrefix(natsgrant.HoldCensusInbox))
 	return r
 }
 
-func (r *rig) connect(t *testing.T, user, seed string, options ...nats.Option) *nats.Conn {
+func (r *rig) connect(t *testing.T, seed string, options ...nats.Option) *nats.Conn {
 	t.Helper()
-	pair, err := nkeys.FromSeed([]byte(seed))
-	require.NoError(t, err)
-	conn, err := nats.Connect(r.cluster.Servers[0].URL(), append(options, nats.Nkey(user, pair.Sign),
+	conn, err := nats.Connect(r.cluster.Servers[0].URL(), append(options, testnats.SeedOption(t, seed),
 		nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond), nats.Timeout(10*time.Second))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)

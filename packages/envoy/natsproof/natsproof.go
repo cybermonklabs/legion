@@ -90,14 +90,17 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // other, show it on the same server, in the same account and of the same kind, since a server that
 // reloads has none of an account's entries for a moment. While one reading alone has shown a
 // difference, Compare reads again, so that its refusal names every difference that stays. Where ctx
-// ends before that, the refusal names those apart, and is no ErrDiffers where it names no other.
+// ends before that, the refusal names those apart, and is no ErrDiffers where it names no other. A
+// difference that counts stays in the refusal until a complete reading does not show it.
 //
-// The answers of a server leave some settings of the file out. For response_threshold, leafnodes and
-// everything that says who may sign in, only the name of the file speaks. A file with any other
-// setting that no answer shows is refused. So are three things that nats-server does not read the same
-// way each time, or not the way it later uses them: two mappings of one account that overlap, a mapping
-// of a subject with a placeholder, and an import with a prefix and a to. Compare needs a directory for
-// temporary files, and refuses an account whose name would lead out of it.
+// The answers of a server leave some settings of the file out. For response_threshold, leafnodes, the
+// order in which an import places its wildcards and everything that says who may sign in, only the name
+// of the file speaks. A file with any other setting that no answer shows is refused. So is one that
+// nats-server does not read the same way each time, or shows only in part: two mappings of one account
+// that overlap, an import that two exports match and none names exactly, a subject with a placeholder
+// in a crossing or before a mapping, an import with a prefix and a to, and a mapping to an empty
+// subject. Compare needs a directory for temporary files, and refuses an account whose name would lead
+// out of it.
 //
 // An error names each server, account and kind of difference, and no subject, since a crossing's can
 // hold a reply address, a project or a machine.
@@ -118,13 +121,14 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 		return "", err
 	}
 	var last error
-	var differed []difference
+	var seen standing
 	for {
 		read, err := hub.Read(ctx)
 		switch {
 		case err == nil:
 			found := declared.judge(hub.Servers, read)
-			final, refused := found.refusal(differed)
+			seen = seen.after(found)
+			refused := seen.refusal(found.otherFile, found.uncompared())
 			now, err := hub.File(ctx)
 			switch {
 			case err != nil && ctx.Err() != nil && refused != nil:
@@ -135,15 +139,12 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
 			case refused == nil:
 				return declared.digest, nil
-			case final:
+			case found.complete() && len(seen.once) == 0:
 				return "", refused
 			}
 			last = refused
-			if found.complete() {
-				differed = found.accounts
-			}
 		case ctx.Err() == nil || last == nil:
-			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
+			last = seen.refusal(nil, fmt.Errorf("read the servers' accounts: %w", err))
 		}
 		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
 			return "", last

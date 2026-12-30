@@ -13,6 +13,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/verify"
 )
 
 type declaration struct {
@@ -33,8 +34,8 @@ func declarationOf(file []byte) (declaration, error) {
 	if err != nil {
 		return declaration{}, fmt.Errorf("natsproof: could not compare: %w", err)
 	}
-	if hidden := hiddenSettings(graph); len(hidden) > 0 {
-		return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: no server's answer shows these settings of the hub's file: %s", strings.Join(hidden, "; "))
+	if err := hiddenSettings(graph).refusal(); err != nil {
+		return declaration{}, err
 	}
 	raw, err := loadedAccounts(file)
 	if err != nil {
@@ -87,17 +88,19 @@ func loadedAccounts(file []byte) (accounts map[string]json.RawMessage, err error
 	if err != nil {
 		return nil, refused
 	}
+	loaded := map[string]*natsserver.AccountInfo{}
 	accounts = map[string]json.RawMessage{}
 	for _, name := range list.Accounts {
 		answer, err := srv.Accountz(&natsserver.AccountzOptions{Account: name})
 		if err != nil {
 			return nil, refused
 		}
+		loaded[name] = answer.Account
 		if accounts[name], err = json.Marshal(answer.Account); err != nil {
 			return nil, refused
 		}
 	}
-	return accounts, nil
+	return accounts, hiddenExports(loaded).refusal()
 }
 
 var (
@@ -105,7 +108,7 @@ var (
 	shownOfImports = map[string][]string{"service": {"service", "to"}, "stream": {"stream", "to", "prefix"}}
 )
 
-func hiddenSettings(graph natslayout.DeclaredGraph) []string {
+func hiddenSettings(graph natslayout.DeclaredGraph) hidden {
 	var h hidden
 	h.fields("the top level", graph.Options, "mappings", "leafnodes")
 	h.mappings("the top level", graph.Options["mappings"])
@@ -123,7 +126,34 @@ func hiddenSettings(graph natslayout.DeclaredGraph) []string {
 	return h
 }
 
+func hiddenExports(accounts map[string]*natsserver.AccountInfo) hidden {
+	var h hidden
+	for _, name := range slices.Sorted(maps.Keys(accounts)) {
+		for _, imported := range accounts[name].Imports {
+			subject, matching := string(imported.Subject), map[string]bool{}
+			if exporter := accounts[imported.Account]; exporter != nil {
+				for _, export := range exporter.Exports {
+					if filter := string(export.Subject); export.Type == imported.Type && natsserver.SubjectMatchesFilter(subject, filter) {
+						matching[filter] = true
+					}
+				}
+			}
+			if len(matching) > 1 && !matching[subject] {
+				h.add(fmt.Sprintf("account %q: an import: which of the exports that match its subject it takes", name))
+			}
+		}
+	}
+	return h
+}
+
 type hidden []string
+
+func (h hidden) refusal() error {
+	if len(h) == 0 {
+		return nil
+	}
+	return errors.New("natsproof: could not compare, and another run does not help: no server's answer shows these settings of the hub's file: " + strings.Join(h, "; "))
+}
 
 func (h *hidden) add(setting string) {
 	if !slices.Contains(*h, setting) {
@@ -148,11 +178,23 @@ func (h *hidden) rows(at string, value any, shown map[string][]string) {
 			if crossing, ok := row[kind]; ok {
 				h.fields(at, row, fields...)
 				h.fields(at+"'s "+kind, crossing, "account", "subject")
-				if row["to"] != nil && row["prefix"] != nil {
-					h.add(at + ": to beside prefix")
+				h.placeholder(at, crossing)
+				if reference, imported := crossing.(map[string]any); imported {
+					h.placeholder(at, reference["subject"])
 				}
 			}
 		}
+		h.placeholder(at, row["to"])
+		h.placeholder(at, row["prefix"])
+		if row["to"] != nil && row["prefix"] != nil {
+			h.add(at + ": to beside prefix")
+		}
+	}
+}
+
+func (h *hidden) placeholder(at string, subject any) {
+	if text, _ := subject.(string); verify.Placeholder(text) != "" {
+		h.add(at + ": a subject with a placeholder")
 	}
 }
 
@@ -160,8 +202,9 @@ func (h *hidden) mappings(at string, value any) {
 	mappings, _ := value.(map[string]any)
 	sources := slices.Sorted(maps.Keys(mappings))
 	for i, source := range sources {
-		if strings.Contains(source, "{{") {
-			h.add(at + ": a mapping of a subject with a placeholder")
+		h.placeholder(at+": a mapping", source)
+		if mappings[source] == "" {
+			h.add(at + ": a mapping: an empty destination")
 		}
 		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
 			h.add(at + ": the order of two mappings that overlap")

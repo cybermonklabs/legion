@@ -8,6 +8,6 @@
  func accountOf(name string, raw json.RawMessage) (account, error) {
  	decoder := json.NewDecoder(bytes.NewReader(raw))
 -	decoder.DisallowUnknownFields()
- 	// nats-server writes the type of an open answer as a number, which its own type of an import refuses.
  	var info struct {
  		natsserver.AccountInfo
+ 		Responses json.RawMessage `json:"responses"`

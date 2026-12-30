@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -221,7 +221,6 @@
+@@ -240,7 +240,6 @@
  		case !onServer:
  			add(name, "account", fmt.Sprintf("lacks the account %q", name))
  		case !inFile:
@@ -11,7 +11,7 @@
  		default:
  			kinds := differingKinds(want, got)
  			for _, kind := range slices.Sorted(maps.Keys(kinds)) {
-@@ -240,7 +239,7 @@
+@@ -259,7 +258,7 @@
  	for r := range rows {
  		c := counts[r.kind]
  		c.lacking += max(want[r]-got[r], 0)

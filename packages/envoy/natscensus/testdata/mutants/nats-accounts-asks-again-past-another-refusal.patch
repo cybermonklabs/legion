@@ -3,12 +3,12 @@
 # must fail: TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent
 --- a/packages/envoy/natscensus/accounts.go
 +++ b/packages/envoy/natscensus/accounts.go
-@@ -85,7 +85,7 @@
+@@ -84,7 +84,7 @@
  	named := slices.Clone(errs)
  	for i, err := range named {
- 		if silent(err) {
--			named[i] = errors.New(err.Error())
-+			named[i] = err
+ 		if unanswered, ok := errors.AsType[silent](err); ok {
+-			named[i] = unanswered.error
++			named[i] = unanswered
  		}
  	}
  	return errors.Join(named...)

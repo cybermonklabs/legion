@@ -1,14 +1,14 @@
-# nats-proof-names-no-cause-of-a-silent-server: the refusal of a silent server does not say that the comparison could not be made.
+# nats-proof-names-no-silent-server: the refusal does not say which server is silent.
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared/one_that_does_not_answer
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -143,7 +143,7 @@
- 				differed = found.accounts
+@@ -144,7 +144,7 @@
  			}
+ 			last = refused
  		case ctx.Err() == nil || last == nil:
--			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
-+			last = fmt.Errorf("natsproof: read the servers' accounts: %w", err)
+-			last = seen.refusal(nil, fmt.Errorf("read the servers' accounts: %w", err))
++			last = seen.refusal(nil, errors.New("read the servers' accounts"))
  		}
  		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
  			return "", last

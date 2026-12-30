@@ -1,0 +1,14 @@
+# nats-proof-loads-a-mapping-to-nothing: a mapping to an empty subject is loaded, and nats-server ends the process at its own answer.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_mapping_to_nothing
+--- a/packages/envoy/natsproof/declaration.go
++++ b/packages/envoy/natsproof/declaration.go
+@@ -203,7 +203,7 @@
+ 	sources := slices.Sorted(maps.Keys(mappings))
+ 	for i, source := range sources {
+ 		h.placeholder(at+": a mapping", source)
+-		if mappings[source] == "" {
++		if mappings[source] == nil {
+ 			h.add(at + ": a mapping: an empty destination")
+ 		}
+ 		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {

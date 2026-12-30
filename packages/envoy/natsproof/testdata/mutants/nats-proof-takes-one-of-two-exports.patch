@@ -1,0 +1,16 @@
+# nats-proof-takes-one-of-two-exports: an import that two exports match, of which nats-server takes any, is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_exports_for_a_service
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_exports_for_a_stream
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/an_export_beside_one_of_nats-server
+--- a/packages/envoy/natsproof/declaration.go
++++ b/packages/envoy/natsproof/declaration.go
+@@ -138,7 +138,7 @@
+ 					}
+ 				}
+ 			}
+-			if len(matching) > 1 && !matching[subject] {
++			if len(matching) > 2 && !matching[subject] {
+ 				h.add(fmt.Sprintf("account %q: an import: which of the exports that match its subject it takes", name))
+ 			}
+ 		}

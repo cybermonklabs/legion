@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreComparedByTheirValues
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -80,7 +80,7 @@
+@@ -79,7 +79,7 @@
  	}
  	info.Exports, info.Imports, info.Mappings = nil, nil, nil
  	info.AccountName, info.LastUpdate = "", time.Time{}

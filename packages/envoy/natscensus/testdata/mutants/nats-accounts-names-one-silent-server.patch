@@ -12,10 +12,10 @@
  	"context"
  	"encoding/json"
  	"errors"
-@@ -80,7 +81,7 @@
+@@ -79,7 +80,7 @@
+ 
  func refusalOf(errs []error) error {
- 	silent := func(err error) bool { return errors.Is(err, ErrServerSilent) }
- 	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !silent(err) }) {
+ 	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !errors.Is(err, ErrServerSilent) }) {
 -		return errors.Join(errs...)
 +		return cmp.Or(errs...)
  	}

@@ -5,10 +5,10 @@
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/of_two_kinds
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -99,7 +99,7 @@
+@@ -98,7 +98,7 @@
  
- func (d difference) shownBy(earlier []difference) bool {
- 	return slices.ContainsFunc(earlier, func(e difference) bool {
+ func (d difference) among(others []difference) bool {
+ 	return slices.ContainsFunc(others, func(e difference) bool {
 -		return e.server == d.server && e.account == d.account && e.kind == d.kind
 +		return true
  	})

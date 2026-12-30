@@ -3,13 +3,13 @@
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_to_beside_a_prefix
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -148,9 +148,6 @@
- 			if crossing, ok := row[kind]; ok {
- 				h.fields(at, row, fields...)
- 				h.fields(at+"'s "+kind, crossing, "account", "subject")
--				if row["to"] != nil && row["prefix"] != nil {
--					h.add(at + ": to beside prefix")
--				}
- 			}
+@@ -186,9 +186,6 @@
  		}
+ 		h.placeholder(at, row["to"])
+ 		h.placeholder(at, row["prefix"])
+-		if row["to"] != nil && row["prefix"] != nil {
+-			h.add(at + ": to beside prefix")
+-		}
  	}
+ }
+ 

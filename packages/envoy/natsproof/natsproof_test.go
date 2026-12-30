@@ -61,20 +61,23 @@ func refusal(t *testing.T, ctx context.Context, hub natsproof.Hub, differs bool)
 	return hub.Proofs.(*proofs).requireNone(t, digest, err, differs)
 }
 
-func refusalWithoutAReading(t *testing.T, file []byte) string {
+func refusalWithoutAReading(t *testing.T, text string) string {
 	t.Helper()
-	hub, readings := answeringHub(t, openFile(t), nil)
 	ctx, end := context.WithCancel(testwait.Context(t))
 	defer end()
-	hub.File = func(context.Context) ([]byte, error) { return file, nil }
-	hub.Read = func(context.Context) ([]natscensus.ServerAccounts, error) {
-		*readings++
-		end()
-		return nil, ctx.Err()
-	}
-	text := refusal(t, ctx, hub, false)
-	require.Zero(t, *readings, text)
-	return text
+	readings := 0
+	refused := refusal(t, ctx, natsproof.WithoutPause(natsproof.Hub{
+		Servers: []string{"n1", "n2", "n3"},
+		File:    func(context.Context) ([]byte, error) { return named(t, configMap, text), nil },
+		Read: func(context.Context) ([]natscensus.ServerAccounts, error) {
+			readings++
+			end()
+			return nil, ctx.Err()
+		},
+		Proofs: &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}},
+	}), false)
+	require.Zero(t, readings, refused)
+	return refused
 }
 
 func openFile(t *testing.T) []byte {
@@ -133,7 +136,8 @@ func together(readings ...reading) reading {
 // A difference counts where two complete readings, one after the other, show it on the same server, in
 // the same account and of the same kind, whatever else either of them shows. A reading in between that
 // is not complete shows nothing. While one difference has been shown once alone, the hub is read again,
-// and where the caller's time ends before, that one is named apart.
+// and where the caller's time ends before, that one is named apart. What counts stays named beside
+// whatever ends the readings, until a complete one does not show it.
 func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 	t.Parallel()
 	file := openFile(t)
@@ -178,6 +182,11 @@ func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 		"beside one of one moment":      {[]reading{export, together(export, lacks(1, "EXAMPLE_B")), export}, lacksExport, false},
 		"beside one at the end": {[]reading{export, together(export, lacks(1, "EXAMPLE_B"))},
 			lacksExport + `; and could not compare: no second reading shows again that "n2" (nats-server 1.2.3) lacks the account "EXAMPLE_B"`, true},
+		"no longer in the last one": {[]reading{export, together(export, lacks(1, "EXAMPLE_B")), right}, "", false},
+		"before a silent server at the end": {[]reading{export, together(export, lacks(1, "EXAMPLE_B")), silent},
+			lacksExport + `; and could not compare: "n1" gave no id; no second reading shows again that "n2" (nats-server 1.2.3) lacks the account "EXAMPLE_B"`, true},
+		"before an error of the reader at the end": {[]reading{export, together(export, lacks(1, "EXAMPLE_B")), failed, failed},
+			lacksExport + "; and could not compare: read the servers' accounts: " + natscensus.ErrServerSilent.Error() + "; no second reading shows again", true},
 		"beside an unknown field": {[]reading{together(lacks(0, "EXAMPLE_A"), unknown), together(lacks(0, "EXAMPLE_A"), unknown)},
 			`"n1" (nats-server 1.2.3) lacks the account "EXAMPLE_A"; and could not compare: "n2" (nats-server 1.2.3) account "EXAMPLE_A": its answer holds the field`, false},
 	} {
@@ -280,41 +289,47 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 	const openExport = `{"service": "example.project-7.open"}`
 	const firstImport = `{"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}`
 	const streamImport = `{"stream": {"account": "EXAMPLE_A", "subject": "_INBOX.example-reply.machine-9.>"}}`
+	const firstExport = `{"accounts": ["EXAMPLE_B"], "service": "example.project-7.one"}`
+	const streamExport = `{"accounts": ["EXAMPLE_B"], "stream": "_INBOX.example-reply.machine-9.>"}`
 	for name, row := range map[string]struct{ from, to, hidden string }{
 		"a limit":                       {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    limits {\n      max_connections: 5\n    }\n  }\n", `account "EXAMPLE_C": limits`},
 		"the place of an account token": {openExport, `{"service": "example.*.open", "account_token_position": 2}`, `account "EXAMPLE_A": an export: account_token_position`},
 		"a latency sample":              {openExport, `{"service": "example.project-7.open", "latency": "example.latency"}`, `account "EXAMPLE_A": an export: latency`},
 		"a shared import":               {firstImport, strings.TrimSuffix(firstImport, "}") + `, "share": true}`, `account "EXAMPLE_B": an import: share`},
 		"a prefix of a service import":  {firstImport, strings.TrimSuffix(firstImport, "}") + `, "prefix": "example"}`, `account "EXAMPLE_B": an import: prefix`},
-		"a placeholder in a mapping":    {`"example.split.*": `, `"example.{{account-hash()}}.*": "example.new", "example.split.*": `, `account "EXAMPLE_A": a mapping of a subject with a placeholder`},
-		"two mappings that overlap":     {`"example.split.*": `, `"example.split.one": "example.new", "example.split.*": `, `account "EXAMPLE_A": the order of two mappings that overlap`},
-		"two of the global account":     {`mappings: {"example.project-7.global": `, `mappings: {"example.>": "example.new.>", "example.project-7.global": `, `the top level: the order of two mappings that overlap`},
-		"a traced import":               {streamImport, strings.TrimSuffix(streamImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
-		"a traced export":               {openExport, `{"service": "example.project-7.open", "allow_trace": true}`, `account "EXAMPLE_A": an export: allow_trace`},
-		"a JetStream limit":             {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": a jetstream`},
-		"an option of the server":       {"  timeout: 2\n}\n", "  timeout: 2\n}\nmax_payload: 1024\n", "the top level: max_payload"},
+		"a placeholder in a mapping":    {`"example.split.*": `, `"example.{{account-hash()}}.*": "example.new", "example.split.*": `, `account "EXAMPLE_A": a mapping: a subject with a placeholder`},
+		"a placeholder in a to":         {firstImport, strings.TrimSuffix(firstImport, "}") + `, "to": "example.$2.$1"}`, `account "EXAMPLE_B": an import: a subject with a placeholder`},
+		"a placeholder in a prefix":     {streamImport, strings.TrimSuffix(streamImport, "}") + `, "prefix": "example.{{wildcard(1)}}"}`, `account "EXAMPLE_B": an import: a subject with a placeholder`},
+		"a to beside a prefix":          {streamImport, strings.TrimSuffix(streamImport, "}") + `, "prefix": "example", "to": "example.>"}`, `account "EXAMPLE_B": an import: to beside prefix`},
+		"a placeholder in an import":    {firstImport, firstImport + "\n" + `{"service": {"account": "EXAMPLE_A", "subject": "example.{{account-hash()}}"}}`, `account "EXAMPLE_B": an import: a subject with a placeholder`},
+		"a placeholder in an export":    {openExport, openExport + "\n" + `{"service": "example.{{account-hash()}}"}`, `account "EXAMPLE_A": an export: a subject with a placeholder`},
+		"two exports for a service":     {firstExport, strings.Replace(firstExport, "project-7", "*", 1) + "\n" + strings.Replace(firstExport, "one", "*", 1), `account "EXAMPLE_B": an import: which of the exports`},
+		"an export beside one of nats-server": {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    imports: [\n      {\"service\": {\"account\": \"$SYS\", \"subject\": \"$SYS.REQ.ACCOUNT.EXAMPLE_C.CONNZ\"}}\n    ]\n  }\n" +
+			"  \"$SYS\" {\n    exports: [\n      {\"service\": \"$SYS.REQ.ACCOUNT.EXAMPLE_C.*\"}\n    ]\n  }\n", `account "EXAMPLE_C": an import: which of the exports`},
+		"two exports for a stream":    {streamExport, strings.Replace(streamExport, "machine-9.", "", 1) + "\n" + strings.Replace(streamExport, "example-reply", "*", 1), `account "EXAMPLE_B": an import: which of the exports`},
+		"a mapping to nothing":        {`"example.split.*": `, `"example.none": "", "example.split.*": `, `account "EXAMPLE_A": a mapping: an empty destination`},
+		"a global mapping to nothing": {`mappings: {"example.project-7.global": `, `mappings: {"example.none": "", "example.project-7.global": `, "the top level: a mapping: an empty destination"},
+		"a setting of no server":      {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n", `account "EXAMPLE_C": example_setting`},
+		"two mappings that overlap":   {`"example.split.*": `, `"example.split.one": "example.new", "example.split.*": `, `account "EXAMPLE_A": the order of two mappings that overlap`},
+		"two of the global account":   {`mappings: {"example.project-7.global": `, `mappings: {"example.>": "example.new.>", "example.project-7.global": `, `the top level: the order of two mappings that overlap`},
+		"a traced import":             {streamImport, strings.TrimSuffix(streamImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
+		"a traced export":             {openExport, `{"service": "example.project-7.open", "allow_trace": true}`, `account "EXAMPLE_A": an export: allow_trace`},
+		"a JetStream limit":           {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": a jetstream`},
+		"an option of the server":     {"  timeout: 2\n}\n", "  timeout: 2\n}\nmax_payload: 1024\n", "the top level: max_payload"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := answeringHub(t, named(t, configMap, replacedOnce(t, openText(t), row.from, row.to)), nil)
-			require.Contains(t, refusal(t, testwait.Context(t), hub, false), row.hidden)
-			require.Zero(t, *readings)
-		})
-	}
-	for name, row := range map[string]struct{ from, to, hidden string }{
-		"a setting of no server": {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n", `account "EXAMPLE_C": example_setting`},
-		"a to beside a prefix":   {streamImport, strings.TrimSuffix(streamImport, "}") + `, "prefix": "example", "to": "example.>"}`, `account "EXAMPLE_B": an import: to beside prefix`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			require.Contains(t, refusalWithoutAReading(t, named(t, configMap, replacedOnce(t, openText(t), row.from, row.to))), row.hidden)
+			require.Contains(t, refusalWithoutAReading(t, replacedOnce(t, openText(t), row.from, row.to)), row.hidden)
 		})
 	}
 	_, user := testnats.User(t)
 	for name, row := range map[string]struct{ from, to string }{
-		"how long an answer may take": {openExport, `{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`},
-		"the link's listener":         {"authorization {\n", "leafnodes {\n  port: -1\n}\nauthorization {\n"},
-		"an account's users":          {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    users: [\n      {\"nkey\": \"" + user + "\"}\n    ]\n  }\n"},
+		"how long an answer may take":   {openExport, `{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`},
+		"the link's listener":           {"authorization {\n", "leafnodes {\n  port: -1\n}\nauthorization {\n"},
+		"a wider export beside its own": {firstExport, firstExport + "\n" + strings.Replace(firstExport, "one", "*", 1) + "\n" + strings.Replace(firstExport, "project-7", "*", 1)},
+		"an import to a subject":        {streamImport, strings.TrimSuffix(streamImport, "}") + `, "to": "example.local.>"}`},
+		"an import under a prefix":      {streamImport, strings.TrimSuffix(streamImport, "}") + `, "prefix": "example.local"}`},
+		"an account's users":            {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    users: [\n      {\"nkey\": \"" + user + "\"}\n    ]\n  }\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -328,12 +343,12 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 // nats-server keeps the store of an account in a directory of the account's name. A name that leads out
 // of the directory for temporary files is refused before a server reads the file.
 func TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets TMPDIR of the whole process (t.Setenv), so that nothing is left outside the test.
+	t.Setenv("TMPDIR", t.TempDir())
 	for _, name := range []string{"../../example", "../example", "example/one", ".", ".."} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			file := named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name)))
-			require.Contains(t, refusalWithoutAReading(t, file), fmt.Sprintf("keep the store of the account %q", name))
+			text := replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name))
+			require.Contains(t, refusalWithoutAReading(t, text), fmt.Sprintf("keep the store of the account %q", name))
 		})
 	}
 }

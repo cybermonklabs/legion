@@ -1,14 +1,18 @@
-# nats-proof-passes-a-placeholder: a mapping of a subject with a placeholder, which nats-server replaces, is compared as the file writes it.
+# nats-proof-passes-a-placeholder: a subject with a placeholder, of which no answer shows the place that it takes, is compared.
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_placeholder_in_a_mapping
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_placeholder_in_an_import
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_placeholder_in_an_export
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_placeholder_in_a_to
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_placeholder_in_a_prefix
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -160,7 +160,7 @@
- 	mappings, _ := value.(map[string]any)
- 	sources := slices.Sorted(maps.Keys(mappings))
- 	for i, source := range sources {
--		if strings.Contains(source, "{{") {
-+		if strings.Contains(source, "{{{{") {
- 			h.add(at + ": a mapping of a subject with a placeholder")
- 		}
- 		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
+@@ -193,7 +193,7 @@
+ }
+ 
+ func (h *hidden) placeholder(at string, subject any) {
+-	if text, _ := subject.(string); verify.Placeholder(text) != "" {
++	if text, _ := subject.(string); verify.Placeholder(text) != "" && text == "" {
+ 		h.add(at + ": a subject with a placeholder")
+ 	}
+ }

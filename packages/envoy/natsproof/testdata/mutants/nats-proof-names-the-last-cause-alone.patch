@@ -1,0 +1,17 @@
+# nats-proof-names-the-last-cause-alone: a difference that counts is not named where the last reading could not be compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/before_a_silent_server_at_the_end
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/before_an_error_of_the_reader_at_the_end
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_an_unknown_field
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -147,6 +147,9 @@
+ }
+ 
+ func (s standing) refusal(otherFile []string, uncompared error) error {
++	if uncompared != nil {
++		s.counted = nil
++	}
+ 	differing := strings.Join(slices.Concat(otherFile, byServer(s.counted)), "; ")
+ 	if len(s.once) > 0 {
+ 		once := "no second reading shows again that " + strings.Join(byServer(s.once), "; ")

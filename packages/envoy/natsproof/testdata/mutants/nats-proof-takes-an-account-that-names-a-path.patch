@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -59,7 +59,7 @@
+@@ -60,7 +60,7 @@
  		return nil, refused
  	}
  	for _, account := range declared.Accounts {
