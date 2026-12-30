@@ -166,10 +166,11 @@ func (s *server) rankOrderEvent(ctx context.Context, q store.Queryer, project st
 	if err != nil {
 		return model.Event{}, err
 	}
-	return projectOwner(project).event(projectUpdatedEventType, actor, model.ProjectRankOrderEventPayload{
-		Project: row, Changed: []string{model.ProjectRankOrderField},
-		RankOrder: model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys},
-	}), nil
+	payload := model.ProjectRankOrderEventPayload{Project: row, Changed: []string{model.ProjectRankOrderField}}
+	if order.Unread == nil {
+		payload.RankOrder = &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys}
+	}
+	return projectOwner(project).event(projectUpdatedEventType, actor, payload), nil
 }
 
 func (s *server) runRankOrders(ctx context.Context, wake <-chan struct{}) {
@@ -219,8 +220,14 @@ func (s *server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 			return err
 		}
 		order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
-		if err != nil || order.Unread != nil {
+		if err != nil {
 			return err
+		}
+		if order.Unread != nil {
+			var private bool
+			if err := tx.QueryRow(ctx, `select exists (select from projects where visibility = $1)`, model.ProjectPrivate).Scan(&private); err != nil || !private {
+				return err
+			}
 		}
 		var previous int64
 		if err := tx.QueryRow(ctx, `select coalesce((select (payload #>> '{rank_order,revision}')::bigint from events

@@ -8,6 +8,8 @@ body: |-
   revision but also the revision of each project whose order counts its issues while it is public.
   An order event can now repeat the keys of the one before it at a newer revision, so a reader keeps the
   order with the newest revision.
+  Where a project's order cannot be read, a `project.updated` event now carries the new revision without
+  `rank_order`, as long as any project is private. A reader can then drop what it took from the older order.
   In Dispatch's event pages and live stream, a person limited to their projects gets that event without
   `rank_order`, and its `withheld` names the field.
   The database now refuses a switch by SQL at any isolation but READ COMMITTED with SQLSTATE `55000`, also
