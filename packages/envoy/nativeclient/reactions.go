@@ -49,6 +49,10 @@ func waitOf(retryAfterMs uint64) verdict {
 
 const maxWaitMs = 24 * 60 * 60 * 1000
 
+func namedWait(wait time.Duration, spread func(time.Duration) time.Duration) time.Duration {
+	return min(maxWaitMs*time.Millisecond, max(wait, spread(wait)))
+}
+
 func afterClaim(raw []byte, s standing) (verdict, error) {
 	a, err := native.DecodeRoleClaimAnswer(raw)
 	if err != nil {

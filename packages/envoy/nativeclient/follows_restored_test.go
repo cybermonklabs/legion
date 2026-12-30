@@ -81,25 +81,19 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 						saved.topics, c.ends, c.before = []string{topicC}, true, []followChange{{topic: topicC, number: 39, wasFollowed: true}}
 						want = native.SessionListRequest{Remove: []string{topicC}}
 					}
-					var disk []followChange
-					if !isWhole && base.at == nil {
-						disk = []followChange{c}
-					}
-					f := startsWith(t, saved, disk...)
+					f := startsWith(t, saved)
 					if isWhole {
 						d := f.hearsAt(boxStart, native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: answer.CameBy})
-						if d.asksHost {
+						if d = f.hasSaved(t, d); d.asksHost {
 							f.hostList([]followChange{c}, true, boxStart)
 							d = f.next(boxStart)
-						} else {
-							d = f.hasSaved(t, d)
 						}
 						if d.list == nil || !d.list.Whole {
 							t.Fatalf("after no_list %+v goes, want the whole list", d.list)
 						}
 					}
 					d := f.hears(native.SessionListStatusChanged, &answer)
-					if d.asksHost != (base.at != nil) {
+					if d.asksHost != (base.at != nil || !isWhole) {
 						t.Fatalf("the host is asked for its topics %t", d.asksHost)
 					}
 					if d.asksHost {
@@ -134,7 +128,21 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					}
 					next := answer
 					next.ListSeq++
-					if d = f.hears(native.SessionListStatusStored, &next); d.list == nil || d.list.Start || !slices.Equal(d.list.Add, want.Add) || !slices.Equal(d.list.Remove, want.Remove) || f.pending(topicC).id != "host-c" {
+					d = f.hears(native.SessionListStatusStored, &next)
+					if proof == "the service's own word" {
+						if d.list != nil {
+							t.Fatalf("before the removal is saved %+v goes, want nothing", d.list)
+						}
+						if n := f.news[0]; len(n.answered) != 1 || n.answered[0].number != 40 {
+							t.Fatalf("the save of the removal is %+v, want it to end the host's follow", n)
+						}
+						f.isSaved(f.news[0].number, boxStart)
+						if d = f.next(boxStart); f.pending(topicC) != nil || d.list == nil || !slices.Equal(d.list.Saved, []string{topicC}) || len(d.list.Add) != 0 {
+							t.Fatalf("after the save %+v goes, want the word that the host has it, and no follow", d.list)
+						}
+						return
+					}
+					if d.list == nil || d.list.Start || !slices.Equal(d.list.Add, want.Add) || !slices.Equal(d.list.Remove, want.Remove) || f.pending(topicC).id != "host-c" {
 						t.Fatalf("after the sign-in %+v goes, want the host's own change of C", d.list)
 					}
 				})
@@ -278,8 +286,8 @@ func TestFollows_EN3_TheEndNamesTheListOfALateAnswer(t *testing.T) {
 	for name, answer := range map[string]*native.SessionList{"a lower number": listIn("l1", 20, 0), "another log": listIn("l2", 40, 0), "another stay": listIn("l1", 40, 7)} {
 		t.Run(name, func(t *testing.T) {
 			base := listIn("l1", 30, 0).SessionListBase
-			f := startsWith(t, followed{at: &base, listID: "l1:30", topics: []string{topicC}, wasAsked: true})
-			f.end(boxStart)
+			f := startsWith(t, followed{at: &base, topics: []string{topicC}, wasAsked: true})
+			f.end(boxStart.Add(10 * time.Second))
 			d := f.hears(native.SessionListStatusChanged, answer)
 			if d.asksHost || d.news != nil || d.list == nil || d.list.End != answer.ListID {
 				t.Fatalf("after the end %+v goes, want the end of the list %s alone", d, answer.ListID)
