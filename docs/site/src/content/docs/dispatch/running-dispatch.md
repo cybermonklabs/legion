@@ -1014,7 +1014,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `commit_history` (a delivery read of a merged pull request's whole history past
   the 250 commits that GitHub lists: the pages of the comparison of its base and head, and each
-  read of the pull request that is made for them), `results` (results reads, including check-run listings only in legacy serving),
+  read of the pull request that is made for them or to check stored keys), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
