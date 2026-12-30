@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests build-service.sh and its use by ci-build-and-test.sh: the logged skip without the secret or
 # an OIDC token, a sign-in that fails once both are there, the options and credential helper of a
-# sign-in, where Bazel gets those options, and how only redacted copies of Bazel's files reach what
-# CI uploads.
+# sign-in, where Bazel gets those options, how only redacted copies of Bazel's files reach what CI
+# uploads, and the private endpoint and join values that BUILD_SERVICE_TAILNET adds.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,6 +27,7 @@ case $url in
   https://sts.googleapis.com/v1/token) echo '{"access_token":"federated-token"}' ;;
   *'/serviceAccounts/ci@private.test:generateAccessToken') echo '{"accessToken":"access-token"}' ;;
   *'/projects/private-project/secrets/build-service-endpoint/'*) secret grpcs://builds.private.test:443 ;;
+  *'/projects/private-project/secrets/build-service-buildbarn-endpoint/'*) secret grpcs://buildbarn.private.test:443 ;;
   *'/projects/private-project/secrets/build-service-audience/'*) secret private-audience ;;
   *'/projects/private-project/secrets/build-service-ca-certificate/'*) secret CERTIFICATE ;;
   *'/serviceAccounts/ci@private.test:generateIdToken') echo '{"token":"id-token"}' ;;
@@ -61,7 +62,19 @@ if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then
 fi
 exit "${FAKE_BAZEL_EXIT:-0}"
 SH
-chmod +x "$work/bin/curl" "$work/bin/bazel"
+# dig as the private network's resolver answers it, and sudo only as far as pinning a name for the runner.
+cat > "$work/bin/dig" << 'SH'
+#!/usr/bin/env bash
+[[ -n ${FAKE_DIG_ROOT:-} ]] && { printf '%s\n' . 1.25; exit 0; }
+[[ -n ${FAKE_DIG_FAIL:-} ]] && { printf '%s\n' 10.9.8.7; exit 7; }
+[[ -z ${FAKE_DIG_EMPTY:-} && " $* " == *' @10.0.0.53 buildbarn.private.test A '* ]] && printf '%s\n' ';; comment' 10.9.8.7
+exit 0
+SH
+cat > "$work/bin/sudo" << 'SH'
+#!/usr/bin/env bash
+[[ $* == 'tee -a /etc/hosts' ]] && cat >> "$FAKE_HOSTS"
+SH
+chmod +x "$work/bin/curl" "$work/bin/bazel" "$work/bin/dig" "$work/bin/sudo"
 
 secret='{"provider": "projects/1/providers/p", "account": "ci@private.test", "project": "private-project",
   "image": "docker://registry.private.test/runner@sha256:0123"}'
@@ -76,7 +89,7 @@ run() {
   runner="$work/runner-$case_number"
   mkdir "$runner"
   status=0
-  env -u BUILD_SERVICE -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+  env -u BUILD_SERVICE -u BUILD_SERVICE_TAILNET -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
     PATH="$work/bin:$PATH" RUNNER_TEMP="$runner" FAKE_CURL_LOG="$runner/requests" "$@" \
     bash "$script" sign-in > "$runner/out" 2> "$runner/err" || status=$?
   out=$(< "$runner/out") err=$(< "$runner/err")
@@ -392,6 +405,34 @@ check "after the snapshot, publish moves both over with no private value" \
   "$(is "$(inputs "$run_dir/bazel-bep"):$(< "$run_dir/ci-build-and-test/bep.size"):$(named "$run_dir/bazel-bep")" \
     "2:$(wc -c < "$run_dir/bazel-bep/bep.json"):0")"
 
+echo "After a stopped command, neither the record that \"Build and test\" saves before its last build nor a later"
+echo "command publishes, also where the stop's own state files cannot be written:"
+for later in record build full-record full-build; do
+  run_dir=$work/held-$later
+  mkdir -p "$run_dir/ci-build-and-test"
+  if [[ $later == full-* ]]; then
+    for file in held test.exit; do ln -s "$run_dir/absent/$file" "$run_dir/ci-build-and-test/$file"; done
+  fi
+  # As in ci.yaml: the record is a child of the step's shell, and a later command runs in that shell.
+  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null \
+    FAKE_BAZEL_ARGS="$run_dir/args" BUILD_SERVICE="$secret" "${oidc[@]}" LATER="$later" \
+    TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bash -c 'source "$1"; ci_bazel_prepare 60
+      FAKE_BAZEL_EXIT=8 FAKE_BAZEL_LATE=$RUNNER_TEMP/server ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" \
+        --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || :
+      if [[ $LATER == *record ]]; then bash "$1" record github-actions example/fixture/1/1/ci || :; fi
+      if [[ $LATER == *build ]]; then ci_bazel_run build //:a --build_event_json_file="$BEP_DIR/build.json" || :; fi' \
+    step "$script_dir/ci-build-and-test.sh" > "$run_dir/run.out" 2>&1 || :
+  check "$later: the stopped command's files stay private" "$(is "$(inputs "$run_dir/build-service/raw")" 2)"
+  : > "$run_dir/server.go"
+  for _ in {1..100}; do if [[ -e $run_dir/server.done ]]; then break; fi; sleep 0.1; done
+  RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" sizes
+  record "$run_dir" "$work/bin"
+  check "$later: after the snapshot, the record step publishes them, and the event file holds the later event" "$(is "$(
+    test -e "$run_dir/server.done" && echo written):$(< "$run_dir/ci-build-and-test/bep.size"):$(grep -c before_stop "$run_dir/bazel-bep/bep.json"):$(
+    named "$run_dir/bazel-bep"):$(find "$run_dir/build-service/raw" -type f | wc -l)" \
+    "written:$(wc -c < "$run_dir/bazel-bep/bep.json"):1:0:0")"
+done
+
 echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
 run_dir=$work/late
 mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep" "$work/late"
@@ -505,5 +546,71 @@ publish_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+
+echo "With BUILD_SERVICE_TAILNET, a sign-in dials the private endpoint at the private resolver's address:"
+tailnet='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci", "resolver": "10.0.0.53"}'
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "dials the private endpoint" "$(contains "$out" '^--remote_executor=grpcs://buildbarn.private.test:443$')"
+check "gives its credential helper the private name" \
+  "$(contains "$out" "^--credential_helper=buildbarn.private.test=$runner/build-service/helper\$")"
+check "reads the private endpoint, not the public one" \
+  "$(is "$(contains "$requests" build-service-buildbarn-endpoint/):$(contains "$requests" build-service-endpoint/)" true:false)"
+check "pins the private address for the runner" "$(is "$(cat "$work/hosts-private" 2> /dev/null)" '10.9.8.7 buildbarn.private.test')"
+for value in 10.0.0.53 10.9.8.7 buildbarn.private.test; do
+  check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
+done
+printf '{"error":"connect to 10.9.8.7:443 failed after asking 10.0.0.53"}\n' > "$runner/build-service/raw/bep.json"
+check "control: the event file names the address and the resolver" "$(contains "$(< "$runner/build-service/raw/bep.json")" 10.9.8.7)"
+publish_status=0
+RUNNER_TEMP="$runner" bash "$script" publish "$runner/published" > /dev/null 2>&1 || publish_status=$?
+check "publish exits 0" "$(is "$publish_status" 0)"
+published=$(cat "$runner/published/bep.json" 2> /dev/null || true)
+check "publishes the event file with neither the address nor the resolver" \
+  "$(is "$(contains "$published" error):$(contains "$published" 10.9.8.7):$(contains "$published" 10.0.0.53)" true:false:false)"
+
+echo "With BUILD_SERVICE_TAILNET, a resolver that gives no address ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-empty" FAKE_DIG_EMPTY=1 "${oidc[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "prints no option" "$(is "$out" '')"
+check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
+check "pins nothing" "$(is "$(cat "$work/hosts-empty" 2> /dev/null || true)" '')"
+
+echo "With BUILD_SERVICE_TAILNET, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "prints no option" "$(is "$out" '')"
+check "pins nothing" "$(is "$(cat "$work/hosts-root" 2> /dev/null || true)" '')"
+check "lists nothing for redaction" "$(is "$(cat "$runner/build-service/redact" 2> /dev/null || true)" '')"
+
+echo "With BUILD_SERVICE_TAILNET, a lookup that prints an address and then fails ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "prints no option" "$(is "$out" '')"
+check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
+check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
+
+echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET:"
+tailnet_run() {
+  status=0
+  out=$(env -u BUILD_SERVICE_TAILNET RUNNER_TEMP="$work" "$@" bash "$script" tailnet 2> "$work/tailnet-err") || status=$?
+  err=$(< "$work/tailnet-err")
+}
+tailnet_run
+check "without it, exits 0" "$(is "$status" 0)"
+check "without it, prints nothing" "$(is "$out" '')"
+check "without it, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE_TAILNET secret')"
+tailnet_run BUILD_SERVICE_TAILNET="$tailnet"
+check "with it, prints join=true" "$(is "$status:$out" 0:join=true)"
+for value in private-client private.test/tailnet tag:ci 10.0.0.53; do
+  check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
+done
+tailnet_run BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
+check "without the resolver, fails" "$(is "$(is "$status" 0)" false)"
+tailnet_run BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
+  "resolver": "10.0.0.53"}'
+check "encodes % and a line break in a mask as the runner decodes them" \
+  "$(is "$(contains "$err" '^::add-mask::private%2525client$'):$(contains "$err" '^::add-mask::private.test/tailnet%0Asecond-line$')" true:true)"
+check "prints no later line of a value outside its mask" "$(is "$(contains "$err" '^second-line$')" false)"
 
 summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"
