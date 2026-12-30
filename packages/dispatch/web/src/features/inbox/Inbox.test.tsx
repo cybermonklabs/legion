@@ -713,6 +713,59 @@ test("a credential request alone is listed and counted by the Blocked on you con
   }
 });
 
+test("a command-bar plan that waits is listed above the list and counted by the Blocked on you control, and nothing says nothing needs you", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const proposed = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const context = { block: "", issue: "", path: "/projects/DEMO/issues", project: "DEMO" };
+  const conversation = {
+    at: proposed,
+    context,
+    id: "conversation-1",
+    kept_until: new Date(Date.parse(proposed) + 7 * 86_400_000).toISOString(),
+    latest: "run-1",
+    latest_context: context,
+    latest_title: "close the duplicates of DEMO-4",
+    level: "standard",
+    mode: "ask",
+    offers: [],
+    plan: {
+      at: proposed,
+      changes: 3,
+      issues: 2,
+      plan: 1,
+      run: "run-1",
+      state: "waiting",
+      version: "v1",
+      waiting: 3,
+    },
+    state: "waiting",
+    stop_reason: null,
+    title: "close the duplicates of DEMO-4",
+    turn_count: 1,
+  };
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
+    pattern === "/api/v2/going-conversations"
+      ? Promise.resolve({ items: [conversation], limit: 200, offset: 0, total: 1 })
+      : realGet(pattern, ...rest)) as typeof api.get);
+  const { unmount } = renderInbox();
+  try {
+    const item = await screen.findByRole("article", {
+      name: "The command bar waits for your approval: close the duplicates of DEMO-4",
+    });
+    expect(item).toHaveTextContent(
+      "A plan of 3 changes on 2 issues, from your conversation on DEMO"
+    );
+    expect(screen.getByRole("button", { name: "Blocked on you: 1 item, oldest 2h" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getPlans.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("an expired credential request alone is listed with Dismiss, and the Inbox still says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   mocks.getCredentialPending.mockResolvedValue({
@@ -7886,35 +7939,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();

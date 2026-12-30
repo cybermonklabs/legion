@@ -6,17 +6,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/answer",
-	Caller:  callerRule{Kind: callerThePerson},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerThePersonForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +
-		projectNamesDescription + limitedLinkMentionDescription +
+		core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
 		" Answering an approval ask also requires the approve scope. Answer an open ask or replace your " +
 		"answer with expected_answer_at set to its current at. An answered ask without that precondition " +
 		"returns 409 ASK_CLOSED. A stale precondition or one sent for an open ask returns 409 " +
@@ -29,7 +30,7 @@ var _ = declareRoute(routeDecl{
 		"While an older build still needs answer words on the block, a replacement without " +
 		"text clears the old answer attribute. Dispatch omits words and selected labels if they would grow " +
 		fmt.Sprintf("the stored Markdown past %d MiB or %s weighted elements. The state, answerer and time remain and ",
-			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
+			pmdoc.MaxDocumentBytes>>20, core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"do not count toward that check. A single-build fleet stores no answer words on the block. If a block " +
 		"returns, settlement can restore its answer. During the mixed-version rollout, settlement tests the " +
 		"returned answers in document order. It keeps words and labels only on the ask when adding them to " +
@@ -41,24 +42,26 @@ var _ = declareRoute(routeDecl{
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
 		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
-			countInWords(wholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), countInWords(roleholder.MaxRoleKeeps, "time")) +
+			core.CountInWords(core.WholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), core.CountInWords(roleholder.MaxRoleKeeps, "time")) +
 		"before it stops and says so in a comment on the ask's issue or document. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:             (*server).answerAsk,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).answerAsk(arg0, arg1)
+	},
 	GoingExempt:         "an answer records a person's answer to an ask in their name",
-	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
-	WriteClass:          scopeProject,
-	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	HidesRow:            missingRowV1,
+	Successor:           core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
+	WriteClass:          core.ScopeProjectForAPI,
+	ID:                  &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:            core.MissingRowV1,
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
-		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.AskMentionResponse{}, Request: answerAskInput{},
+		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
 	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
 })

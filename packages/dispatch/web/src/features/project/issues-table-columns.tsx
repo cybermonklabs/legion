@@ -20,6 +20,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { PlannedChanges } from "../going/page/Planned";
 import { issuePriority } from "../issue/issue-priority";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -180,6 +181,7 @@ const renderings = (
             </Link>
           ) : null}
         </span>
+        <PlannedChanges item={row.original.issue.key} />
       </div>
     ),
   },

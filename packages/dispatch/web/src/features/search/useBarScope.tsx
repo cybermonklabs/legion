@@ -15,6 +15,7 @@ import {
   type BarScopeName,
   type BarTargets,
   barTargets,
+  blockReferenceOf,
   issueOfPage,
   readSelectedIssues,
   scopeAtCursor,
@@ -71,7 +72,7 @@ export function useBarScope(): BarScope {
         ? undefined
         : { scope, widen: widens ? () => setScopeLevel("project") : undefined },
     context: {
-      block: targets.block === undefined ? "" : (cursor?.id ?? ""),
+      block: blockReferenceOf(address.pathname, address.search, cursor?.id ?? ""),
       issue: targets.issue ?? "",
       issues: pageIssues,
       path: address.pathname,

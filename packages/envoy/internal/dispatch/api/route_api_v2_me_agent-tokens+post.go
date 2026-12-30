@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight:             sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:             core.SightOwnForAPI,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
 			"to the caller's own scopes except p0, settings and issue-create; a browser's default remains person and approve. " +
@@ -26,14 +27,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the " +
 			"answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and " +
 			"approve scopes.",
-		Handler:  s.createAgentTokenV2,
-		Resource: "agent-tokens", Kind: kindCollection, Key: "{id}",
-		Body:              requestBody{Kind: bodyJSON, Type: createAgentTokenInput{}},
-		Shape:             routeShape{Status: http.StatusCreated, Response: createAgentTokenResponse{}},
-		Scope:             scopeSession,
+		Handler:  (&server{Server: s}).createAgentTokenV2,
+		Resource: "agent-tokens", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createAgentTokenInput{}},
+		Shape:             core.RouteShape{Status: http.StatusCreated, Response: core.CreateAgentTokenResponse{}},
+		Scope:             core.ScopeSessionForAPI,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsRefusal, tokenProjectsMissing,
+			core.UndeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsRefusal, tokenProjectsMissing,
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},

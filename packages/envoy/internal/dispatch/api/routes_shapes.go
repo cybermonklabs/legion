@@ -11,38 +11,9 @@ package api
 
 import (
 	"sort"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-type StatusBody struct {
-	Status      int
-	Body        any
-	Advice      any
-	OtherAdvice []any
-}
-
-type routeShape struct {
-	Status             int
-	Response           any
-	Headers            map[string]string
-	Nullable           bool
-	Also               []routeAnswer
-	Request            any
-	OptionalRequest    bool
-	Multipart          bool
-	Params             any
-	Advice             any
-	OtherAdvice        []any
-	Refusals           []routeAnswer
-	Opaque             string
-	OpaqueContentTypes []string
-	OpaqueRequest      string
-	NoETag             string
-	TaggedAtV1         string
-}
-
-type asOfQuery struct {
-	AsOf string `query:"as_of"`
-}
 
 type issueArtifactsQuery struct {
 	IncludeDeleted bool   `query:"include_deleted"`
@@ -116,16 +87,6 @@ type prioritiesQuery struct {
 type issueResolveQuery struct {
 	Ref  string `query:"ref"`
 	AsOf string `query:"as_of"`
-}
-
-type eventListQuery struct {
-	After        int    `query:"after"`
-	Before       int    `query:"before"`
-	IDs          string `query:"ids"`
-	Order        string `query:"order"`
-	Limit        int    `query:"limit"`
-	ExcludeTypes string `query:"exclude_types"`
-	AsOf         string `query:"as_of"`
 }
 
 type eventLogQuery struct {
@@ -271,10 +232,6 @@ type artifactAsksQuery struct {
 	AsOf  string `query:"as_of"`
 }
 
-type artifactTextQuery struct {
-	Blocks bool `query:"blocks"`
-}
-
 type artifactTextAsOfQuery struct {
 	Blocks bool   `query:"blocks"`
 	AsOf   string `query:"as_of"`
@@ -283,12 +240,6 @@ type artifactTextAsOfQuery struct {
 type artifactChangesQuery struct {
 	From int `query:"from"`
 	To   int `query:"to"`
-}
-
-type artifactVersionQuery struct {
-	Download       bool `query:"download"`
-	Blocks         bool `query:"blocks"`
-	TaskIdentities bool `query:"task-identities"`
 }
 
 type artifactVersionAsOfQuery struct {
@@ -347,16 +298,14 @@ type writePauseQuery struct {
 	Wait string `query:"wait"`
 }
 
-func (shape routeShape) stated() bool { return shape.Status != 0 }
-
-func shapelessRoutes(routes []apiRoute) []string {
+func shapelessRoutes(routes []core.ApiRoute) []string {
 	var shapeless []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		shape := route.Shape
 		switch {
-		case !route.columns:
-			if !shape.stated() {
+		case !route.Columns:
+			if !shape.Stated() {
 				shapeless = append(shapeless, name+": no shape (its declaration's Shape)")
 			}
 		case shape.Status == 0:

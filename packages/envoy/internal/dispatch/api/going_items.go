@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -91,7 +92,7 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 				open = int(*openChildren)
 			}
 			body := texts[key]
-			body.Fields = issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
+			body.Fields = issueFields(core.Deref(status), core.Deref(assignee), open, core.Deref(claimKind), core.Deref(claimID), core.Deref(pulls))
 			texts[key] = body
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
@@ -121,7 +122,7 @@ func issueFields(status, assignee string, openChildren int, claimKind, claimID, 
 func goingHitOf(result displaymodel.SearchResult) going.Hit {
 	snippet := html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(result.Snippet))
 	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet,
-		Block: deref(result.BlockID), Owner: result.Owner}
+		Block: core.Deref(result.BlockID), Owner: result.Owner}
 }
 
 var goingNamedQuery = `select i.key, i.title, i.status from issues i

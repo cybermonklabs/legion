@@ -1,0 +1,66 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+type countedAnswerer struct{ calls atomic.Int64 }
+
+func (c *countedAnswerer) Run(context.Context, going.Request, func(going.Event) error) error {
+	c.calls.Add(1)
+	return nil
+}
+
+func TestWithTheDecisionModelOffTheBarOnlySearches(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	for _, words := range []string{
+		"how many open bugs are there",
+		"close FERRY-1",
+		"the ramp sticks in frost, make it a bug",
+		"why is FERRY-1 late, and close it",
+	} {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: words,
+			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
+		if got := apitest.DecodeBody[api.GoingLineForTest](t, res); got.Line != question.LineSearch || !got.Decided {
+			t.Errorf("with no decision model, %q gives the line %+v, want search, decided: the first hit stays on top", words, got)
+		}
+	}
+}
+
+func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.T) {
+	t.Parallel()
+	answerer := &countedAnswerer{}
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: answerer, PlanningOff: true, Clock: clocktest.Held()})
+	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
+	if api.ServerDepsForTest(rig.Server).Decider != nil {
+		t.Fatal("this test needs a server with no decision model")
+	}
+	response := rig.Ask(t, "alice", map[string]any{"words": "which issues are open?"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask with no decision model: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := apitest.DecodeBody[apitest.AskedRun](t, response)
+	if frames := rig.AwaitTerminal(t, run.ID); len(frames) != 1 ||
+		frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+		t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
+	}
+	if called := answerer.calls.Load(); called != 0 {
+		t.Fatalf("the card called the chat model %d times with the planning off, want none", called)
+	}
+}

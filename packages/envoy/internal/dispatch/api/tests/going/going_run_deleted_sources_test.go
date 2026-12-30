@@ -1,0 +1,362 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func finishes(w core.QuestionWorkForTest, t *testing.T, reply string) {
+	t.Helper()
+	if err := w.Show(t.Context(), question.FrameReply, map[string]string{"text": reply}); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := core.AgentListenerEndForTest(core.QuestionWorkAForTest(&w), t.Context(), agentwire.EndRequest{Run: core.QuestionWorkRunForTest(&w).ID, LeaseToken: core.QuestionWorkRunForTest(&w).LeaseToken, State: agentwire.StateDone}); refusal != nil {
+		t.Fatal(refusal)
+	}
+}
+
+func TestAPostReadBeforeItsDeletionStaysASourceThoughTheHistoryTellsOfTheDeletion(t *testing.T) {
+	t.Parallel()
+	for _, post := range []struct{ kind, list string }{{"comments", "/comments"}, {"messages", "/messages"}} {
+		for _, first := range []string{post.list, "/events"} {
+			t.Run(post.kind+" read from "+first, func(t *testing.T) {
+				t.Parallel()
+				w := testserver.NewCommandWitness(t)
+				issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+				written := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/"+post.kind, map[string]any{"body": "The harbour code is " + apitest.HarbourCode + "."}, "")
+				apitest.RequireCommandStatus(t, "write the post", written, http.StatusCreated)
+				id := apitest.DecodeBody[struct{ ID string }](t, written).ID
+
+				run := w.Claimed(t, w.Bob, "what is the harbour code")
+				testserver.Reads(run, t, "/api/v2/issues/"+issue+first, apitest.HarbourCode)
+				apitest.RequireCommandStatus(t, "delete the post", apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/"+post.kind+"/"+id, nil, ""), http.StatusOK)
+				testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events", ".deleted")
+				finishes(run, t, "The harbour code is "+apitest.HarbourCode+".")
+
+				if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); strings.Contains(reply, apitest.HarbourCode) {
+					t.Errorf("the answer made from a post that is deleted reads %q", reply)
+				}
+				c := w.Converse(t, w.Bob)
+				c.Last = core.QuestionWorkRunForTest(&run).ID
+				if input := c.File(t, "file an issue for that in "+apitest.CommandWitnessProject); strings.Contains(input, apitest.HarbourCode) {
+					t.Error("the words of a deleted post reach the writer of a later change")
+				}
+			})
+		}
+	}
+}
+
+func TestAPostDeletedBeforeTheQuestionWithholdsNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	for _, kind := range []string{"comments", "messages"} {
+		written := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/"+kind, map[string]any{"body": "The harbour code is " + apitest.HarbourCode + "."}, "")
+		apitest.RequireCommandStatus(t, "write the post", written, http.StatusCreated)
+		id := apitest.DecodeBody[struct{ ID string }](t, written).ID
+		apitest.RequireCommandStatus(t, "delete the post", apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/"+kind+"/"+id, nil, ""), http.StatusOK)
+	}
+	run := w.Claimed(t, w.Bob, "what happened on "+issue)
+	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/comments", "deleted_at")
+	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/messages", "deleted_at")
+	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events?limit=2", ".created")
+	testserver.Reads(run, t, "/api/v2/issues/"+issue+"/events", "message.deleted")
+	finishes(run, t, "Two posts were deleted.")
+	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != "Two posts were deleted." {
+		t.Errorf("an answer that read no word of the deleted posts reads %q", reply)
+	}
+}
+
+func TestAnAnswerMadeFromTheListOfPeopleIsWithheldFromARestrictedMember(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@d.example"
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), carol, "restricted", "VAULT")
+	run := w.Claimed(t, w.Bob, "what is Carol's e-mail address")
+	testserver.Reads(run, t, "/api/v1/people", carol)
+	finishes(run, t, "It is "+carol+".")
+	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); !strings.Contains(reply, carol) {
+		t.Fatalf("a member who may read the list of people is answered %q", reply)
+	}
+	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
+	apitest.RequireCommandStatus(t, "the list of people as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v1/people", nil, ""), http.StatusForbidden)
+	if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); strings.Contains(reply, carol) {
+		t.Errorf("a restricted member, who may not read the list of people, is answered %q", reply)
+	}
+}
+
+func TestAnAnswerMadeFromAListOpenToFullMembersIsWithheldFromARestrictedOne(t *testing.T) {
+	t.Parallel()
+	for path, reply := range map[string]string{
+		"/api/v2/projects?limit=200": "The vault is called Harbour code " + apitest.HarbourCode + ".",
+		"/api/v2/priorities":         "VAULT has 1 issue under no priority.",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+			apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, "Harbour code "+apitest.HarbourCode)
+			apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			run := w.Claimed(t, w.Bob, "what does the vault hold")
+			testserver.Reads(run, t, path, "VAULT")
+			finishes(run, t, reply)
+			if got := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); got != reply {
+				t.Fatalf("a full member, whom %s answers, reads %q", path, got)
+			}
+			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
+			apitest.RequireCommandStatus(t, "the list as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), http.StatusForbidden)
+			if got, said := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID), barRunSays(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); got != core.GoingWordsHiddenForTest || strings.Contains(said, reply) {
+				t.Errorf("a restricted member, whom %s refuses, reads %q and the events:\n%s", path, got, said)
+			}
+		})
+	}
+}
+
+func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@d.example"
+	for _, tc := range []struct {
+		name, path, held string
+		lose             func(*testing.T, testserver.CommandWitness)
+	}{
+		{"the list of people, as its reader is restricted", "/api/v1/people", carol, func(t *testing.T, w testserver.CommandWitness) {
+			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
+		}},
+		{"a count of every project's issues, as one turns private", "/api/v2/issues?limit=1&offset=2", `"total":2`, func(t *testing.T, w testserver.CommandWitness) {
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), carol, "restricted", "VAULT")
+			run := w.Claimed(t, w.Bob, "what is there")
+			path, _, _ := strings.Cut(tc.path, "?")
+			w.DuringEachReadOf(path, func() { tc.lose(t, w) })
+			testserver.Reads(run, t, tc.path, tc.held)
+			finishes(run, t, "It holds "+tc.held+".")
+			if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != core.GoingWordsHiddenForTest {
+				t.Errorf("an answer from what bob lost while it was read is shown to him: %q", reply)
+			}
+		})
+	}
+}
+
+func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode)
+	run, decided, writer := w.Claimed(t, w.Bob, "what is the harbour code"), 0, &apitest.RecordedWriter{Answer: apitest.HarbourAnswer}
+	provider := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+		decided++
+		_, _ = out.Write([]byte(`{"model":"jev-test","answers":{"asks":{"type":"noul","noul":1}},"usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	testcleanup.Add(t, provider.Close)
+	api.ServerDepsForTest(w.Server).ChangeWriter = writer
+	api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}})
+	testserver.Reads(run, t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
+	calls := map[string]func() error{
+		"the writer of a change": func() error {
+			_, err := core.QuestionWorkChangeWorkForTest(&run).Write(t.Context(), "rules", apitest.HarbourCode)
+			return err
+		},
+		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", apitest.HarbourCode, nil); return err },
+		"the decision model": func() error {
+			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+apitest.HarbourCode+`"}`), question.AsksQuestions())
+			return err
+		},
+	}
+	for name, call := range calls {
+		if err := call(); err != nil {
+			t.Fatalf("while bob sees VAULT %s is refused: %v", name, err)
+		}
+	}
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	written, judged := writer.Count(), decided
+	for name, call := range calls {
+		var refusal *agentwire.Error
+		if err := call(); !errors.As(err, &refusal) || refusal.Reason != core.GoingGrantSourceLostForTest {
+			t.Errorf("after bob lost VAULT %s answers %v, want %s", name, err, core.GoingGrantSourceLostForTest)
+		}
+	}
+	if written != 2 || judged != 1 || writer.Count() != written || decided != judged {
+		t.Errorf("the writers were asked %d times and then %d, the decision model %d and then %d", written, writer.Count(), judged, decided)
+	}
+}
+
+func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
+	t.Parallel()
+	for sender, send := range map[string]func(context.Context, core.QuestionWorkForTest) error{
+		"a decision": func(ctx context.Context, run core.QuestionWorkForTest) error {
+			_, err := run.Decide(ctx, json.RawMessage(`{"request":"`+apitest.HarbourCode+`"}`), question.AsksQuestions())
+			return err
+		},
+		"the words of a change": func(ctx context.Context, run core.QuestionWorkForTest) error {
+			_, err := core.QuestionWorkChangeWorkForTest(&run).Write(ctx, "Write a title.", apitest.HarbourCode)
+			return err
+		},
+		"the words of an answer": func(ctx context.Context, run core.QuestionWorkForTest) error {
+			_, err := run.Write(ctx, "Answer the question.", apitest.HarbourCode, func(string) error { return nil })
+			return err
+		},
+	} {
+		for _, lost := range []bool{false, true} {
+			t.Run(sender+map[bool]string{true: " after a source is lost", false: " while the sources are seen"}[lost], func(t *testing.T) {
+				t.Parallel()
+				w := testserver.NewCommandWitness(t)
+				testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+				testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode)
+				run := w.Claimed(t, w.Bob, "what is the harbour code")
+				testserver.Reads(run, t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
+				var asked atomic.Int32
+				provider := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+					if asked.Add(1) == 1 && lost {
+						w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+					}
+					out.Header().Set("Retry-After", "0")
+					out.WriteHeader(http.StatusTooManyRequests)
+				}))
+				testcleanup.Add(t, provider.Close)
+				served := func(kind agentloop.Kind) agentloop.Model {
+					return agentloop.Model{ID: "going-test-deployment", Endpoint: agentloop.Endpoint{
+						Kind: kind, BaseURL: provider.URL, Token: func(context.Context) (string, error) { return goingModelBearer, nil },
+					}}
+				}
+				answerer, err := going.NewAnswerer(going.AnswererConfig{Model: served(agentloop.OpenAIChat)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 5 * time.Second, Model: served(agentloop.SystemOne)})
+				api.ServerDepsForTest(w.Server).ChangeWriter = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
+				api.ServerDepsForTest(w.Server).Answerer = answerer
+				ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+				defer stop()
+				err = send(ctx, run)
+				var refusal *agentwire.Error
+				gone := errors.As(err, &refusal) && refusal.Reason == core.GoingGrantSourceLostForTest
+				if got := asked.Load(); gone != lost || (lost && got != 1) || (!lost && got < 2) {
+					t.Errorf("the model is asked %d times and the run is told %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
+	t.Parallel()
+	for line, words := range map[string]string{"do": "file an issue for that in " + apitest.CommandWitnessProject, "ask": "and who wrote it"} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode)
+			first := w.Claimed(t, w.Bob, "what is the harbour code")
+			testserver.Reads(first, t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
+			finishes(first, t, apitest.HarbourAnswer)
+			w.DuringEachReadOf("/api/v2/projects", func() { w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice) })
+			c := w.Converse(t, w.Bob)
+			c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
+			c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
+			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: words, Line: line, Continues: core.QuestionWorkRunForTest(&first).ID})
+			ended := testwait.Until(t, "the run to stop or to make something", func() (string, bool) {
+				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
+				apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
+				got := apitest.DecodeBody[struct {
+					State  string `json:"state"`
+					Reason string `json:"stop_reason"`
+				}](t, read)
+				return got.State + " " + got.Reason, slices.Contains([]string{"waiting", "done", "failed", "stopped"}, got.State)
+			})
+			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+core.GoingGrantSourceLostForTest {
+				t.Errorf("the run is %q, and its writer was given:\n%s", ended, given)
+			}
+		})
+	}
+}
+
+func TestAPlansSummaryIsWithheldWithTheWordsItWasMadeFrom(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	path := w.PlanFromTheVault(t, "Harbour code "+apitest.HarbourCode, "Ferry work rewritten")
+	if before := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, ""); !strings.Contains(before.Body.String(), apitest.HarbourCode) {
+		t.Fatalf("the plan does not show its summary: %s", before.Body)
+	}
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	after := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
+	apitest.RequireCommandStatus(t, "read the plan", after, http.StatusOK)
+	if strings.Contains(after.Body.String(), apitest.HarbourCode) || !strings.Contains(after.Body.String(), core.GoingPlanSummaryWordsForTest) {
+		t.Errorf("a plan made from an issue its person no longer sees reads %s", after.Body)
+	}
+}
+
+func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *testing.T) {
+	t.Parallel()
+	for name, lost := range map[string]bool{"kept": false, "lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			path := w.PlanFromTheVault(t, "Changes 1 issue", "Harbour code "+apitest.HarbourCode)
+			api.ServerAgentSocketsForTest(w.Server).Add(1)
+			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
+			apitest.RequireCommandStatus(t, "read the plan", read, http.StatusOK)
+			apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Bob, path, apitest.DecodeBody[goingplan.Plan](t, read)), http.StatusOK)
+			writes, called := (*api.ServerGoingWritesForTest(w.Server)), false
+			between := http.NewServeMux()
+			between.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				called = true
+				if lost {
+					w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+				}
+				writes.ServeHTTP(out, r)
+			})
+			(*api.ServerGoingWritesForTest(w.Server)) = between
+			w.PlannerCarriesOut(t, 0)
+			var title string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = 'FERRY-1'`).Scan(&title); err != nil {
+				t.Fatal(err)
+			}
+			if !called || strings.Contains(title, apitest.HarbourCode) == lost {
+				t.Fatalf("the write was reached: %v, and the title is %q", called, title)
+			}
+			done := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
+			apitest.RequireCommandStatus(t, "read the plan again", done, http.StatusOK)
+			if state, want := apitest.DecodeBody[goingplan.Plan](t, done).Rows[0].State, map[bool]string{false: "done", true: "skipped"}[lost]; state != want {
+				t.Errorf("the change is %s, want %s", state, want)
+			}
+		})
+	}
+}

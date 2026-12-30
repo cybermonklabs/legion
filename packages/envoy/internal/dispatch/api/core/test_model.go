@@ -1,0 +1,31 @@
+package core
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+)
+
+const TestModelHeader = "Dispatch-Test-Model"
+
+var TestModelRefusal = apicode.Refusal{Condition: apicode.TestModelUnserved, Code: apicode.TestModelRefused}
+
+func (s *Server) RequestModel(r *http.Request, base reviewer.Model) (reviewer.Model, error) {
+	name := strings.TrimSpace(r.Header.Get(TestModelHeader))
+	if name == "" {
+		return base, nil
+	}
+	if !s.Deps.TestHooksEnabled {
+		return reviewer.Model{}, Errorf(apicode.TestModelRefused,
+			"the %s header names a test model, and this server runs without its test hooks (DISPATCH_TEST_HOOKS=1)", TestModelHeader)
+	}
+	chosen, ok := s.Deps.TestModels[name]
+	if !ok {
+		return reviewer.Model{}, Errorf(apicode.TestModelRefused,
+			"the %s header names %q, which DISPATCH_TEST_MODELS does not list", TestModelHeader, name)
+	}
+	base.Model, base.Pace = chosen.Model, chosen.Pace
+	return base, nil
+}
