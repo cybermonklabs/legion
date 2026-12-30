@@ -394,6 +394,7 @@ func TestTheTailscaleBindingIsOnePairSetWithItsTokenFile(t *testing.T) {
 		secret + "=" + client + " OTHER_TOKEN=" + client,
 		secret + "=" + client + "," + client,
 		secret + "=" + key,
+		key + "=" + secret,
 		key,
 	} {
 		_, err := load(pair, "/run/tailscale/token")

@@ -1438,9 +1438,8 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
 // intermediate. retry is the one retry policy and process-wide retry budget of the minters
-// that retry a call over HTTP: the GitHub App, Google login, Google service account, Tailscale
-// federation and Slack login minters, and the azure-login minter's calls to the cluster's
-// Kubernetes API (main's is
+// that retry a call over HTTP: the GitHub App, Google login, Google service account and Slack
+// login minters, and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS

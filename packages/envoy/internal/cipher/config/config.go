@@ -1977,7 +1977,7 @@ func parseTailscaleFederationSecret(setting, value string) (secrets.TailscaleBin
 		return secrets.TailscaleBinding{}, fmt.Errorf("%s must be one <SECRET NAME>=<client id> pair, such as TAILNET_READ_TOKEN=exampleCNTRL-exampleCNTRL", setting)
 	}
 	if _, err := policy.NameToSlug(name); err != nil {
-		return secrets.TailscaleBinding{}, fmt.Errorf("%s names the secret %q, which is %w: write the stored secret's name as a session would ask for it, such as TAILNET_READ_TOKEN, not its store id or its slug", setting, name, err)
+		return secrets.TailscaleBinding{}, fmt.Errorf("%s must be one <SECRET NAME>=<client id> pair, and its left side, which is not printed, is %w: write the stored secret's name as a session would ask for it, such as TAILNET_READ_TOKEN, not its store id or its slug", setting, err)
 	}
 	if !secrets.ValidTailscaleClientID(clientID) {
 		return secrets.TailscaleBinding{}, fmt.Errorf("%s must bind %s to the client id of one Tailscale federated identity, letters, digits and '-', and no tskey- key", setting, name)

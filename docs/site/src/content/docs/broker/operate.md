@@ -4737,7 +4737,7 @@ read from HTTP `429` alone; its diagnostic body can echo a ServiceAccount name.
 The broker does not retry a `4xx` that is no
 `408` and no rate limit, a call whose request its caller ended, an answer larger than the minter
 reads, or a `2xx` or `3xx` answer other than the one the call asked for. The exchange of an
-`anthropic-federation` or a `tailscale-federation` secret is sent once, whatever the answer and also
+`anthropic-federation` or a `tailscale-federation` secret is not sent again, whatever the answer and also
 when none comes. One more call is not
 retried: the GitHub token request that the check of a GitHub profile before the approval request
 makes, once it was sent and got no answer, since GitHub may have received it whole and minted a

@@ -1980,8 +1980,9 @@ The broker evaluates every name
   [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation),
   `{"client_id": "<client id>"}`, and holds nothing else: a value with another field, and a client
   id that is a Tailscale key (`tskey-…`), is refused. For each release the broker reads its own
-  projected Kubernetes token from the file `BROKER_TAILSCALE_TOKEN_FILE` names, trades it once at
-  Tailscale's `POST /api/v2/oauth/token-exchange`, and returns the bare access token. The deployment
+  projected Kubernetes token from the file `BROKER_TAILSCALE_TOKEN_FILE` names, trades it at
+  Tailscale's `POST /api/v2/oauth/token-exchange`, which it does not send again after a failure, and
+  returns the bare access token. The deployment
   chooses the client id, not the value: `BROKER_TAILSCALE_FEDERATION_SECRET` binds the one secret of
   the type to it by the secret's name, and any other secret, or another client id in the bound one,
   mints nothing. The federated
@@ -2004,7 +2005,7 @@ The broker evaluates every name
   earlier, rather than asking again for each use. A deleted type
   secret stops releasing as any deleted secret does. A call to GitHub or Google that
   answers a 5xx or a rate limit, or gets no answer, is attempted up to three times within the release
-  ([the mint retry](/legion/broker/operate/#the-mint-retry)); a Tailscale exchange is sent once. A release GitHub, Google or
+  ([the mint retry](/legion/broker/operate/#the-mint-retry)); a Tailscale exchange is not sent again. A release GitHub, Google or
   Tailscale refuses, such as a Google login that needs a new sign-in, is refused `MINT_FAILED` with
   the upstream's
   HTTP status code, Google's `invalid_rapt` or `rapt_required` subtype (any other is named
