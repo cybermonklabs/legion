@@ -778,8 +778,8 @@ func TestARerankedSearchReadsThePlanNeedsOfItsPageAlone(t *testing.T) {
 		}
 		reads.take()
 		response := rig.Send(t, apitest.ScopedToken, http.MethodGet, fmt.Sprintf("/api/v1/search/results?q=orrery&limit=%d", limit), nil)
-		deps.Store = rig.Database
 		api.ServerDetachedForTest(rig.Served).Wait()
+		deps.Store = rig.Database
 		statements, sent := reads.take()
 		return response, statements, sent
 	}
