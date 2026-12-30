@@ -51,6 +51,7 @@ func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 	cmd.Env = append(testrepo.Env(withoutPodEnv(cmd.Environ())),
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"GOENV=off",
 		"XDG_STATE_HOME="+filepath.Join(home, "state"),
 	)
 	return cmd
