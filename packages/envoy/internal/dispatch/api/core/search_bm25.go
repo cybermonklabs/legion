@@ -1008,8 +1008,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 }
 
 func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64) (read searchBM25Read, ran bool, err error) {
-	parameters.matched = matched
-	path, statement, names, err := parameters.candidateRead(ctx, tx, engine)
+	path, statement, names, err := parameters.candidateRead(ctx, tx, engine, matched)
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
@@ -1029,12 +1028,12 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	return answered, true, nil
 }
 
-func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine) (path, read string, names bool, err error) {
+func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine searchEngine, matched *int64) (path, read string, names bool, err error) {
 	if p.builtin {
 		read, names = p.builtinRead()
 		return searchBuiltinPath, read, names, nil
 	}
-	ranked, err := searchBM25PathFor(ctx, tx, p, engine)
+	ranked, err := searchBM25PathFor(ctx, tx, p, engine, matched)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -1073,9 +1072,9 @@ func (p SearchParameters) bm25Count() string {
 	return count
 }
 
-func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) (searchBM25Path, error) {
+func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, matched *int64) (searchBM25Path, error) {
 	switch {
-	case parameters.readsAuthorItems():
+	case parameters.readsAuthorItems(matched):
 		return searchBM25Author, nil
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil

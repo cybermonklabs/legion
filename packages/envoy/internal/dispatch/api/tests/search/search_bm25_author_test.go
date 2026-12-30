@@ -143,12 +143,12 @@ func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 		{"every kind, a count that ended at its cap", 0, core.SearchTotalCapForTest + 1, false},
 	} {
 		parameters := authorSearch("lantern keeper", "bob")
-		(*core.SearchParametersKindsForTest(&parameters)), (*core.SearchParametersMatchedForTest(&parameters)) = row.kinds, &row.matched
-		if got := core.SearchParametersReadsAuthorItemsForTest(parameters); got != row.want {
+		(*core.SearchParametersKindsForTest(&parameters)) = row.kinds
+		if got := core.SearchParametersReadsAuthorItemsForTest(parameters, &row.matched); got != row.want {
 			t.Errorf("%s: %d matches read the author's items: %t, want %t", row.name, row.matched, got, row.want)
 		}
 	}
-	if uncounted := authorSearch("lantern keeper", "bob"); core.SearchParametersReadsAuthorItemsForTest(uncounted) {
+	if core.SearchParametersReadsAuthorItemsForTest(authorSearch("lantern keeper", "bob"), nil) {
 		t.Error("a search whose matches were not counted reads the author's items")
 	}
 }

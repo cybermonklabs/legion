@@ -331,7 +331,9 @@ type slowBroadenedSearch struct {
 	*firstReadAhead
 	countTakes              time.Duration
 	countSleeps, readSleeps string
+	started                 time.Time
 	timeout, counted        atomic.Int64
+	countedAfter            atomic.Int64
 }
 
 const broadenedReadSleeps = "dispatch_test.broadened_read_sleeps"
@@ -354,6 +356,7 @@ func (d *slowBroadenedSearch) TraceBatchStart(ctx context.Context, conn *pgx.Con
 	for _, queued := range data.Batch.QueuedQueries {
 		if d.moved.Load() && strings.HasPrefix(queued.SQL, count) {
 			if d.counted.CompareAndSwap(0, d.timeout.Load()) {
+				d.countedAfter.Store(time.Since(d.started).Milliseconds())
 				d.ahead.Add(int64(d.countTakes))
 			}
 			queued.SQL = "select count(*) from (select pg_sleep(" + d.countSleeps + ")) held, (" + strings.TrimPrefix(queued.SQL, count)
@@ -403,10 +406,12 @@ func TestAnAuthorsBroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) 
 				query.Set("author", "alice")
 				query.Set("kind", "comment")
 				query.Set("keywords_only", keywordsOnly)
+				slow.started = time.Now()
 				response := apitest.ServeSearch(w.handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", ""))
 				left := (api.ServerStatementBoundForTest(w.served) - row.firstTakes).Milliseconds()
-				if timeout := slow.counted.Load(); timeout == 0 || timeout > left {
-					t.Errorf("the broadened search's count ran under a timeout of %d ms, want one, of at most the %d ms left after the first read", timeout, left)
+				least := (left - slow.countedAfter.Load()) * 3 / 4
+				if timeout := slow.counted.Load(); timeout < least || timeout > left {
+					t.Errorf("the broadened search's count ran under a timeout of %d ms, want all that the first read left: between %d and %d ms", timeout, least, left)
 				}
 				if !row.finds {
 					if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) {

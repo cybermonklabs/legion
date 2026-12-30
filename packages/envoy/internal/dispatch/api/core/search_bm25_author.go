@@ -29,14 +29,14 @@ func (p SearchParameters) countsAuthorFirst() bool {
 	return p.Author != "" && !p.missingIndexes.Has(store.SearchAuthorIndex) && !p.missingIndexes.Has(searchBM25CountIndex)
 }
 
-func (p SearchParameters) readsAuthorItems() bool {
-	if p.matched == nil {
+func (p SearchParameters) readsAuthorItems(matched *int64) bool {
+	if matched == nil {
 		return false
 	}
 	if len(SearchIndexedKinds)-bits.OnesCount8(uint8(p.Kinds.candidateKinds())) == 1 {
-		return *p.matched <= searchBM25ConditionCutoff
+		return *matched <= searchBM25ConditionCutoff
 	}
-	return *p.matched <= searchTotalCap
+	return *matched <= searchTotalCap
 }
 
 func searchBM25AuthorFilter(p searchBM25Params) string {

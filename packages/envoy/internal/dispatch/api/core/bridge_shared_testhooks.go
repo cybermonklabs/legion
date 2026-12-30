@@ -1279,8 +1279,6 @@ func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.
 
 func SearchParametersLimitForTest(v *SearchParameters) *int { return &v.Limit }
 
-func SearchParametersMatchedForTest(v *SearchParameters) **int64 { return &v.matched }
-
 func SearchParametersOffsetForTest(v *SearchParameters) *int { return &v.Offset }
 
 var SearchParametersReadScanForTest = SearchParameters.readScan
