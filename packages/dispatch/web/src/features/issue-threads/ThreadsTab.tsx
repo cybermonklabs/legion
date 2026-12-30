@@ -26,6 +26,7 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type ButtonRead, useReadButton } from "../../components/read-button";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -590,6 +591,11 @@ export default function ThreadsTab({
   const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
+  const jumpLeft = useFocusHandOff(() =>
+    box !== null && focusFell()
+      ? (box.querySelector<HTMLElement>(`${LIST} [data-inbox-row]`) ?? listOf(box))
+      : null
+  );
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -728,6 +734,7 @@ export default function ThreadsTab({
                 }
                 newest.focus();
               }}
+              ref={jumpLeft}
               variant="primary"
             >
               {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}

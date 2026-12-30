@@ -816,6 +816,12 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     );
     await expect(jump).toHaveCount(0);
 
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await jump.press("Enter");
+    await expect(jump).toHaveCount(0);
+    await expect(page.locator("[data-turn]").first()).toBeFocused();
+    await expect(tail).toBeInViewport();
+
     const screenshot = testInfo.outputPath("conversation-follow-latest.png");
     await page.screenshot({ path: screenshot });
     await testInfo.attach("conversation follow latest", {

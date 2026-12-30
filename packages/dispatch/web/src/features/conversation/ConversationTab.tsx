@@ -21,7 +21,7 @@ import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
-import { firstFocusableIn } from "../../components/focus-place";
+import { firstFocusableIn, focusLost, ownStopOf } from "../../components/focus-place";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -371,6 +371,10 @@ export const ConversationTab = memo(function ConversationTab({
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
+  const jumpLeft = useFocusHandOff(() => {
+    const newest = turnList?.querySelector<HTMLElement>("[data-turn]") ?? turnList;
+    return newest !== null && focusLost() ? ownStopOf(newest) : null;
+  });
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
@@ -574,15 +578,17 @@ export const ConversationTab = memo(function ConversationTab({
           </div>
           {}
           {jumpShown ? (
-            <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+            <div className="contents" ref={jumpLeft}>
+              <button
+                className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+                data-testid="jump-to-latest"
+                onClick={follow.jumpToLatest}
+                ref={jumpRef}
+                type="button"
+              >
+                Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+              </button>
+            </div>
           ) : null}
           {}
           {failures.map((failure) => (

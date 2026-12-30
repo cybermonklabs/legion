@@ -1486,10 +1486,17 @@ test("away from the top of the list, Jump to latest counts the threads since the
         await page.unroute(readMark);
         await Promise.all(held.map((route) => route.continue()));
       }
+      const firstRow = list(page).locator("[data-inbox-row]").first();
       await jumpTo.click();
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
-      await expect(list(page).locator("[data-inbox-row]").first()).toBeFocused();
+      await expect(firstRow).toBeFocused();
       await expect(jumpTo).toHaveCount(0);
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await jumpTo.press("Home");
+      await expect(jumpTo).toHaveCount(0);
+      await expect(firstRow).toBeFocused();
       if (width === 1440) {
         await expect
           .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {

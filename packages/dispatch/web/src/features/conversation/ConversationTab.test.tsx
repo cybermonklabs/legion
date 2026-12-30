@@ -2888,6 +2888,47 @@ test(
   })
 );
 
+test(
+  "Jump to latest pressed with Enter leaves the focus on the newest turn it scrolls to",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const stub = stubLists({
+      comments: [comment("comment-1", { body: "The newest comment" })],
+      unread: [],
+    });
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, newQueryClient()));
+
+    try {
+      await screen.findByText("The newest comment");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      const jump = await screen.findByTestId("jump-to-latest");
+      act(() => jump.focus());
+      await user.keyboard("{Enter}");
+      expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      await waitFor(() => expect(jump.isConnected).toBe(false));
+
+      expect(document.activeElement?.getAttribute("data-turn")).toBe("comment:comment-1");
+      expect(window.scrollY).toBe(RESTING_SCROLL_Y);
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
 async function theLookupAnswers(known: Mock<typeof api.getKnownSessions>): Promise<void> {
   await waitFor(() => expect(known).toHaveBeenCalled());
   await act(async () => {

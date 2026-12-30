@@ -553,6 +553,10 @@ function stubThreadsReads(failing: readonly ThreadsRead[], replies: readonly MyR
 async function drawThreadsWith(control: string, search = "") {
   const client = appQueryClient();
   clients.push(client);
+  restores.push(
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getIssueEvents").mockResolvedValue([])
+  );
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
@@ -2047,6 +2051,35 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull()
   );
+});
+
+test("Home on a focused Jump to latest leaves the focus on the list's first row", async () => {
+  const user = userEvent.setup();
+  drawThreads(seededClient({ comments: [commentThread("c-5", 5), commentThread("c-4", 4)] }));
+  const first = await rowDrawn("reply:c-5");
+  const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  if (scroller === null) throw new Error("the tab has no list scroller");
+  let scrollTop = 600;
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (top: number) => {
+      scrollTop = top;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+    },
+  });
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  act(() => jumpTo.focus());
+  await user.keyboard("{Home}");
+  await waitFor(() => expect(jumpTo.isConnected).toBe(false));
+
+  expect(scrollTop).toBe(0);
+  expect(document.activeElement).toBe(first);
 });
 
 test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {

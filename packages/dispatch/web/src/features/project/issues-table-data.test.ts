@@ -136,7 +136,9 @@ test("the rows of a whole read stay when a later page of the next one gets no an
     laterPage(noAnswer()),
     async () => rows,
   ]);
-  const { result } = renderPages();
+  const { result } = renderPages(
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
   await waitFor(() => expect(result.current.allIn).toBe(true));
   const seen: unknown[] = [];
   for (let read = 0; read < 4; read += 1) {
