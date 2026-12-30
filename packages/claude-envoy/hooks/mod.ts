@@ -105,19 +105,29 @@ function shortened(_key: string, value: unknown): unknown {
   return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
 }
 
-function postedEvent(event: ModEvent): string {
-  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
-  const whole = JSON.stringify(event)
-  if (event.kind !== "append" || fits(whole)) return whole
+function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
+  const note = { type: "text", text: leftOut(chars) } as const
+  if (event.kind === "step") return [event, { ...event, parts: [note] }]
+  if (event.kind !== "append") return [event]
   const holding = (content: readonly ModContentBlock[]): ModEvent => ({
     ...event,
     message: { ...event.message, content },
   })
   const light = holding(event.message.content.map(withoutBytes))
-  for (const text of [JSON.stringify(light), JSON.stringify(light, shortened)]) {
+  return [light, holding([note])]
+}
+
+function postedEvent(event: ModEvent): string {
+  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
+  let text = JSON.stringify(event)
+  if (fits(text)) return text
+  for (const form of smallerForms(event, text.length)) {
+    text = JSON.stringify(form)
+    if (fits(text)) return text
+    text = JSON.stringify(form, shortened)
     if (fits(text)) return text
   }
-  return JSON.stringify(holding([{ type: "text", text: leftOut(whole.length) }]), shortened)
+  return text
 }
 
 interface ModHost extends WriterHost {

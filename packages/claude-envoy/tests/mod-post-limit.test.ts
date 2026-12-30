@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test } from "bun:test"
 import { rm } from "node:fs/promises"
 import { settled, until } from "@legion/test-fixtures/wait"
-import type { EngineInterface, HttpInit, On } from "claude-code"
+import type { EngineInterface, HttpInit, On, TurnStepChunk } from "claude-code"
 import type { register } from "../hooks/mod"
 import {
   MOD_MIN_CLAUDE_VERSION,
@@ -20,6 +20,12 @@ const OWN_MOD = "../hooks/mod.ts?mod-post-limit"
 let mods = 0
 
 type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
+
+type StepHook = (
+  $: EngineInterface,
+  e: unknown,
+  next: () => AsyncIterable<TurnStepChunk> & { readonly result: Promise<unknown> },
+) => AsyncIterable<TurnStepChunk>
 
 interface HeldPost {
   readonly reached: PromiseWithResolvers<void>
@@ -123,6 +129,18 @@ async function startMod() {
         content: [{ type: "tool_result", tool_use_id: `call-${uuid}`, content }],
       },
     })
+  const step = async (turnId: string, chunks: readonly TurnStepChunk[]) => {
+    const hook = hooks.get("turn.step") as StepHook
+    const next = () =>
+      Object.assign(
+        (async function* () {
+          yield* chunks
+        })(),
+        { result: Promise.resolve({ stopReason: "end_turn" }) },
+      )
+    for await (const _chunk of hook(engine, { turnId, index: 0, model: "claude-opus-5-5" }, next)) {
+    }
+  }
   const turnOf = async (turnId: string, inside: () => Promise<void>): Promise<ModEvent[]> => {
     const held = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
     hold = held
@@ -145,7 +163,7 @@ async function startMod() {
     )
     return events.filter((event) => event.kind !== "hello" && event.kind !== "model")
   }
-  return { posted, refused, toolResult, turnOf }
+  return { posted, refused, step, toolResult, turnOf }
 }
 
 function shown(event: ModEvent): string {
@@ -273,6 +291,49 @@ test("a row that shortening does not bring under the limit arrives as one text t
     message: {
       content: [{ type: "text", text: expect.stringMatching(/^\[9\d{6} characters left out\]$/) }],
     },
+  })
+  expect(refused).toEqual([])
+})
+
+function lastStep(events: readonly ModEvent[]) {
+  return events.filter((event) => event.kind === "step").at(-1)
+}
+
+test("the last snapshot of a step whose text is over the limit arrives shortened and says so", async () => {
+  const { refused, step, turnOf } = await startMod()
+  const chunks = Array.from(
+    { length: 256 },
+    (): TurnStepChunk => ({ kind: "text", index: 0, text: "a".repeat(16_384) }),
+  )
+
+  const arrived = await turnOf("long", () => step("long", chunks))
+
+  expect(arrived.map(shown).slice(-2)).toEqual(["turn-complete long", "turn-start after"])
+  expect(lastStep(arrived)).toMatchObject({
+    done: true,
+    stopReason: "end_turn",
+    parts: [
+      {
+        type: "text",
+        text: `${"a".repeat(65_536)}\n[${256 * 16_384 - 65_536 - 1_024} characters left out]\n${"a".repeat(1_024)}`,
+      },
+    ],
+  })
+  expect(refused).toEqual([])
+})
+
+test("the last snapshot of a step of too many long parts arrives as one text that names its size", async () => {
+  const { refused, step, turnOf } = await startMod()
+  const chunks = Array.from(
+    { length: 100 },
+    (_, index): TurnStepChunk => ({ kind: "text", index, text: "a".repeat(60_000) }),
+  )
+
+  const arrived = await turnOf("many", () => step("many", chunks))
+
+  expect(lastStep(arrived)).toMatchObject({
+    done: true,
+    parts: [{ type: "text", text: expect.stringMatching(/^\[6\d{6} characters left out\]$/) }],
   })
   expect(refused).toEqual([])
 })
