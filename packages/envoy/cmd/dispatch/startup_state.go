@@ -59,6 +59,7 @@ type startupState struct {
 	holdStop     bool
 	ctx          context.Context
 	cancel       context.CancelFunc
+	cancelWork   context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
