@@ -1541,6 +1541,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -1578,6 +1579,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
@@ -2427,6 +2429,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
