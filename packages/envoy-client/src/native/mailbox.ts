@@ -19,7 +19,7 @@ export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined }
 export interface Mailbox {
   readonly session: string;
   readonly store?: string;
-  readonly leftStores: ReadonlySet<string>;
+  readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
   readonly otherStore?: string;
   readonly reading: "none" | "stands" | "again";
   readonly version: number;
@@ -62,7 +62,7 @@ export interface Unfinished {
 export function newMailbox(session: string): Mailbox {
   return {
     session,
-    leftStores: new Set(),
+    leftStores: new Map(),
     reading: "none",
     version: 0,
     number: { seq: 0n, log_seq: 0n, log_id: "" },
@@ -112,15 +112,20 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
   return move(state, store);
 }
 
+/** Each mailbox that was left keeps the numbers of what is unfinished there: a page can lead back to it. */
 function move(state: Mailbox, store: string): Mailbox {
+  const leftStores = new Map(state.leftStores);
+  leftStores.delete(store);
+  if (state.store !== undefined)
+    leftStores.set(
+      state.store,
+      state.passed.filter((one) => isUnfinished(state, one))
+    );
   return {
     ...newMailbox(state.session),
     store,
-    leftStores: new Set(
-      [...state.leftStores, ...(state.store === undefined ? [] : [state.store])].filter(
-        (left) => left !== store
-      )
-    ),
+    leftStores,
+    passed: state.leftStores.get(store) ?? [],
     ...(state.otherStore === undefined || state.otherStore === store
       ? {}
       : { otherStore: state.otherStore }),

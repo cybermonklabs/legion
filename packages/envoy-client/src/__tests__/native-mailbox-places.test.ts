@@ -409,3 +409,16 @@ describe("rule 3: after a recovery one read goes, although nothing is unread", (
     expect(readWanted(state, FREE)).toBeUndefined();
   });
 });
+
+for (const isDone of [false, true])
+  test(`the own place stays below a copy that the host has open, also after a way over another mailbox${isDone ? ", and passes it once the host is done" : ""}`, () => {
+    const open = complete(started(copy(1, "x"), copy(2, "y")), "y", true);
+    const moved = otherMailbox(open, "m2");
+    expect(moved.leftStores.get("m1")?.map(({ message_id }) => message_id)).toEqual(["x"]);
+    const asked = read(moved);
+    const away = isDone ? complete(moved, "x", true) : moved;
+    const back = answer(away, asked, [], 1, { store: "m1", keep: ["x"] }).state;
+    expect(back.store).toBe("m1");
+    expect(place(back)?.seq).toBe(isDone ? 1n : undefined);
+    expect(place(complete(back, "x", true))?.seq).toBe(1n);
+  });
