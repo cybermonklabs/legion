@@ -40,7 +40,7 @@ export class WishJudge {
   #wishes: readonly TopicChange[] = [];
   readonly #settled = new Set<string>();
   readonly #unsaved = new Map<number, Unsaved>();
-  readonly #refusals = new Map<number, readonly SessionTopicRefusal[]>();
+  readonly #refusals = new Map<string, SessionTopicRefusal>();
   readonly #waits = new Map<string, Wait>();
   #clock = 0;
 
@@ -116,31 +116,33 @@ export class WishJudge {
 
   wants(word: TopicChange): void {
     this.#wishes = [...this.#wishes, word];
+    this.#refusals.delete(word.topic);
     if (word.kind === "unfollow") this.#waits.delete(word.topic);
   }
 
   gives(words: readonly TopicChange[]): void {
     const made = words.filter(({ id }) => !this.#wishes.some((wish) => wish.id === id));
     this.#wishes = [...made, ...this.#wishes];
+    for (const { topic } of words) this.#refusals.delete(topic);
   }
 
-  carries(
-    { add, remove, whole, base }: ListCall,
-    last?: Sent,
-    given?: ReadonlySet<string>
-  ): Carried {
+  isOnList(topics: readonly string[]): void {
+    for (const topic of topics) this.#refusals.delete(topic);
+  }
+
+  carries({ add, remove, whole }: ListCall, last?: Sent, given?: ReadonlySet<string>): Carried {
     const wishes = new Set<string>();
     const newer = new Set<string>();
     const takes = (kind: TopicChange["kind"], topic: string, before?: readonly string[]): void => {
       const words = this.waiting.filter((wish) => wish.topic === topic);
       const isOwn = (wish: TopicChange): boolean =>
-        wish.kind === kind && (given === undefined || !whole || given.has(wish.id));
+        wish.kind === kind && (given === undefined || given.has(wish.id));
       const index = words.map(isOwn).lastIndexOf(true);
       const own = words.slice(0, index + 1);
       const isRepeated = before?.includes(topic) === true;
       for (const { id } of own) (!isRepeated || last?.wishes.has(id) ? wishes : newer).add(id);
     };
-    if (whole && base !== null) return { wishes, newer };
+    if (whole && given === undefined) return { wishes, newer };
     for (const topic of add) takes("follow", topic, last?.call.add);
     for (const topic of remove) takes("unfollow", topic, last?.call.remove);
     return { wishes, newer };
@@ -152,16 +154,14 @@ export class WishJudge {
   }
 
   settles(
-    { call, wishes, newer }: Sent,
+    { call, wishes, newer, given }: Sent,
     { later, refused }: Stored,
     explained: Set<string>,
     hasSaved: (topic: string) => boolean
   ): void {
-    const isRemembered = call.whole && call.base !== null;
+    const isRemembered = call.whole && given === undefined;
     const waits = new Set(later?.topics);
-    for (const [topic, wait] of [...this.#waits].filter(([one]) => call.add.includes(one)))
-      if (isRemembered) this.#waits.set(topic, { ...wait, from: this.#clock });
-      else this.#waits.delete(topic);
+    if (!isRemembered) for (const topic of call.add) this.#waits.delete(topic);
     for (const topic of waits) {
       explained.add(topic);
       const ms = named(later?.retry_after_ms ?? 0);
@@ -177,11 +177,12 @@ export class WishJudge {
     for (const refusal of refused) {
       explained.add(refusal.topic);
       this.#due.refusals.set(refusal.topic, refusal);
-      const isWaiting = [...this.#refusals.values()].flat().some((old) => isSame(old, refusal));
+      const last = this.#refusals.get(refusal.topic);
       const isOfWish = this.open.some(
         (wish) => wish.topic === refusal.topic && wishes.has(wish.id)
       );
-      if (isOfWish || !isWaiting) this.#due.refused.add(refusal.topic);
+      if (isOfWish || last === undefined || !isSame(last, refusal))
+        this.#due.refused.add(refusal.topic);
     }
     for (const topic of waits) {
       const isUnasked = !call.add.includes(topic) || (isRemembered && hasSaved(topic));
@@ -210,14 +211,8 @@ export class WishJudge {
   hears({ id, news }: NewsEntry, off: readonly string[]): void {
     this.#wishes = [...(news.changes ?? []), ...this.#wishes];
     for (const answered of news.answered) this.#settled.add(answered);
-    const followed = new Set(news.list?.topics);
-    for (const [before, refused] of this.#refusals)
-      this.#refusals.set(
-        before,
-        refused.filter(({ topic }) => !followed.has(topic))
-      );
     this.#unsaved.set(id, { off, back: news.takenOn.map(({ topic }) => topic) });
-    this.#refusals.set(id, news.refused);
+    for (const refusal of news.refused) this.#refusals.set(refusal.topic, refusal);
   }
 
   compares(all: readonly SessionNews[], own: SessionNews | undefined): void {
@@ -225,6 +220,8 @@ export class WishJudge {
     const before = own === undefined ? [] : all.slice(0, all.indexOf(own));
     if (before.some((news) => news.answered.some((id) => due.answered.has(id))))
       this.#fault("rule 7: a wish is told as answered before the list of its answer is saved");
+    if (all.some(({ answered, changes = [] }) => changes.some(({ id }) => answered.includes(id))))
+      this.#fault("rule 7: one save makes a wish and answers it");
     if (all.some((news) => news !== own && (news.changes?.length ?? 0) > 0))
       this.#fault("rule 7: a wish for a topic that has to wait is not saved with its list");
     const refused = all.flatMap((news) => news.refused.map(({ topic }) => topic));
@@ -259,7 +256,6 @@ export class WishJudge {
   ): readonly string[] {
     const answered = this.#wishes.filter((wish) => news.answered.includes(wish.id));
     this.#unsaved.delete(id);
-    this.#refusals.delete(id);
     this.#wishes = leftBy(this.#wishes, { off, back });
     return answered.map(({ topic }) => topic);
   }

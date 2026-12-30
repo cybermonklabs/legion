@@ -1,8 +1,16 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
-import { type Fault, nothingDue, type Outside, type Place, type Taking } from "./list-order-facts";
-import { type ListHost, movedOn, takenOffByService } from "./list-order-host";
+import {
+  type Fault,
+  type Held,
+  heldAs,
+  isSameHeld,
+  nothingDue,
+  type Outside,
+  type Taking,
+} from "./list-order-facts";
+import { type ListHost, takenOffByService } from "./list-order-host";
 import { RemovalJudge } from "./list-order-removals";
 import { SavedListJudge } from "./list-order-saved";
 import { CLOSED, TOPICS } from "./list-order-service";
@@ -39,7 +47,7 @@ export class TopicJudge {
     this.#saved.starts();
   }
 
-  get known(): (Place & { readonly topics: readonly string[] }) | undefined {
+  get known(): (Held & { readonly topics: readonly string[] }) | undefined {
     return this.#saved.known;
   }
 
@@ -60,23 +68,29 @@ export class TopicJudge {
     this.#saved.isAnswered(call);
   }
 
-  forgetsAll(): void {
-    this.#saved.forgetsAll();
+  forgetsAll(stay: bigint | undefined): void {
+    this.#saved.forgetsAll(stay);
   }
 
   takesIn(list: SessionList, how: Taking): void {
     const { sent, stored, isAddBack = false, isUnknown = false } = how;
-    const place = { log: list.log_id, seq: list.list_seq };
+    const place = heldAs(list);
     const named = new Set(list.taken_off.get(CLOSED));
     const explained = new Set(named);
     this.#due.list = list;
-    const known = this.#saved.known;
-    this.#isSameList = known?.log === place.log && known.seq === place.seq;
+    this.#isSameList = isSameHeld(this.#saved.known, place);
+    this.#saved.comparesWith(place.cameBy);
     if (stored !== undefined) {
       this.wishes.settles(sent, stored, explained, (topic) => this.#saved.has(topic));
       for (const topic of stored.added) explained.add(topic);
       this.removals.confirms(sent);
+      for (const topic of stored.added) this.removals.isAdded(topic);
     }
+    this.wishes.isOnList([
+      ...list.topics,
+      ...(stored?.added ?? []),
+      ...(stored?.later?.topics ?? []),
+    ]);
     const added = new Set(stored?.added);
     for (const topic of TOPICS) {
       const holds = list.topics.includes(topic);
@@ -115,8 +129,10 @@ export class TopicJudge {
     if (due.list === undefined && own !== undefined)
       this.#fault("rule 7: a list is taken in, though it does not count now");
     if (at !== undefined && due.list !== undefined)
-      if (at.logId !== due.list.log_id || at.listSeq !== due.list.list_seq)
-        this.#fault("rule 7: a list is saved under another number than its own");
+      if (!isSameHeld({ log: at.logId, seq: at.listSeq, write: at.write }, heldAs(due.list)))
+        this.#fault("rule 7: a list is saved under another number or write than its own");
+      else if (at.cameBy !== due.list.came_by)
+        this.#fault("rule 7: a list is saved under another stay than its own");
     const all = fresh.map(({ news }) => news);
     if (
       own !== undefined &&
@@ -125,7 +141,7 @@ export class TopicJudge {
       this.#fault("rule 10: a topic notice stands in another save than the adopted list");
     const on = all.flatMap(({ takenOn }) => takenOn.map(({ topic }) => topic));
     if (own?.news.list !== undefined && due.list !== undefined)
-      this.#saved.comparesList(own.news.list, due.list, on);
+      this.#saved.comparesList(own.news.list, due.list, on, own.id);
     if (due.list !== undefined && own?.news.list !== undefined) {
       for (const item of own.news.list.leavesOut) {
         const wanted = due.list.leaves_out.find(({ topic }) => topic === item.topic);
@@ -146,7 +162,7 @@ export class TopicJudge {
       this.wishes.hears(entry, off);
       for (const topic of off) if (this.removals.tells(topic, entry.id)) this.#saved.loses(topic);
     }
-    this.removals.tellsBack(on, all.flatMap(movedOn));
+    this.removals.tellsBack(on);
     const isRestored = this.#saved.restores(on);
     return { ...(own === undefined ? {} : { own }), isRestored };
   }
@@ -156,11 +172,11 @@ export class TopicJudge {
     const off = takenOffByService(news);
     const back = news.takenOn.map(({ topic }) => topic);
     const answered = this.wishes.saved(entry, off, back);
-    this.removals.saved(id, off, now, movedOn(news));
+    this.removals.saved(id, off, now);
     this.#saved.saved(back);
-    for (const topic of answered) this.#saved.proves(topic);
+    for (const topic of answered) this.#saved.proves(topic, id);
     for (const { topic } of [...news.takenOff, ...news.refused, ...news.takenOn])
-      this.#saved.proves(topic);
+      this.#saved.proves(topic, id);
   }
 
   goes({ next, isOut }: Outside): void {
