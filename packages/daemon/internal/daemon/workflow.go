@@ -621,7 +621,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
-	if boot || options.repositoryRecovery {
+	if boot {
 		w.reclaimRecoveryOrOweIt(parent)
 	}
 	return refused, leftOut, nil
