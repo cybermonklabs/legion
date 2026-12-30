@@ -1,12 +1,14 @@
-import { describe, expect, mock, test } from "bun:test"
-import * as promises from "node:fs/promises"
+import { describe, expect, test } from "bun:test"
+import * as fs from "node:fs"
+import { join } from "node:path"
 import {
+  mockScheduledFileSystem,
+  mockScheduledFileWatch,
   type Scheduler,
-  scheduledFileSystem,
   VIRTUAL_EPOCH,
 } from "@legion/envoy-client/test/harness-scheduler"
 import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model"
-import type { ChannelSession } from "../src/envoy-channel-server"
+import type { ChannelSession, ChannelSessionOptions } from "../src/envoy-channel-server"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -18,8 +20,8 @@ import {
   useScheduledClaude,
 } from "./scheduled-claude"
 
-const native = { ...promises }
-mock.module("node:fs/promises", () => scheduledFileSystem(native, replayStateCommit))
+mockScheduledFileSystem({ gate: replayStateCommit })
+mockScheduledFileWatch()
 const { startChannelSession } = await import("../src/envoy-channel-server")
 const { SessionIdentity } = await import("../src/session-identity")
 const product: ClaudeProduct = {
@@ -57,10 +59,11 @@ async function started(
   claude: ClaudeProcess,
   stateDirectory: string,
   sessionID: string,
+  extra?: Partial<ChannelSessionOptions>,
 ): Promise<ChannelSession> {
   const name = claude.process.name
   const { outcome } = await scheduler.inject(`${name}:start`, () =>
-    claude.start(stateDirectory, sessionID),
+    claude.start(stateDirectory, sessionID, extra),
   )
   return await scheduler.drive(`${name}'s start`, outcome, choicesOf(name, "write"))
 }
@@ -364,5 +367,144 @@ describe("prototype rows on Claude", () => {
       afterCrash: 0,
       heartbeatChoices: [],
     })
+  })
+})
+
+async function takeWrites(scheduler: Scheduler, process: string): Promise<void> {
+  for (;;) {
+    const write = scheduler.choices().find(choicesOf(process, "write"))
+    if (write === undefined) return
+    await scheduler.take(write.id)
+  }
+}
+
+function pollOf(scheduler: Scheduler, process: string): string {
+  return (
+    scheduler
+      .choices()
+      .find(
+        (choice) =>
+          choice.kind === "timer" &&
+          choice.process === process &&
+          choice.what.startsWith("watchFile "),
+      )?.id ?? `no handoff poll of ${process} is due`
+  )
+}
+
+describe("the handoff on Claude", () => {
+  test("each Claude process polls its own handoff file as a scheduler choice: a /clear written to one process's file moves only that process to the new session id once its poll is taken, another process's start keeps that file, and the other process's poll moves nothing", async () => {
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 25, product })
+    const p = start("p", { offset: 1_000 })
+    const q = start("q", { offset: 2_000 })
+    const one = await started(scheduler, p, stateDirectory, "ses_poll_a", { handoffPid: p.pid })
+    await p.handOff(stateDirectory, "ses_poll_b")
+    const two = await started(scheduler, q, stateDirectory, "ses_poll_q", { handoffPid: q.pid })
+    try {
+      const handoffFiles = fs.readdirSync(join(stateDirectory, "sessions"))
+      const startedAt = listener.log().length
+      const sentAt = scheduler.sends().length
+      await scheduler.advance(250)
+      const polls = scheduler
+        .choices()
+        .filter(({ kind, what }) => kind === "timer" && what.startsWith("watchFile "))
+        .map(({ process, what }) => [
+          process,
+          what.slice(stateDirectory.length + "watchFile ".length),
+        ])
+      await scheduler.take(pollOf(scheduler, "q"))
+      await takeWrites(scheduler, "q")
+      const afterQ = listener.log().slice(startedAt)
+      await scheduler.take(pollOf(scheduler, "p"))
+      await takeWrites(scheduler, "p")
+      const moved = listener.log().slice(startedAt)
+
+      expect({
+        handoffFiles,
+        polls,
+        afterQ,
+        registered: [
+          ...new Set(
+            moved
+              .filter(({ op }) => op === "subscribe")
+              .map(({ process, session }) => `${process} ${session}`),
+          ),
+        ],
+        deregistered: scheduler
+          .sends()
+          .slice(sentAt)
+          .filter(({ method }) => method === "DELETE")
+          .map(({ process, path }) => `${process} ${path}`),
+      }).toEqual({
+        handoffFiles: [String(p.pid)],
+        polls: [
+          ["p", `/sessions/${p.pid}/session-id due at 250`],
+          ["q", `/sessions/${q.pid}/session-id due at 250`],
+        ],
+        afterQ: [],
+        registered: ["p ses_poll_b"],
+        deregistered: ["p /v1/sessions/ses_poll_a"],
+      })
+    } finally {
+      await stopped(scheduler, q, two)
+      await stopped(scheduler, p, one)
+    }
+  })
+
+  test("a Claude visit from A to B and back: a /clear to B and then a /resume of A, each written to the process's handoff file, move the session only once its poll is taken, registering B and deregistering A, then registering A and deregistering B, with the followed topic carried both ways", async () => {
+    const stateDirectory = scratchState()
+    const topic = "notifications.team.claude-visit"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 26, product })
+    const p = start("p", { offset: 1_000 })
+    const session = await started(scheduler, p, stateDirectory, "ses_visit_a", {
+      handoffPid: p.pid,
+    })
+    try {
+      const followed = await scheduler.inject("p:follow", () =>
+        p.process.run(() => session.follow([topic])),
+      )
+      await scheduler.drive("p's follow", followed.outcome, choicesOf("p", "write"))
+      const visitedAt = listener.log().length
+      const sentAt = scheduler.sends().length
+      const beforePolls: Arrival[][] = []
+      for (const next of ["ses_visit_b", "ses_visit_a"]) {
+        const writtenAt = listener.log().length
+        await p.handOff(stateDirectory, next)
+        await scheduler.advance(250)
+        beforePolls.push(listener.log().slice(writtenAt))
+        await scheduler.take(pollOf(scheduler, "p"))
+        await takeWrites(scheduler, "p")
+      }
+      const registrations = listener
+        .log()
+        .slice(visitedAt)
+        .filter(({ op }) => op === "subscribe")
+
+      expect({
+        beforePolls,
+        sessions: registrations
+          .map(({ session }) => session)
+          .filter((each, index, all) => each !== all[index - 1]),
+        carried: registrations.every(({ topics }) => topics.includes(topic)),
+        deregistered: scheduler
+          .sends()
+          .slice(sentAt)
+          .filter(({ method }) => method === "DELETE")
+          .map(({ path }) => path),
+        followed: session.topics().includes(topic),
+        rows: ["ses_visit_a", "ses_visit_b"].map((id) => listener.row(id)?.topics.includes(topic)),
+      }).toEqual({
+        beforePolls: [[], []],
+        sessions: ["ses_visit_b", "ses_visit_a"],
+        carried: true,
+        deregistered: ["/v1/sessions/ses_visit_a", "/v1/sessions/ses_visit_b"],
+        followed: true,
+        rows: [true, true],
+      })
+    } finally {
+      await stopped(scheduler, p, session)
+    }
   })
 })

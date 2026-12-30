@@ -1,4 +1,8 @@
+import { afterAll, mock } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
+import * as NodeFs from "node:fs";
+import * as NodeFsPromises from "node:fs/promises";
+import { resolve } from "node:path";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Arrival, CaughtHold, HoldPoint, ListenerModel } from "./listener-model";
 
@@ -245,6 +249,7 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     setImmediate: globalThis.setImmediate,
     clearImmediate: globalThis.clearImmediate,
     abortTimeout: Object.getOwnPropertyDescriptor(AbortSignal, "timeout"),
+    date: globalThis.Date,
     dateNow: Object.getOwnPropertyDescriptor(Date, "now"),
     performanceNow: Object.getOwnPropertyDescriptor(performance, "now"),
     random: Object.getOwnPropertyDescriptor(Math, "random"),
@@ -724,7 +729,13 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
       });
       return controller.signal;
     };
-    Date.now = () => epochStart + elapsed + (current()?.offsetMs ?? 0);
+    const virtualNow = (): number => epochStart + elapsed + (current()?.offsetMs ?? 0);
+    Date.now = virtualNow;
+    globalThis.Date = new Proxy(saved.date, {
+      construct: (target, args, newTarget) =>
+        Reflect.construct(target, args.length === 0 ? [virtualNow()] : args, newTarget),
+      apply: (target) => new target(virtualNow()).toString(),
+    });
     performance.now = () =>
       current() === undefined ? real.performanceNow() : VIRTUAL_MONOTONIC_START + elapsed;
     Math.random = () => current()?.random() ?? real.random();
@@ -748,12 +759,13 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
     globalThis.clearInterval = saved.clearInterval;
     globalThis.setImmediate = saved.setImmediate;
     globalThis.clearImmediate = saved.clearImmediate;
+    globalThis.Date = saved.date;
     const restore = (target: object, key: string, descriptor: PropertyDescriptor | undefined) => {
       if (descriptor === undefined) Reflect.deleteProperty(target, key);
       else Object.defineProperty(target, key, descriptor);
     };
     restore(AbortSignal, "timeout", saved.abortTimeout);
-    restore(Date, "now", saved.dateNow);
+    restore(saved.date, "now", saved.dateNow);
     restore(performance, "now", saved.performanceNow);
     restore(Math, "random", saved.random);
     restore(crypto, "randomUUID", saved.randomUUID);
@@ -783,7 +795,8 @@ export function createScheduler(options: SchedulerOptions): Scheduler {
           body: typeof init?.body === "string" ? init.body : undefined,
         });
         const response = await state.track(
-          interests !== undefined && url.pathname.startsWith("/v1/interests/")
+          interests !== undefined &&
+            (url.pathname.startsWith("/v1/interests/") || url.pathname.startsWith("/v1/roles/"))
             ? interests(input, init)
             : others(input, init)
         );
@@ -899,4 +912,159 @@ export function scheduledFileSystem<Module extends object>(
     };
   }
   return wrapped as Module;
+}
+
+type FilePoll = {
+  readonly owner: ProcessState;
+  readonly file: string;
+  readonly listeners: Set<NodeFs.StatsListener>;
+  previous: NodeFs.Stats;
+  timer: ProcessTimer | undefined;
+};
+
+const NODE_WATCH_FILE_INTERVAL_MS = 5_007;
+
+const POLLED_STAT_FIELDS = [
+  "dev",
+  "ino",
+  "mode",
+  "uid",
+  "gid",
+  "size",
+  "mtimeMs",
+  "ctimeMs",
+  "birthtimeMs",
+] as const;
+
+/**
+ * Wraps `node:fs` so that a `watchFile` made inside a simulated process polls on that process's
+ * virtual time: each poll is a `timer:` choice at the watch's interval that stats the file when it
+ * is taken and calls the listeners in the process only when the stat changed (libuv's
+ * `statbuf_eq` fields), a missing file reading as zeroed stats. The next poll is armed one interval
+ * after the one taken, so a large `advance` gives one poll, not a burst. Outside every process, or
+ * with no scheduler installed, `watchFile` and `unwatchFile` are the real ones.
+ */
+export function scheduledFileWatch<
+  Module extends Pick<typeof NodeFs, "Stats" | "statSync" | "watchFile" | "unwatchFile">,
+>(native: Module): Module {
+  const polls = new Set<FilePoll>();
+  const statOf = (file: string): NodeFs.Stats => {
+    const found = native.statSync(file, { throwIfNoEntry: false });
+    if (found !== undefined) return found;
+    const epoch = new Date(0);
+    const zeroed = {
+      ...Object.fromEntries(
+        [...POLLED_STAT_FIELDS, "nlink", "rdev", "blksize", "blocks", "atimeMs"].map((field) => [
+          field,
+          0,
+        ])
+      ),
+      atime: epoch,
+      mtime: epoch,
+      ctime: epoch,
+      birthtime: epoch,
+    };
+    return Object.setPrototypeOf(zeroed, native.Stats.prototype);
+  };
+  const watchFile = (
+    filename: NodeFs.PathLike,
+    ...rest:
+      | [NodeFs.StatsListener]
+      | [(NodeFs.WatchFileOptions & { readonly bigint?: false }) | undefined, NodeFs.StatsListener]
+  ): unknown => {
+    const owner = processContext.getStore();
+    if (owner === undefined || installed === undefined) {
+      return rest.length === 1
+        ? native.watchFile(filename, rest[0])
+        : native.watchFile(filename, rest[0], rest[1]);
+    }
+    for (const poll of polls) if (!poll.owner.alive()) polls.delete(poll);
+    const [options, listener] = rest.length === 1 ? [undefined, rest[0]] : rest;
+    const file = resolve(String(filename));
+    let poll = [...polls].find((each) => each.owner === owner && each.file === file);
+    if (poll === undefined) {
+      const made: FilePoll = {
+        owner,
+        file,
+        listeners: new Set(),
+        previous: statOf(file),
+        timer: undefined,
+      };
+      const arm = (): void => {
+        made.timer = owner.timer(
+          () => {
+            const previous = made.previous;
+            const current = statOf(file);
+            made.previous = current;
+            arm();
+            if (POLLED_STAT_FIELDS.some((field) => previous[field] !== current[field])) {
+              for (const each of [...made.listeners]) each(current, previous);
+            }
+          },
+          options?.interval ?? NODE_WATCH_FILE_INTERVAL_MS,
+          { source: `watchFile ${file}` }
+        );
+      };
+      arm();
+      polls.add(made);
+      poll = made;
+    }
+    poll.listeners.add(listener);
+    const watcher = { ref: () => watcher, unref: () => watcher };
+    return watcher;
+  };
+  const unwatchFile = (filename: NodeFs.PathLike, listener?: NodeFs.StatsListener): void => {
+    const owner = processContext.getStore();
+    if (owner === undefined || installed === undefined) {
+      native.unwatchFile(filename, listener);
+      return;
+    }
+    const file = resolve(String(filename));
+    for (const poll of polls) {
+      if (poll.owner !== owner || poll.file !== file) continue;
+      if (listener === undefined) poll.listeners.clear();
+      else poll.listeners.delete(listener);
+      if (poll.listeners.size > 0) continue;
+      poll.timer?.clear();
+      polls.delete(poll);
+    }
+  };
+  const wrapped: Record<string, unknown> = { ...native, watchFile, unwatchFile };
+  Object.assign(wrapped, { default: wrapped });
+  return wrapped as Module;
+}
+
+const REAL_FS = { ...NodeFs };
+
+const REAL_FS_PROMISES = { ...NodeFsPromises };
+
+/**
+ * Mocks `node:fs/promises` with {@link scheduledFileSystem} for the rest of the calling test file
+ * and puts the real module back in that file's `afterAll`, so the next file of the same `bun test`
+ * process starts unmocked. It wraps the copy of the real module taken when this module loaded, never
+ * the module as it now stands, so one wrapper never wraps another. Call it at the file's top level,
+ * before the product is imported. `adapt` changes the real module before it is wrapped.
+ */
+export function mockScheduledFileSystem(
+  options: {
+    readonly gate?: (name: string, args: readonly unknown[]) => string | undefined;
+    readonly adapt?: (native: typeof REAL_FS_PROMISES) => typeof REAL_FS_PROMISES;
+  } = {}
+): void {
+  const native = options.adapt?.(REAL_FS_PROMISES) ?? REAL_FS_PROMISES;
+  mock.module("node:fs/promises", () => scheduledFileSystem(native, options.gate));
+  afterAll(() => {
+    mock.module("node:fs/promises", () => REAL_FS_PROMISES);
+  });
+}
+
+/**
+ * Mocks `node:fs` with {@link scheduledFileWatch} for the rest of the calling test file and puts the
+ * real module back in that file's `afterAll`, as {@link mockScheduledFileSystem} does.
+ */
+export function mockScheduledFileWatch(): void {
+  mock.module("node:fs", () => scheduledFileWatch(REAL_FS));
+  afterAll(() => {
+    mock.module("node:fs", () => REAL_FS);
+  });
 }

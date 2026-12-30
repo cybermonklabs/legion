@@ -13,7 +13,7 @@ import { consumerDelivery } from "./subscribe-answer";
 
 export type HoldPoint = "before-apply" | "after-apply";
 
-export type ListenerOp = "subscribe" | "unsubscribe" | "read" | "unmodelled";
+export type ListenerOp = "subscribe" | "unsubscribe" | "read" | "claim" | "role" | "unmodelled";
 
 export type HoldEnd = "released" | "failed" | "dropped" | "aborted";
 
@@ -41,6 +41,13 @@ export interface ListenerRow {
   readonly topics: readonly string[];
   readonly shortKeys: readonly string[];
   readonly writes: number;
+}
+
+export interface RoleClaimRow {
+  readonly holder: string;
+  readonly clientInstanceID: string;
+  readonly handedBack: boolean;
+  readonly revision: number;
 }
 
 export interface ListenerHold {
@@ -73,11 +80,14 @@ export interface ListenerModel {
     row: { readonly order: number; readonly topics: readonly string[] }
   ) => void;
   readonly kill: (process: string) => void;
+  readonly roleClaim: (role: string) => RoleClaimRow | undefined;
 }
 
 const SUBSCRIBE_PATH = "/v1/interests/subscribe";
 const UNSUBSCRIBE_PATH = "/v1/interests/unsubscribe";
 const INTEREST_PATH = "/v1/interests/";
+const ROLE_SET_PATH = "/v1/roles/set";
+const ROLE_PATH = "/v1/roles/";
 const NOTIFICATION_PREFIX = "notifications.";
 const MACHINE_ID = "listener-model";
 
@@ -86,9 +96,25 @@ const InterestCallSchema = z.object({
   dir: z.string().nullish(),
   topics: z.array(z.string()).nullish(),
   interest_order: z.number().nonnegative().refine(Number.isInteger).nullish(),
+  client_instance_id: z.string().nullish(),
+});
+
+const RoleSetSchema = z.object({
+  session_id: z.string().nullish(),
+  role: z.string().nullish(),
+  soft: z.boolean().nullish(),
+  previous_session_id: z.string().nullish(),
+  client_instance_id: z.string().nullish(),
 });
 
 type Decision = { readonly applied: boolean; readonly status: number; readonly body: unknown };
+
+type RoleCall = {
+  readonly role: string;
+  readonly soft: boolean;
+  readonly previous: string;
+  readonly warning: string | undefined;
+};
 
 type Parsed = {
   readonly op: ListenerOp;
@@ -96,6 +122,8 @@ type Parsed = {
   readonly order: number;
   readonly topics: readonly string[];
   readonly dir: string;
+  readonly instance: string;
+  readonly role: RoleCall | undefined;
   readonly refusal: Decision | undefined;
 };
 
@@ -139,15 +167,75 @@ function unapplied(status: number, body: unknown): Decision {
   return { applied: false, status, body };
 }
 
-function parse(method: string, path: string, text: string): Parsed {
-  const none = { session: "", order: 0, topics: [], dir: "", refusal: undefined };
-  if (path !== SUBSCRIBE_PATH && path !== UNSUBSCRIBE_PATH) {
-    const named = path.startsWith(INTEREST_PATH) ? path.slice(INTEREST_PATH.length) : "";
-    return method === "GET" && named !== "" && !named.includes("/")
-      ? { ...none, op: "read", session: decodeURIComponent(named) }
-      : { ...none, op: "unmodelled" };
+function parseClaim(raw: unknown, none: Omit<Parsed, "op">): Parsed {
+  const body = RoleSetSchema.safeParse(raw);
+  if (!body.success) {
+    return { ...none, op: "claim", refusal: unapplied(400, { error: "invalid json" }) };
   }
-  const op = path === SUBSCRIBE_PATH ? "subscribe" : "unsubscribe";
+  const call: Parsed = {
+    ...none,
+    op: "claim",
+    session: (body.data.session_id ?? "").trim(),
+    instance: (body.data.client_instance_id ?? "").trim(),
+  };
+  const requested = (body.data.role ?? "").trim();
+  if (call.session === "") {
+    return {
+      ...call,
+      refusal: unapplied(400, { error: "session_id is required", expected: ["session_id"] }),
+    };
+  }
+  if (requested === "") {
+    return { ...call, refusal: unapplied(400, { error: "role is required", expected: ["role"] }) };
+  }
+  const role = roleClaimKeyOf(requested);
+  const { name, legacy } = canonicalRole(requested);
+  const current = `${roleProject(name)}.${name}`;
+  return {
+    ...call,
+    topics: [`${ROLE_TOPIC_PREFIX}${role}`],
+    role: {
+      role,
+      soft: body.data.soft === true,
+      previous: (body.data.previous_session_id ?? "").trim(),
+      warning: legacy ? `${requested} is the old form of ${current}; claim ${current}` : undefined,
+    },
+  };
+}
+
+function parse(method: string, path: string, text: string): Parsed {
+  const none = {
+    session: "",
+    order: 0,
+    topics: [],
+    dir: "",
+    instance: "",
+    role: undefined,
+    refusal: undefined,
+  };
+  const op =
+    path === SUBSCRIBE_PATH
+      ? "subscribe"
+      : path === UNSUBSCRIBE_PATH
+        ? "unsubscribe"
+        : path === ROLE_SET_PATH
+          ? "claim"
+          : undefined;
+  if (op === undefined) {
+    const prefix = path.startsWith(ROLE_PATH) ? ROLE_PATH : INTEREST_PATH;
+    const named = path.startsWith(prefix) ? path.slice(prefix.length) : "";
+    if (method !== "GET" || named === "" || named.includes("/"))
+      return { ...none, op: "unmodelled" };
+    if (prefix === INTEREST_PATH)
+      return { ...none, op: "read", session: decodeURIComponent(named) };
+    const role = roleClaimKeyOf(decodeURIComponent(named));
+    return {
+      ...none,
+      op: "role",
+      topics: [`${ROLE_TOPIC_PREFIX}${role}`],
+      role: { role, soft: false, previous: "", warning: undefined },
+    };
+  }
   if (method !== "POST") {
     return { ...none, op, refusal: unapplied(405, { error: "method not allowed" }) };
   }
@@ -157,15 +245,17 @@ function parse(method: string, path: string, text: string): Parsed {
   } catch {
     return { ...none, op, refusal: unapplied(400, { error: "invalid json" }) };
   }
+  if (op === "claim") return parseClaim(raw, none);
   const body = InterestCallSchema.safeParse(raw);
   if (!body.success) return { ...none, op, refusal: unapplied(400, { error: "invalid json" }) };
   const call: Parsed = {
+    ...none,
     op,
     session: (body.data.session_id ?? "").trim(),
     order: body.data.interest_order ?? 0,
     topics: body.data.topics ?? [],
     dir: body.data.dir ?? "",
-    refusal: undefined,
+    instance: (body.data.client_instance_id ?? "").trim(),
   };
   if (call.session === "") {
     return {
@@ -265,6 +355,8 @@ export function createListenerModel(): ListenerModel {
     readonly caught: (hold: CaughtHold) => void;
   }[] = [];
   const killed = new Set<string>();
+  const claims = new Map<string, RoleClaimRow>();
+  let claimRevision = 0;
 
   const write = (session: string, next: RowWrite): StoredRow => {
     const row = {
@@ -301,6 +393,28 @@ export function createListenerModel(): ListenerModel {
     };
   };
 
+  const releaseRoleClaims = (call: Parsed): Set<string> => {
+    const kept = new Set<string>();
+    for (const topic of call.topics) {
+      const role = roleOfTopic(topic);
+      const standing = role === undefined ? undefined : claims.get(role);
+      if (role === undefined || standing === undefined || standing.holder !== call.session) {
+        continue;
+      }
+      if (standing.clientInstanceID !== "" && standing.clientInstanceID === call.instance) {
+        claimRevision += 1;
+        claims.delete(role);
+        continue;
+      }
+      kept.add(topic);
+      if (call.instance === "" && !standing.handedBack) {
+        claimRevision += 1;
+        claims.set(role, { ...standing, handedBack: true, revision: claimRevision });
+      }
+    }
+    return kept;
+  };
+
   const unsubscribeRow = (call: Parsed): Decision => {
     const stored = rows.get(call.session);
     const refusal = superseded(call.session, stored?.order ?? 0, call.order);
@@ -310,22 +424,104 @@ export function createListenerModel(): ListenerModel {
       status: 200,
       body: { removed: topics },
     });
-    if (stored === undefined) return removed([]);
-    const order = Math.max(stored.order, call.order);
     if (call.topics.length === 0) {
-      write(call.session, { order, topics: [], dir: stored.dir });
+      if (stored !== undefined) {
+        write(call.session, {
+          order: Math.max(stored.order, call.order),
+          topics: [],
+          dir: stored.dir,
+        });
+      }
       return removed([]);
     }
-    const cut = new Set(call.topics.map(oneInterest));
+    const kept = releaseRoleClaims(call);
+    const taken = call.topics.filter((topic) => !kept.has(topic));
+    if (stored === undefined || taken.length === 0) return removed([]);
+    const cut = new Set(taken.map(oneInterest));
     const others = stored.topics.filter(
-      (topic) => cut.has(oneInterest(topic)) && !call.topics.includes(topic)
+      (topic) => cut.has(oneInterest(topic)) && !taken.includes(topic)
     );
     write(call.session, {
-      order,
+      order: Math.max(stored.order, call.order),
       topics: stored.topics.filter((topic) => !cut.has(oneInterest(topic))),
       dir: stored.dir,
     });
-    return removed([...call.topics, ...others]);
+    return removed([...taken, ...others]);
+  };
+
+  const claimRole = (call: Parsed, { role, soft, previous, warning }: RoleCall): Decision => {
+    const claimant = rows.get(call.session);
+    if (claimant === undefined) return unapplied(404, { error: "session is not registered" });
+    const standing = claims.get(role);
+    const taken =
+      standing === undefined ||
+      !soft ||
+      (standing.holder === call.session
+        ? standing.clientInstanceID !== "" && standing.clientInstanceID === call.instance
+        : standing.holder === previous || !rows.has(standing.holder));
+    if (!taken) {
+      return unapplied(409, {
+        error: `role ${role} is held by ${standing.holder}`,
+        role,
+        holder: standing.holder,
+      });
+    }
+    const topic = `${ROLE_TOPIC_PREFIX}${role}`;
+    const merged = { ...claimant, topics: [...new Set([...claimant.topics, topic])].sort() };
+    const row = sameRow(claimant, merged) ? claimant : write(call.session, merged);
+    claimRevision += 1;
+    claims.set(role, {
+      holder: call.session,
+      clientInstanceID: call.instance,
+      handedBack: false,
+      revision: claimRevision,
+    });
+    const former =
+      standing === undefined || standing.holder === call.session
+        ? undefined
+        : rows.get(standing.holder);
+    if (standing !== undefined && former !== undefined) {
+      write(standing.holder, {
+        ...former,
+        topics: former.topics.filter((each) => oneInterest(each) !== oneInterest(topic)),
+      });
+    }
+    return {
+      applied: true,
+      status: 200,
+      body: {
+        ...interestWire(call.session, row),
+        ...(warning === undefined ? {} : { warnings: [warning] }),
+      },
+    };
+  };
+
+  const readRole = ({ role }: RoleCall): Decision => {
+    const standing = claims.get(role);
+    const holder = standing === undefined ? undefined : rows.get(standing.holder);
+    if (standing === undefined || holder === undefined) {
+      return unapplied(404, {
+        error: `no holder for role ${role}`,
+        reason: "unclaimed",
+        claim_revision: 0,
+      });
+    }
+    return unapplied(200, {
+      capabilities: [],
+      claim_revision: standing.revision,
+      ...(standing.clientInstanceID === ""
+        ? {}
+        : { client_instance_id: standing.clientInstanceID }),
+      dir: holder.dir,
+      ...(standing.handedBack ? { handed_back: true } : {}),
+      holder: standing.holder,
+      holder_state: "live",
+      host: MACHINE_ID,
+      last_seen: holder.updatedAt,
+      machine_id: MACHINE_ID,
+      role,
+      title: "",
+    });
   };
 
   const apply = (call: Parsed): Decision => {
@@ -340,6 +536,11 @@ export function createListenerModel(): ListenerModel {
           ? unapplied(404, { error: "nats: key not found" })
           : unapplied(200, interestWire(call.session, stored));
       }
+      case "claim":
+      case "role":
+        if (call.role === undefined)
+          throw new Error(`a ${call.op} call reached its apply unparsed`);
+        return call.op === "claim" ? claimRole(call, call.role) : readRole(call.role);
       case "unmodelled":
         return unapplied(404, { error: "not found" });
     }
@@ -400,6 +601,7 @@ export function createListenerModel(): ListenerModel {
     };
     hold.caught = { arrival, released };
     arrival.held = where;
+    arrival.holdEnd = undefined;
     hold.reached.resolve(structuredClone(arrival));
     rule?.caught({
       arrival: structuredClone(arrival),
@@ -546,6 +748,10 @@ export function createListenerModel(): ListenerModel {
     },
     kill: (process) => {
       killed.add(process);
+    },
+    roleClaim: (role) => {
+      const standing = claims.get(roleClaimKeyOf(role));
+      return standing === undefined ? undefined : { ...standing };
     },
   };
 }

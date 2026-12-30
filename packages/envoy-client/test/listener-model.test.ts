@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
-import { createEnvoyClient, EnvoyApiError, type SubscribeInput } from "../src/transport";
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  type SubscribeInput,
+  stopHandBack,
+} from "../src/transport";
 import { type Arrival, createListenerModel, type ListenerModel } from "./listener-model";
 
 const BASE = "http://listener.test";
@@ -459,7 +464,9 @@ const ROWS: readonly Row[] = [
   {
     name: "a route the model does not hold is answered as the listener's catch-all answers an unknown route, and logged as unmodelled (api.go:3851-3853)",
     run: async (model) => ({
-      answer: await answerOf(model.fetchFor("p1")(`${BASE}/v1/roles/legion-infra-tester`)),
+      answer: await answerOf(
+        model.fetchFor("p1")(`${BASE}/v1/legion/agents/roles/legion-infra-tester`)
+      ),
       arrivals: model.log().map(({ process, route, op, session, applied, end }) => ({
         process,
         route,
@@ -474,7 +481,7 @@ const ROWS: readonly Row[] = [
       arrivals: [
         {
           process: "p1",
-          route: "GET /v1/roles/legion-infra-tester",
+          route: "GET /v1/legion/agents/roles/legion-infra-tester",
           op: "unmodelled",
           session: undefined,
           applied: false,
@@ -819,10 +826,379 @@ const ROWS: readonly Row[] = [
       topics: [AGENT, OTHER],
     },
   },
+  {
+    name: "a call held before the apply, released, and caught again by a hold after the apply reads as held after the apply with no hold end until that second hold ends (listener-model contract)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      const before = model.holdNext(({ op }) => op === "subscribe", "before-apply");
+      const after = model.holdNext(({ op }) => op === "subscribe", "after-apply");
+      const call = subscribe(model, "p1", [TEAM], 11).then((response) => response.status);
+      await settled("the call is held before the apply", before.reached);
+      before.release();
+      await settled("the call is held again after the apply", after.reached);
+      const atSecondHold = marks(model.log());
+      after.release();
+      const status = await settled("the call is answered", call);
+      return { atSecondHold, status, answered: marks(model.log()) };
+    },
+    want: {
+      atSecondHold: [
+        {
+          op: "subscribe",
+          applied: true,
+          status: 200,
+          held: "after-apply",
+          holdEnd: undefined,
+          end: undefined,
+        },
+      ],
+      status: 200,
+      answered: [
+        {
+          op: "subscribe",
+          applied: true,
+          status: 200,
+          held: "after-apply",
+          holdEnd: "released",
+          end: "answered",
+        },
+      ],
+    },
+  },
 ];
 
 describe("the listener model's interest rows", () => {
   for (const row of ROWS) {
+    test(row.name, async () => {
+      expect(await row.run(createListenerModel())).toEqual(row.want);
+    });
+  }
+});
+
+const OTHER_SESSION = "ses_model_other";
+const OTHER_AGENT = "notifications.agent.ses_model_other";
+const ROLE_TOPIC = "notifications.role.reviewer";
+const LEGACY_ROLE_WARNING = "reviewer is the old form of _.reviewer; claim _.reviewer";
+
+function claim(
+  model: ListenerModel,
+  process: string,
+  body: {
+    readonly session_id?: string;
+    readonly role?: string;
+    readonly soft?: boolean;
+    readonly previous_session_id?: string;
+    readonly client_instance_id?: string;
+  }
+): Promise<Response> {
+  return post(model, process, "/v1/roles/set", body);
+}
+
+function release(
+  model: ListenerModel,
+  topics: readonly string[],
+  order: number,
+  clientInstanceID?: string
+): Promise<Response> {
+  return post(model, "p1", "/v1/interests/unsubscribe", {
+    session_id: SESSION,
+    topics,
+    interest_order: order,
+    ...(clientInstanceID === undefined ? {} : { client_instance_id: clientInstanceID }),
+  });
+}
+
+const ROLE_ROWS: readonly Row[] = [
+  {
+    name: "a claim by a registered session lands: the role's topic is merged into its row without moving the stored order, the claim names the session and its process, and a legacy role name is answered with the listener's warning (api.go:2065, 2243-2255, 2380-2387; role_claim.go:79, 124-132; legacy_topics.go:46-54; interest_writes.go:352)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      const answer = await answerOf(
+        claim(model, "p1", { session_id: SESSION, role: "reviewer", client_instance_id: "a" })
+      );
+      return {
+        answer,
+        row: model.row(SESSION),
+        claim: model.roleClaim("reviewer"),
+        arrivals: model.log().map(({ route, op, session, order, topics, applied, status }) => ({
+          route,
+          op,
+          session,
+          order,
+          topics,
+          applied,
+          status,
+        })),
+      };
+    },
+    want: {
+      answer: {
+        status: 200,
+        body: {
+          session_id: SESSION,
+          machine_id: "listener-model",
+          dir: "",
+          topics: [AGENT, ROLE_TOPIC],
+          updated_at: expect.any(Number),
+          warnings: [LEGACY_ROLE_WARNING],
+        },
+      },
+      row: { order: 10, topics: [AGENT, ROLE_TOPIC], shortKeys: [], writes: 2 },
+      claim: { holder: SESSION, clientInstanceID: "a", handedBack: false, revision: 1 },
+      arrivals: [
+        {
+          route: "POST /v1/roles/set",
+          op: "claim",
+          session: SESSION,
+          order: 0,
+          topics: [ROLE_TOPIC],
+          applied: true,
+          status: 200,
+        },
+      ],
+    },
+  },
+  {
+    name: "a claim that lands over another session's claim takes the role's topic off that session's row without moving its order, and a project-qualified role name carries no warning (role_claim.go:243-246, interest_writes.go:599-600, legacy_topics.go:46-50)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      model.seedRow(OTHER_SESSION, { order: 30, topics: [OTHER_AGENT] });
+      await claim(model, "p2", { session_id: OTHER_SESSION, role: "_.reviewer" });
+      const before = model.row(OTHER_SESSION);
+      const answer = await answerOf(
+        claim(model, "p1", { session_id: SESSION, role: "_.reviewer", client_instance_id: "a" })
+      );
+      return {
+        before,
+        warnings:
+          typeof answer.body === "object" && answer.body !== null && "warnings" in answer.body
+            ? answer.body.warnings
+            : undefined,
+        row: model.row(SESSION),
+        other: model.row(OTHER_SESSION),
+        claim: model.roleClaim("reviewer"),
+      };
+    },
+    want: {
+      before: { order: 30, topics: [OTHER_AGENT, ROLE_TOPIC], shortKeys: [], writes: 2 },
+      warnings: undefined,
+      row: { order: 10, topics: [AGENT, ROLE_TOPIC], shortKeys: [], writes: 2 },
+      other: { order: 30, topics: [OTHER_AGENT], shortKeys: [], writes: 3 },
+      claim: { holder: SESSION, clientInstanceID: "a", handedBack: false, revision: 2 },
+    },
+  },
+  {
+    name: "a soft claim of a role another registered session holds is refused 409 naming the holder, and one naming that holder as its previous session takes it (api.go:2214-2241, 2308-2323; role_holder.go:182-193, 194-197; roles.go:503-505)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      model.seedRow(OTHER_SESSION, { order: 30, topics: [OTHER_AGENT] });
+      await claim(model, "p2", { session_id: OTHER_SESSION, role: "_.reviewer" });
+      const refused = await answerOf(
+        claim(model, "p1", { session_id: SESSION, role: "_.reviewer", soft: true })
+      );
+      const refusedRow = model.row(SESSION)?.topics;
+      const taken = await answerOf(
+        claim(model, "p1", {
+          session_id: SESSION,
+          role: "_.reviewer",
+          soft: true,
+          previous_session_id: OTHER_SESSION,
+        })
+      );
+      return {
+        refused,
+        refusedRow,
+        taken: taken.status,
+        claim: model.roleClaim("reviewer")?.holder,
+        applied: model.log().map(({ applied }) => applied),
+      };
+    },
+    want: {
+      refused: {
+        status: 409,
+        body: {
+          error: `role reviewer is held by ${OTHER_SESSION}`,
+          role: "reviewer",
+          holder: OTHER_SESSION,
+        },
+      },
+      refusedRow: [AGENT],
+      taken: 200,
+      claim: SESSION,
+      applied: [true, false, true],
+    },
+  },
+  {
+    name: "a soft claim of a role held under the claimant's own session id is granted to the process the claim names and refused to another process (role_holder.go:162-168, roles.go:51-58)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      await claim(model, "p1", {
+        session_id: SESSION,
+        role: "_.reviewer",
+        client_instance_id: "a",
+      });
+      const same = await answerOf(
+        claim(model, "p1", {
+          session_id: SESSION,
+          role: "_.reviewer",
+          soft: true,
+          client_instance_id: "a",
+        })
+      );
+      const another = await answerOf(
+        claim(model, "p2", {
+          session_id: SESSION,
+          role: "_.reviewer",
+          soft: true,
+          client_instance_id: "b",
+        })
+      );
+      return { same: same.status, another, claim: model.roleClaim("reviewer") };
+    },
+    want: {
+      same: 200,
+      another: {
+        status: 409,
+        body: { error: `role reviewer is held by ${SESSION}`, role: "reviewer", holder: SESSION },
+      },
+      claim: { holder: SESSION, clientInstanceID: "a", handedBack: false, revision: 2 },
+    },
+  },
+  {
+    name: "a claim by a session with no registration is refused 404, and one naming no session or no role is refused 400, each claiming nothing (api.go:2027-2038, 2068-2080)",
+    run: async (model) => ({
+      unregistered: await answerOf(claim(model, "p1", { session_id: SESSION, role: "reviewer" })),
+      noSession: await answerOf(claim(model, "p1", { role: "reviewer" })),
+      noRole: await answerOf(claim(model, "p1", { session_id: SESSION, role: " " })),
+      claim: model.roleClaim("reviewer"),
+    }),
+    want: {
+      unregistered: { status: 404, body: { error: "session is not registered" } },
+      noSession: {
+        status: 400,
+        body: { error: "session_id is required", expected: ["session_id"] },
+      },
+      noRole: { status: 400, body: { error: "role is required", expected: ["role"] } },
+      claim: undefined,
+    },
+  },
+  {
+    name: "an unsubscribe of the role's topic refused by order frees nothing, one naming no process marks the claim handed back and keeps the topic without storing its order, and one from the process the claim names frees the claim (interest_writes.go:470-511; role_release.go:25-30, 47-72, 115-119; roles.go:51-53)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      await claim(model, "p1", { session_id: SESSION, role: "reviewer", client_instance_id: "a" });
+      const refused = (await release(model, [ROLE_TOPIC], 5, "a")).status;
+      const afterRefusal = model.roleClaim("reviewer");
+      const unnamed = await answerOf(release(model, [ROLE_TOPIC], 20));
+      const afterUnnamed = { claim: model.roleClaim("reviewer"), row: model.row(SESSION) };
+      const named = await answerOf(release(model, [ROLE_TOPIC], 30, "a"));
+      return {
+        refused,
+        afterRefusal,
+        unnamed,
+        afterUnnamed,
+        named,
+        claim: model.roleClaim("reviewer"),
+        row: model.row(SESSION),
+      };
+    },
+    want: {
+      refused: 409,
+      afterRefusal: { holder: SESSION, clientInstanceID: "a", handedBack: false, revision: 1 },
+      unnamed: { status: 200, body: { removed: [] } },
+      afterUnnamed: {
+        claim: { holder: SESSION, clientInstanceID: "a", handedBack: true, revision: 2 },
+        row: { order: 10, topics: [AGENT, ROLE_TOPIC], shortKeys: [], writes: 2 },
+      },
+      named: { status: 200, body: { removed: [ROLE_TOPIC] } },
+      claim: undefined,
+      row: { order: 30, topics: [AGENT], shortKeys: [], writes: 3 },
+    },
+  },
+  {
+    name: "a role read answers the live holder while a claim stands and 404 naming no holder once the claim is freed, and orders nothing (api.go:2467-2534; role_holder.go:62-69)",
+    run: async (model) => {
+      model.seedRow(SESSION, { order: 10, topics: [AGENT] });
+      await claim(model, "p1", { session_id: SESSION, role: "reviewer", client_instance_id: "a" });
+      const reviewer = `${BASE}/v1/roles/reviewer`;
+      const held = await answerOf(model.fetchFor("p1")(reviewer));
+      await release(model, [ROLE_TOPIC], 20, "a");
+      const freed = await answerOf(model.fetchFor("p1")(reviewer));
+      return {
+        held,
+        freed,
+        reads: model
+          .log()
+          .filter(({ op }) => op === "role")
+          .map(({ route, topics, order, applied }) => ({ route, topics, order, applied })),
+      };
+    },
+    want: {
+      held: {
+        status: 200,
+        body: {
+          capabilities: [],
+          claim_revision: 1,
+          client_instance_id: "a",
+          dir: "",
+          holder: SESSION,
+          holder_state: "live",
+          host: "listener-model",
+          last_seen: expect.any(Number),
+          machine_id: "listener-model",
+          role: "reviewer",
+          title: "",
+        },
+      },
+      freed: {
+        status: 404,
+        body: { error: "no holder for role reviewer", reason: "unclaimed", claim_revision: 0 },
+      },
+      reads: [
+        { route: "GET /v1/roles/reviewer", topics: [ROLE_TOPIC], order: 0, applied: false },
+        { route: "GET /v1/roles/reviewer", topics: [ROLE_TOPIC], order: 0, applied: false },
+      ],
+    },
+  },
+  {
+    name: "the real transport's setRole reads the model's grant as claimed and its soft refusal as the holder's, and its stop hand-back frees the claim (transport.ts:1410-1539, 896-900, 1243-1245)",
+    run: async (model) => {
+      const client = createEnvoyClient({ baseUrl: BASE, fetch: model.fetchFor("p1") });
+      model.seedRow(OTHER_SESSION, { order: 30, topics: [OTHER_AGENT] });
+      await client.subscribe(SUBSCRIPTION);
+      const granted = await client.setRole({
+        sessionID: SESSION,
+        role: "_.reviewer",
+        clientInstanceID: "a",
+      });
+      const refused = await client.setRole({
+        sessionID: OTHER_SESSION,
+        role: "_.reviewer",
+        soft: true,
+      });
+      await stopHandBack(client)({
+        sessionID: SESSION,
+        topics: [ROLE_TOPIC],
+        clientInstanceID: "a",
+      });
+      return {
+        granted: granted.claimed ? [granted.interest.topics, granted.warnings] : granted,
+        refused,
+        claim: model.roleClaim("reviewer"),
+        topics: model.row(SESSION)?.topics,
+      };
+    },
+    want: {
+      granted: [[AGENT, ROLE_TOPIC, TEAM], []],
+      refused: { claimed: false, holder: SESSION },
+      claim: undefined,
+      topics: [AGENT, TEAM],
+    },
+  },
+];
+
+describe("the listener model's role claims", () => {
+  for (const row of ROLE_ROWS) {
     test(row.name, async () => {
       expect(await row.run(createListenerModel())).toEqual(row.want);
     });

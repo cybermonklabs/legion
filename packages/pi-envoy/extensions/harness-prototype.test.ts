@@ -1,11 +1,10 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import * as promises from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import {
+  mockScheduledFileSystem,
   type Scheduler,
-  scheduledFileSystem,
   VIRTUAL_EPOCH,
 } from "@legion/envoy-client/test/harness-scheduler";
 import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model";
@@ -18,8 +17,7 @@ import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-ha
 import { standInFetch } from "../test/listener-stand-in";
 import { type PiHost, type ProcessEntry, useSimProcesses } from "../test/process-scope";
 
-const native = { ...promises };
-mock.module("node:fs/promises", () => scheduledFileSystem(native));
+mockScheduledFileSystem();
 
 useExtensionHarness();
 
@@ -579,6 +577,88 @@ describe("prototype rows on Pi", () => {
     } finally {
       if (three !== undefined) await scheduler.settled("p3's shutdown", three.shutdown());
       if (two !== undefined) await scheduler.settled("p2's shutdown", two.shutdown());
+    }
+  });
+});
+
+describe("the stop's hand-back on Pi", () => {
+  test("a held role's hand-back at the stop skips the session's queue: it draws the next order from the process's scope while a queued removal is held at the listener, lands first, frees the claim, and the held removal is refused 409 by its order", async () => {
+    const sessionID = "ses_hand_back";
+    const topic = "notifications.team.hand-back-overtaken";
+    const role = "reviewer";
+    const roleTopic = `notifications.role.${role}`;
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, await loadEntry("hand-back"), { seed: 11 });
+    const { scheduler } = processes;
+    const process = processes.start("p", { offset: 1_000 });
+    scheduler.hold(
+      ({ process: name, op, topics }) =>
+        name === "p" && op === "unsubscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    const pi = await processes.boot(process, { sessionID, entries: [] });
+    let stopping: Promise<unknown> | undefined;
+    try {
+      await scheduler.settled("the session start", pi.handle("session_start"));
+      await scheduler.settled("the follow", pi.tool("envoy_subscribe", { topics: [topic] }));
+      const claimed = await scheduler.inject("p:claim", () => pi.tool("envoy_role_set", { role }));
+      const claimText = (await scheduler.settled("the claim", claimed.outcome)).content[0]?.text;
+      const claimBeforeStop = listener.roleClaim(role);
+      const { outcome: removing } = await scheduler.inject("p:unfollow", () =>
+        pi.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      const heldAt = listener.log().length;
+      stopping = (await scheduler.inject("p:stop", () => pi.shutdown())).outcome;
+      const releasedAt = listener.log().length;
+      const held = scheduler.choices().find(({ id }) => /^call:p:\d+:release$/.test(id));
+      await scheduler.take(held?.id ?? "no held removal");
+      const removed = await scheduler.settled("the removal", removing);
+      await scheduler.settled("the stop", stopping);
+      const log = listener.log();
+
+      expect({
+        claimText,
+        claimBeforeStop,
+        calls: interestWrites(log).map(({ process, op, order, status, body, topics }) => [
+          process,
+          op,
+          order,
+          status,
+          storedOrderOf(body),
+          topics.includes(topic),
+          topics.includes(roleTopic),
+        ]),
+        whileHeld: log
+          .slice(heldAt, releasedAt)
+          .map(({ op, order, status, topics }) => [op, order, status, topics]),
+        held: log
+          .filter((call) => call.held !== undefined)
+          .map(({ process, order, held, holdEnd }) => [process, order, held, holdEnd]),
+        refused: removed.details.refused,
+        row: listener.row(sessionID)?.topics,
+        claimAfterStop: listener.roleClaim(role),
+      }).toEqual({
+        claimText: expect.stringContaining(`Now holding role: ${role}`),
+        claimBeforeStop: {
+          holder: sessionID,
+          clientInstanceID: expect.any(String),
+          handedBack: false,
+          revision: 1,
+        },
+        calls: [
+          ["p", "subscribe", order(1_000), 200, undefined, false, false],
+          ["p", "subscribe", order(1_000) + 1, 200, undefined, true, false],
+          ["p", "unsubscribe", order(1_000) + 2, 409, order(1_000) + 3, true, false],
+          ["p", "unsubscribe", order(1_000) + 3, 200, undefined, false, true],
+        ],
+        whileHeld: [["unsubscribe", order(1_000) + 3, 200, [roleTopic]]],
+        held: [["p", order(1_000) + 2, "before-apply", "released"]],
+        refused: [topic],
+        row: [`notifications.agent.${sessionID}`, topic],
+        claimAfterStop: undefined,
+      });
+    } finally {
+      if (stopping === undefined) await scheduler.settled("the stop", pi.shutdown());
     }
   });
 });

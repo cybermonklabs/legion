@@ -1,10 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
 import * as promises from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { createEnvoyClient, createInterestScope, type SubscribeInput } from "../src/transport";
-import { createScheduler, type Scheduler, scheduledFileSystem } from "./harness-scheduler";
+import {
+  createScheduler,
+  currentProcess,
+  type Scheduler,
+  scheduledFileSystem,
+  scheduledFileWatch,
+} from "./harness-scheduler";
 import { createListenerModel } from "./listener-model";
+
+const RealDate = Date;
 
 const BASE = "http://listener.test";
 const SESSION = "ses_scheduled";
@@ -355,6 +364,51 @@ describe("the harness scheduler", () => {
     }
   });
 
+  test("a call held before the apply, released, and held again after the apply counts as held at each hold, so settle returns with the second hold's choices enabled", async () => {
+    const listener = createListenerModel();
+    const scheduler = createScheduler({ seed: 1, listener });
+    try {
+      const process = scheduler.start("p");
+      scheduler.hold(({ op }) => op === "subscribe", "before-apply");
+      scheduler.hold(({ op }) => op === "subscribe", "after-apply");
+      let answered = false;
+      void process
+        .run(() =>
+          scheduler.fetchFor(process)(`${BASE}/v1/interests/subscribe`, subscribeRequest(1))
+        )
+        .then(() => {
+          answered = true;
+        });
+      await scheduler.settle();
+      const atFirstHold = idsOf(scheduler, "call");
+      await scheduler.take("call:p:0:release");
+      const atSecondHold = {
+        calls: idsOf(scheduler, "call"),
+        held: listener.log().map(({ held, holdEnd, applied }) => [held, holdEnd, applied]),
+        answered,
+      };
+      await scheduler.take("call:p:0:release");
+
+      expect({
+        atFirstHold,
+        atSecondHold,
+        answered,
+        ends: listener.log().map(({ held, holdEnd, end }) => [held, holdEnd, end]),
+      }).toEqual({
+        atFirstHold: ["call:p:0:release", "call:p:0:fail", "call:p:0:drop"],
+        atSecondHold: {
+          calls: ["call:p:0:release", "call:p:0:fail", "call:p:0:drop"],
+          held: [["after-apply", undefined, true]],
+          answered: false,
+        },
+        answered: true,
+        ends: [["after-apply", "released", "answered"]],
+      });
+    } finally {
+      scheduler.uninstall();
+    }
+  });
+
   test("an action that is not enabled, a negative advance and a second scheduler are refused, each naming what it needs", async () => {
     const scheduler = createScheduler({ seed: 5 });
     try {
@@ -378,6 +432,142 @@ describe("the harness scheduler", () => {
         negative: "RangeError: virtual time moves forward by whole milliseconds, not -1",
         second: "Error: a scheduler is already installed: uninstall it before creating another",
         twice: "Error: the scheduler already has a process named p",
+      });
+    } finally {
+      scheduler.uninstall();
+    }
+  });
+});
+
+describe("the harness scheduler's clock and file polls", () => {
+  test("new Date() in a process reads that process's virtual clock and outside every process the base virtual clock, while a date built from a time, a runtime-made date's instanceof and the constructor after uninstall are unchanged", async () => {
+    const scheduler = createScheduler({ seed: 7 });
+    let inside: unknown;
+    let outside: unknown;
+    try {
+      const start = scheduler.now();
+      const lagging = scheduler.start("lagging", { offset: -400 });
+      await scheduler.advance(1_000);
+      inside = lagging.run(() => ({
+        constructed: new Date().toISOString(),
+        called: Date() === new RealDate(start + 600).toString(),
+        fromTime: new Date(5).getTime(),
+        fromParts: new Date(2026, 0, 1).getTime() === new RealDate(2026, 0, 1).getTime(),
+        runtimeMade: fs.statSync(".").mtime instanceof Date,
+        ownMade: new Date() instanceof RealDate,
+      }));
+      outside = new Date().toISOString();
+    } finally {
+      scheduler.uninstall();
+    }
+
+    expect({ inside, outside, restored: Date === RealDate }).toEqual({
+      inside: {
+        constructed: "2026-01-01T00:00:00.600Z",
+        called: true,
+        fromTime: 5,
+        fromParts: true,
+        runtimeMade: true,
+        ownMade: true,
+      },
+      outside: "2026-01-01T00:00:01.000Z",
+      restored: true,
+    });
+  });
+
+  test("a process's watchFile poll is a timer choice of that process: it comes due at its interval, calls the listener in the process only when the file's stat changed, stops at unwatchFile, and dies with a killed process", async () => {
+    const scheduler = createScheduler({ seed: 7 });
+    try {
+      const directory = scratch();
+      const polled = scheduledFileWatch(fs);
+      const watcher = scheduler.start("watcher");
+      const other = scheduler.start("other");
+      const watched = join(directory, "watched");
+      const otherFile = join(directory, "other");
+      const seen: string[] = [];
+      const heard = (current: fs.Stats, previous: fs.Stats): void => {
+        seen.push(
+          `${currentProcess()?.name} heard ino ${previous.ino === 0 ? 0 : "set"} -> ${current.ino === 0 ? 0 : "set"}`
+        );
+      };
+      watcher.run(() => polled.watchFile(watched, { interval: 250 }, heard));
+      other.run(() => polled.watchFile(otherFile, { interval: 250 }, heard));
+      await scheduler.settle();
+      const armed = idsOf(scheduler, "timer");
+      fs.writeFileSync(watched, "ses_b\n");
+      await scheduler.advance(250);
+      const due = scheduler
+        .choices()
+        .filter(({ kind }) => kind === "timer")
+        .map(({ id, what }) => [id, what.replace(directory, "<dir>")]);
+      await scheduler.take("timer:other:1");
+      const afterOther = [...seen];
+      await scheduler.take("timer:watcher:1");
+      const afterWatcher = [...seen];
+      await scheduler.advance(250);
+      await scheduler.take(
+        idsOf(scheduler, "timer").find((id) => id.startsWith("timer:watcher:")) ?? "no poll"
+      );
+      const unchanged = [...seen];
+      watcher.run(() => polled.unwatchFile(watched, heard));
+      await scheduler.settle();
+      scheduler.kill(other);
+      fs.writeFileSync(otherFile, "ses_c\n");
+
+      expect({
+        armed,
+        due,
+        afterOther,
+        afterWatcher,
+        unchanged,
+        left: scheduler.choices().filter(({ kind }) => kind === "timer" || kind === "advance"),
+      }).toEqual({
+        armed: [],
+        due: [
+          ["timer:watcher:1", "watchFile <dir>/watched due at 250"],
+          ["timer:other:1", "watchFile <dir>/other due at 250"],
+        ],
+        afterOther: [],
+        afterWatcher: ["watcher heard ino 0 -> set"],
+        unchanged: ["watcher heard ino 0 -> set"],
+        left: [],
+      });
+    } finally {
+      scheduler.uninstall();
+    }
+  });
+
+  test("a process's role claims and role reads reach the listener model beside its interest calls, and its other routes reach the process's own answer", async () => {
+    const listener = createListenerModel();
+    const scheduler = createScheduler({ seed: 7, listener });
+    try {
+      listener.seedRow(SESSION, { order: 1, topics: [] });
+      const process = scheduler.start("p");
+      const fetch = scheduler.fetchFor(process, async () => Response.json({ answered: "own" }));
+      const answers = await scheduler.settled(
+        "the calls",
+        process.run(async () => {
+          const claimed = await fetch(`${BASE}/v1/roles/set`, {
+            method: "POST",
+            body: JSON.stringify({ session_id: SESSION, role: "_.reviewer" }),
+          });
+          const read = await fetch(`${BASE}/v1/roles/reviewer`);
+          const deleted = await fetch(`${BASE}/v1/sessions/${SESSION}`, { method: "DELETE" });
+          return [claimed.status, read.status, await deleted.json()];
+        })
+      );
+
+      expect({
+        answers,
+        ops: listener.log().map(({ op, route }) => [op, route]),
+        holder: listener.roleClaim("reviewer")?.holder,
+      }).toEqual({
+        answers: [200, 200, { answered: "own" }],
+        ops: [
+          ["claim", "POST /v1/roles/set"],
+          ["role", "GET /v1/roles/reviewer"],
+        ],
+        holder: SESSION,
       });
     } finally {
       scheduler.uninstall();
