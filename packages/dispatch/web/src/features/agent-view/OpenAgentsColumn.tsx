@@ -17,7 +17,6 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import {
-  backdrop50,
   focusVisibleRing,
   linkHoverText,
   linkText,
@@ -35,8 +34,8 @@ import {
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
+import { AppDialog } from "../shell/AppDialog";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
@@ -44,6 +43,7 @@ import {
   isCompactWorkspaceViewport,
   OPEN_AGENT_ATTRIBUTE,
   OPEN_AGENTS_SHEET_ATTRIBUTE,
+  openAgentsSheet,
 } from "./workspace-focus";
 import {
   DEFAULT_COLUMN_WIDTH,
@@ -98,7 +98,7 @@ function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={60}>
+    <DragOverlay dropAnimation={null} style={{ zIndex: "var(--layer-popup-in-modal)" }}>
       {typeof sessionId === "string" ? (
         <div
           className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
@@ -309,14 +309,6 @@ export function OpenAgentsColumn({
       onSheetClose();
     }
   };
-  const dialog = useDialog<HTMLElement>({
-    initialFocusRef: toggle,
-    onClose: onSheetClose,
-    open: sheetShown,
-    restoreFocusTo: () =>
-      !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null,
-  });
-
   const selectedRow = (): string | undefined => {
     if (!rowsShown) {
       const selected = virtualRow.current;
@@ -446,8 +438,7 @@ export function OpenAgentsColumn({
       ? rowKeys.map((key) => ({
           ...key,
           when: () =>
-            dialog.containerRef.current?.contains(document.activeElement) === true &&
-            key.when?.() !== false,
+            openAgentsSheet()?.contains(document.activeElement) === true && key.when?.() !== false,
         }))
       : []
   );
@@ -521,25 +512,23 @@ export function OpenAgentsColumn({
       </>
     );
     body = compact ? (
-      <>
-        {}
-        <div
-          aria-hidden="true"
-          className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
-          onClick={onSheetClose}
-        />
-        <aside
-          aria-label="Open agents"
-          aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
-          data-testid="open-agents-sheet"
-          ref={dialog.containerRef}
-          role="dialog"
-          {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
-        >
-          {contents}
-        </aside>
-      </>
+      <AppDialog
+        backdrop={50}
+        className={`flex flex-col p-2! ${railBorder} ${railBg} ${railText}`}
+        data-testid="open-agents-sheet"
+        initialFocusRef={toggle}
+        label="Open agents"
+        onClose={onSheetClose}
+        placement="right"
+        restoreFocusTo={() =>
+          !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null
+        }
+        surface={false}
+        width="xs"
+        {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
+      >
+        {contents}
+      </AppDialog>
     ) : (
       <aside
         aria-label="Open agents"
