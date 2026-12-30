@@ -5,7 +5,8 @@ body: |-
   In those phases the login may not read, purge, create or change one of them.
   While a hold stands on a hub at a layout step, the user `service` keeps the grant that it had, without these deletes (`natsgrant.HeldClientsOperator`).
   While the hold row cannot be read, the login has none of these deletes either.
-  `packages/envoy/infra/docs/nats-hub.md` says when a person uses this.
+  The phase counts when the login signs in: an open connection keeps its rights until it ends, ten minutes at most.
+  `packages/envoy/infra/docs/nats-hub.md` says when a person uses this, when not, and what to check first.
 time: 2026-12-30T07:00:00Z
 custom:
   Issue: INFRA-9351

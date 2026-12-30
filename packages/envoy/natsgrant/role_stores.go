@@ -2,8 +2,8 @@ package natsgrant
 
 // RoleServiceStores are the streams of the role service's nine stores, each by its exact name. The
 // administrator's login (Operator) may delete each of them in the phases released and prepare, so
-// that after the loss of one a person can delete those that are left and the deploy job can make all
-// nine again. It gets no other right to them there. The list is exported so that a table which
+// that after a loss a person can delete those that are left. A deploy that is told to then makes all
+// nine again. The login gets no other right to them there. The list is exported so that a table which
 // declares these stores can be compared with it both ways, so it holds nothing else. Each call
 // returns a list of its own.
 func RoleServiceStores() []string {

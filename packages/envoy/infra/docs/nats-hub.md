@@ -43,10 +43,34 @@ While the hold row cannot be read, the operator may delete none of the nine, sin
 The deletes work again once the row can be read. A broker with `BROKER_NATS_HOLD_READ` unset reads no
 row, and answers as in `released`.
 
-Use this when one of the nine is lost. This release has no command that repairs them, so a person
-deletes those that are left, and the deploy job makes all nine again, empty:
+The phase counts when the login signs in.
+An open connection keeps its rights until it ends, ten minutes at most, also when a hold starts or the row can no longer be read.
+
+Use this when one of the nine is lost, but not when it is only `envoy_role_groups` or only `envoy_role_groups_copy`.
+These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
+Delete nothing then.
+
+The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
+Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
+The deploy job of this release does neither, so with this release stop nothing and delete nothing.
+
+The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
+Without the setting the deploy job makes none of the nine again.
+**Before you stop or delete anything,** check each of these.
+While one does not hold, stop nothing, delete nothing, and wait:
+
+- A reviewed change that sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:` with the names of all nine, separated by commas, is approved and ready to deploy.
+  Name the five buckets there without `KV_`, as in `envoy_role_groups`, and the four mail streams as the commands below do.
+  Where the setting still stands from an earlier repair, the change that takes it back is deployed first.
+
+- Every server of the hub answers and is at the login level that keeps other clients from writing role mail, and no client is connected that an older login service let in.
+  `envoy-infra barrier-read` with `--deny 'notifications.envoy.mailbox.>'` passes only then ([The login level](#the-login-level)).
+  Else the deploy makes no store for the role mail.
+
+Then a person deletes those that are left, and the deploy makes all nine again, empty:
 
 1. Stop every replica of the role service, and wait until each process has ended.
+   The listeners run on.
 2. Send the nine deletes:
 
    ```sh
@@ -59,13 +83,19 @@ deletes those that are left, and the deploy job makes all nine again, empty:
    done
    ```
 
-   `<file>` holds the operator's platform identity token. Judge each delete by its answer, not by the
-   exit status: `"success":true` says that the store is deleted, and `stream not found`
-   (`err_code` 10059) that it was lost already. `Permissions Violation` says that the hub refused it,
-   and the store stands. The operator may not list the streams, so send all nine. Where the hub refuses
-   all nine, look at `broker_nats_callout_hold_unknown`: while it is 1, the broker cannot read the hold
-   row. Send the nine again once it is 0.
-3. Run the deploy job, and start the role service once it has made the nine.
+   `<file>` holds the operator's platform identity token.
+   Judge each delete by its answer, not by the exit status:
+   - `"success":true` says that the store is deleted.
+   - `stream not found` (`err_code` 10059) says that it was lost already.
+   - `Permissions Violation` says that the hub refused the call, whether the store stands or is lost.
+
+   The operator may not list the streams, so send all nine.
+   Where the hub refuses all nine, look at `broker_nats_callout_hold_unknown`: while it is 1, the broker cannot read the hold row.
+   Send the nine again once it is 0.
+3. Once each of the nine has answered with success or with `stream not found`, deploy the approved change at once.
+   While one of the nine still stands, the deploy job makes none, names that store and ends with an error: delete the store and deploy again.
+4. Start the role service once the job has made the nine.
+5. Deploy the change that takes the setting back.
 
 The deletes remove the holder of each role that the service has, and each role message that its holder
 has not confirmed. If the service still runs, it also answers `unavailable` to each call and each send
