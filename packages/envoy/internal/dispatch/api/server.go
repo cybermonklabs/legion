@@ -1161,12 +1161,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
 	registerAgentsState(s, deps)
+	registerWriteAttempts(s, deps)
 	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
-	registerWriteAttempts(s, deps)
 	routes := s.routes()
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
