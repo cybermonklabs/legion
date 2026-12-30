@@ -988,6 +988,15 @@ impl Search {
         let (logs, before) = (self.logs(), self.outs());
         let child = self.start(verb, words, jobs);
         let done = finish(child);
+        if std::env::var_os("LOAD_SEARCH_LOUD").is_some() {
+            eprintln!(
+                "LOUD {} {verb} {words:?} --jobs {jobs}: code {:?}\nLOUD out:\n{}\nLOUD err:\n{}\nLOUD end",
+                self.root().display(),
+                done.0,
+                done.1,
+                done.2
+            );
+        }
         self.said(done, logs, before)
     }
 
