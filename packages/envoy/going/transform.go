@@ -179,7 +179,7 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 		return nil, err
 	}
 	table := make([]chainRow, 0, len(rows))
-	for _, row := range holdersApart(rows) {
+	for _, row := range rows {
 		table = append(table, chainRow{columns: row})
 	}
 	grouped, aggregated, reads := "", "", c.readsRows()
@@ -226,6 +226,7 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 	for _, row := range table {
 		answer = append(answer, row.columns)
 	}
+	labelGroups(answer)
 	return answer, nil
 }
 
@@ -233,6 +234,10 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	value, _ := chainValue(row, t.Field)
 	text, isText := valueText(value)
 	operand := Operand(text)
+	// After a group, none names the group of the rows that hold no value, and no value of that text.
+	if group, isGroup := row[t.Field].(groupValue); isGroup && group.key.kind != groupNoValue && text == GroupNone {
+		isText = false
+	}
 	switch {
 	case t.Present != nil:
 		list, isList := value.([]any)
@@ -269,13 +274,18 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 	if !groupsHold(table, t.Field) && slices.ContainsFunc(table, func(group chainRow) bool { return len(group.members) > 0 }) {
 		return nil, t.unheldField(table)
 	}
+	var members []map[string]any
+	for _, group := range table {
+		members = append(members, group.members...)
+	}
+	names := holderNames(members, t.Field)
 	var groups []chainRow
-	at := map[string]int{}
+	at := map[groupKey]int{}
 	var joined []int
 	for _, group := range table {
 		clear(at)
 		for index, row := range group.members {
-			keys, err := t.groupKeys(row)
+			values, err := t.groupValues(row, names)
 			if err != nil && len(group.columns) == 0 {
 				err = fmt.Errorf("row %d: %w", index+1, err)
 			}
@@ -283,15 +293,14 @@ func (t Transform) group(table []chainRow) ([]chainRow, error) {
 				return nil, err
 			}
 			joined = joined[:0]
-			for _, key := range keys {
-				text, _ := valueText(key)
-				place, held := at[text]
+			for _, value := range values {
+				place, held := at[value.key]
 				if !held {
 					place = len(groups)
-					at[text] = place
+					at[value.key] = place
 					columns := make(map[string]any, len(group.columns)+1)
 					maps.Copy(columns, group.columns)
-					columns[column] = key
+					columns[column] = value
 					groups = append(groups, chainRow{columns: columns})
 				}
 				if slices.Contains(joined, place) {
@@ -319,38 +328,44 @@ func (t Transform) unheldField(table []chainRow) error {
 	return errors.New(refusal)
 }
 
-func (t Transform) groupKeys(row map[string]any) ([]any, error) {
-	value, _ := shownValue(row, t.Field)
-	values := []any{value}
+func (t Transform) groupValues(row map[string]any, names map[groupKey]string) ([]groupValue, error) {
+	value, _ := typedValue(row, t.Field)
+	if t.Per != "" {
+		value, _ = chainValue(row, t.Field)
+	}
+	values := []any{named(value, names)}
 	if list, isList := value.([]any); isList {
 		if len(list) == 0 {
-			return []any{GroupNone}, nil
+			return []groupValue{noValue}, nil
 		}
 		values = list
 	}
-	keys := make([]any, 0, len(values))
+	grouped := make([]groupValue, 0, len(values))
 	for _, value := range values {
 		if t.Per != "" {
 			at, isTime := valueTime(value)
 			if !isTime {
 				return nil, fmt.Errorf("%s holds %s, which is no time to group by %s: filter on present first to keep only the rows that hold one", t.Field, valueShown(value), t.Per)
 			}
-			keys = append(keys, period(at, t.Per))
+			grouped = append(grouped, groupOf(groupText, period(at, t.Per)))
 			continue
 		}
-		switch value.(type) {
+		switch value := value.(type) {
+		case groupValue:
+			grouped = append(grouped, value)
 		case nil:
-			keys = append(keys, GroupNone)
-		case string, json.Number:
-			keys = append(keys, value)
+			grouped = append(grouped, noValue)
+		case string:
+			grouped = append(grouped, groupOf(groupText, value))
+		case json.Number:
+			grouped = append(grouped, groupValue{key: groupKey{kind: groupNumber, id: value.String()}, shown: value})
 		case bool:
-			text, _ := valueText(value)
-			keys = append(keys, text)
+			grouped = append(grouped, groupOf(groupTruth, strconv.FormatBool(value)))
 		default:
 			return nil, fmt.Errorf("%s holds %s, which no group is made of: group by one field of it, as %s.<field>", t.Field, valueShown(value), t.Field)
 		}
 	}
-	return keys, nil
+	return grouped, nil
 }
 
 func period(at time.Time, per string) string {
@@ -444,10 +459,15 @@ func (t Transform) sort(table []chainRow) {
 		row   chainRow
 		order orderKey
 	}
+	members := make([]map[string]any, len(table))
+	for index, row := range table {
+		members[index] = row.columns
+	}
+	names := holderNames(members, t.Field)
 	rows := make([]placed, len(table))
 	for index, row := range table {
-		value, _ := shownValue(row.columns, t.Field)
-		rows[index] = placed{row: row, order: orderOf(value)}
+		value, _ := typedValue(row.columns, t.Field)
+		rows[index] = placed{row: row, order: orderOf(named(value, names))}
 	}
 	slices.SortStableFunc(rows, func(a, b placed) int {
 		switch {
@@ -474,10 +494,15 @@ type orderKey struct {
 	rank   int
 	number float64
 	text   string
+	id     string
 }
 
 func orderOf(value any) orderKey {
 	switch value := value.(type) {
+	case groupValue:
+		order := orderOf(value.shown)
+		order.id = value.key.id
+		return order
 	case nil:
 		return orderKey{}
 	case json.Number:
@@ -496,7 +521,7 @@ func (k orderKey) compare(other orderKey) int {
 	if k.rank == 0 {
 		return cmp.Compare(k.number, other.number)
 	}
-	return strings.Compare(k.text, other.text)
+	return cmp.Or(strings.Compare(k.text, other.text), strings.Compare(k.id, other.id))
 }
 
 func fieldValue(row map[string]any, path string) (any, bool) {
@@ -516,13 +541,24 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 	return value, true
 }
 
+// chainValue is the value of a field as a step reads it: a claim is the name that it gives its
+// holder, and a group is what it shows.
 func chainValue(row map[string]any, field string) (any, bool) {
+	value, held := typedValue(row, field)
+	if group, isGroup := value.(groupValue); isGroup {
+		return group.shown, held
+	}
+	return value, held
+}
+
+// typedValue is chainValue with a claim and a group as the values that tell each from every other.
+func typedValue(row map[string]any, field string) (any, bool) {
 	value, held := fieldValue(row, field)
+	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {
+		return claimHolder(claim), true
+	}
 	if field == FieldProject && !held {
 		return keyProject(row)
-	}
-	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {
-		return claimHolder(claim)
 	}
 	if field != FieldPriority || value != nil {
 		return value, held
@@ -531,65 +567,6 @@ func chainValue(row map[string]any, field string) (any, bool) {
 		return resolved, true
 	}
 	return value, held
-}
-
-func claimHolder(claim map[string]any) (any, bool) {
-	if title, _ := fieldValue(claim, "actor.origin.session_title"); title != nil && title != "" {
-		return title, true
-	}
-	return fieldValue(claim, "actor.id")
-}
-
-// claimHolderShown is the field of a claim where a chain writes the name of its holder, when another
-// holder in the rows has the same name.
-const claimHolderShown = "holder_shown"
-
-// holdersApart is the rows with each two holders of one name told apart, such as two sessions with
-// one title: their claims hold the name with the id beside it.
-func holdersApart(rows []map[string]any) []map[string]any {
-	type holder struct{ name, id string }
-	holders := make([]holder, len(rows))
-	first, shared := map[string]string{}, map[string]bool{}
-	for at, row := range rows {
-		claim, isObject := row[FieldClaim].(map[string]any)
-		if !isObject {
-			continue
-		}
-		named, _ := claimHolder(claim)
-		id, _ := fieldValue(claim, "actor.id")
-		held := &holders[at]
-		held.name, _ = valueText(named)
-		held.id, _ = valueText(id)
-		if other, met := first[held.name]; met && other != held.id {
-			shared[held.name] = true
-		}
-		first[held.name] = held.id
-	}
-	if len(shared) == 0 {
-		return rows
-	}
-	apart := slices.Clone(rows)
-	for at, held := range holders {
-		if !shared[held.name] || held.name == held.id {
-			continue
-		}
-		claim := maps.Clone(rows[at][FieldClaim].(map[string]any))
-		claim[claimHolderShown] = held.name + " (" + held.id + ")"
-		apart[at] = maps.Clone(rows[at])
-		apart[at][FieldClaim] = claim
-	}
-	return apart
-}
-
-// shownValue is the value that a block shows. A filter reads chainValue, so that a holder's name
-// finds each holder of it.
-func shownValue(row map[string]any, field string) (any, bool) {
-	if field == FieldClaim {
-		if holder, held := fieldValue(row, FieldClaim+"."+claimHolderShown); held {
-			return holder, true
-		}
-	}
-	return chainValue(row, field)
 }
 
 func keyProject(row map[string]any) (any, bool) {

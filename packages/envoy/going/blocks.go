@@ -447,15 +447,17 @@ func flattened(rows []map[string]any, columns ...string) []map[string]any {
 	if len(read) == 0 {
 		return rows
 	}
+	names := holderNames(rows, FieldClaim)
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		copied := maps.Clone(row)
 		for _, column := range read {
-			if value, held := shownValue(row, column); held {
-				copied[column] = value
+			if value, held := typedValue(row, column); held {
+				copied[column] = named(value, names)
 			}
 		}
 		out = append(out, copied)
 	}
+	labelGroups(out)
 	return out
 }
