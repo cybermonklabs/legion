@@ -117,7 +117,6 @@ Messages about one pull request or one workflow run, except the job messages of 
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
 The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
@@ -135,7 +134,7 @@ A GitHub authority event goes back without a limit, because acknowledging it wou
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
-Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
+One failure is only logged: a write of `last_event_at`, which the next event makes again.
 [`envoy_dispatch_delivery_unapplied_total`](/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept or given up.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
@@ -170,3 +169,20 @@ After a repository gives no answer, the pass asks nothing more for it, so that o
 A pull request's turn ends at the first deploy that GitHub gives no answer for, because a later deploy must not be taken for the first one that holds the merge.
 The attribution needs both `recorded_at` and `deployed_at` at or after the merge, because a sender can report a `deployed_at` that is too late, and a deploy can be recorded long after it ran.
 `attributionTurnCalls` allows more deploys than the one or two that a merge into the default branch usually needs, to leave room for rollbacks and several programs.
+
+### The App coverage check
+
+About once an hour (`delivery.AppCheckInterval`), a pass of the delivery reconcile compares the repositories that projects default to with the repositories that the App's installations cover (`delivery.AppCoverage`).
+The check runs before the pass reads the delivery settings, so it also runs where none are saved.
+GitHub gives Dispatch no token for a repository that no live installation covers.
+A person mends that by installing the App on the repository, by ending the suspension of its installation, or by changing the project's default repository.
+The check leaves out a repository that only an issue names, because a person or an agent can write any `owner/name` there.
+
+It writes these lines at WARN:
+
+- `dispatch: delivery reconcile skipped a repository it holds no token for`, with `repositories_without_app` and `count`: one line for all default repositories that no installation covers.
+- `dispatch: delivery reconcile skipped a repository whose App installation is suspended`, with `account` and `defaults_unchecked`: one line for each suspended account that owns a default repository.
+- `dispatch: delivery reconcile did not read the repositories of an App installation`, with `installation`, `account`, `defaults_unchecked` and `error`: the check goes on with the other installations.
+- `dispatch: delivery reconcile did not read the App's installations`, or `… the repositories projects default to`, with `error`: the next pass checks again.
+
+The repositories of the first two lines are noted together, as one failure, on the delivery reconcile's attempt, which a `worker` process's `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).

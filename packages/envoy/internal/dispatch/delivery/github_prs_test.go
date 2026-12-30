@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -28,6 +29,7 @@ import (
 
 type fakeInstallation struct {
 	id        int64
+	account   string
 	repos     []string
 	suspended bool
 }
@@ -119,7 +121,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		for i, inst := range installations {
 			payload[i] = map[string]any{
 				"id": inst.id, "app_slug": "delivery-test",
-				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
+				"account":     map[string]any{"login": cmp.Or(inst.account, fmt.Sprintf("account-%d", inst.id))},
 				"permissions": f.permissions,
 			}
 			if inst.suspended {

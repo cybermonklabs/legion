@@ -218,14 +218,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
-		case req.Method == http.MethodGet && slices.Contains([]string{
-			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
-			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml/runs",
-			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		}, req.URL.Path):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
 			rigGitHub(w, req)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
