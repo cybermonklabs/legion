@@ -1,0 +1,10 @@
+name = "version_script"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["-Wl,--version-script=exports.map"]
+
+[[lean_lib]]
+name = "X"

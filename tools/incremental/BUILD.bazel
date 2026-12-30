@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":lake.bzl", "lake_package")
+
+all_files(exclude = [".lake/**"])
+
+lake_package(
+    name = "incremental",
+    srcs = glob(
+        ["**/*.lean"],
+        exclude = [".lake/**"],
+    ) + [
+        "cases.json",
+        "lakefile.toml",
+        "lean-toolchain",
+    ],
+    visibility = ["//visibility:public"],
+)
