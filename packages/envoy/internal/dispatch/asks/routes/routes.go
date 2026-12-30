@@ -76,11 +76,7 @@ type Kit interface {
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
-	// ReserveRewrite holds the place of the model's run, and refuses where the server is stopping.
-	// It comes before the run is stored, so a stop never leaves a stored run that no model works on.
 	ReserveRewrite() (*duty.Reservation, error)
-	// RunRewrite records that a person asked for a rewording on a route, and starts the model on the
-	// reserved place where a run began.
 	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
 }
 

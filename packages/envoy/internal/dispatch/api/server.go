@@ -438,23 +438,12 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
-	// Wait is shutdown's one join of every kind of work the server counts (Running names them).
-	// It waits for the agent subscriptions and the agent interrupts, which wait on the agent
-	// stream's NATS connection, until the exit deadline (ArmExit), and there logs one WARN that
-	// names each of those two kinds still running with its count. It waits for every other kind,
-	// the event-feed subscriptions among them, with no bound. Shutdown calls it after Stop, and
-	// closes the database pools once it returns.
-	Wait func()
-	Stop func()
-	// Running counts the work still running of each kind Wait joins, leaving out a kind with
-	// none, so shutdown can name what it stopped waiting for.
+	Wait    func()
+	Stop    func()
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*core.AgentListener, error)
-	// ArmExit starts the absolute exit deadline: Wait's bound for the agent subscriptions and the
-	// agent interrupts, and the end of every queued publish and every shared GitHub snippet fetch,
-	// also one a request still waits on. Call it once, before draining HTTP.
-	ArmExit func(time.Time)
+	ArmExit     func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
 	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
