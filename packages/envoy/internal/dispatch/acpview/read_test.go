@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -681,6 +682,67 @@ func TestAnOutputWhoseStartWasNotReadSaysSo(t *testing.T) {
 
 func printedAsAnswer(call, output string) string {
 	return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"in_progress","rawOutput":%q}`, call, output)
+}
+
+func TestAMessageNamesItsSubagentAfterAReload(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.partBytes = 300
+	l.say(programSession, turnStarted("t1"), `{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}}`, turnEnded("t1", "end_turn"), turnStarted("t2"))
+	for i := range 6 {
+		l.say(programSession, person(fmt.Sprint("p", i), strings.Repeat("x", 100)))
+	}
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"kid","state":{"state":"running"}}`,
+		`{"sessionUpdate":"session_message","messageId":"s1","senderSessionId":"kid","recipientSessionId":"`+programSession+`","content":[{"type":"text","text":"Two."}]}`)
+	l.mu.Lock()
+	l.state = []json.RawMessage{json.RawMessage(`{"sessionId":"` + programSession + `","update":{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}},"_meta":{"dev.theorem.legion/line":11}}`)}
+	l.mu.Unlock()
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 3
+	shown := newScreen(t).apply(watch(t, source).replay().Frames)
+	if text := shown.text(); !strings.Contains(text, "Message from Count:\n  text: Two.") {
+		t.Errorf("the message does not name the subagent:\n%s", text)
+	}
+}
+
+func TestAReadingKeepsNoOutputFromAfterItsCut(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), person("d1", "Read them all."))
+	for i := range 100 {
+		l.say(programSession, asked(fmt.Sprint("c", i)))
+	}
+	for i := range 100 {
+		l.say(programSession, printed(fmt.Sprint("c", i), strings.Repeat("y", 8000)), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed"}`, i))
+	}
+	source := newSource(t, l, agentstream.NewMemory())
+	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.conn.Close() }()
+	f, read, err := source.read(t.Context(), c, c.wanted(place{log: l.log, picture: noPicture, line: 103, to: c.newest()}), 512<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := 0
+	for _, call := range slices.AppendSeq(slices.Clone(f.done), maps.Values(f.calls)) {
+		kept += len(call.output) + call.streamed.text.Len()
+	}
+	if kept != 0 {
+		t.Errorf("the reading keeps %d bytes that this page never shows", kept)
+	}
+	calls := 0
+	for _, r := range f.rows {
+		for _, p := range r.parts {
+			if p.call != nil && p.call.args != "" {
+				calls++
+			}
+		}
+	}
+	if calls != 100 || len(read.frames) != 2 {
+		t.Errorf("%d calls with what they run in %d frames, want 100 in 2", calls, len(read.frames))
+	}
 }
 
 func TestWhatIsNoRowStaysSmall(t *testing.T) {

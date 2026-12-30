@@ -58,6 +58,7 @@ type fold struct {
 
 	state map[string]stateFrame
 	kids  []*subagent
+	names map[string]string
 }
 
 type logID struct {
@@ -134,7 +135,7 @@ type subagent struct {
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
 		log: log, session: session, from: from, whole: whole, began: from,
-		replies: map[string]*row{}, events: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{},
+		replies: map[string]*row{}, events: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
 	f.plan(line{}, nil)
@@ -344,7 +345,7 @@ func (f *fold) sessionMessage(l line) {
 	if u.Sender == f.session {
 		heading, other = "Message to ", u.Recipient
 	}
-	name := "a subagent"
+	name := cmp.Or(f.names[other], "a subagent")
 	if other == f.log.root {
 		name = "the main agent"
 	} else if kid := f.kid(other); kid != nil && kid.title != "" {
@@ -722,11 +723,15 @@ func (f *fold) forget(rows int) {
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
 	text := 0
 	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.said, a.said) }) {
-		if c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first) {
+		if c.ended == 0 || shown(c.ended) {
 			continue
 		}
-		c.row, c.title, c.args, c.shown = nil, "", "", 0
-		if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
+		if c.row == nil || !shown(c.row.first) {
+			c.row, c.title, c.args, c.shown = nil, "", "", 0
+		}
+		if f.before != 0 && c.ended >= f.before {
+			c.output, c.streamed = "", capped{}
+		} else if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
 			c.output, c.streamed, c.cut = "", capped{}, true
 		}
 	}
