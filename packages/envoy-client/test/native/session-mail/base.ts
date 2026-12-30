@@ -40,12 +40,16 @@ export function listBase(
   const named = { named: base.list_seq };
   const isAbove = counts !== null && (inForce === undefined || isHigher);
   const known = { ...none, base: counts, ...(isAbove ? named : {}) };
-  if (counts !== null && base.list_seq === inForce?.list_seq && base.write === inForce.write)
-    return known;
+  const isInForce = counts !== null && base.list_seq === inForce?.list_seq;
+  if (isInForce && base.write === inForce.write) return known;
+  const lost = {
+    ...known,
+    lost: isPrevious && counts === null ? { since: recovery.at } : unknownLoss(now),
+  };
   if (settings.unreadableLog?.includes(base.list_seq)) return { ...known, unavailable: true };
   let first = 1n;
   for (const writing of log.writes) if (now - writing.at >= RETAIN_MS) first = writing.through + 1n;
-  if (base.list_seq < first) return known;
+  if (base.list_seq < first) return isInForce ? lost : known;
   const retained = log.entries.find(
     (entry) =>
       (entry.kind === "list" ? entry.entry.log_seq : entry.message.log_seq) === base.list_seq
@@ -55,8 +59,5 @@ export function listBase(
     if (retained.entry.list.write === base.write)
       return { ...none, base: { ...base, log_id: log.id }, ...(isHigher ? named : {}) };
   }
-  return {
-    ...known,
-    lost: isPrevious && counts === null ? { since: recovery.at } : unknownLoss(now),
-  };
+  return lost;
 }

@@ -322,7 +322,7 @@ Its state is plain data without a function, so a search can copy it at any momen
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
 How late it reads changes nothing: what stood in the log before a message, and how old that list was when the message was stored, decide on its copy.
-After the log came back it goes on at the lowest end that the log has had since.
+After the log came back under a new identity it goes on at the lowest of its place and the ends that the log has had since; under its own identity it goes on at its place.
 Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
 So one lost list can be told more than once, and fan-out tells it once.
 After a loss of fan-out's bucket, no old row counts: each is read again from the log without another fan-out gap, since the service tells the bucket's loss.
