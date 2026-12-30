@@ -2121,6 +2121,7 @@ go_test(
         "copy_search_upkeep_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "embedding_queue_fixture_test.go",
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -2132,6 +2133,9 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/refs",
@@ -2140,6 +2144,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
