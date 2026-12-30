@@ -297,6 +297,56 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	}
 }
 
+func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC()
+	received := now.Add(-contracts.GitHubCIReceiptTTL - time.Hour)
+	created := received.Truncate(time.Second)
+	for _, tc := range []struct {
+		delivery, proofContext string
+		proofAt                time.Time
+		proofID                *int64
+	}{
+		{"newer-second", "ci/rollover", created.Add(time.Second), nil},
+		{"sufficient-ID", "ci/rollover", created, new(int64(34))},
+		{"lower-ID", "ci/rollover", created, new(int64(32))},
+		{"absent-ID", "ci/rollover", created, nil},
+		{"older-second", "ci/rollover", created.Add(-time.Second), new(int64(100))},
+		{"other-context", "ci/other", created.Add(time.Second), nil},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, answered_through, status_created_at, status_id,
+				answered_status_created_at, answered_status_id, raw_stream)
+			values ($1,1,$2,'status',0,'ci/rollover',0,$3,1,1,$4,0,$5,33,null,null,'ENVOY_CI_COPIES'),
+			       ($1,1,$2,'status',0,$6,0,$3,2,1,$4,1,null,null,$7,$8,'ENVOY_CI_COPIES')`,
+			repairRepo, repairSHA(98), tc.delivery, received, created, tc.proofContext, tc.proofAt, tc.proofID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPruned := func(want []string) {
+		t.Helper()
+		if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts where stream_epoch = 2 order by delivery_guid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("retained answer proofs = %v, %v; want %v", got, err, want)
+		}
+	}
+	checkPruned([]string{"newer-second", "sufficient-ID"})
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('newer-second','ci_status',$1), ('sufficient-ID','ci_status',$1)`, now); err != nil {
+		t.Fatal(err)
+	}
+	checkPruned(nil)
+}
+
 func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
