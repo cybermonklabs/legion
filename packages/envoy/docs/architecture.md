@@ -272,6 +272,7 @@ The CI store keeps unchanged rows across a resume and applies new records and de
 Its `cistore cache warm-up` log reports `outcome=resumed` once it catches up.
 The interest, session and role claim watchers read their buckets in full on reconnect.
 During a whole read the copy keeps its rows, applies incoming records and removes unseen rows only after the read completes.
+When the leader confirms the stored keys at the end of a whole CI-store read, the copy also removes delivered revisions that have since expired or been purged, preserving any newer revision of those keys.
 The listener retries an incomplete read and logs a failed watch creation at WARN.
 The role claim watcher also reads its bucket in full one minute after each read that completed
 (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`),

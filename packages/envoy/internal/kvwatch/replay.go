@@ -100,7 +100,7 @@ func (keys replayKeys) note(entry Entry) {
 type replayEvidence struct {
 	state    bus.StreamState
 	seen     replayKeys
-	expired  []Entry
+	removed  []Entry
 	boundary replayBoundary
 	base     replayBoundary
 	through  uint64
@@ -156,6 +156,13 @@ func (e *replayEvidence) certifies(kv bus.KeyValue, keys string, read Read, stat
 	if err != nil || !confirmed.FromLeader || !state.Unchanged(confirmed) || confirmed.MaxMsgsPerSubject != 1 {
 		return false
 	}
+	if len(e.seen) > len(held) {
+		for key, stamp := range e.seen {
+			if _, stored := held[key]; !stored {
+				e.removed = append(e.removed, Entry{Key: key, Revision: stamp.revision, Op: OpDelete})
+			}
+		}
+	}
 	e.seen = held
 	return true
 }
@@ -166,7 +173,7 @@ func (e *replayEvidence) accountsForStoredKeys(state bus.StreamState, now time.T
 		for key, stamp := range e.seen {
 			if stamp.revision < state.FirstSeq && !stamp.created.IsZero() && !stamp.created.After(cutoff) {
 				delete(e.seen, key)
-				e.expired = append(e.expired, Entry{Key: key, Revision: stamp.revision, Op: OpDelete})
+				e.removed = append(e.removed, Entry{Key: key, Revision: stamp.revision, Op: OpDelete})
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package kvwatch_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -143,6 +144,117 @@ func TestReplayThatCannotCatchUpWithinTheFreshnessBoundReadsInFull(t *testing.T)
 	if !rows.has("kept") || !rows.has("advance-three-times") || len(rows.completions()) != 2 {
 		t.Fatalf("kept=%v newest=%v full reads=%d after fallback", rows.has("kept"),
 			rows.has("advance-three-times"), len(rows.completions()))
+	}
+}
+
+func TestARecordRemovedDuringTheWholeReadStaysOutAfterResume(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"purge", "retention", "newer local write"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			cluster := testnats.StartCluster(t, 3)
+			admin := testnats.Connect(t, cluster.URL())
+			t.Cleanup(admin.Close)
+			const age = 12 * time.Second
+			config := natsgo.KeyValueConfig{Bucket: testBucketName, Replicas: 3}
+			if name == "retention" {
+				config.TTL = age
+			}
+			legacy := cluster.CreateKeyValue(t, admin, &config)
+			writer := wrap(t, admin, legacy)
+			putKeys(t, writer, "removed")
+			if name == "retention" {
+				seeded := time.Now()
+				testwait.Until(t, "the first record to reach half its retention age", func() (time.Duration, bool) {
+					elapsed := time.Since(seeded)
+					return elapsed, elapsed >= age/2
+				})
+			}
+			putKeys(t, writer, "kept")
+
+			old := testnats.Connect(t, admin.ConnectedUrl())
+			t.Cleanup(old.Close)
+			oldKV, err := jetStream(t, old).KeyValue(testBucketName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := newSeen()
+			last, release := make(chan struct{}), make(chan struct{})
+			checked := make(chan struct{})
+			defer close(checked)
+			rewrite := name == "newer local write"
+			var w *kvwatch.Watcher
+			var wrote atomic.Bool
+			var held, released sync.Once
+			cache := withApply{seen: rows, before: func(entry natsgo.KeyValueEntry) {
+				switch {
+				case entry.Key() == "kept":
+					held.Do(func() {
+						close(last)
+						<-release
+					})
+				case rewrite && entry.Key() == "removed" && entry.Operation() == natsgo.KeyValueDelete:
+					revision, err := writer.Put("removed", []byte("rewritten"))
+					if err != nil {
+						t.Errorf("write the new revision at completion: %v", err)
+						return
+					}
+					outcome := rows.putAt(w, w.Epoch(), "removed", revision)
+					wrote.Store(revision == 3 && outcome == kvwatch.Applied)
+				case rewrite && entry.Key() == "removed" && entry.Revision() == 3:
+					<-checked
+				}
+			}}
+			w = kvwatch.New("test cache", wrap(t, old, oldKV), cache,
+				kvwatch.WithWholeBucketResume(), kvwatch.WithScanIdleTimeout(time.Minute))
+			t.Cleanup(w.Stop)
+			t.Cleanup(func() { released.Do(func() { close(release) }) })
+			w.Start()
+			wait(t, last, "the final full-scan delivery")
+			if !rows.has("removed") {
+				t.Fatal("the watcher must apply the first record before it is removed")
+			}
+			if name != "retention" {
+				purgeKey(t, admin, "removed")
+			}
+			testwait.Until(t, "the broker to remove the already delivered key", func() (error, bool) {
+				_, err := writer.NewestFromLeader(ctx, "removed")
+				return err, errors.Is(err, natsgo.ErrKeyNotFound)
+			})
+			state, err := writer.ReadStreamState(ctx)
+			if err != nil || !state.FromLeader || state.FirstSeq != 2 || state.LastSeq != 2 || state.Msgs != 1 {
+				t.Fatalf("leader state after removal = %+v, %v, want only revision 2", state, err)
+			}
+			released.Do(func() { close(release) })
+			kvwatchtest.AwaitFollowing(t, "the whole read to finish", w)
+			if rewrite {
+				if !wrote.Load() || !rows.has("removed") {
+					t.Fatalf("newer local write applied=%v and held=%v before its watch delivery", wrote.Load(), rows.has("removed"))
+				}
+				return
+			}
+			if rows.has("removed") {
+				t.Error("the full read kept a record proven absent at completion")
+			}
+
+			w.Disconnected()
+			old.Close()
+			putKeys(t, writer, "added")
+			creates := testnats.FollowConsumerCreates(t, admin, "KV_"+testBucketName)
+			replacement := testnats.Connect(t, admin.ConnectedUrl())
+			t.Cleanup(replacement.Close)
+			if err := w.Rewatch(ctx, replacement); err != nil {
+				t.Fatalf("rewatch: %v", err)
+			}
+			kvwatchtest.AwaitFollowing(t, "the replacement to finish reading", w)
+			if got := creates.Take(t); len(got) != 1 || got[0].DeliverPolicy != "by_start_sequence" || got[0].OptStartSeq != 3 {
+				t.Fatalf("replacement consumers = %+v, want one resume from 3", got)
+			}
+			if rows.has("removed") || !rows.has("kept") || !rows.has("added") {
+				t.Fatalf("removed=%v kept=%v added=%v after reconnect", rows.has("removed"), rows.has("kept"), rows.has("added"))
+			}
+		})
 	}
 }
 

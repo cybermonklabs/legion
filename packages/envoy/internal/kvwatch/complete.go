@@ -193,12 +193,13 @@ func (w *Watcher) finishRead(generation uint64, read Read, replay *replayEvidenc
 	if !completes {
 		return
 	}
+	if certified {
+		for _, removed := range replay.removed {
+			w.cache.Apply(removed, read)
+		}
+	}
 	if read.resumeFrom == 0 {
 		w.cache.CompleteRead(read)
-	} else {
-		for _, expired := range replay.expired {
-			w.cache.Apply(expired, read)
-		}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
