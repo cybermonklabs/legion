@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 
+import { KeptSelection } from "../agents/KeptSelection";
 import { api, issueStateRequest } from "../../api/client";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
@@ -597,14 +598,16 @@ export const ConversationTab = memo(function ConversationTab({
             className="flex flex-col gap-1 [&>*]:shrink-0"
             inert={phoneThread === undefined ? undefined : true}
           >
-            <DrawnTurns
-              cards={nearCards}
-              focusId={focus?.id}
-              onFocusDrawn={setDrawnFocus}
-              resetKey={`${issueKey} ${filter}`}
-              shown={shown}
-              turnProps={turnProps}
-            />
+            <KeptSelection>
+              <DrawnTurns
+                cards={nearCards}
+                focusId={focus?.id}
+                onFocusDrawn={setDrawnFocus}
+                resetKey={`${issueKey} ${filter}`}
+                shown={shown}
+                turnProps={turnProps}
+              />
+            </KeptSelection>
           </ol>
           {}
           {isFetchNextPageError ? (
