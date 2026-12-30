@@ -731,36 +731,45 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
   A receipt goes only once the host says that its own record of the item is durable, so a crash between the two brings the item again and loses nothing.
   An answer counts only for the present rights and connection, but for one: a page answered `superseded` or `claim_again` ends the epoch that it was asked under also after the rights have changed.
-  Each try of a claim counts for 12 minutes under those rights, also after its repeat has gone, and by what was known when it went out.
-  An earlier try ends the call with a `held` that still counts or with `not_allowed`; a `held_by_other` ends it, and a named wait holds it back, only as the answer to the last try.
-  What the answers say of the lease stands in one record (`record` in `search.go`), and its one function `takes` says whether an answer counts: a higher epoch than any known one counts however old its question is, a lower one never does, and between equal ones the later question names the holder.
+  Each try of a call counts for 12 minutes under those rights, also after its repeat has gone, and by what was known when it went out.
   New rights stop what waits for the host in the step that publishes them: a later stop could end the delivery of a new connection that has read them already.
   What waits also stops before an old connection closes: a close can take long, and until then the host would get messages that were read over it.
   A gap that the host has not saved outlives its connection, and waits until the new read has got to where it was read: else it would pass an older message that the read brings later.
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
+  A role stands still once a call of it has had no definite answer for two minutes, or once the host wants it, no epoch of it is held, and the host has heard nothing of any answer for as long (`unheard` in `status.go`): what holds a claim up need not be a call without an answer.
   What only describes the session never costs it its presence: the contracts' rule fits each such text (`native.FitPresence`), and the log names the field and its length, never its text.
   An id of the session or of its process is never changed, so a session with one that does not fit does not start.
 
-- Only a definite answer for the present epoch changes what a session of `nativeclient` knows of a role: no answer, `unavailable` and an answer that cannot be read change nothing.
+- What a session of `nativeclient` knows of a role's lease is one value of facts (`lease.go`), with no clock, no connection and no lock.
+  Events go in, each with its time, and three functions work out what the mail is told, what the host has to believe and which call is due.
+  An event returns what differs from before, and the role's loop (`holder.go`) carries it out in one order: it stops the mail, tells the host, and only then asks `next` for a call.
+  `next` changes nothing, so it may be asked at any time.
+  The loop hands the call back to `sent` as it came, and cancels each call that `next` no longer names among those whose answers count.
+  The random part of a pause comes in with the call that went out: if `next` drew it, the time would move each time somebody asks.
+  The value keeps what happened and when, and the few things that it concludes when an answer comes are those that the rules tie to that moment, since the answers are not kept.
+  No count of a pause is stored: it is counted back from when the last calls went and what gave a reason for them, since an answer that comes later cannot correct a stored count.
+  `judges` alone decides what an answer is worth, `decides` alone ends a wish of the host, and `placeUntil` alone says until when a call has the place of its verb.
+  A call that could not be sent is not among the calls, and holds back only the next try of sending.
+
+- Only a definite answer for the present rights changes what a session of `nativeclient` knows of a role: no answer, `unavailable` and an answer that cannot be read change nothing.
   The call then goes again, but for a claim by force that names no epoch: the role is looked at first, since the claim could take it from a holder that came later.
+  A claim by force names the epoch that the look before it gave, also that of a free role, since the service refuses a claim that comes after somebody else has taken the role.
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
-  An epoch ends in one function (`endEpoch` in `holder.go`): after that no call goes under it, no answer that names it makes a hold, and what the host has handled goes out under the next epoch.
+  After an epoch has ended no answer that names it makes a hold, and what the host has handled goes out under the next epoch.
   Nothing is owed any more once the role has gone to somebody else or a release of it was answered `done`; rights that do not reach the role's project for a time end nothing of it.
-  The session knows one epoch of a role at a time, and a newer one makes every lower one over (`record`): a release concerns the epoch that it knows, and an answer that names a lower one changes nothing.
-  An answer that finds an epoch gone is right however old its question is, since no epoch comes back.
+  An answer that names a higher epoch than any known one counts however old its question is, and one that names a lower epoch counts only if it answers a look that went out after the higher one was known.
+  While the session holds the role, such a lower epoch ends nothing: one soft claim goes, and its answer decides, since without mail nothing else would say that the hold is gone.
   An answer that names no epoch speaks only of what the library knew when its call went out, so a slow `no_lease` ends no epoch that a faster answer has named since.
-  A claim that went out can win until it is settled (`search.go`): by its own answer, by a look at the holder that went out ten seconds after it, or by a look that names an epoch no answer had named, where it is the only claim that can have won it.
+  If the service still names an epoch that is over as this process's own, as after a restore, that epoch is released and the role is claimed anew.
+  A claim that went out can win until it is settled (`canWin`): by its own answer, by a look at the holder that went out ten seconds after it, or by a look that names an epoch no answer had named, where it is the only claim that can have won it.
   A new epoch belongs to one of the claims that were out when the look went, so it settles the last of them only once the others have had their answers, and not because the others have grown old.
   From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
   The bound of that end is the host's, also where it is longer than the library's own, and a second end can only bring it forward: the goodbye keeps its share, or the session would count as live for minutes after its program is gone.
-  A refused claim that went out before the question whose answer last told of the holder, or before a higher epoch was known, says nothing of the holder.
-  A wish of the host ends with a definite answer to its own claim, or to the look that stands for a claim by force without an answer, and never with the word `lost` alone.
-  A refusal that says nothing of the holder is such an answer too, and so is a `held` for an epoch that has ended, where the library has asked for the holder since: the wish then ends with the hold or the holder that the library knows, and if it knows of neither, one more claim goes (`serveWish` in `holder.go`).
-  A look for a claim by force that does not count is asked again, so that no claim goes by force without an epoch while the library knows of a holder.
+  A wish of the host ends with a definite answer to its own claim, or to the look before a claim by force, and never with the word `lost` alone.
+  An answer that has been overtaken answers the wish without saying who holds the role: the value keeps only that it came, and what is known then decides, also later.
   Where a claim has gone again since, a `held_by_other` for the earlier try ends no wish and names nobody: if the session held an epoch when that try went out, the library stops for that epoch and looks for the holder, as after `superseded`.
-  Where a claim that went out later was refused first, the `held` of the earlier one counts, and the library looks for the holder once: neither answer says which of the two claims the service took first.
-  No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, unless the service told every try of it to wait.
+  No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, or for five seconds where a higher epoch is known.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

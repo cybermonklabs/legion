@@ -1,10 +1,12 @@
 package nativeclient
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -19,16 +21,6 @@ const (
 	hostRefused    = "host_refused"
 )
 
-type wish struct {
-	number   int
-	open     bool
-	force    bool
-	seen     *uint64
-	seenRead bool
-	blind    bool
-	answered bool
-}
-
 type holder struct {
 	s    *Session
 	role Role
@@ -39,58 +31,24 @@ type holder struct {
 	awake  chan struct{}
 	status RoleStatus
 
-	wanted   bool
-	wantedAt time.Time
-	wish     wish
-	previous string
-	letGo    bool
+	lease lease
+	asked map[uint64]context.CancelFunc
+	named *native.RoleLeaseHolder
 
-	link     *link
-	rightsAt time.Time
+	link    *link
+	offline time.Time
+	wished  time.Time
 
-	held      bool
-	epoch     uint64
-	heldSince time.Time
-	leaseless bool
 	owes      bool
-	forbidden bool
+	releaseBy time.Time
+	endUntil  time.Time
 
-	askLoss  bool
-	lossBy   time.Time
-	checkOwn bool
-	checkNow bool
-	saidAt   time.Time
-	movedAt  time.Time
-
-	claimDue  bool
-	claimAt   time.Time
-	claimWhy  purpose
-	lastClaim try
-	unowned   []find
-	known     record
-	lookedAt  time.Time
-	renewed   time.Time
-	out       []try
-	leaseGone bool
-	lastAgain time.Time
-	agains    int
-	pends     int
-	pending   bool
-
-	releasing   bool
-	releasesOut int
-	releaseMode string
-	releaseBy   time.Time
-
-	tries   uint64
-	asking  *call
-	losing  *call
-	reading *call
-	oldRead *call
-	ends    map[string]*call
-	pauses  map[string]pause
-	silent  map[string]time.Time
-	unheard map[string]time.Time
+	tries    uint64
+	reading  *call
+	oldRead  *call
+	ends     map[string]*call
+	pauses   map[string]time.Time
+	silences map[string]silence
 
 	readWanted bool
 	fromStart  bool
@@ -105,19 +63,11 @@ type holder struct {
 	unreadable map[string]bool
 	savedGap   time.Time
 
-	told      WordKind
-	loser     native.RoleLeaseHolder
-	owed      bool
-	ending    bool
-	endSince  time.Time
-	endUntil  time.Time
-	arriving  *call
-	looks     []*call
-	lastLook  time.Time
-	lookPause time.Duration
-	lastCall  lastCall
-	still     stillness
-	offline   time.Time
+	unheardAt time.Time
+
+	movedAt  time.Time
+	lastCall lastCall
+	still    stillness
 }
 
 type lastCall struct {
@@ -127,9 +77,10 @@ type lastCall struct {
 
 func newHolder(s *Session, role Role) *holder {
 	h := &holder{
-		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{}, silent: map[string]time.Time{}, unheard: map[string]time.Time{},
-		releaseMode: native.RoleReleaseModeRelease,
-		doneSince:   map[string]bool{}, newer: map[string]bool{}, unreadable: map[string]bool{}, previous: s.cfg.PreviousSession,
+		s: s, role: role, awake: make(chan struct{}, 1), asked: map[uint64]context.CancelFunc{}, ends: map[string]*call{},
+		pauses: map[string]time.Time{}, silences: map[string]silence{},
+		doneSince: map[string]bool{}, newer: map[string]bool{}, unreadable: map[string]bool{},
+		lease: newLease(s.cfg.Session, s.cfg.ClientInstanceID, s.cfg.PreviousSession, s.times),
 	}
 	h.row = newRow(s.cfg.Host, s.clock, s.times.PutOff, h.wake, func(gap time.Time) {
 		h.post(func() {
@@ -144,7 +95,7 @@ func newHolder(s *Session, role Role) *holder {
 func (h *holder) now() time.Time { return h.s.clock.Now() }
 
 func (h *holder) log() *slog.Logger {
-	return h.s.log.With("role", h.role.String(), "epoch", h.epoch)
+	return h.s.log.With("role", h.role.String(), "epoch", h.lease.epoch())
 }
 
 func (h *holder) wake() {
@@ -175,9 +126,7 @@ func (h *holder) run() {
 		if timer != nil {
 			timer.Stop()
 		}
-		for _, c := range h.calls() {
-			c.stop()
-		}
+		h.stopCalls()
 	}()
 	for h.s.ctx.Err() == nil {
 		for _, do := range h.posted() {
@@ -203,45 +152,19 @@ func (h *holder) run() {
 func (h *holder) step() (next time.Time) {
 	now := h.now()
 	h.takeAnswers(now)
-	h.waited(now)
-	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
-		h.lost(nil)
-	}
-	if c := h.losing; c != nil && c.open != 0 && h.outlived(c) && !now.Before(c.went.Add(h.s.times.Repeat)) {
-		c.once, c.at = true, c.went.Add(h.s.times.RepeatMost)
-		h.looks, h.losing = append(h.looks, c), nil
-	}
+	h.takes(h.lease.waited(now), now)
+	due := h.asks(now)
 	if h.link != nil {
-		if h.askLoss && !h.wish.force && h.losing == nil && !now.Before(h.freeAt()) {
-			if c := h.asking; c != nil && c.looks() {
-				c.stop()
-				h.asking = nil
-			}
-			h.stopLooks()
-			h.askLoss, h.losing = false, h.begin(h.newAsk(afterLoss), now)
-		}
-		if h.mayAsk() {
-			h.serveWish(now)
-			if c := h.nextAsk(now); c != nil {
-				h.asking = h.begin(c, now)
-			}
-		}
-		if h.hasRoomForALook(now) {
-			h.checkNow, h.checkOwn, h.looks = false, false, append(h.looks, h.begin(h.newAsk(beside), now))
-		}
-		if h.searches() && !now.Before(h.nextLook()) {
-			h.looks, h.lastLook = append(h.looks, h.begin(h.newAsk(atEnd), now)), now
-		}
 		if h.reading == nil && h.mayRead() {
 			h.stopOldRead()
-			h.reading = h.begin(h.newRead(now), now)
+			h.reading = h.newRead(now)
 		}
-		for _, c := range h.sendable() {
+		for _, c := range h.calls() {
 			h.send(c, now)
 		}
 	}
-	h.watch(now)
-	if h.ending && !h.row.busy() && (len(h.ends) == 0 || !h.hasLease()) && !h.searches() && !h.releasing {
+	h.watch(now, due.next)
+	if h.isDone(now) {
 		h.s.roleEnded(h)
 	}
 
@@ -250,356 +173,211 @@ func (h *holder) step() (next time.Time) {
 			next = at
 		}
 	}
-	sooner(h.lossBy)
+	sooner(due.at)
 	sooner(h.still.next)
-	for _, c := range h.claimsOut() {
-		sooner(c.at)
-	}
 	if h.link != nil {
-		for _, c := range h.sendable() {
+		for _, c := range h.calls() {
 			sooner(h.due(c))
-		}
-		if h.askLoss && !h.wish.force && h.losing == nil {
-			sooner(h.freeAt())
-		}
-		if h.claimDue && h.wanted && !h.ending && (h.mayAsk() && !h.releasing || now.Before(h.claimAt)) {
-			sooner(h.claimAt)
-		}
-		if h.mayAsk() && h.releasing {
-			sooner(h.releaseBy)
-		}
-		if at := h.besideUntil(); now.Before(at) {
-			sooner(at)
-		}
-		if h.checkNow && h.asking != nil {
-			if at := h.placeUntil(h.asking); now.Before(at) {
-				sooner(at)
-			}
-		}
-		if h.searches() {
-			sooner(h.nextLook())
 		}
 	}
 	return next
 }
 
-func (h *holder) calls() (all []*call) {
-	for _, c := range append([]*call{h.asking, h.losing, h.arriving, h.reading, h.oldRead}, h.looks...) {
-		if c != nil {
-			all = append(all, c)
+func (h *holder) asks(now time.Time) leaseDue {
+	for {
+		due := h.lease.next(now, h.mail())
+		for number, stop := range h.asked {
+			if !slices.Contains(due.await, number) {
+				stop()
+				delete(h.asked, number)
+			}
+		}
+		if due.call.verb == "" || !h.ask(due.call, now) {
+			return due
 		}
 	}
-	if h.hasLease() {
-		for _, id := range slices.Sorted(maps.Keys(h.ends)) {
-			all = append(all, h.ends[id])
-		}
-	}
-	return all
 }
 
-func (h *holder) mayAsk() bool {
-	return h.asking == nil && h.losing == nil && (h.ending || !h.now().Before(h.besideUntil()))
+func (h *holder) mail() leaseMail {
+	return leaseMail{owed: len(h.ends) > 0, open: h.row.busy(), by: h.releaseBy}
 }
 
-func (h *holder) hasRoomForALook(now time.Time) bool {
-	c := h.asking
-	if c == nil || h.losing != nil || slices.ContainsFunc(h.looks, func(c *call) bool { return c.why == beside }) {
-		return false
-	}
-	waits := h.due(c).After(now) && (c.paused || h.keptItsPlace(c, now))
-	switch c.verb {
-	case native.RoleCallVerbRelease:
-		return h.checkOwn && h.forbidden || (h.checkOwn || h.checkNow) && waits
-	case native.RoleCallVerbClaim:
-		return h.checkNow && !h.needless(c) && waits
-	}
-	return false
-}
-
-func (h *holder) placeUntil(c *call) time.Time {
-	since := h.unheard[c.key]
-	if since.IsZero() && c.open != 0 {
-		since = c.since
-	}
-	if since.IsZero() {
-		return since
-	}
-	return since.Add(h.s.times.Repeat)
-}
-
-func (h *holder) keptItsPlace(c *call, now time.Time) bool {
-	until := h.placeUntil(c)
-	return !until.IsZero() && !now.Before(until)
-}
-
-func (h *holder) besideUntil() (at time.Time) {
-	for _, c := range h.looks {
-		if c.why == beside && c.open != 0 {
-			at = c.went.Add(h.s.times.Repeat)
-		}
-	}
-	return at
-}
-
-func (h *holder) freeAt() time.Time {
-	if h.asking == nil || h.asking.open == 0 || h.asking.verb == native.RoleCallVerbClaim && h.asking.why != beforeForce {
-		return time.Time{}
-	}
-	return h.asking.went.Add(h.s.times.Repeat)
-}
-
-func (h *holder) sendable() []*call {
-	return slices.DeleteFunc(h.calls(), func(c *call) bool {
-		return c == h.asking && (h.losing != nil || !h.ending && h.now().Before(h.besideUntil()))
+func (h *holder) isBusy(now time.Time, verbs ...string) bool {
+	return slices.ContainsFunc(h.lease.turns(now, h.mail()), func(turn leaseTurn) bool {
+		return turn.is && (len(verbs) == 0 || slices.Contains(verbs, turn.call.verb))
 	})
 }
 
-func (h *holder) nextAsk(now time.Time) *call {
-	switch {
-	case h.releasing:
-		if now.Before(h.releaseBy) && (h.row.busy() || len(h.ends) > 0) {
-			return nil
-		}
-		return h.newRelease()
-	case h.ending:
-		return nil
-	case h.checkOwn:
-		h.checkOwn = false
-		return h.newAsk(routine)
-	case h.wish.blind:
-		h.wish.blind = false
-		return h.newAsk(afterBlind)
-	case h.wanted && h.wish.force:
-		if !h.wish.seenRead {
-			return h.newAsk(beforeForce)
-		}
-		return h.newClaim(beforeForce)
-	case h.claimIsDue():
-		h.claimDue = false
-		return h.newClaim(h.claimWhy)
-	case h.checkNow:
-		return h.newAsk(atHeartbeat)
+func (h *holder) isEnding() bool { return h.lease.ending.order != 0 }
+
+func (h *holder) isDone(now time.Time) bool {
+	return h.isEnding() && !h.row.busy() && (len(h.ends) == 0 || h.lease.epoch() == 0) && !h.isBusy(now)
+}
+
+func (h *holder) ask(due leaseCall, now time.Time) (went bool) {
+	body, err := h.write(due)
+	var pending Pending
+	if err == nil {
+		pending, err = h.link.call(due.verb, body)
 	}
-	return nil
+	if errors.Is(err, errOver) {
+		return false
+	}
+	if t := h.lease.latest(due.verb); t != nil && t.isOpen() {
+		h.noteNone(due.verb, due.verb, now)
+	}
+	h.noteTry(due.verb, now)
+	part := rand.Uint32N(leaseWhole + 1)
+	if err != nil {
+		h.log().Warn("a role call cannot be sent", "call", due.verb, "error", err)
+		h.lease.unsent(due, part, now)
+		return true
+	}
+	number, over := h.lease.sent(due, part, now), h.link
+	ctx, cancel := context.WithCancel(h.s.ctx)
+	h.asked[number] = cancel
+	h.s.work.Go(func() {
+		defer cancel()
+		raw, err := pending.Answer(ctx)
+		h.post(func() { h.hears(number, due.verb, over, raw, err) })
+	})
+	return true
 }
 
-func (h *holder) hasLease() bool { return h.held && !h.leaseless }
-
-func (h *holder) claimsOut() []*call {
-	return slices.DeleteFunc(h.calls(), func(c *call) bool { return c.verb != native.RoleCallVerbClaim || c.open == 0 })
-}
-
-func (h *holder) waited(now time.Time) {
-	for _, c := range h.claimsOut() {
-		if !now.Before(c.at) {
-			h.noAnswer(c, now)
+func (h *holder) write(due leaseCall) ([]byte, error) {
+	switch due.verb {
+	case native.RoleCallVerbClaim:
+		var seen *uint64
+		if due.seen != 0 {
+			seen = &due.seen
 		}
+		return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
+			Role: h.role.Name, Project: h.role.Project, ClientInstanceID: h.s.cfg.ClientInstanceID,
+			Mode: due.mode, IfEpoch: seen, PreviousSessionID: due.previous,
+		})
+	case native.RoleCallVerbRelease:
+		return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: h.under(due.epoch), Mode: due.mode})
 	}
+	return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
 }
 
-func (h *holder) mayRead() bool {
-	return h.hasLease() && !h.ending && !h.releasing && h.readWanted && !h.row.holds()
-}
-
-func (h *holder) standing() standing {
-	return standing{
-		session: h.s.cfg.Session, instance: h.s.cfg.ClientInstanceID, wanted: h.wanted, held: h.held, epoch: h.epoch,
-		lost: !h.lossBy.IsZero(), forbidden: h.forbidden, wishes: h.wish.open, ending: h.ending,
+func readLease(verb string, raw []byte) (leaseAnswer, *native.RoleLeaseHolder, error) {
+	switch verb {
+	case native.RoleCallVerbClaim:
+		a, err := native.DecodeRoleClaimAnswer(raw)
+		return claimAnswerOf(a), a.Holder, err
+	case native.RoleCallVerbRead:
+		a, err := native.DecodeRoleLeaseRead(raw)
+		return readAnswerOf(a), a.Holder, err
 	}
+	a, err := native.DecodeRoleEndAnswer(raw)
+	return endAnswerOf(a), nil, err
 }
 
-func (h *holder) react(c *call, v verdict) {
-	now, claims := h.now(), !h.wish.open || h.answers(c)
-	if h.ending && v.do == hold {
-		h.finds(v.epoch, now)
+func (h *holder) hears(number uint64, verb string, over *link, raw []byte, err error) {
+	if h.asked[number] == nil || over != h.link || over.replaced() {
 		return
 	}
-	letsGo := h.releasing && v.epoch == h.epoch
-	switch v.do {
-	case hold:
-		switch {
-		case letsGo:
-		case !h.known.ended(v.epoch):
-			h.hold(v.epoch, now)
-			if claims {
-				h.endWish(c)
-				h.claimDue = false
-			}
-		case claims:
-			h.heldTooLate(c, now)
-		}
-	case pend:
-		h.endEpoch(goneToAnother)
-		h.knowsHolder()
-		h.pending = true
-		h.endWish(c)
-		if claims {
-			h.claimSoon(now.Add(h.s.spread(doubled(h.s.times.Repeat, h.pends, h.s.times.ClaimMost))), routine)
-			h.pends++
-		}
-		h.tell(Word{Kind: WordPending})
-	case lose:
-		h.endWish(c)
-		h.lose(v.holder)
-	case forbid:
-		h.forbid(now)
-	case holdAndClaim:
-		if !letsGo {
-			h.hold(v.epoch, now)
-		}
-		if claims {
-			h.claimSoon(now, routine)
-		}
-	case claimSoftly:
-		h.endEpoch(claimedAgain)
-		h.askLoss, h.lossBy = false, time.Time{}
-		if claims {
-			h.claimSoon(now, routine)
-		}
-	case claimInTurn:
-		h.suspend()
-		h.askLoss = false
-		if claims {
-			h.claimInTurn(now)
-		}
-	case giveUp:
-		if !h.known.ended(v.epoch) {
-			h.giveUp(v.epoch, now)
-		}
-	case claimAgain:
-		h.claimAgain(now)
-	case askHolder:
-		h.superseded(now)
-	}
-}
-
-func (h *holder) claimSoon(at time.Time, why purpose) {
-	h.claimDue, h.claimAt, h.claimWhy = true, at, why
-}
-
-func (h *holder) heldTooLate(c *call, now time.Time) {
-	lost := !h.lossBy.IsZero()
-	h.askLoss = h.askLoss || lost
-	h.wish.answered = h.wish.open && (lost || c.went.Before(h.known.asked))
-	if h.wish.open || !lost {
-		h.claimInTurn(now)
-	}
-}
-
-func (h *holder) knowsHolder() {
-	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
-	h.hears(native.RoleCallVerbClaim)
-}
-
-func (h *holder) newWish(w wish) {
-	w.number = h.wish.number + 1
-	h.wish, h.claimDue = w, false
-}
-
-func (h *holder) answers(c *call) bool {
-	return c.wish == h.wish.number && (c.verb == native.RoleCallVerbClaim || c.why == beforeForce || c.why == afterBlind)
-}
-
-func (h *holder) endWish(c *call) {
-	if h.answers(c) {
-		h.wish = wish{number: h.wish.number}
-	}
-}
-
-func (h *holder) serveWish(now time.Time) {
-	o := h.known.holder
-	switch {
-	case !h.wish.open || h.releasing:
-	case h.wish.answered && h.hasLease():
-		h.wish, h.claimDue = wish{number: h.wish.number}, false
-	case h.wish.answered && o != nil && o.Session != h.s.cfg.Session:
-		h.wish, h.claimDue = wish{number: h.wish.number}, false
-		h.lose(o)
-	case !h.wish.force && !h.wish.blind && !h.claimDue:
-		h.claimSoon(now, routine)
-	}
-}
-
-func (h *holder) hold(epoch uint64, now time.Time) {
-	h.knowsHolder()
-	h.previous, h.pends, h.forbidden = "", 0, false
-	h.hears(native.RoleCallVerbRead)
-	if h.held && h.epoch == epoch && !h.leaseless {
-		h.tell(Word{Kind: WordHeld})
+	delete(h.asked, number)
+	now := h.now()
+	h.noteNone(verb, verb, now)
+	if err != nil {
 		return
 	}
-	if !h.held {
-		h.heldSince = now
+	answer, named, err := readLease(verb, raw)
+	if err != nil {
+		h.lastCall.answer = "unreadable"
+		return
 	}
-	h.suspend()
-	h.held = true
-	h.leased(epoch, now)
-	h.tell(Word{Kind: WordHeld})
-	h.flow()
+	h.noteAnswer(verb, answer.result, now)
+	out := h.lease.answered(number, answer, now)
+	if holderOf(named) == h.lease.known.holder {
+		h.named = named
+	}
+	h.takes(out, now)
+	if h.unheardAt.IsZero() && len(out.words) == 0 && h.isUnheld() {
+		h.unheardAt = now
+	}
 }
 
-func (h *holder) leased(epoch uint64, now time.Time) {
-	h.stopReading()
-	h.newEpoch(epoch)
-	h.leaseless, h.owes = false, true
-	for _, c := range h.ends {
-		c.again(now)
-		if !h.pauses[c.key].until.After(now) {
-			c.since = time.Time{}
+func (h *holder) takes(out leaseOut, now time.Time) {
+	switch out.mail {
+	case leaseHold:
+		h.suspend(false)
+		h.flow()
+	case leaseSuspend:
+		h.suspend(out.epoch != 0)
+	case leaseLeave:
+		h.leave(out.epoch != 0 && !h.lease.isRefused())
+		if out.epoch != 0 && h.lease.known.order == h.lease.orders {
+			h.releaseBy = h.latestAtEnd(now)
 		}
+	case leaseDrop:
+		h.leave(false)
+		for _, c := range h.ends {
+			c.stop()
+			delete(h.silences, c.key)
+		}
+		clear(h.ends)
 	}
+	if out.mail != leaseNoStep {
+		h.owes = out.mail != leaseDrop && (h.owes || out.epoch != 0)
+	}
+	for _, n := range out.words {
+		h.tell(n)
+	}
+	if len(out.words) > 0 || !h.isUnheld() {
+		h.unheardAt = time.Time{}
+	}
+	h.endSilences(slices.ContainsFunc(out.words, func(n leaseNotice) bool { return n.kind == heardLost }), now)
 }
 
-func (h *holder) finds(epoch uint64, now time.Time) {
-	switch {
-	case h.known.ended(epoch):
-	case h.wanted:
-		h.adopt(epoch, now)
+func (h *holder) tell(n leaseNotice) {
+	w := Word{Role: h.role}
+	switch n.kind {
+	case heardHeld:
+		w.Kind = WordHeld
+	case heardPending:
+		w.Kind = WordPending
+	case heardNotAllowed:
+		w.Kind, w.Reason = WordNotAllowed, "the session's rights do not reach the role's project"
 	default:
-		h.giveUp(epoch, now)
+		if w.Kind = WordLost; n.holder.session != "" {
+			w.Holder = h.named
+		}
 	}
+	h.row.say(w)
 }
 
-func (h *holder) giveUp(epoch uint64, now time.Time) {
-	by := h.releaseBy
-	if !h.releasing || epoch != h.epoch {
-		by = now.Add(h.s.times.End)
-	}
-	if h.forbidden {
-		h.newEpoch(epoch)
-		by = now
-	} else {
-		h.adopt(epoch, now)
-	}
-	h.release(by)
-}
+func (h *holder) isReading() bool { return h.lease.mail().step == leaseHold }
 
-func (h *holder) adopt(epoch uint64, now time.Time) {
-	if !h.held {
-		h.held, h.heldSince = true, now
-	}
-	if h.leaseless || h.epoch != epoch {
-		h.leased(epoch, now)
-	}
-}
+func (h *holder) mayRead() bool { return h.readWanted && h.isReading() && !h.row.holds() }
 
 func (h *holder) flow() {
 	h.next, h.anewAsked = 0, false
-	h.readWanted, h.fromStart, h.more, h.pushedOn = true, true, false, false
+	h.readWanted, h.fromStart = true, true
 	h.row.flow()
 }
 
-func (h *holder) suspend() {
-	if h.held {
-		h.leaseless = true
-	}
+func (h *holder) suspend(goesOn bool) {
 	h.row.stop()
-	h.stopReading()
+	h.stopOldRead()
+	if c := h.reading; c != nil {
+		if h.reading = nil; goesOn {
+			c.stale, c.over, h.oldRead = true, true, c
+		} else {
+			c.stop()
+		}
+	}
+	h.readWanted, h.fromStart, h.more, h.pushedOn = false, false, false, false
 }
 
-func (h *holder) ignorePage() {
-	if h.reading != nil {
-		h.reading.stale = true
+func (h *holder) leave(goesOn bool) {
+	h.suspend(goesOn)
+	h.row.giveUp()
+	clear(h.newer)
+	if !goesOn {
+		h.endSilence(native.RoleCallVerbCatchup, h.now())
 	}
 }
 
@@ -610,184 +388,25 @@ func (h *holder) stopOldRead() {
 	}
 }
 
-func (h *holder) stopReading() {
-	h.stopOldRead()
-	if h.reading != nil {
-		h.reading.stop()
-		h.reading = nil
+func (h *holder) latestAtEnd(now time.Time) time.Time {
+	if !h.isEnding() {
+		return time.Time{}
 	}
-	h.readWanted, h.fromStart, h.more, h.pushedOn = false, false, false, false
+	return h.within(now.Add(h.s.times.End), now)
 }
 
-type epochEnd int
-
-const (
-	claimedAgain epochEnd = iota
-	givenUp
-	goneToAnother
-)
-
-func (h *holder) newEpoch(epoch uint64) {
-	if epoch == h.epoch {
-		return
-	}
-	if c := h.asking; c != nil && c.verb == native.RoleCallVerbRelease {
-		c.stop()
-		h.asking = nil
-	}
-	h.releaseEnds()
-	h.epoch = epoch
-}
-
-func (h *holder) endEpoch(how epochEnd) {
-	if how == claimedAgain && (!h.wanted || h.ending) {
-		how = givenUp
-	}
-	h.known.end(h.epoch)
-	h.releaseEnds()
-	switch how {
-	case claimedAgain:
-		h.suspend()
-	case givenUp:
-		h.leave()
-	case goneToAnother:
-		h.drop()
-	}
-}
-
-func (h *holder) drop() {
-	h.leave()
-	h.owes = false
-	for _, c := range h.ends {
-		delete(h.unheard, c.key)
-	}
-	clear(h.ends)
-}
-
-func (h *holder) leave() {
-	h.suspend()
-	h.row.giveUp()
-	h.held, h.leaseless = false, false
-	h.hears(native.RoleCallVerbCatchup)
-	clear(h.newer)
-	for _, c := range h.ends {
-		c.stop()
-	}
-}
-
-func (h *holder) lose(holder *native.RoleLeaseHolder) {
-	how := goneToAnother
-	if holder == nil {
-		how = givenUp
-	}
-	h.endEpoch(how)
-	h.lost(holder)
-}
-
-func (h *holder) lost(holder *native.RoleLeaseHolder) {
-	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
-	if !h.wanted {
-		if holder != nil && holder.Session != h.s.cfg.Session && h.told == WordLost && h.loser != (native.RoleLeaseHolder{}) {
-			h.tell(Word{Kind: WordLost, Holder: holder})
-		}
-		return
-	}
-	h.wanted = h.wish.open || h.ending
-	if !h.wanted {
-		h.claimDue, h.checkOwn = false, h.checkOwn || h.claimDue
-		clear(h.silent)
-		clear(h.unheard)
-	}
-	h.tell(Word{Kind: WordLost, Holder: holder})
-}
-
-func (h *holder) forbid(now time.Time) {
-	h.leave()
-	h.knowsHolder()
-	h.newWish(wish{})
-	h.forbidden, h.checkOwn = true, true
-	if !h.known.ended(h.epoch) {
-		h.release(now)
-	}
-	if h.wanted {
-		h.tell(Word{Kind: WordNotAllowed, Reason: "the session's rights do not reach the role's project"})
-	}
-}
-
-func (h *holder) release(by time.Time) {
-	h.releasing, h.releaseBy = true, h.within(by)
-}
-
-func (h *holder) within(by time.Time) time.Time {
-	if !h.ending {
+func (h *holder) within(by, from time.Time) time.Time {
+	if !h.isEnding() {
 		return by
 	}
-	now := h.now()
-	last := h.endUntil.Add(-h.endUntil.Sub(h.endSince) / 5)
-	if half := now.Add(h.endUntil.Sub(now) / 2); half.After(last) {
+	last := h.endUntil.Add(-h.endUntil.Sub(later(h.lease.ending.at, h.lease.link.at)) / 5)
+	if half := from.Add(h.endUntil.Sub(from) / 2); half.After(last) {
 		last = half
 	}
 	if by.Before(last) {
 		return by
 	}
 	return last
-}
-
-func (h *holder) releaseEnds() {
-	h.releasing, h.releasesOut = false, 0
-	h.hears(native.RoleCallVerbRelease)
-}
-
-func (h *holder) keep() {
-	h.releaseEnds()
-	h.releaseMode = native.RoleReleaseModeRelease
-	if h.hasLease() && !h.ending {
-		h.tell(Word{Kind: WordHeld})
-		h.flow()
-	}
-}
-
-func (h *holder) superseded(now time.Time) {
-	h.endEpoch(givenUp)
-	if !h.wanted || h.ending {
-		return
-	}
-	h.stopLosing()
-	h.askLoss, h.lossBy = true, now.Add(h.s.times.LossWithin)
-}
-
-func (h *holder) stopLosing() (stopped bool) {
-	if h.losing == nil {
-		return false
-	}
-	h.losing.stop()
-	h.losing = nil
-	return true
-}
-
-func (h *holder) claimAgain(now time.Time) {
-	if !h.held {
-		return
-	}
-	h.endEpoch(claimedAgain)
-	if !h.wanted || h.ending || h.claimDue || h.claims() {
-		return
-	}
-	h.claimInTurn(now)
-}
-
-func (h *holder) quiet(now time.Time) bool {
-	return h.lastAgain.IsZero() || now.Sub(h.lastAgain) >= h.s.times.ClaimQuiet
-}
-
-func (h *holder) claimInTurn(now time.Time) {
-	if h.quiet(now) {
-		h.agains = 0
-		h.claimSoon(now, afterNoLease)
-		return
-	}
-	h.claimSoon(now.Add(h.s.spread(doubled(h.s.times.Repeat, h.agains, h.s.times.ClaimMost))), afterNoLease)
-	h.agains++
 }
 
 func (h *holder) takeAnswers(now time.Time) {
@@ -801,21 +420,22 @@ func (h *holder) takeAnswers(now time.Time) {
 			}
 		case !h.owes:
 		case a.answer.handled:
-			h.end(a.entry.id, a.entry.place.seq, nil, now)
+			h.end(a.entry.id, a.entry.place.seq, nil)
 		default:
-			h.end(a.entry.id, a.entry.place.seq, &a.answer.reason, now)
+			h.end(a.entry.id, a.entry.place.seq, &a.answer.reason)
 		}
 	}
-	if anew && !h.anewAsked && h.hasLease() {
+	if anew && !h.anewAsked && h.isReading() {
 		h.anewAsked, h.readWanted, h.fromStart = true, true, true
-		h.ignorePage()
+		if h.reading != nil {
+			h.reading.stale = true
+		}
 	}
 }
 
-func (h *holder) end(id string, seq uint64, reason *native.DeadLetterReason, now time.Time) {
+func (h *holder) end(id string, seq uint64, reason *native.DeadLetterReason) {
 	if h.ends[id] == nil {
-		h.ends[id] = h.begin(h.newEnd(id, seq, reason), now)
-		h.ends[id].at = now
+		h.ends[id] = h.newEnd(id, seq, reason)
 	}
 }
 
@@ -840,7 +460,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 		mailbox, _ := native.RoleMailboxSubject(h.role.Project, h.role.Name)
 		var refused *native.AgentInputRefusal
 		if _, err := native.ReadOrigin(mailbox, c.OriginSubject, c.OriginProject, h.s.cfg.Session); errors.As(err, &refused) {
-			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: native.AgentInputRefused, Case: refused.Case}, now)
+			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: native.AgentInputRefused, Case: refused.Case})
 			continue
 		}
 		envelope, err := listenerwire.DecodeEnvelope([]byte(c.Body))
@@ -857,7 +477,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 				h.unreadable[c.Copy] = true
 				h.row.say(Word{Kind: WordUnreadable, Role: h.role})
 			}
-			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody}, now)
+			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody})
 			continue
 		}
 		copies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Copy: &Copy{
@@ -875,76 +495,24 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 	}
 }
 
-func (h *holder) tell(w Word) {
-	var loser native.RoleLeaseHolder
-	if w.Holder != nil {
-		loser = native.RoleLeaseHolder{Session: w.Holder.Session, ClientInstanceID: w.Holder.ClientInstanceID}
-	}
-	switch {
-	case h.told == w.Kind && (w.Holder == nil || loser == h.loser) && (!h.owed || h.wish.open):
-		return
-	case h.letGo && h.wish.open && (w.Kind == WordLost || w.Kind == WordPending):
-		return
-	}
-	h.told, h.loser, h.owed = w.Kind, loser, false
-	w.Role = h.role
-	h.letGo = false
-	h.row.say(w)
-}
-
 func (h *holder) claimed(byForce bool) {
 	now := h.now()
-	if !h.wanted {
-		h.wantedAt = now
+	if !h.lease.isWanted() {
+		h.wished = now
 	}
-	h.wanted, h.pends = true, 0
-	h.owed, h.forbidden = h.told != WordHeld, false
-	if h.releasing && h.releasesOut == 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
-		h.keep()
-	}
-	if !h.releasing {
-		h.releaseMode = native.RoleReleaseModeRelease
-	}
-	h.newWish(wish{open: true, force: byForce})
-	if byForce {
-		return
-	}
-	if h.hasLease() && !h.releasing {
-		h.tell(Word{Kind: WordHeld})
-	}
-	h.claimSoon(now, routine)
+	h.unheardAt = time.Time{}
+	h.takes(h.lease.claim(byForce, now), now)
 }
 
-func (h *holder) claims() bool {
-	return h.asking != nil && h.asking.verb == native.RoleCallVerbClaim && !h.needless(h.asking)
-}
-
-func (h *holder) released(mode string) {
-	h.newWish(wish{})
-	h.wanted, h.told, h.checkOwn, h.releaseMode = false, "", len(h.out) > 0, mode
-	h.letGo = true
-	h.knowsHolder()
-	switch {
-	case h.known.ended(h.epoch):
-		h.leave()
-	case !h.held:
-		h.release(h.now())
-	default:
-		h.row.stop()
-		h.row.giveUp()
-		h.ignorePage()
-		if h.reading != nil {
-			h.reading.over = true
-			h.oldRead, h.reading = h.reading, nil
-		}
-		h.readWanted, h.fromStart = false, false
-		h.release(h.now().Add(h.s.times.End))
-	}
+func (h *holder) released(handsBack bool) {
+	now := h.now()
+	h.releaseBy = h.within(now.Add(h.s.times.End), now)
+	h.takes(h.lease.letsGo(handsBack, now), now)
 }
 
 func (h *holder) pushed(epoch uint64) {
 	switch {
-	case !h.held || h.leaseless || h.epoch != epoch:
+	case !h.isReading() || h.lease.epoch() != epoch:
 	case h.reading != nil || h.more:
 		h.pushedOn, h.pushedNow = true, true
 	default:
@@ -959,29 +527,7 @@ func (h *holder) readOn(now time.Time, isNew bool) {
 
 func (h *holder) beat() {
 	now := h.now()
-	switch {
-	case h.link == nil:
-	case h.losing != nil:
-	case h.asking != nil && h.asking.looks() && !h.needless(h.asking):
-	case h.renews() && h.asking != nil && h.asking.why == beforeForce && h.asking.verb == native.RoleCallVerbRead:
-		if h.arriving == nil && h.keptItsPlace(h.asking, now) {
-			h.arriving = h.begin(h.newClaim(renewal), now)
-			h.arriving.at = now
-		}
-	case !h.saidAt.IsZero() && now.Sub(h.saidAt) < h.s.times.Repeat:
-	case h.renews() && !h.claims():
-		h.claimSoon(now, atHeartbeat)
-	case h.held || h.mayArrive():
-		h.checkNow = true
-	}
-}
-
-func (h *holder) renews() bool {
-	return h.hasLease() && h.wanted && !h.rightsAt.IsZero() && h.renewed.Before(h.rightsAt.Add(h.s.times.ClaimLate))
-}
-
-func (h *holder) mayArrive() bool {
-	return !h.lastClaim.went.IsZero() && h.lookedAt.Before(h.lastClaim.went.Add(h.s.times.ClaimLate))
+	h.takes(h.lease.beats(now), now)
 }
 
 func (h *holder) given(rights bool) {
@@ -992,84 +538,63 @@ func (h *holder) given(rights bool) {
 	}
 }
 
+func (h *holder) changesRights() {
+	now := h.now()
+	h.takes(h.lease.changesRights(now), now)
+}
+
+func (h *holder) stopCalls() {
+	for _, stop := range h.asked {
+		stop()
+	}
+	clear(h.asked)
+	for _, c := range slices.Concat([]*call{h.reading, h.oldRead}, slices.Collect(maps.Values(h.ends))) {
+		if c != nil {
+			c.stop()
+		}
+	}
+}
+
 func (h *holder) disconnected(lasted bool) {
+	now := h.now()
 	h.link = nil
 	if lasted || h.movedAt.After(h.offline) {
-		h.offline = h.now()
+		h.offline = now
 	}
-	for _, c := range h.calls() {
-		c.stop()
-	}
-	h.arriving = nil
-	h.stopLooks()
-	for _, c := range h.ends {
-		c.stop()
-	}
-	h.row.stop()
-	h.stopReading()
+	h.stopCalls()
+	h.suspend(false)
+	h.takes(h.lease.disconnects(now), now)
 }
 
-func (h *holder) connected(l *link, changed bool) {
+func (h *holder) connected(l *link, endsLater time.Time) {
+	if l.replaced() {
+		return
+	}
 	now := h.now()
 	h.link = l
-	if changed {
-		h.rightsAt, h.forbidden = now, false
-	}
 	h.takeAnswers(now)
-	if c := h.asking; c != nil {
-		switch {
-		case c.blind && !c.went.IsZero():
-			h.asking = nil
-			h.askBlindly()
-		case changed:
-			h.asking = nil
-			h.wish.blind = c.why == afterBlind && h.answers(c)
-			if c.looks() {
-				h.hears(c.key)
-			}
-		case c.verb == native.RoleCallVerbRelease && len(h.ends) > 0:
-			h.asking = nil
-		default:
-			c.again(now)
-		}
+	h.takes(h.lease.connects(now), now)
+	if !endsLater.IsZero() {
+		h.endUntil = endsLater
+		h.releaseBy = h.latestAtEnd(now)
 	}
-	h.askLoss = h.stopLosing() || h.askLoss
+	if h.releaseBy.IsZero() {
+		return
+	}
 	for _, c := range h.ends {
-		c.again(now)
-		if by := h.within(now.Add(h.s.times.Repeat)); !h.due(c).After(now) && by.After(h.releaseBy) {
-			h.releaseBy = by
+		if !h.due(c).After(now) {
+			h.releaseBy = later(h.releaseBy, h.within(now.Add(h.s.times.Repeat), now))
 		}
 	}
-	switch {
-	case h.ending || h.wish.force || h.wish.blind || h.claims():
-	case !h.wanted || h.forbidden:
-		h.checkNow = h.checkNow || h.mayArrive()
-	case !h.lossBy.IsZero() && !h.wish.open:
-	case !h.claimDue || h.claimWhy != afterNoLease:
-		h.claimSoon(now, routine)
-	}
-	if h.hasLease() && !h.releasing && !h.ending {
-		h.flow()
-	}
-}
-
-func (h *holder) endsLater(until time.Time) {
-	now := h.now()
-	h.endSince, h.endUntil = now, until
-	h.releaseBy = h.within(now.Add(h.s.times.End))
 }
 
 func (h *holder) finish(until time.Time, bound time.Duration) {
-	h.ending, h.endSince, h.endUntil = true, h.now(), until
-	h.lookPause = min(h.s.times.PauseLeast, bound/4)
-	h.releaseBy = h.within(h.releaseBy)
-	h.newWish(wish{})
-	if c := h.asking; c != nil && c.verb != native.RoleCallVerbRelease {
-		c.stop()
-		h.asking = nil
+	now := h.now()
+	h.endUntil = until
+	out := h.lease.finishes(bound, now)
+	if h.releaseBy.IsZero() {
+		h.releaseBy = h.latestAtEnd(now)
 	}
-	h.stopLosing()
-	h.askLoss, h.lossBy = false, time.Time{}
-	h.row.stop()
-	h.stopReading()
+	h.releaseBy = h.within(h.releaseBy, now)
+	h.takes(out, now)
 }

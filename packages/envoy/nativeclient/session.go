@@ -17,66 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Times are the periods and limits of a session. A zero field has its value of DefaultTimes.
-//
-// Repeat is the wait before a call without an answer goes again. It doubles, and RepeatMost is the longest one,
-// the random part of up to a quarter included. PauseLeast is the shortest wait after an answer that names one. ClaimMost is the longest wait between two claims of the
-// session's own accord, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long
-// a claim can still be on its way, and a heartbeat's time. ReadAnew is how old the last read from the first
-// message is when a push brings the next one. LossWithin is when the host hears at the latest that a role is
-// lost. Still is after how long a role that does not move is told and logged.
-//
-// Heartbeat is the period of the session's heartbeat, HeartbeatAnswer how long one waits for its answer, and
-// HeartbeatMost the longest pause before one that was not taken goes again. The last two together part two
-// heartbeats at most while none is taken, and the read service counts on 40 seconds.
-//
-// Dial bounds one whole dial. A connection that stood for less than Lasting counts as a dial that failed.
-// Redial is the longest pause before the first new dial, and before a heartbeat that was not taken goes again
-// for the first time. It doubles up to HeartbeatMost. PutOff is the pause after the host's last
-// answer for a role, before the first item that it has put off comes again.
-//
-// End is how long a release, or an end whose ctx has no deadline, waits for the host's answers and their receipts.
-// Farewell is the longest wait of an end for the answer to the session's last heartbeat.
-type Times struct {
-	Repeat, RepeatMost                        time.Duration
-	PauseLeast                                time.Duration
-	ClaimMost, ClaimQuiet                     time.Duration
-	ClaimLate                                 time.Duration
-	ReadAnew                                  time.Duration
-	LossWithin                                time.Duration
-	Still                                     time.Duration
-	Heartbeat, HeartbeatAnswer, HeartbeatMost time.Duration
-	Dial, Redial, Lasting                     time.Duration
-	PutOff                                    time.Duration
-	End, Farewell                             time.Duration
-}
-
-// DefaultTimes are the times that the shared rules of role mail name.
-func DefaultTimes() Times {
-	return Times{
-		Repeat: 5 * time.Second, RepeatMost: 30 * time.Second, PauseLeast: time.Second,
-		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, ReadAnew: time.Minute,
-		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
-		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
-		Dial: 20 * time.Second, Redial: 4 * time.Second, Lasting: 10 * time.Second, PutOff: 5 * time.Second,
-		End: 10 * time.Second, Farewell: 5 * time.Second,
-	}
-}
-
-func (t Times) withDefaults() Times {
-	d := DefaultTimes()
-	for _, f := range []struct{ own, standard *time.Duration }{
-		{&t.Repeat, &d.Repeat}, {&t.RepeatMost, &d.RepeatMost}, {&t.PauseLeast, &d.PauseLeast}, {&t.ClaimMost, &d.ClaimMost},
-		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
-		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatAnswer, &d.HeartbeatAnswer},
-		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.Redial, &d.Redial}, {&t.Lasting, &d.Lasting},
-		{&t.PutOff, &d.PutOff}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
-	} {
-		*f.own = cmp.Or(*f.own, *f.standard)
-	}
-	return t
-}
-
 // Config is what a Session is started with.
 //
 // Session is the session's id, and ClientInstanceID names this process of it: a new one for each start of the
@@ -199,7 +139,7 @@ func (s *Session) holder(role Role) *holder {
 	h := newHolder(s, role)
 	s.roles[role] = h
 	if l := s.link; l != nil {
-		h.post(func() { h.connected(l, false) })
+		h.post(func() { h.connected(l, time.Time{}) })
 	} else if s.rights.Context == "" {
 		h.post(func() { h.given(false) })
 	}
@@ -247,25 +187,25 @@ var (
 // host has answered the items of it that it has and the service has taken the receipts, and after Times.End
 // at the latest. The receipts that go out at once over a new connection have Times.Repeat there, also beyond that
 // end. Where the lease was gone and a claim of the session can have won a new one, the release waits until a read
-// names it, up to Times.Heartbeat later.
+// names it.
 //
 // The host gets no further item and hears nothing more of the hold that it gives up, except what is on its way to
 // Give or Tell at that moment: it answers such an item, and ignores a WordHeld, WordPending or WordLost of a role
 // that it has given up.
-func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
+func (s *Session) Release(role Role) { s.giveUp(role, false) }
 
 // HandBack gives a role back in the same way: it becomes free after a while, in which this session can
 // claim it again.
-func (s *Session) HandBack(role Role) { s.giveUp(role, native.RoleReleaseModeHandBack) }
+func (s *Session) HandBack(role Role) { s.giveUp(role, true) }
 
-func (s *Session) giveUp(role Role, mode string) {
+func (s *Session) giveUp(role Role, handsBack bool) {
 	s.mu.Lock()
 	h := s.roles[role]
 	s.mu.Unlock()
 	if h != nil {
 		h.row.hush()
 		h.post(func() {
-			h.released(mode)
+			h.released(handsBack)
 			h.row.listen()
 		})
 	}
@@ -292,6 +232,7 @@ func (s *Session) SetRights(rights Rights) {
 		s.changes++
 		for _, h := range s.roles {
 			h.row.stop()
+			h.post(h.changesRights)
 		}
 	}
 	s.mu.Unlock()
@@ -355,7 +296,7 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	last, tries, given := -1, 0, true
+	tries, given := 0, true
 	for s.ctx.Err() == nil {
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
@@ -396,8 +337,7 @@ func (s *Session) stayConnected() {
 		}
 		l.conn = conn
 		began, broken := s.clock.Now(), false
-		s.up(l, last >= 0 && change != last)
-		last = change
+		s.up(l)
 		for s.ctx.Err() == nil {
 			if err, broken = s.await(lost, 0); broken {
 				s.log.Info("the session's connection is lost", "error", err)
@@ -441,7 +381,7 @@ func (s *Session) quickWait(tries int) time.Duration {
 	return min(most, time.Second+time.Duration(rand.Int64N(int64(most))))
 }
 
-func (s *Session) up(l *link, changed bool) {
+func (s *Session) up(l *link) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	l.stop = cancel
 	sent := make(chan struct{})
@@ -455,18 +395,14 @@ func (s *Session) up(l *link, changed bool) {
 	}
 	now := s.clock.Now()
 	late := s.ending && !now.Before(s.rolesUntil)
+	var until time.Time
 	if late {
-		s.rolesUntil = now.Add(s.endsBy.Sub(now) / 2)
+		until = now.Add(s.endsBy.Sub(now) / 2)
+		s.rolesUntil = until
 	}
-	until := s.rolesUntil
 	s.mu.Unlock()
 	for _, h := range holders {
-		h.post(func() {
-			if late {
-				h.endsLater(until)
-			}
-			h.connected(l, changed)
-		})
+		h.post(func() { h.connected(l, until) })
 	}
 	if late {
 		select {

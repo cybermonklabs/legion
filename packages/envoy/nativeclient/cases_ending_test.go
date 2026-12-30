@@ -239,6 +239,34 @@ func TestASecondEndWaitsForTheFirst(t *testing.T) {
 	}
 }
 
+func TestASecondEndStillGivesBackWhatALateClaimWins(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim {
+				return &treatment{delay: 2500 * time.Millisecond}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		tenureClaim(t, r, reviewer, false)
+		after(lag)
+		r.Release(reviewer)
+		first, cancelFirst := bounded(t, 20*time.Second)
+		defer cancelFirst()
+		begun := time.Now()
+		go r.End(first)
+		after(time.Second)
+		second, cancelSecond := bounded(t, 5*time.Second)
+		defer cancelSecond()
+		r.End(second)
+		goodbyeGoesLast(t, r, begun, 6*time.Second)
+		tenureReleased(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
+	})
+}
+
 func TestCase_E1_TheHostGivesMoreTimeThanTheLibrarysOwn(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -3476,14 +3504,14 @@ func (c endingConnection) Send(subject string, header nats.Header, body []byte, 
 
 func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct{ overtaken, keepsEpoch bool }{{true, false}, {false, false}, {false, true}} {
+	for _, isOvertaken := range []bool{true, false} {
 		for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
-			t.Run(fmt.Sprintf("a newer look overtakes the first %t, the repeat keeps its epoch %t, %s for the end", run.overtaken, run.keepsEpoch, bound), func(t *testing.T) {
+			t.Run(fmt.Sprintf("a newer look overtakes the first %t, %s for the end", isOvertaken, bound), func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					r := newRig(t, reviewer)
 					ending, looks := false, 0
-					var epoch, repeatedEpoch uint64
+					isRepeatServed := false
 					roles := min(10*time.Second, bound-min(5*time.Second, bound/2))
 					pause := min(time.Second, bound/4)
 					dial := r.config.Dial
@@ -3496,15 +3524,12 @@ func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *test
 							switch q.Verb {
 							case native.RoleCallVerbClaim:
 								if n == 1 {
-									r.svc.with(func() { epoch = r.svc.grant(reviewer, mySession, myProcess).epoch })
+									r.svc.with(func() { r.svc.grant(reviewer, mySession, myProcess) })
 								} else {
 									time.AfterFunc(9500*time.Millisecond, func() {
 										r.svc.with(func() {
-											a, err := native.DecodeRoleClaimAnswer(r.svc.serve(q))
-											if err != nil {
-												t.Error(err)
-											}
-											repeatedEpoch = a.HolderEpoch
+											r.svc.serve(q)
+											isRepeatServed = true
 										})
 									})
 								}
@@ -3513,7 +3538,7 @@ func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *test
 									return
 								}
 								looks++
-								if run.overtaken && looks == 1 {
+								if isOvertaken && looks == 1 {
 									time.AfterFunc(pause+50*time.Millisecond, func() {
 										p.answer <- leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
 									})
@@ -3522,25 +3547,17 @@ func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *test
 								var raw []byte
 								r.svc.with(func() {
 									raw = r.svc.serve(q)
-									if run.overtaken && looks == 2 {
+									if isOvertaken && looks == 2 {
 										delete(r.svc.leases, reviewer)
 									}
 								})
-								if run.overtaken && looks == 2 {
+								if isOvertaken && looks == 2 {
 									time.AfterFunc(100*time.Millisecond, func() { p.answer <- raw })
 								} else {
 									p.answer <- raw
 								}
 							}
 						}}, nil
-					}
-					if run.keepsEpoch {
-						r.svc.treat = func(q request, n int) *treatment {
-							if q.Verb == native.RoleCallVerbRelease && n == 1 {
-								return &treatment{delay: 6 * time.Second}
-							}
-							return nil
-						}
 					}
 					r.start(t)
 					first := r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond)
@@ -3559,8 +3576,8 @@ func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *test
 						endingAsksUntil(t, r, begun, begun.Add(roles), pause)
 						return
 					}
-					if l := r.svc.leaseOf(reviewer); !l.free || repeatedEpoch == 0 || (repeatedEpoch == epoch) != run.keepsEpoch {
-						t.Errorf("the second claim won epoch %d after %d, and the lease is %+v, want it free and the epoch kept %t", repeatedEpoch, epoch, l, run.keepsEpoch)
+					if l := r.svc.leaseOf(reviewer); !l.free || !isRepeatServed {
+						t.Errorf("the second claim has reached the service %t, and the lease is %+v, want it free after that claim", isRepeatServed, l)
 					}
 					after(time.Minute)
 					if l := r.svc.leaseOf(reviewer); !l.free {
@@ -3622,7 +3639,7 @@ func endsBesideALookBeforeTheSecondClaim(t *testing.T, bound time.Duration) (rea
 		}
 		r.start(t)
 		first := r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond).At
-		after(time.Until(first.Add(7 * time.Second)))
+		after(time.Until(first.Add(9500 * time.Millisecond)))
 		r.Release(reviewer)
 		after(time.Until(first.Add(11500 * time.Millisecond)))
 		if second := r.svc.nth(native.RoleCallVerbClaim, reviewer, 2).At.Sub(first); second <= r.config.Times.Heartbeat {
@@ -3633,7 +3650,7 @@ func endsBesideALookBeforeTheSecondClaim(t *testing.T, bound time.Duration) (rea
 			t.Fatalf("only %d looks before the end, want no_lease then the first claim's epoch", len(looks))
 		}
 		pushWithin(t, "the first look goes", looks[0].At.Sub(first), 5050*time.Millisecond, 5050*time.Millisecond)
-		pushWithin(t, "the later look goes", looks[1].At.Sub(first), 10*time.Second, 11300*time.Millisecond)
+		pushWithin(t, "the later look goes", looks[1].At.Sub(first), 9500*time.Millisecond, 9500*time.Millisecond)
 		if l := r.svc.leaseOf(reviewer); l.epoch == 0 || !l.free {
 			t.Fatalf("the later look has not found and released the first claim's epoch: %+v", l)
 		}
