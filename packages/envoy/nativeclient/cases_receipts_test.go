@@ -272,7 +272,7 @@ func TestALossIsToldAgainWhereItNamesAnotherHolder(t *testing.T) {
 				if gives {
 					r.Release(reviewer)
 				}
-				r.svc.grant(reviewer, third, "third")
+				r.svc.with(func() { r.svc.grant(reviewer, third, "third") })
 				after(6 * time.Minute)
 				lost = wordsOf(r, reviewer, nativeclient.WordLost)
 				switch {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -596,9 +597,10 @@ func TestNothingLaterStartsBehindANotNow(t *testing.T) {
 	t.Run("a later message, and the giving call itself fails", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r := newRig(t, reviewer)
-			fails := true
+			var fails atomic.Bool
+			fails.Store(true)
 			r.host.fails = func(*given) error {
-				if fails {
+				if fails.Load() {
 					return errors.New("the host cannot take it now")
 				}
 				return nil
@@ -608,7 +610,7 @@ func TestNothingLaterStartsBehindANotNow(t *testing.T) {
 			r.start(t)
 			after(8 * time.Second)
 			wantTexts(t, r, reviewer, "one", "one")
-			fails = false
+			fails.Store(false)
 			after(20 * time.Second)
 			wantTexts(t, r, reviewer, "one", "one", "one", "two")
 		})
