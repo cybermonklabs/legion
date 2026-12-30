@@ -126,6 +126,11 @@ func (r sizeRoom) state() []byte {
 
 func (r sizeRoom) writer(t *testing.T, client crdt.ClientID) *crdt.Doc {
 	t.Helper()
+	if r.service.srv.GetDoc(r.room) == nil {
+		if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+			t.Fatal(err)
+		}
+	}
 	doc := newDocumentCopy(crdt.WithClientID(client), crdt.WithGC(false))
 	testcleanup.Add(t, doc.Destroy)
 	if err := decodeStoredState(doc, r.state()); err != nil {

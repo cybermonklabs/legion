@@ -798,10 +798,6 @@ func TestAMessageBehindARefusedOneStaysRefusedAfterProcessLoss(t *testing.T) {
 		t.Run(fmt.Sprintf("beside an unrelated message %t", beside), func(t *testing.T) {
 			t.Parallel()
 			r := openSizeRoom(t, "Earlier.\n", nil)
-			// The page's writers copy the room's document, so the room is open before them.
-			if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
-				t.Fatal(err)
-			}
 			release, stored := make(chan struct{}), make(chan error, 8)
 			r.service.beforeGuardedRefusal = func(_ string, items []crdt.ID) {
 				if !slices.Contains(items, crdt.ID{Client: first}) {
