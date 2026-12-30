@@ -52,7 +52,7 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 		return nil, err
 	}
 	head := headChecksAt(row, pr.Head, true, body.Checks)
-	results, unread := gateResultsOf(body.Checks, head.applicable, head.known, gate.CiOKAbsent)
+	results, unread := gateResultsOf(body.Checks, head.applicable, head.known, gate.CiOKAbsent, pr.Repo)
 	if len(unread) > 0 {
 		return nil, fmt.Errorf("read check %s of %s at %s: %s", unread[0].Check, issueKey, pr.Head, unread[0].Cause())
 	}
