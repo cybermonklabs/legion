@@ -1419,7 +1419,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     wholeList: () =>
       inOrder(async () => {
         const { step, answer } = wholeListStep(await view(), newId);
-        if (step !== undefined) await keep(step);
+        if (step !== undefined)
+          keep(step).catch((error: unknown) => failed("the whole list was not saved", error));
         return answer;
       }),
   };
