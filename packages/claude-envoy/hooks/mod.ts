@@ -79,6 +79,10 @@ const SESSION_ID_FOLLOW_MS = 5_000
 
 const EVENT_QUEUE_MAX = 2048
 
+const LONG_TEXT_HEAD_CHARS = 65_536
+
+const LONG_TEXT_TAIL_CHARS = 1_024
+
 const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
 
 function withoutBytes(block: ModContentBlock): ModContentBlock {
@@ -92,11 +96,28 @@ function withoutBytes(block: ModContentBlock): ModContentBlock {
   return { ...block, source: { ...source, data: undefined, bytes } }
 }
 
+const leftOut = (chars: number): string => `[${chars} characters left out]`
+
+function shortened(_key: string, value: unknown): unknown {
+  if (typeof value !== "string") return value
+  const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
+  if (cut <= 0) return value
+  return `${value.slice(0, LONG_TEXT_HEAD_CHARS)}\n${leftOut(cut)}\n${value.slice(-LONG_TEXT_TAIL_CHARS)}`
+}
+
 function postedEvent(event: ModEvent): string {
-  const text = JSON.stringify(event)
-  if (event.kind !== "append" || EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX) return text
-  const content = event.message.content.map(withoutBytes)
-  return JSON.stringify({ ...event, message: { ...event.message, content } })
+  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
+  const whole = JSON.stringify(event)
+  if (event.kind !== "append" || fits(whole)) return whole
+  const holding = (content: readonly ModContentBlock[]): ModEvent => ({
+    ...event,
+    message: { ...event.message, content },
+  })
+  const light = holding(event.message.content.map(withoutBytes))
+  for (const text of [JSON.stringify(light), JSON.stringify(light, shortened)]) {
+    if (fits(text)) return text
+  }
+  return JSON.stringify(holding([{ type: "text", text: leftOut(whole.length) }]))
 }
 
 interface ModHost extends WriterHost {

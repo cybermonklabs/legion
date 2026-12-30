@@ -1116,7 +1116,8 @@ Hooks queue events and wake the event worker, so HTTP calls do not inherit a can
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
 Claude Code refuses a request body over 4,194,304 characters (`MOD_POST_CHARS_MAX`), so the event worker ends a batch before it passes that limit.
 An event over the limit alone goes without the bytes of its pictures and documents, which no reader of the event uses: each such `source` names its size in `bytes` in place of its `data`.
-An event whose text alone is over the limit is still refused, alone: the events after it arrive.
+An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them; the live view cuts a text far earlier.
+If even that is too large, the event carries one text that names its size.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).

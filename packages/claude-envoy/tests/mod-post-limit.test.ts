@@ -45,11 +45,15 @@ async function startMod() {
     for await (const event of server.events) events.push(event)
   })()
   const refused: number[] = []
+  const posted: number[] = []
   let hold: HeldPost | undefined
   let posts = 0
   const fetchOverSocket = async (url: string, init: HttpInit = {}) => {
     const route = new URL(url).pathname
-    if (route === MOD_ROUTE_EVENTS) posts += 1
+    if (route === MOD_ROUTE_EVENTS) {
+      posts += 1
+      posted.push(init.body?.length ?? 0)
+    }
     if (init.body !== undefined && init.body.length > CLAUDE_CODE_BODY_CHARS) {
       refused.push(init.body.length)
       throw new Error(
@@ -141,7 +145,7 @@ async function startMod() {
     )
     return events.filter((event) => event.kind !== "hello" && event.kind !== "model")
   }
-  return { refused, toolResult, turnOf }
+  return { posted, refused, toolResult, turnOf }
 }
 
 function shown(event: ModEvent): string {
@@ -150,6 +154,33 @@ function shown(event: ModEvent): string {
     return `${event.kind} ${event.turnId}`
   }
   return event.kind
+}
+
+function resultText(event: ModEvent | undefined, at = 0): unknown {
+  if (event?.kind !== "append") return undefined
+  const [result] = event.message.content
+  const inner = result?.["content"] as readonly ModContentBlock[] | undefined
+  return inner?.[at]?.["text"]
+}
+
+async function textRow(uuid: string, chars: number) {
+  const { posted, refused, toolResult, turnOf } = await startMod()
+  const arrived = await turnOf("text", async () => {
+    await toolResult(uuid, [{ type: "text", text: "a".repeat(chars) }])
+  })
+  expect(arrived.map(shown)).toEqual([
+    "turn-start text",
+    `append ${uuid}`,
+    "turn-complete text",
+    "turn-start after",
+  ])
+  expect(refused).toEqual([])
+  return { posted, row: arrived[1] }
+}
+
+async function largestText(uuid: string): Promise<number> {
+  const { row } = await textRow(uuid, 1)
+  return CLAUDE_CODE_BODY_CHARS - JSON.stringify({ events: [row] }).length + 1
 }
 
 function pictureSource(event: ModEvent | undefined, at = 1): unknown {
@@ -198,5 +229,49 @@ test("rows that Claude Code posts one at a time but not together arrive whole, i
   for (const event of arrived.slice(1, 3)) {
     expect(pictureSource(event, 0)).toMatchObject({ data: expect.stringMatching(/^A{3000000}$/) })
   }
+  expect(refused).toEqual([])
+})
+
+test("a row of text whose post is exactly at the limit arrives whole", async () => {
+  const chars = await largestText("edge")
+
+  const { posted, row } = await textRow("edge", chars)
+
+  expect(posted).toContain(CLAUDE_CODE_BODY_CHARS)
+  expect(String(resultText(row)).length).toBe(chars)
+})
+
+test("a row of text whose post is one character over the limit arrives shortened and says so", async () => {
+  const chars = (await largestText("edge")) + 1
+
+  const { row } = await textRow("edge", chars)
+
+  const text = String(resultText(row))
+  expect(text.length).toBeLessThan(70_000)
+  expect(text).toStartWith("a".repeat(65_536))
+  expect(text).toContain(`[${chars - 65_536 - 1_024} characters left out]`)
+})
+
+test("a row of too many short texts arrives as one text that names its size", async () => {
+  const { refused, toolResult, turnOf } = await startMod()
+
+  const arrived = await turnOf("text", async () => {
+    await toolResult(
+      "many",
+      Array.from({ length: 5_000 }, () => ({ type: "text", text: "a".repeat(1_000) })),
+    )
+  })
+
+  expect(arrived.map(shown)).toEqual([
+    "turn-start text",
+    "append many",
+    "turn-complete text",
+    "turn-start after",
+  ])
+  expect(arrived[1]).toMatchObject({
+    message: {
+      content: [{ type: "text", text: expect.stringMatching(/^\[5\d{6} characters left out\]$/) }],
+    },
+  })
   expect(refused).toEqual([])
 })
