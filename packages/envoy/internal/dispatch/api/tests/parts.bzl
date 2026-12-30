@@ -230,15 +230,21 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
-    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
+    # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
+    # run.
     "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
+        check = _SKIPS_CHECK,
+    ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
         check = _SKIPS_CHECK,
     ),
     "references_access_test": _part(
@@ -434,6 +440,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
@@ -446,14 +453,6 @@ _PARTS = {
             "ci-excluded",
             "manual",
         ],
-    ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-        env_inherit = ["DISPATCH_BENCH_TIMING"],
-        plain = True,
-        services = ["postgres_pg_stat"],
     ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
@@ -493,7 +492,6 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "either_ranker",
     "norace",
-    "pg_stat",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",

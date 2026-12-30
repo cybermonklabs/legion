@@ -3,6 +3,7 @@ package eventidtest
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 	"unicode"
@@ -119,7 +120,11 @@ type sqlWalker struct {
 // readNestedSQL walks the nested text sql. An ordinary error leaves the caller free to choose its
 // fallback; a parserPanicError must be returned without retrying or reporting unreadable SQL.
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	return walkSQL(sql, w.visitor)
+	walk := func() error { return walkSQL(sql, w.visitor) }
+	if w.visitor.NestedSQL == nil {
+		return walk()
+	}
+	return w.visitor.NestedSQL(sql, walk)
 }
 
 func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
@@ -133,26 +138,61 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 }
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
-func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
-	if object, ok := objectFields(raw); ok {
-		for kind, body := range object {
-			if err := w.visitNode(kind, body); err != nil {
-				return err
-			}
-			if err := w.walkSQLValue(body); err != nil {
-				return err
-			}
-		}
-		return nil
+func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
+	nodes, err := treeNodes(tree)
+	if err != nil {
+		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
-	if list, ok := rawList(raw); ok {
-		for _, value := range list {
-			if err := w.walkSQLValue(value); err != nil {
-				return err
-			}
+	for _, node := range nodes {
+		if err := w.visitNode(node.kind, node.body); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+type treeNode struct {
+	kind string
+	body json.RawMessage
+}
+
+func treeNodes(tree json.RawMessage) ([]treeNode, error) {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(tree),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	var nodes []treeNode
+	var read func() error
+	read = func() error {
+		kind := decoder.PeekKind()
+		if kind != '{' && kind != '[' {
+			return decoder.SkipValue()
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			return err
+		}
+		for next := decoder.PeekKind(); next != '}' && next != ']'; next = decoder.PeekKind() {
+			if kind == '[' {
+				if err := read(); err != nil {
+					return err
+				}
+				continue
+			}
+			name, err := decoder.ReadToken()
+			if err != nil {
+				return err
+			}
+			at := len(nodes)
+			nodes = append(nodes, treeNode{kind: name.String()})
+			start := decoder.InputOffset()
+			if err := read(); err != nil {
+				return err
+			}
+			nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+		}
+		_, err := decoder.ReadToken()
+		return err
+	}
+	err := read()
+	return nodes, err
 }
 
 // holdsWholeName reports whether text holds name with no ASCII letter, digit or underscore on
@@ -1097,18 +1137,15 @@ func formatSpecifierStandsAlone(template string, index int) bool {
 	return before && after
 }
 
-func functionName(raw json.RawMessage) (string, bool) {
-	parts, ok := rawList(raw)
-	if !ok || len(parts) == 0 {
-		return "", false
-	}
+func functionName(raw json.RawMessage) string {
+	parts, _ := rawList(raw)
 	name := ""
 	for _, part := range parts {
 		if name = rawStringValue(part); name == "" {
-			return "", false
+			return ""
 		}
 	}
-	return strings.ToLower(name), true
+	return strings.ToLower(name)
 }
 
 // functionIs reports whether a function name's parts are exactly want. The parser has already

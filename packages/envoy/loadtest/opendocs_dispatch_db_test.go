@@ -57,7 +57,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/ws/doc/") {
 				sockets[i].Add(1)
-				w = docs.WithUpgradeHeader(w, docs.ProcessHeader, services[i].ProcessID())
+				w = docs.WithUpgradeHeader(w, r, docs.ProcessHeader, services[i].ProcessID())
 			}
 			muxes[i].ServeHTTP(w, r)
 		}))

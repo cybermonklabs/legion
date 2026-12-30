@@ -34,7 +34,41 @@ func CheckSchemaVersion(schemaVersion int) error {
 	return nil
 }
 
-func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error {
+var versionTables = [...]string{"artifact_version_forms", "artifact_versions"}
+
+type tableWrites struct{ inserted, updated, deleted int64 }
+
+type versionTableWrites [len(versionTables)]tableWrites
+
+// TransactionInserts runs the statements that Insert makes in one transaction, and checks that
+// nothing else in that transaction wrote the version tables.
+type TransactionInserts struct{ own versionTableWrites }
+
+// Exec runs in tx a statement that Insert made for one version. The server counts an update by the
+// statement's triggers as it counts any other, so only counts read right before and right after the
+// statement tell whose an update is.
+func (t *TransactionInserts) Exec(ctx context.Context, tx pgx.Tx, statement string, args ...any) error {
+	before, err := readVersionTableWrites(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	after, err := readVersionTableWrites(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i := range t.own {
+		t.own[i].inserted++
+		t.own[i].updated += after[i].updated - before[i].updated
+	}
+	return nil
+}
+
+// Check refuses tx when a statement that Exec did not run wrote a version table, itself or through a
+// trigger, and when the server counts no writes.
+func (t *TransactionInserts) Check(ctx context.Context, tx pgx.Tx) error {
 	var counting string
 	if err := tx.QueryRow(ctx, `select current_setting('track_counts')`).Scan(&counting); err != nil {
 		return fmt.Errorf("read whether the server counts the transaction's writes (track_counts): %w", err)
@@ -42,34 +76,29 @@ func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error 
 	if counting != "on" {
 		return fmt.Errorf("the version tables' writes cannot be checked: track_counts is %s, so the server counts no writes", counting)
 	}
-	rows, err := tx.Query(ctx, `
-		select c.relname::text, coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
-		  from pg_class c
-		  left join pg_stat_xact_user_tables s on s.relid = c.oid
-		 where c.oid in ('public.artifact_versions'::regclass, 'public.artifact_version_forms'::regclass)
-		 order by c.relname`)
+	writes, err := readVersionTableWrites(ctx, tx)
 	if err != nil {
-		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+		return err
 	}
-	type writes struct {
-		table                      string
-		inserted, updated, deleted int64
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writes, error) {
-		var w writes
-		err := row.Scan(&w.table, &w.inserted, &w.updated, &w.deleted)
-		return w, err
-	})
-	if err != nil {
-		return fmt.Errorf("read the transaction's writes of the version tables: %w", err)
-	}
-	for _, w := range tables {
-		if w.inserted != int64(inserts) || w.updated != 0 || w.deleted != 0 {
-			return fmt.Errorf("%s was written outside Insert: the transaction's counts there are %d inserted, %d updated and %d deleted, where %d versions written through Insert make %d inserts and nothing else",
-				w.table, w.inserted, w.updated, w.deleted, inserts, inserts)
+	for i, table := range versionTables {
+		if all, own := writes[i], t.own[i]; all != own {
+			return fmt.Errorf("%s was written outside Insert: the transaction's counts there are %d inserted, %d updated and %d deleted, where %d versions written through Insert make %d inserts and nothing else, apart from %d updates by their triggers, which these counts leave out",
+				table, all.inserted, all.updated-own.updated, all.deleted, own.inserted, own.inserted, own.updated)
 		}
 	}
 	return nil
+}
+
+func readVersionTableWrites(ctx context.Context, tx pgx.Tx) (versionTableWrites, error) {
+	var forms, versions tableWrites
+	if err := tx.QueryRow(ctx, `
+		select pg_stat_get_xact_tuples_inserted(forms), pg_stat_get_xact_tuples_updated(forms), pg_stat_get_xact_tuples_deleted(forms),
+		       pg_stat_get_xact_tuples_inserted(versions), pg_stat_get_xact_tuples_updated(versions), pg_stat_get_xact_tuples_deleted(versions)
+		  from (values ('public.artifact_version_forms'::regclass, 'public.artifact_versions'::regclass)) as version_tables (forms, versions)`).
+		Scan(&forms.inserted, &forms.updated, &forms.deleted, &versions.inserted, &versions.updated, &versions.deleted); err != nil {
+		return versionTableWrites{}, fmt.Errorf("read the transaction's writes of the version tables: %w", err)
+	}
+	return versionTableWrites{forms, versions}, nil
 }
 
 type Form struct {
