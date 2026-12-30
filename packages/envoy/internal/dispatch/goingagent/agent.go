@@ -59,7 +59,7 @@ type Writer interface {
 // Proser writes the words of an answer within the bound of the run's level, calls onText with
 // each piece as the model writes it, and says how many tokens that took.
 type Proser interface {
-	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (string, int, error)
+	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error)
 }
 
 // Agent works on the runs one server hands it.

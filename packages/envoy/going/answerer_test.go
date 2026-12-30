@@ -1004,7 +1004,7 @@ func TestAPaceWaitPastProseTimeIsRefusedAtOnce(t *testing.T) {
 				answerer := testAnswerer(t, model, going.AnswererConfig{Pace: pace})
 				var refused bool
 				if prose {
-					_, _, err = answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.", words, func(string) error { return nil })
+					_, err = answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.", words, func(string) error { return nil })
 					refused = errors.Is(err, modelpace.ErrPastDeadline)
 					if err != nil && !refused {
 						t.Fatalf("Prose: %v", err)

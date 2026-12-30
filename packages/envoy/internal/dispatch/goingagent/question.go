@@ -129,8 +129,8 @@ func readArguments(path string) (json.RawMessage, error) {
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
 		return w.checked(ctx, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
-			words, tokens, err := proser.Prose(ctx, bound, system, input, onText)
-			return changeplan.Written{Words: words, Tokens: tokens}, err
+			prosed, err := proser.Prose(ctx, bound, system, input, onText)
+			return changeplan.Written{Words: prosed.Words, Tokens: prosed.Tokens, Paced: prosed.Paced}, err
 		})
 	}
 	return w.Work.Write(ctx, system, input)

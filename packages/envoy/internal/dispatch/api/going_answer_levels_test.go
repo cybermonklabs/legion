@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,15 +23,17 @@ type answerProse struct {
 
 func (p *answerProse) Run(context.Context, going.Request, func(going.Event) error) error { return nil }
 
-func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
 	p.calls.Add(1)
 	p.bounds <- bound
 	if p.fault != "" {
 		_ = onText("The ferry leaves")
-		return "", proseTokens, going.ProseFault{Fault: p.fault, Status: http.StatusOK}
+		return going.Prosed{Tokens: proseTokens}, going.ProseFault{Fault: p.fault, Status: http.StatusOK}
 	}
-	return "The winter ferry timetable is the subject of an issue of this project.", proseTokens, nil
+	return going.Prosed{Words: "The winter ferry timetable is the subject of an issue of this project.", Tokens: proseTokens}, nil
 }
+
+var _ goingagent.Proser = (*answerProse)(nil)
 
 // TestEachLevelBoundsTheCallsOfAnAnswer reads the prose call of a panel answer at each level: it
 // takes the output tokens and effort of the run's level, it is one of the run's model calls, and
@@ -83,20 +86,20 @@ type slowProse struct {
 	bounded atomic.Bool
 }
 
-func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
 	_, bounded := ctx.Deadline()
 	p.bounded.Store(bounded)
 	for _, piece := range p.pieces {
 		select {
 		case <-ctx.Done():
-			return "", proseTokens, context.Cause(ctx)
+			return going.Prosed{Tokens: proseTokens}, context.Cause(ctx)
 		case <-time.After(p.apart):
 		}
 		if err := onText(piece); err != nil {
-			return "", proseTokens, err
+			return going.Prosed{Tokens: proseTokens}, err
 		}
 	}
-	return strings.Join(p.pieces, ""), proseTokens, nil
+	return going.Prosed{Words: strings.Join(p.pieces, ""), Tokens: proseTokens}, nil
 }
 
 // TestAnAnswerThatKeepsWritingHasNoTimeLimit holds a panel answer whose prose call writes in

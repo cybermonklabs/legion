@@ -77,9 +77,9 @@ func TestProseAsksTheModelForTheBoundItIsGiven(t *testing.T) {
 		t.Run(bound.Effort, func(t *testing.T) {
 			t.Parallel()
 			answerer, sent := proseAnswerer(t, "end_turn")
-			written, _, err := answerer.Prose(t.Context(), bound, "Answer the question.", "when does the ferry leave", func(string) error { return nil })
-			if err != nil || written != "The ferry leaves at nine." {
-				t.Fatalf("the answer was %q, %v; want the model's words", written, err)
+			written, err := answerer.Prose(t.Context(), bound, "Answer the question.", "when does the ferry leave", func(string) error { return nil })
+			if err != nil || written.Words != "The ferry leaves at nine." {
+				t.Fatalf("the answer was %q, %v; want the model's words", written.Words, err)
 			}
 			if body := <-sent; body.MaxTokens != bound.OutputTokens || body.OutputConfig.Effort != bound.Effort {
 				t.Fatalf("the call asked for %d output tokens at %q effort; want %d at %q", body.MaxTokens, body.OutputConfig.Effort, bound.OutputTokens, bound.Effort)
@@ -93,10 +93,10 @@ func TestProseAsksTheModelForTheBoundItIsGiven(t *testing.T) {
 func TestProseCutAtItsOutputTokensIsALengthFault(t *testing.T) {
 	t.Parallel()
 	answerer, _ := proseAnswerer(t, "max_tokens")
-	written, _, err := answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.",
+	written, err := answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.",
 		"when does the ferry leave", func(string) error { return nil })
 	var fault going.ProseFault
-	if !errors.As(err, &fault) || fault.Fault != agentloop.FaultLength || written != "" {
-		t.Fatalf("an answer cut at its output tokens answered %q, %v; want no words and a %s fault", written, err, agentloop.FaultLength)
+	if !errors.As(err, &fault) || fault.Fault != agentloop.FaultLength || written.Words != "" {
+		t.Fatalf("an answer cut at its output tokens answered %q, %v; want no words and a %s fault", written.Words, err, agentloop.FaultLength)
 	}
 }

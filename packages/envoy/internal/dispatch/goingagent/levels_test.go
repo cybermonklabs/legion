@@ -35,20 +35,21 @@ func (b *boundWriter) Write(_ context.Context, bound changeplan.Bound, _, _ stri
 type boundProser struct {
 	clock  *fakeClock
 	took   time.Duration
+	paced  time.Duration
 	tokens int
 
 	mu     sync.Mutex
 	bounds []going.Bound
 }
 
-func (b *boundProser) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+func (b *boundProser) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
 	b.mu.Lock()
 	b.bounds = append(b.bounds, bound)
 	b.mu.Unlock()
 	if b.clock != nil {
 		b.clock.advance(b.took)
 	}
-	return "three", b.tokens, onText("three")
+	return going.Prosed{Words: "three", Tokens: b.tokens, Paced: b.paced}, onText("three")
 }
 
 // levelWire answers each prose grant with the bound of a Fast run and every other call with 200.
@@ -142,7 +143,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 		return answer(ctx, request)
 	}
 	writer := &boundWriter{clock: clock, took: 5 * time.Second, written: changeplan.Written{Words: "a title", Tokens: 7, Paced: time.Second}}
-	proser := &boundProser{clock: clock, took: 6 * time.Second, tokens: 5}
+	proser := &boundProser{clock: clock, took: 6 * time.Second, paced: 2 * time.Second, tokens: 5}
 	agent := &Agent{Wire: wire, Writer: writer, Proser: proser, Now: clock.Now}
 	started := clock.Now()
 	work := NewWork(agent, agentwire.ClaimedRun{ID: "run-spend", LeaseToken: "lease-spend"})
@@ -164,7 +165,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 	if refusal := work.write(ctx, row); refusal != nil {
 		t.Fatal(refusal)
 	}
-	want := agentwire.Budget{WorkingMS: 20000, Tokens: 23, ModelMS: 12000, PaceMS: 1000, ToolMS: 7000}
+	want := agentwire.Budget{WorkingMS: 20000, Tokens: 23, ModelMS: 10000, PaceMS: 3000, ToolMS: 7000}
 	if got := work.used(started); got != want {
 		t.Errorf("used = %+v, want %+v", got, want)
 	}
