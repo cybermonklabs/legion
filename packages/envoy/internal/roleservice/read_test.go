@@ -101,16 +101,12 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, bad := range map[string]rolemailbox.New{
+	for id, bad := range map[string]rolemailbox.Copy{
 		strings.Repeat("1", 64): {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body},
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		header, err := rolemailbox.Header(bad)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, header, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -205,5 +201,29 @@ func TestARoleOutsideEveryProjectNamesNone(t *testing.T) {
 	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "_", HolderEpoch: held.HolderEpoch}})
 	if len(page.Copies) != 1 || page.Copies[0].OriginProject != "" {
 		t.Errorf("the page = %+v, want one copy of no project", page)
+	}
+}
+
+// TestTheRecordOfACopyStandsInBase64 sends from a session whose id a header could not hold as plain text.
+func TestTheRecordOfACopyStandsInBase64(t *testing.T) {
+	s := plainScene(t)
+	a, dashed := agent(sessionA), agent("ses-with-dashes")
+	s.holds(a)
+	s.send(dashed, "m-1", nil)
+	s.read(a)
+	stored, err := s.world.Mail.Read(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+s.copies[0].Copy)
+	if err != nil || len(stored.Meta) != 1 {
+		t.Fatalf("the copy is stored with %v, %v", stored.Meta, err)
+	}
+	for name, value := range stored.Meta {
+		if strings.Contains(value, "-") {
+			t.Errorf("the header %s holds a text of the sender: %s", name, value)
+		}
+	}
+	if got := s.refuse(a); got.Result != native.RoleEndResultDone {
+		t.Fatalf("a refusal hears %+v", got)
+	}
+	if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice.ACME.ses-with-dashes" {
+		t.Errorf("the notice goes to %+v", told)
 	}
 }

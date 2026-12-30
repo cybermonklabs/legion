@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -164,6 +165,39 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.running.handles()
 		l.handlesAll(false)
 	})
+	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
+		l := newRig(t).threeRoles()
+		old := l.copyOf(rolestore.MailStream)
+		l.clock.Pass(time.Hour)
+		l.running.beat()
+		l.running.handles()
+		l.send(l.sender, l.running.role, "stored since", "stored since")
+		l.setBack(rolestore.MailStream, old)
+		if got := l.send(l.sender, l.running.role, "stored since", "stored since"); got.Result != rolelease.SendDelivered {
+			t.Errorf("the send whose copy went with the store hears %+v on its next try", got)
+		}
+		l.running.beat()
+		if got := texts(t, l.running.reads()); !slices.Equal(got, []string{"waits for running", "stored since"}) || l.running.gapAt == 0 {
+			t.Errorf("the running agent reads %q with a gap at %d", got, l.running.gapAt)
+		}
+		l.handlesAll(true)
+		if l.suspended.gapAt == 0 || l.stopped.gapAt == 0 {
+			t.Errorf("the others hear of a gap at %d and at %d", l.suspended.gapAt, l.stopped.gapAt)
+		}
+	})
+	t.Run("the links with the suspended roles, set back to before another session took one", func(t *testing.T) {
+		l := newRig(t).threeRoles()
+		old := l.copyOf("KV_" + bus.RoleSuccessionBucket)
+		if got := l.takes(l.suspended, native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("a hard claim of the suspended agent's role hears %+v", got)
+		}
+		l.setBack("KV_"+bus.RoleSuccessionBucket, old)
+		l.pass()
+		l.lose("KV_" + bus.RoleLeasesBucket)
+		if got := l.takes(l.suspended, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+			t.Errorf("a pass later a loss of the leases gives the role back to its former holder: %+v", got)
+		}
+	})
 	t.Run("the links with the suspended roles", func(t *testing.T) {
 		l := newRig(t).threeRoles()
 		l.lose("KV_" + bus.RoleSuccessionBucket)
@@ -200,6 +234,34 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 			t.Errorf("once the marks are whole again it hears %+v", got)
 		}
 	})
+}
+
+func (r *rig) copyOf(stream string) testnats.StreamSnapshot {
+	r.t.Helper()
+	old, err := testnats.SnapshotStream(testwait.Context(r.t), r.admin, stream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return old
+}
+
+// setBack puts an old copy in the place of a stream, as a restore does: the stream gets a new identity, and
+// the groups' records say when it was.
+func (r *rig) setBack(stream string, old testnats.StreamSnapshot) {
+	r.t.Helper()
+	rolestoretest.SetBack(r.t, r.cluster, r.admin, stream, old)
+	restored := roles.Group{Side: service, RestoredAt: r.clock.Now().UTC().Truncate(time.Millisecond)}
+	r.serve(restored, restored)
+	r.clock.Pass(11 * time.Second)
+}
+
+func texts(t *testing.T, copies []native.RoleMailCopy) []string {
+	t.Helper()
+	var all []string
+	for _, c := range copies {
+		all = append(all, textOf(t, c.Body))
+	}
+	return all
 }
 
 func (r *rig) chainOf(session string) []string {

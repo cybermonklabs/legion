@@ -47,6 +47,9 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 			r.Seen(session, process)
 			r.Gone(session, process)
 			r.read(t, session, process, false)
+			if known, err := r.Store.Known(t.Context()); err != nil || !known[roleservice.Process{Session: session, ID: process}] {
+				t.Errorf("right after its stop, known are %v (%v), without it", known, err)
+			}
 		},
 		"a store that was made again says so": func(t *testing.T, r PresenceRig) {
 			r.Seen(session, process)

@@ -17,7 +17,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "jsstore_test.go",
-        "measure_test.go",
         "split_test.go",
     ],
     deadline = 60,  # keep

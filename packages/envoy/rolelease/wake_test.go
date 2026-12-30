@@ -13,11 +13,11 @@ import (
 var secret = []byte("the service's own key")
 
 func unread(id string, minutes int, projects ...string) rolelease.Unread {
-	return rolelease.Unread{ID: id, First: ago(time.Duration(minutes) * minute), Copy: rolelease.CopyRecord{Projects: projects, Placed: true}}
+	return rolelease.Unread{ID: id, First: ago(time.Duration(minutes) * minute), Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
 }
 
 func unplaced(u rolelease.Unread) rolelease.Unread {
-	u.Copy.Placed = false
+	u.Placed = false
 	return u
 }
 
@@ -89,7 +89,7 @@ func TestWhichMessageWakes(t *testing.T) {
 	hidden, shown := unread("hidden", 9, "ACME", "CORE"), unread("shown", 5, "ACME")
 	markSaysNothing := func(f *rolelease.Facts) { f.Mark.Sees = native.Visibility{} }
 	at := func(f rolelease.Facts, id string) string {
-		return rolelease.Nudges(f, []rolelease.Unread{{ID: id, Copy: rolelease.CopyRecord{Placed: true}}}, private, secret)[0].ID
+		return rolelease.Nudges(f, []rolelease.Unread{{ID: id, Mentions: rolelease.Mentions{Placed: true}}}, private, secret)[0].ID
 	}
 	for _, row := range []struct {
 		what   string

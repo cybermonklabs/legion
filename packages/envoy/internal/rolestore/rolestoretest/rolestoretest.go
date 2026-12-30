@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -45,7 +46,7 @@ func Configs() map[string]nats.StreamConfig {
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", native.OwnerWakePrefix + ">",
+				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", native.OwnerWakePrefix + ">", bus.PrivateLegionWakeSubjects(),
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
@@ -93,6 +94,25 @@ func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream strin
 	t.Helper()
 	Delete(t, conn, stream)
 	Make(t, cluster, conn, Configs()[stream])
+}
+
+// SetBack puts an old copy in the place of a stream, with an identity of its own, as a restore does.
+func SetBack(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string, old testnats.StreamSnapshot) {
+	t.Helper()
+	Delete(t, conn, stream)
+	if err := testnats.RestoreStream(testwait.Context(t), conn, stream, old); err != nil {
+		t.Fatal(err)
+	}
+	js := jetStream(t, conn)
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Metadata[bus.StreamIDMetadataKey] = id.New()
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, stream, info.Config.Replicas)
 }
 
 // Delete deletes a stream.

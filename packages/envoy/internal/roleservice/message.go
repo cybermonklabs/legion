@@ -53,7 +53,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	}
 	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
-		To: role, From: from, ID: ask.ID, Origin: ask.Origin, Projects: projects, Placed: placed,
+		To: role, From: from, ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
 		NoticeID: randomID(), NoticeEventID: randomID(), DaemonLane: lane,
 	})
 	if err != nil {

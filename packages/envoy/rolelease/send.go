@@ -115,7 +115,7 @@ func (in SendInput) choose() SendAnswer {
 	answer := in.await(held)
 	if held.takes() == Yes {
 		answer = SendAnswer{Result: SendStored}
-		if holderSees(in.Copy, *held.Holder, in.Public) == Yes {
+		if holderSees(in.Copy.Mentions, *held.Holder, in.Public) == Yes {
 			answer = SendAnswer{Result: SendDelivered, Holder: in.answerHolder(held)}
 		}
 	}

@@ -1,6 +1,6 @@
-// Package rolemailbox keeps messages for an owner until a receipt, a refusal or their age ends them.
-// A copy that is in the store is unread, so nothing records how far a reader got. The package
-// knows no kind of owner: it asks a Reader and an Ender what only the owner can say.
+// Package rolemailbox keeps the messages of each role until a receipt, a refusal or their age ends
+// them. A copy that is in the store is unread, so nothing records how far a reader got. The package
+// knows no lease and no project: it asks a Reader and an Ender what only the role service can say.
 package rolemailbox
 
 import (
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unique"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -31,27 +32,41 @@ var (
 	// ErrUnreadable says that a copy is stored and that the store cannot read it. Only a repair
 	// of the store, or a release that knows its form, brings it back.
 	ErrUnreadable = errors.New("role mailbox: the copy is stored but cannot be read")
-	// ErrInvalid says that a request names no single copy, or a record that cannot be stored as
-	// it is. Nothing was sent.
+	// ErrInvalid says that a request names no single copy. Nothing was sent.
 	ErrInvalid = errors.New("role mailbox: the request is not valid")
 )
 
 // Name is a mailbox: the subject of its copies without their last word.
 type Name string
 
-// ID is the last word of a copy's subject. The owner makes it, and it is the same for each try
-// to store one message.
+// ID is the last word of a copy's subject. It is the same for each try to store one message.
 type ID string
 
-// New is a copy to store. Meta is the owner's record of it, which the package stores and never
-// reads.
-type New struct {
-	ID ID
-	// First is zero for a new message, whose age counts from the store's time. A copy that a
-	// move brings keeps the time that it had.
-	First time.Time
-	Meta  map[string]string
-	Body  []byte
+// Parse splits the subject of a copy into its mailbox and its id. A copy has seven words,
+// notifications.envoy.mailbox.role.<project>.<role>.<id>. Every other subject is no copy, such as
+// the operator's message notifications.envoy.mailbox.role.hold.barrier, which stands in the same
+// stream during a maintenance stop.
+func Parse(subject string) (of Name, id ID, ok bool) {
+	words := 0
+	for word := range strings.SplitSeq(subject, ".") {
+		if word == "" || strings.ContainsAny(word, "*> \t\r\n") {
+			return "", "", false
+		}
+		words++
+	}
+	if words != 7 {
+		return "", "", false
+	}
+	cut := strings.LastIndexByte(subject, '.')
+	return Name(subject[:cut]), ID(subject[cut+1:]), true
+}
+
+func subjectOf(of Name, id ID) (string, error) {
+	subject := string(of) + "." + string(id)
+	if _, _, ok := Parse(subject); !ok {
+		return "", fmt.Errorf("%w: %q is not the subject of one copy", ErrInvalid, subject)
+	}
+	return subject, nil
 }
 
 // Ref names one stored copy. A receipt gives it back.
@@ -60,18 +75,13 @@ type Ref struct {
 	Sequence uint64
 }
 
-// Copy is a stored copy. First is the store's time, or the time that a move kept.
+// Copy is a stored copy. First is the store's time. Meta is what Put stored beside the body, and the
+// store can add fields of its own.
 type Copy struct {
 	Ref
 	First time.Time
 	Meta  map[string]string
 	Body  []byte
-}
-
-// Stored is the copy that Put wrote, or the one that it found.
-type Stored struct {
-	Ref
-	Found bool
 }
 
 // Page holds copies in stored order.
@@ -80,60 +90,34 @@ type Page struct {
 	// Next is where the next page starts: the sequence of the last copy that this page looked
 	// at, hidden ones included.
 	Next uint64
-	// More says that the page stopped before the end and that reading on at once makes sense.
-	// Next is then above the sequence that this page started after.
+	// More says that the page stopped before the end and that reading on at once makes sense. It is
+	// false before a copy that nobody can judge now, since the same question at once would get the
+	// same answer. No later copy has overtaken that one.
 	More bool
-	// Unsure says that the page ended before a copy that nobody can judge now. More is false
-	// then, since the same question at once would get the same answer. The reader comes back
-	// later, and no later copy has overtaken this one.
-	Unsure bool
-	// Hidden counts the copies that the reader may not see. Unreadable counts those of the whole
-	// mailbox that cannot be read: their place in the order is not known.
-	Hidden, Unreadable int
+}
+
+// Waits is what the box remembers of a copy.
+type Waits struct {
+	Ref
+	First time.Time
+	Note  string
 }
 
 // Mailbox is a mailbox that holds a copy.
 type Mailbox struct {
 	Name Name
-	// First is the copy with the lowest sequence, and zero if no copy can be read.
-	First Ref
+	// Copies are those that can be read, in stored order.
+	Copies []Waits
 	// Due says that a copy is over the age limit, so that Expire has work.
 	Due        bool
 	Unreadable int
 }
 
-// Reason is the reader's own text of a refusal, handed on unread.
-type Reason string
-
-// End is how a copy ended without a receipt: by its age, or refused with a reason.
+// End is how a copy ended without a receipt: by its age, or refused for the reason of its reader.
 type End struct {
 	Expired bool
-	Reason  Reason
+	Reason  string
 }
-
-// Outcome is what a receipt or a refusal did.
-type Outcome uint8
-
-const (
-	// Ended says that this call ended the copy.
-	Ended Outcome = iota + 1
-	// Gone says that the copy had ended before.
-	Gone
-	// NotAllowed says that the reader may not see the copy, which stays.
-	NotAllowed
-)
-
-// Act is what a request wants to do.
-type Act uint8
-
-const (
-	// Read is a page.
-	Read Act = iota + 1
-	// ConfirmCopy is a receipt.
-	ConfirmCopy
-	// RefuseCopy is a refusal.
-	RefuseCopy
-)
 
 // Answer is an owner's word. The zero value refuses nothing and ends nothing.
 type Answer uint8
@@ -149,9 +133,9 @@ const (
 
 // Reader answers for one request. The caller makes one for each request, so it knows who asks.
 type Reader interface {
-	// MayAct returns nil if the request may do this now. The package hands every error back as
-	// it is.
-	MayAct(ctx context.Context, do Act) error
+	// MayAct returns nil if the request may read or end copies now. The package hands every error
+	// back as it is.
+	MayAct(ctx context.Context) error
 	// MaySee says whether the request may see this copy.
 	MaySee(ctx context.Context, c Copy) Answer
 }
@@ -174,21 +158,19 @@ type Ender interface {
 type Store interface {
 	// Identity is the random value that names the stream since it was made or restored.
 	Identity(ctx context.Context) (string, error)
-	// Put stores a message if its subject holds none, and else returns the one that is there.
-	Put(ctx context.Context, subject string, header map[string]string, body []byte) (Stored, error)
+	// Put stores a message if its subject holds none. One that is there stays as it is, and that is
+	// a success if it can be read.
+	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
 	// Read reads the message of one subject.
 	Read(ctx context.Context, subject string) (Copy, error)
-	// Subjects lists the subjects one word below a name, or every subject for an empty name.
+	// Subjects lists the subjects one word below a name, or every subject for an empty name, in the
+	// order of the text.
 	Subjects(ctx context.Context, of Name) ([]string, error)
 	// End deletes the message of one subject, unless the message there now has a higher
 	// sequence. It returns ErrGone if there was nothing to delete, and ErrInvalid for a subject
 	// that Parse refuses or a sequence of 0: that request could empty every mailbox.
 	End(ctx context.Context, subject string, sequence uint64) error
 }
-
-// Fits is the number of bytes that a copy takes in the caller's answer, its sequence and its time
-// counted at their longest.
-type Fits func(c Copy) int
 
 // Box stores, reads and ends the copies of one Store. Set each exported field before the first
 // call.
@@ -200,10 +182,21 @@ type Box struct {
 	// PageBytes is the most that the copies of one page take, by Fits. Put refuses a copy that
 	// takes more alone.
 	PageBytes int
-	Fits      Fits
+	// Fits is the number of bytes that a copy takes in the caller's answer, its sequence and its
+	// time counted at their longest.
+	Fits func(c Copy) int
+	// Note says what the caller has to know of a copy that waits. Copies with the same note share it in
+	// memory. An error counts the copy as unreadable.
+	Note func(c Copy) (string, error)
 
-	mu   sync.Mutex
-	seen map[string]seen
+	mu    sync.Mutex
+	known map[Name]map[ID]memo
+}
+
+type memo struct {
+	sequence uint64
+	first    int64
+	note     unique.Handle[string]
 }
 
 const (
@@ -211,36 +204,27 @@ const (
 	readsAtOnce = 16
 )
 
-type seen struct {
-	sequence uint64
-	first    time.Time
-}
-
 // Identity is the random value that names this stream since it was made or restored.
 func (b *Box) Identity(ctx context.Context) (string, error) {
 	return b.Store.Identity(ctx)
 }
 
-// Put stores a copy once. If a copy with the same id is still there, that copy is the answer.
-func (b *Box) Put(ctx context.Context, to Name, c New) (Stored, error) {
-	subject, err := Subject(to, c.ID)
+// Put stores a copy once. A copy with the same id that is still there stays as it is.
+func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) error {
+	subject, err := subjectOf(to, id)
 	if err != nil {
-		return Stored{}, err
+		return err
 	}
-	header, err := Header(c)
-	if err != nil {
-		return Stored{}, err
+	if size := b.Fits(Copy{Ref: Ref{ID: id}, Meta: meta, Body: body}); size > b.PageBytes {
+		return fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
 	}
-	if size := b.Fits(Copy{Ref: Ref{ID: c.ID}, First: c.First, Meta: c.Meta, Body: c.Body}); size > b.PageBytes {
-		return Stored{}, fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
-	}
-	return b.Store.Put(ctx, subject, header, c.Body)
+	return b.Store.Put(ctx, subject, meta, body)
 }
 
 // Find reads the copy with this id. A caller asks before it refuses a message that may have been
 // stored already.
 func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
-	subject, err := Subject(of, id)
+	subject, err := subjectOf(of, id)
 	if err != nil {
 		return Copy{}, err
 	}
@@ -248,34 +232,51 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 }
 
 // Page reads the copies after a sequence, in stored order. It looks at no more than 100 and hands
-// out those that the reader may see, so it can be empty with More set.
+// out those that the reader may see, so it can be empty with More set. The order comes from what the
+// box remembers, and only those 100 are read. A copy that ended and was stored again keeps its old
+// place until a page reads it, so a page that starts after that place leaves it out.
 func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, error) {
-	if err := r.MayAct(ctx, Read); err != nil {
+	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
-	page := Page{Next: after}
-	var lowest []Copy
-	err := b.Each(ctx, of, func(c Copy, unreadable error) {
-		if unreadable != nil {
-			page.Unreadable++
-			return
-		}
-		if c.Sequence <= after {
-			return
-		}
-		at, _ := slices.BinarySearchFunc(lowest, c.Sequence, func(c Copy, sequence uint64) int { return cmp.Compare(c.Sequence, sequence) })
-		lowest = slices.Insert(lowest, at, c)
-		if len(lowest) > pageCopies {
-			lowest = slices.Delete(lowest, pageCopies, len(lowest))
-			page.More = true
-		}
-	})
+	boxes, err := b.look(ctx, of, false)
 	if err != nil {
 		return Page{}, err
 	}
-	bytes := 0
-	for _, c := range lowest {
-		switch r.MaySee(ctx, c) {
+	var rest, chosen []Waits
+	for _, box := range boxes {
+		rest = box.Copies
+	}
+	var copies []Copy
+	for moved := true; moved; {
+		rest = slices.DeleteFunc(rest, func(w Waits) bool { return w.Sequence <= after })
+		slices.SortFunc(rest, inStoredOrder)
+		chosen = rest[:min(len(rest), pageCopies)]
+		subjects := make([]string, len(chosen))
+		for i, w := range chosen {
+			subjects[i] = string(of) + "." + string(w.ID)
+		}
+		moved, copies = false, make([]Copy, len(chosen))
+		err := b.read(ctx, subjects, func(i int, c Copy, _ memo, err error) {
+			if err != nil {
+				return
+			}
+			copies[i] = c
+			if c.Sequence != chosen[i].Sequence {
+				chosen[i].Sequence, moved = c.Sequence, true
+			}
+		})
+		if err != nil {
+			return Page{}, err
+		}
+	}
+	page, bytes := Page{Next: after, More: len(rest) > len(chosen)}, 0
+	for i, c := range copies {
+		answer := No
+		if c.Sequence > 0 {
+			answer = r.MaySee(ctx, c)
+		}
+		switch answer {
 		case Yes:
 			bytes += b.Fits(c)
 			if bytes > b.PageBytes && len(page.Copies) > 0 {
@@ -284,25 +285,85 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 			}
 			page.Copies = append(page.Copies, c)
 		case No:
-			page.Hidden++
 		default:
-			page.More, page.Unsure = false, true
+			page.More = false
 			return page, nil
 		}
-		page.Next = c.Sequence
+		page.Next = chosen[i].Sequence
 	}
 	return page, nil
 }
 
-// Each gives every copy of a mailbox once, in no order, or the error of one that cannot be read. It
-// calls take for one copy at a time. After an error, take may have missed copies. It is for the
-// owner of the box, so it asks no Reader.
-func (b *Box) Each(ctx context.Context, of Name, take func(c Copy, unreadable error)) error {
+func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) }
+
+// Waiting lists the mailbox of a name if it holds a copy, and every such mailbox for an empty name. A
+// copy never changes, so each one is read once and then remembered: a call reads only what is new,
+// what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
+// call takes from another one a copy that it listed: the memory saves reads, and each call answers
+// from what it listed itself.
+func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) { return b.look(ctx, of, true) }
+
+func (b *Box) look(ctx context.Context, of Name, dueAgain bool) ([]Mailbox, error) {
 	subjects, err := b.list(ctx, of)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return b.readEach(ctx, subjects, func(_ string, c Copy, err error) { take(c, err) })
+	now := b.Now()
+	sights := make([]memo, len(subjects))
+	var unknown []string
+	var places []int
+	b.mu.Lock()
+	for name, box := range b.known {
+		if of != "" && of != name {
+			continue
+		}
+		maps.DeleteFunc(box, func(id ID, _ memo) bool {
+			_, stays := slices.BinarySearch(subjects, string(name)+"."+string(id))
+			return !stays
+		})
+		if len(box) == 0 {
+			delete(b.known, name)
+		}
+	}
+	for i, subject := range subjects {
+		name, id, _ := Parse(subject)
+		sights[i] = b.known[name][id]
+		if sights[i].sequence == 0 || dueAgain && b.due(time.Unix(0, sights[i].first), now) {
+			unknown, places = append(unknown, subject), append(places, i)
+		}
+	}
+	b.mu.Unlock()
+	unreadable := map[int]bool{}
+	err = b.read(ctx, unknown, func(i int, _ Copy, m memo, err error) {
+		sights[places[i]] = m
+		unreadable[places[i]] = errors.Is(err, ErrUnreadable)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var boxes []Mailbox
+	for i, subject := range subjects {
+		m := sights[i]
+		if m.sequence == 0 && !unreadable[i] {
+			continue
+		}
+		name, id, _ := Parse(subject)
+		if len(boxes) == 0 || boxes[len(boxes)-1].Name != name {
+			boxes = append(boxes, Mailbox{Name: name})
+		}
+		box := &boxes[len(boxes)-1]
+		if m.sequence == 0 {
+			box.Unreadable++
+			continue
+		}
+		first := time.Unix(0, m.first).UTC()
+		box.Copies = append(box.Copies, Waits{Ref{id, m.sequence}, first, m.note.Value()})
+		box.Due = box.Due || b.due(first, now)
+	}
+	for _, box := range boxes {
+		slices.SortFunc(box.Copies, inStoredOrder)
+	}
+	return boxes, nil
 }
 
 func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
@@ -313,25 +374,27 @@ func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
 	}), err
 }
 
-func (b *Box) readEach(ctx context.Context, subjects []string, take func(subject string, c Copy, unreadable error)) error {
-	var mu sync.Mutex
+func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {
 	group, reading := errgroup.WithContext(ctx)
 	group.SetLimit(readsAtOnce)
-	for _, subject := range subjects {
+	for i, subject := range subjects {
 		if reading.Err() != nil {
 			break
 		}
 		group.Go(func() error {
 			c, err := b.Store.Read(reading, subject)
-			switch {
-			case errors.Is(err, ErrGone):
-				return nil
-			case err != nil && !errors.Is(err, ErrUnreadable):
+			var note string
+			if err == nil {
+				if note, err = b.Note(c); err != nil {
+					err = fmt.Errorf("%w: %w", ErrUnreadable, err)
+				}
+			}
+			if err != nil && !errors.Is(err, ErrGone) && !errors.Is(err, ErrUnreadable) {
 				return err
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			take(subject, c, err)
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			take(i, c, b.remember(subject, c, note, err), err)
 			return nil
 		})
 	}
@@ -344,50 +407,63 @@ func (b *Box) readEach(ctx context.Context, subjects []string, take func(subject
 	return nil
 }
 
-// Confirm ends a copy by its receipt.
-func (b *Box) Confirm(ctx context.Context, of Name, r Reader, c Ref) (Outcome, error) {
-	return b.settle(ctx, of, r, ConfirmCopy, c, func(subject string, c Copy) error {
+func (b *Box) remember(subject string, c Copy, note string, unread error) memo {
+	of, id, _ := Parse(subject)
+	if unread != nil {
+		delete(b.known[of], id)
+		return memo{}
+	}
+	if b.known == nil {
+		b.known = map[Name]map[ID]memo{}
+	}
+	if b.known[of] == nil {
+		b.known[Name(strings.Clone(string(of)))] = map[ID]memo{}
+	}
+	m := memo{c.Sequence, c.First.UnixNano(), unique.Make(note)}
+	b.known[of][ID(strings.Clone(string(id)))] = m
+	return m
+}
+
+// Confirm ends a copy by its receipt. It is false without an error for a copy that is gone, and for
+// one that the reader may not see, which stays.
+func (b *Box) Confirm(ctx context.Context, of Name, r Reader, c Ref) (ended bool, err error) {
+	return b.settle(ctx, of, r, c, func(subject string, c Copy) error {
 		return b.Store.End(ctx, subject, c.Sequence)
 	})
 }
 
-// Refuse ends a copy that its reader can never take. It tells the sender first.
-func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why Reason) (Outcome, error) {
-	return b.settle(ctx, of, r, RefuseCopy, c, func(subject string, c Copy) error {
+// Refuse ends a copy that its reader can never take. It tells the sender first, and answers as Confirm.
+func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why string) (ended bool, err error) {
+	return b.settle(ctx, of, r, c, func(subject string, c Copy) error {
 		return b.end(ctx, e, subject, c, End{Reason: why})
 	})
 }
 
-func (b *Box) settle(ctx context.Context, of Name, r Reader, do Act, c Ref, end func(subject string, c Copy) error) (Outcome, error) {
-	if err := r.MayAct(ctx, do); err != nil {
-		return 0, err
+func (b *Box) settle(ctx context.Context, of Name, r Reader, c Ref, end func(subject string, c Copy) error) (bool, error) {
+	if err := r.MayAct(ctx); err != nil {
+		return false, err
 	}
-	subject, err := Subject(of, c.ID)
+	subject, err := subjectOf(of, c.ID)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	stored, err := b.Store.Read(ctx, subject)
-	switch {
-	case errors.Is(err, ErrGone) || err == nil && stored.Sequence != c.Sequence:
-		return Gone, nil
-	case err != nil:
-		return 0, err
+	if err == nil && stored.Sequence == c.Sequence {
+		switch r.MaySee(ctx, stored) {
+		case Yes:
+			err = end(subject, stored)
+			if err == nil {
+				return true, nil
+			}
+		case No:
+		default:
+			err = fmt.Errorf("%w: nobody can say whether the reader may see copy %s", ErrTryAgain, c.ID)
+		}
 	}
-	switch r.MaySee(ctx, stored) {
-	case Yes:
-	case No:
-		return NotAllowed, nil
-	default:
-		return 0, fmt.Errorf("%w: nobody can say whether the reader may see copy %s", ErrTryAgain, c.ID)
+	if errors.Is(err, ErrGone) {
+		return false, nil
 	}
-	err = end(subject, stored)
-	switch {
-	case errors.Is(err, ErrGone):
-		return Gone, nil
-	case err != nil:
-		return 0, err
-	}
-	return Ended, nil
+	return false, err
 }
 
 func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) error {
@@ -430,55 +506,3 @@ func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable i
 }
 
 func (b *Box) due(first, now time.Time) bool { return !now.Before(first.Add(b.MaxAge)) }
-
-// Waiting lists the mailboxes that hold a copy, in the order of their names. It reads each copy
-// once and remembers its age, so a pass that runs each minute does not read all waiting mail each
-// time. A copy that looks due by that memory is read again before its mailbox is Due.
-func (b *Box) Waiting(ctx context.Context) ([]Mailbox, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	subjects, err := b.list(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	now := b.Now()
-	known := make(map[string]seen, len(subjects))
-	var unknown []string
-	for _, subject := range subjects {
-		if was, ok := b.seen[subject]; ok && !b.due(was.first, now) {
-			known[subject] = was
-		} else {
-			unknown = append(unknown, subject)
-		}
-	}
-	b.seen = known
-	unreadable := map[string]bool{}
-	err = b.readEach(ctx, unknown, func(subject string, c Copy, err error) {
-		if err != nil {
-			unreadable[subject] = true
-			return
-		}
-		known[subject] = seen{c.Sequence, c.First}
-	})
-	if err != nil {
-		return nil, err
-	}
-	boxes := map[Name]Mailbox{}
-	for _, subject := range subjects {
-		of, id, _ := Parse(subject)
-		box := boxes[of]
-		box.Name = of
-		if c, ok := known[subject]; ok {
-			if box.First.Sequence == 0 || c.sequence < box.First.Sequence {
-				box.First = Ref{id, c.sequence}
-			}
-			box.Due = box.Due || b.due(c.first, now)
-		} else if unreadable[subject] {
-			box.Unreadable++
-		} else {
-			continue
-		}
-		boxes[of] = box
-	}
-	return slices.SortedFunc(maps.Values(boxes), func(a, b Mailbox) int { return strings.Compare(string(a.Name), string(b.Name)) }), nil
-}

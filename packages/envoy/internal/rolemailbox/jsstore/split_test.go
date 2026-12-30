@@ -1,10 +1,12 @@
 package jsstore_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,8 +14,8 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
-	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,31 +131,56 @@ func TestStoreContractBehind(t *testing.T) {
 	}
 	cutOff := connect(t, servers[off].Load().ClientURL())
 	store := jsstore.New(connect(t, servers[on].Load().ClientURL()), stream)
-	rolemailboxtest.RunBehind(t, prefix, store, jsstore.New(cutOff, stream), func(held string) {
-		testwait.Until(t, "the server to store the copy that it will hold alone", func() (string, bool) {
-			state, err := servers[off].Load().Jsz(&server.JSzOptions{Account: server.DEFAULT_GLOBAL_ACCOUNT, Streams: true})
-			if err != nil || len(state.AccountDetails) != 1 || len(state.AccountDetails[0].Streams) != 1 {
-				return fmt.Sprintf("%+v, %v", state, err), false
-			}
-			stored := state.AccountDetails[0].Streams[0].State.LastSeq
-			return fmt.Sprintf("sequence %d", stored), stored == 1
-		})
-		for i := range size {
-			if i != off {
-				links[i][off].end()
-				links[off][i].end()
-			}
+	behind := jsstore.New(cutOff, stream)
+	const ended, later = prefix + "a.b.ended", prefix + "a.b.later"
+	put := func(subject string) rolemailbox.Ref {
+		t.Helper()
+		if err := store.Put(t.Context(), subject, nil, []byte("x")); err != nil {
+			t.Fatal(err)
 		}
-		testwait.Until(t, "the server that is cut off to have no route", func() (int, bool) {
-			routes := servers[off].Load().NumRoutes()
-			return routes, routes == 0
-		})
-		testwait.Until(t, "the server that is cut off to give the old copy to a direct get", func() (string, bool) {
-			reply, err := cutOff.Request("$JS.API.DIRECT.GET."+stream+"."+held, nil, 200*time.Millisecond)
-			if err != nil {
-				return err.Error(), false
-			}
-			return fmt.Sprint(reply.Header), reply.Header.Get("Nats-Sequence") != ""
-		})
+		c, err := store.Read(t.Context(), subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Ref
+	}
+	old := put(ended)
+	testwait.Until(t, "the server to store the copy that it will hold alone", func() (string, bool) {
+		state, err := servers[off].Load().Jsz(&server.JSzOptions{Account: server.DEFAULT_GLOBAL_ACCOUNT, Streams: true})
+		if err != nil || len(state.AccountDetails) != 1 || len(state.AccountDetails[0].Streams) != 1 {
+			return fmt.Sprintf("%+v, %v", state, err), false
+		}
+		stored := state.AccountDetails[0].Streams[0].State.LastSeq
+		return fmt.Sprintf("sequence %d", stored), stored == 1
 	})
+	for i := range size {
+		if i != off {
+			links[i][off].end()
+			links[off][i].end()
+		}
+	}
+	testwait.Until(t, "the server that is cut off to have no route", func() (int, bool) {
+		routes := servers[off].Load().NumRoutes()
+		return routes, routes == 0
+	})
+	testwait.Until(t, "the server that is cut off to give the old copy to a direct get", func() (string, bool) {
+		reply, err := cutOff.Request("$JS.API.DIRECT.GET."+stream+"."+ended, nil, 200*time.Millisecond)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprint(reply.Header), reply.Header.Get("Nats-Sequence") != ""
+	})
+	if err := store.End(t.Context(), ended, old.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	wrote := put(later)
+	if got, err := behind.Read(t.Context(), later); got.Ref != wrote && !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("the copy that was stored later: %+v, %v", got, err)
+	}
+	if got, err := behind.Read(t.Context(), ended); !errors.Is(err, rolemailbox.ErrGone) && !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("the copy that had ended: %+v, %v", got, err)
+	}
+	if got, err := behind.Subjects(t.Context(), prefix+"a.b"); !slices.Equal(got, []string{later}) && !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("the list: %q, %v", got, err)
+	}
 }

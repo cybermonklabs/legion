@@ -42,9 +42,6 @@ const (
 )
 
 const (
-	codeAccountFull     nats.ErrorCode = 10002
-	codeMemoryFull      nats.ErrorCode = 10028
-	codeStorageFull     nats.ErrorCode = 10047
 	codeMessageTooLarge nats.ErrorCode = 10054
 	codeNotStored       nats.ErrorCode = 10077
 	codeHeaderTooLarge  nats.ErrorCode = 10097
@@ -91,16 +88,11 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 
 func meaning(refusal *nats.APIError) error {
 	switch refusal.ErrorCode {
-	case codeAccountFull, nats.JSErrCodeInsufficientResourcesErr, codeMemoryFull, codeStorageFull:
-		return rolemailbox.ErrFull
 	case codeMessageTooLarge, codeHeaderTooLarge:
 		return rolemailbox.ErrTooLarge
 	case codeNotStored:
-		switch refusal.Description {
-		case "maximum bytes exceeded", "maximum messages exceeded":
+		if refusal.Description == "maximum bytes exceeded" {
 			return rolemailbox.ErrFull
-		case "message too large":
-			return rolemailbox.ErrTooLarge
 		}
 	}
 	return rolemailbox.ErrTryAgain
@@ -173,36 +165,32 @@ func (s *Store) Identity(ctx context.Context) (string, error) {
 
 // Put implements rolemailbox.Store. It lists the subject before it writes: a leader that cannot open
 // the block of a stored copy takes the subject for empty, and would store a second one.
-func (s *Store) Put(ctx context.Context, subject string, header map[string]string, body []byte) (rolemailbox.Stored, error) {
+func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err != nil {
-		return rolemailbox.Stored{}, err
+		return err
 	}
 	if listed.Total > 0 {
-		return s.found(ctx, subject)
+		return s.standing(ctx, subject)
 	}
-	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(header)+1), Data: body}
-	for name, value := range header {
+	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
+	for name, value := range meta {
 		msg.Header[name] = []string{value}
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
-	stored, err := s.write(ctx, msg)
+	_, err = s.write(ctx, msg)
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
-		return s.found(ctx, subject)
+		return s.standing(ctx, subject)
 	}
-	if err != nil {
-		return rolemailbox.Stored{}, err
-	}
-	_, id, _ := rolemailbox.Parse(subject)
-	return rolemailbox.Stored{Ref: rolemailbox.Ref{ID: id, Sequence: stored.Sequence}}, nil
+	return err
 }
 
-func (s *Store) found(ctx context.Context, subject string) (rolemailbox.Stored, error) {
-	c, err := s.Read(ctx, subject)
+func (s *Store) standing(ctx context.Context, subject string) error {
+	_, err := s.Read(ctx, subject)
 	if errors.Is(err, rolemailbox.ErrGone) {
-		return rolemailbox.Stored{}, fmt.Errorf("%w: the copy on %s ended during the put", rolemailbox.ErrTryAgain, subject)
+		return fmt.Errorf("%w: the copy on %s ended during the put", rolemailbox.ErrTryAgain, subject)
 	}
-	return rolemailbox.Stored{Ref: c.Ref, Found: err == nil}, err
+	return err
 }
 
 // Read implements rolemailbox.Store.
@@ -236,22 +224,18 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 	if m == nil {
 		return rolemailbox.Copy{}, fmt.Errorf("%w: an answer without a message", rolemailbox.ErrTryAgain)
 	}
-	header := map[string]string{}
+	meta := map[string]string{}
 	if len(m.Header) > 0 {
 		fields, err := nats.DecodeHeadersMsg(m.Header)
 		if err != nil {
 			return rolemailbox.Copy{}, fmt.Errorf("%w: the header of %s: %v", rolemailbox.ErrUnreadable, m.Subject, err)
 		}
 		for name := range fields {
-			header[name] = fields.Get(name)
+			meta[name] = fields.Get(name)
 		}
 	}
-	first, meta, err := rolemailbox.ReadHeader(header, m.Time)
-	if err != nil {
-		return rolemailbox.Copy{}, err
-	}
 	_, id, _ := rolemailbox.Parse(m.Subject)
-	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: m.Sequence}, First: first, Meta: meta, Body: m.Data}, nil
+	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: m.Sequence}, First: m.Time, Meta: meta, Body: m.Data}, nil
 }
 
 // Subjects implements rolemailbox.Store. One answer holds at most 100,000 subjects. A copy that ends

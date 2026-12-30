@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -103,7 +104,7 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 	s.Helper()
 	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Projects: projects, Placed: true,
+		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: randomID(role + id), NoticeEventID: randomID(role + id + "event"),
 	})
 	if err != nil {
@@ -118,9 +119,9 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 
 func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
-	header := map[string]string{"Envoy-Role-Copy": record}
+	header := map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}
 	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
-	if _, err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
+	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
 		s.Fatal(err)
 	}
 	return subject
@@ -207,7 +208,7 @@ func TestAPassTellsWhoeverCanTakeTheMail(t *testing.T) {
 	}
 }
 
-func TestAPassReadsEachCopyOfALongMailboxOnce(t *testing.T) {
+func TestThePassesReadEachCopyOnce(t *testing.T) {
 	s := newPassScene(t)
 	s.world.Private("OTHER", rolelease.No)
 	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
@@ -229,14 +230,15 @@ func TestAPassReadsEachCopyOfALongMailboxOnce(t *testing.T) {
 		}
 		return len(s.world.Pushes()), reads.Load() - before
 	}
-	hidden, _ := pass()
+	hidden, first := pass()
 	s.stores("reviewer", "seen")
-	seen, _ := pass()
+	seen, second := pass()
 	if hidden != 0 || seen != 1 {
 		t.Errorf("%d pushes for copies that the holder may not see, and %d once it may see the last one; want 0 and 1", hidden, seen)
 	}
-	if _, read := pass(); read != copies {
-		t.Errorf("a pass that knows the age of each copy reads %d, want each of %d once", read, copies)
+	s.marks("ses_a", 1)
+	if _, third := pass(); first != copies-1 || second != 1 || third != 0 {
+		t.Errorf("three passes read %d, %d and %d copies, want the %d there, the new one, and none", first, second, third, copies-1)
 	}
 }
 

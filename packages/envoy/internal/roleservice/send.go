@@ -107,7 +107,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			continue
 		}
 		if answer.EventID != "" {
-			e.tellOf(ctx, f.Facts, role, m)
+			e.tellOf(ctx, group, role, m)
 		}
 		return answer, nil
 	}
@@ -125,7 +125,7 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	_, err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.New{ID: rolemailbox.ID(m.id), Meta: meta, Body: m.body})
+	err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
 	if errors.Is(err, rolemailbox.ErrTooLarge) {
 		in.TooLarge = true
 		return e.decide(ctx, in, role, m)
@@ -149,12 +149,17 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	return rolelease.Send(*in), err
 }
 
-// tellOf tells of a message that is stored now. Its first time is the store's, so the copy is read. The
-// next pass repeats what fails here.
-func (e *Engine) tellOf(ctx context.Context, f rolelease.Facts, role rolelease.Role, m message) {
+// tellOf tells of a message that is stored now. It reads the facts again: a suspend mark can have come
+// since the decision, and the pass that looked for mail then has not seen this copy. The copy's first time
+// is the store's, so the copy is read too. The next pass repeats what fails here.
+func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	stored, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
+	var f facts
 	if err == nil {
-		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, First: stored.First, Copy: m.record}})
+		f, err = e.read(ctx, group, role, false)
+	}
+	if err == nil {
+		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, First: stored.First, Mentions: m.record.Mentions}})
 	}
 	if err != nil && !errors.Is(err, rolemailbox.ErrGone) {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

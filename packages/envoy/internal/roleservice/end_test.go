@@ -1,13 +1,14 @@
 package roleservice_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -44,14 +45,19 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		{unnamed, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{operator, forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
-			want := map[string]any{"event_id": event, "source_event_id": "source-1", "role": "ACME.reviewer", "attempt": 1.0, "dedupe_key": "publish.m-1",
-				"sequence": 1.0, "kept_at": float64(at), "dropped_at": float64(at), "final_reason": "recipient_refused"}
-			if expired {
-				want["dropped_at"], want["final_reason"] = float64(at+72*time.Hour.Milliseconds()), "expired"
+			type notice struct {
+				bus.KeptCopyExpiry
+				FinalReason string `json:"final_reason"`
 			}
-			var got map[string]any
-			if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("Dispatch is told %s (%v), want %v", raw, err, want)
+			want := notice{bus.KeptCopyExpiry{EventID: event, SourceEventID: "source-1", Role: "ACME.reviewer", Attempt: 1, DedupeKey: "publish.m-1", Sequence: 1, KeptAt: at, DroppedAt: at}, "recipient_refused"}
+			if expired {
+				want.DroppedAt, want.FinalReason = at+72*time.Hour.Milliseconds(), "expired"
+			}
+			var got notice
+			strict := json.NewDecoder(bytes.NewReader(raw))
+			strict.DisallowUnknownFields()
+			if err := strict.Decode(&got); err != nil || got != want {
+				t.Errorf("Dispatch is told %s (%v), want %+v", raw, err, want)
 			}
 		}},
 		{daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
@@ -209,7 +215,7 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 	for id, bad := range map[string]rolemailbox.Copy{
 		"1": {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
 	} {
-		if _, err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
 			t.Fatal(err)
 		}
 	}

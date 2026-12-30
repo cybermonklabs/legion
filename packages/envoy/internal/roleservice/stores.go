@@ -104,7 +104,7 @@ type Group struct {
 // Presence says when a process of a session was last seen.
 type Presence interface {
 	Read(ctx context.Context, session, process string) (rolelease.Presence, error)
-	// Known lists the processes that have a record.
+	// Known lists the processes that have a record, and those that stopped a short time ago.
 	Known(ctx context.Context) (map[Process]bool, error)
 }
 

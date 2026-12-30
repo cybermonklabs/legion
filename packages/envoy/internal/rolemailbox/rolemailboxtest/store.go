@@ -22,21 +22,14 @@ type Store struct {
 	mu         sync.Mutex
 	losses     int
 	last       uint64
-	messages   map[string]message
+	messages   map[string]rolemailbox.Copy
 	broken     map[string]bool
 	leaderless bool
 }
 
-type message struct {
-	sequence uint64
-	stored   time.Time
-	header   map[string]string
-	body     []byte
-}
-
 // NewStore returns an empty store that stamps each message with now and has room for so many bytes.
 func NewStore(now func() time.Time, room int) *Store {
-	return &Store{now: now, room: room, messages: map[string]message{}, broken: map[string]bool{}}
+	return &Store{now: now, room: room, messages: map[string]rolemailbox.Copy{}, broken: map[string]bool{}}
 }
 
 // Break makes the message of a subject unreadable, or readable again.
@@ -84,27 +77,29 @@ func (s *Store) Identity(ctx context.Context) (string, error) {
 }
 
 // Put implements rolemailbox.Store.
-func (s *Store) Put(ctx context.Context, subject string, header map[string]string, body []byte) (rolemailbox.Stored, error) {
+func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.answers(ctx); err != nil {
-		return rolemailbox.Stored{}, err
+		return err
 	}
 	if _, there := s.messages[subject]; there {
-		found, err := s.read(subject)
-		return rolemailbox.Stored{Ref: found.Ref, Found: err == nil}, err
+		_, err := s.read(subject)
+		return err
 	}
 	used := len(subject) + len(body)
 	for held, m := range s.messages {
-		used += len(held) + len(m.body)
+		used += len(held) + len(m.Body)
 	}
 	if used > s.room {
-		return rolemailbox.Stored{}, rolemailbox.ErrFull
+		return rolemailbox.ErrFull
 	}
 	s.last++
-	s.messages[subject] = message{s.last, s.now(), maps.Clone(header), slices.Clone(body)}
 	_, id, _ := rolemailbox.Parse(subject)
-	return rolemailbox.Stored{Ref: rolemailbox.Ref{ID: id, Sequence: s.last}}, nil
+	s.messages[subject] = rolemailbox.Copy{
+		Ref: rolemailbox.Ref{ID: id, Sequence: s.last}, First: s.now(), Meta: maps.Clone(meta), Body: slices.Clone(body),
+	}
+	return nil
 }
 
 // Read implements rolemailbox.Store.
@@ -118,19 +113,15 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 }
 
 func (s *Store) read(subject string) (rolemailbox.Copy, error) {
-	m, there := s.messages[subject]
+	c, there := s.messages[subject]
 	if !there {
 		return rolemailbox.Copy{}, rolemailbox.ErrGone
 	}
 	if s.broken[subject] {
 		return rolemailbox.Copy{}, rolemailbox.ErrUnreadable
 	}
-	first, meta, err := rolemailbox.ReadHeader(m.header, m.stored)
-	if err != nil {
-		return rolemailbox.Copy{}, err
-	}
-	_, id, _ := rolemailbox.Parse(subject)
-	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: m.sequence}, First: first, Meta: meta, Body: slices.Clone(m.body)}, nil
+	c.Meta, c.Body = maps.Clone(c.Meta), slices.Clone(c.Body)
+	return c, nil
 }
 
 // Subjects implements rolemailbox.Store.
@@ -161,13 +152,11 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 	if err := s.answers(ctx); err != nil {
 		return err
 	}
-	m, there := s.messages[subject]
+	c, err := s.read(subject)
 	switch {
-	case !there:
-		return rolemailbox.ErrGone
-	case s.broken[subject]:
-		return rolemailbox.ErrUnreadable
-	case m.sequence > sequence:
+	case err != nil:
+		return err
+	case c.Sequence > sequence:
 		return rolemailbox.ErrGone
 	}
 	delete(s.messages, subject)
