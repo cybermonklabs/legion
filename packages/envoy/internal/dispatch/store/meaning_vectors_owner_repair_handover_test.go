@@ -102,7 +102,7 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 				if !open.inTheGap {
 					begun()
 				}
-				repair, err := claimMeaningVectorOwnerRepair(ctx, pool, nil)
+				repair, _, err := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real()}.claim(ctx, nil, time.Now().Add(time.Minute))
 				if err != nil || creator == nil {
 					t.Fatalf("the claim answers %v, with the document's transaction begun = %t", err, creator != nil)
 				}
@@ -152,7 +152,7 @@ func TestTheBoundOfAClaimIsNoLaterThanItsLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if repair, err := claimMeaningVectorOwnerRepair(ctx, NewPool(pool), nil); err != nil || repair != nil {
+	if repair, _, err := (meaningVectorOwnerRepairs{pool: NewPool(pool), clock: clock.Real()}).claim(ctx, nil, time.Now().Add(time.Minute)); err != nil || repair != nil {
 		t.Errorf("the claim takes %v, %v; want nothing that was seen after its look", repair, err)
 	}
 }

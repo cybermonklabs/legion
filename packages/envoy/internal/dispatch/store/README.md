@@ -899,11 +899,12 @@ The claim takes the owner's other entries before the bound along, and the end of
 The claim looks for them among the 1,000 entries from the owner's oldest one on, because the queue can hold hundreds of thousands; one further back waits for a later claim.
 Do not ask for all stale copies of the owner in each batch: without statistics, and beside many other documents also with them, PostgreSQL answers whether each copy has a source by one lookup for each copy, and for an owner of many thousand windows that takes longer than the batch, so it would never end.
 The read goes by the owner's indexes, and its comparison looks up the 100 ids of a page one by one (`lateral … limit 1`), because a join on them can read the whole table for each page, with statistics and without.
-Each page is a transaction of its own, because one transaction for the whole read would be the oldest open one for every other server, and their claims would wait for it.
+The comparison takes pages into one transaction only until 150 ms have passed, because one transaction for the whole read would be the oldest open one for every other server, and their claims would wait for it.
 A batch looks up the source of each id too, but of at most 500 ids at a time, and the delete asks for it in a subquery that PostgreSQL cannot turn into a hash of all sources.
 Between the read and a batch other transactions change the owner, so each delete asks its whole condition again, and each write reads the source and the owner again and leaves a copy alone that is right by then.
 Do not let a batch work without the key, or try the key in the statement that deletes: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
-The key is also tried once before the read, because a pass would otherwise read a long owner and then find a writer on it.
+The claim tries the key too, because a pass would otherwise read a long owner and then find a writer on it.
+It passes over a busy owner in the same transaction, for one round trip to the database: with a claim for each of them, dozens of busy owners take the pass's time where the database answers slowly, and a long owner behind them never gets through its read.
 An owner with nothing to repair needs no key to end: a writer that comes after the read repairs its own copy.
 An owner gets one turn in a pass, which is its read and then about a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
 An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
