@@ -868,7 +868,11 @@ export function useAskAnswerForm({
   const pressFailure =
     mutation.error === null || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method });
+      : answerFailure({
+          closed: completed !== null,
+          error: mutation.error,
+          method: mutation.method,
+        });
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
       ? answerFailure({ error: keptRefusal.error, method: undefined })

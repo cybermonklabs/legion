@@ -28,10 +28,12 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { decidedNote, endedWithoutVerdict } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
+import { answerDecided } from "./answer-failure";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
@@ -48,6 +50,8 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   documents: "Documents of this request",
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  edited_next:
+    "A document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   failed: "Could not send your approval.",
   late: stillSendingText("approval", "recorded"),
   made: "recorded",
@@ -128,11 +132,12 @@ interface ApprovePress extends AskPress {
   readonly names: string;
 }
 
-function approvalFailureMessage(error: Error): string {
-  if (error instanceof ApiError) {
-    return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
-  }
-  return APPROVAL_REQUEST_WORDS.failed;
+function approvalFailureReason(error: Error): string {
+  if (!(error instanceof ApiError)) return APPROVAL_REQUEST_WORDS.failed;
+  if (error.code !== "ASK_EDITED") return error.message;
+  return endedWithoutVerdict(error)
+    ? APPROVAL_REQUEST_WORDS.edited_next
+    : APPROVAL_REQUEST_WORDS.edited;
 }
 
 function approvalSubject(askId: string): string {
@@ -246,7 +251,7 @@ export function ApprovalRequestReview({
     keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
   const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal) ?? keptError;
   const ownStop =
-    ownRefusal === undefined
+    ownRefusal === undefined || answerDecided(ownRefusal)
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
@@ -310,7 +315,12 @@ export function ApprovalRequestReview({
         </div>
       ) : refusal !== undefined ? (
         <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
-          {approvalFailureMessage(refusal)}
+          {decidedNote(
+            refusal,
+            APPROVAL_REQUEST_WORDS.what,
+            APPROVAL_REQUEST_WORDS.made,
+            approvalFailureReason(refusal)
+          )}
         </p>
       ) : approve.kept === undefined ? null : (
         <KeptWriteNotice

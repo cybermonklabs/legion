@@ -28,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { decidedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -346,9 +347,10 @@ export function AgentTokensSection(): ReactNode {
   const mintRefusal = createToken.isError ? (
     <QueryError
       message={
-        stoppedNote(createToken, "the new agent token", "made") ??
-        projectRefusalMessage ??
-        "Couldn't create the agent token."
+        projectRefusalMessage === undefined
+          ? (stoppedNote(createToken, "the new agent token", "made") ??
+            "Couldn't create the agent token.")
+          : decidedNote(createToken.error, "the new agent token", "made", projectRefusalMessage)
       }
       onRetry={projectRefusalMessage === undefined ? createToken.retry : undefined}
       retrying={createToken.isPending}

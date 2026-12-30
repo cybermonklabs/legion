@@ -17,7 +17,7 @@ import { inboxQuery, myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { SendStoppedError } from "../writes/keyed-write";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
@@ -208,7 +208,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
           isPending: entry?.state === "out",
           isSuccess: entry?.state === "landed",
           method:
-            failure instanceof SendStoppedError && entry !== undefined
+            endedWithoutVerdict(failure) && entry !== undefined
               ? made.get(entry.press)?.current.request(entry.press).method
               : undefined,
           scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,

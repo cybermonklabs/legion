@@ -1,7 +1,9 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -18,6 +20,7 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -197,6 +200,106 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
     realClock();
   }
 });
+
+function InInbox({ children }: { readonly children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return (
+    <AskAnswerWritesContext.Provider value={writes}>{children}</AskAnswerWritesContext.Provider>
+  );
+}
+
+test("an approval in the Inbox that lost its answer and was then refused says it may have been recorded, and its Retry sends it again", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ask = approvalRow();
+  const retried = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(droppedApproval())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockReturnValue(retried.promise);
+  const queryClient = signedInClient();
+  const answered: string[] = [];
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <InInbox>
+        <ApprovalRequestReview
+          artifact={leadDocument()}
+          ask={ask}
+          documents={waitingDocuments}
+          onAnswered={(id) => answered.push(id)}
+        />
+      </InInbox>
+    </QueryClientProvider>
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await tick(1_000);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toStartWith(
+      "Dispatch has not confirmed your approval: it may have been recorded."
+    );
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+    await act(async () => retried.resolve({} as Ask));
+    expect(answered).toEqual([ask.id]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+test.each([
+  {
+    code: "ASK_EDITED",
+    next: "A document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  },
+  { code: "ASK_CLOSED", next: "the ask is already answered" },
+])(
+  "an approval that may have been recorded, then refused with $code, says both and offers no Retry",
+  async ({ code, next }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const answerAsk = answerAskAnswers()
+      .mockRejectedValueOnce(droppedApproval())
+      .mockRejectedValueOnce(refusedBeforeKey())
+      .mockRejectedValueOnce(new ApiError(409, { code, error: "the ask is already answered" }));
+    const queryClient = signedInClient();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <InInbox>
+          <ApprovalRequestReview
+            artifact={leadDocument()}
+            ask={approvalRow()}
+            documents={waitingDocuments}
+            onAnswered={() => undefined}
+          />
+        </InInbox>
+      </QueryClientProvider>
+    );
+
+    try {
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await tick(2_000);
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(answerAsk).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole("alert").textContent).toBe(
+        `Dispatch has not confirmed your approval: it may have been recorded. ${next}`
+      );
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      writesOf(queryClient).clear();
+      view.unmount();
+      realClock();
+    }
+  }
+);
 
 test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -1716,6 +1717,82 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
     client
   );
 }
+
+test("an answer that may have been saved, then refused because the question changed, says both and offers no Retry", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(dropped())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" }));
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(open, [])}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const doubt = "Dispatch has not confirmed your answer: it may have been saved.";
+    expect(card.getByRole("alert").textContent).toStartWith(doubt);
+
+    await user.click(card.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+    expect(card.getByRole("alert").textContent).toBe(
+      `${doubt} The last try was not saved, because the question changed.`
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+test("an answer that may have been saved names no Retry once the card shows the ask as answered", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
+  answerAskAnswers().mockRejectedValueOnce(dropped()).mockRejectedValueOnce(refusedBeforeKey());
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(saved)}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["ask-thread"] });
+    });
+    await tick(0);
+    expect(card.getByText(/Answered by/)).toBeInTheDocument();
+    expect(card.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
 
 test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });

@@ -200,6 +200,10 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   return `${lead}${pressed} ${note}`;
 }
 
+export function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
+  return endedWithoutVerdict(refusal) ? stoppedWriteNote(what, made, { anew: next }) : next;
+}
+
 export interface RowWrite {
   readonly keyed: boolean;
   readonly label: string;

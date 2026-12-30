@@ -35,7 +35,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
 
 type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
@@ -1586,28 +1586,41 @@ test("a limited member must select projects and the dialog sends them with its e
   }
 });
 
-test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
-  const user = userEvent.setup();
-  const create = spyOn(api, "createAgentToken").mockRejectedValue(
-    new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error: "This project is no longer visible." })
-  );
-  const restore = renderSection();
-  try {
-    await openNewToken(user);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
-        "aria-disabled"
-      )
+test.each([
+  { said: "This project is no longer visible.", unseen: undefined },
+  {
+    said: "Dispatch has not confirmed the new agent token: it may have been made. This project is no longer visible.",
+    unseen: "elsewhere",
+  },
+] as const)(
+  "a mint project refusal leaves the dialog open without offering to retry the same input, and says: $said",
+  async ({ said, unseen }) => {
+    const user = userEvent.setup();
+    const refusal = new ApiError(400, {
+      code: "TOKEN_PROJECTS_INPUT",
+      error: "This project is no longer visible.",
+    });
+    const create = spyOn(api, "createAgentToken").mockRejectedValue(
+      unseen === undefined ? refusal : leftOpenBy(refusal, unseen)
     );
-    await pressNewToken(user, "reviewer");
-    const error = await screen.findByRole("alert");
-    expect(error).toHaveTextContent("This project is no longer visible.");
-    expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-  } finally {
-    restore();
-    create.mockRestore();
+    const restore = renderSection();
+    try {
+      await openNewToken(user);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+          "aria-disabled"
+        )
+      );
+      await pressNewToken(user, "reviewer");
+      const error = await screen.findByRole("alert");
+      expect(error.textContent).toBe(said);
+      expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      restore();
+      create.mockRestore();
+    }
   }
-});
+);
 
 test("a pending caller read holds the mint until the dialog draws the returned scopes", async () => {
   const user = userEvent.setup();
