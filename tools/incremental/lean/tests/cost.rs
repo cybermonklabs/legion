@@ -273,12 +273,15 @@ fn a_module_costs_the_same_however_many_there_are() {
     let [few, more, most] = [16, 32, 64].map(cost_of);
     println!("{few:?}\n{more:?}\n{most:?}");
     for (what, of) in [("read", (|cost| cost.read) as fn(Cost) -> u64), ("written", |cost| cost.written)] {
-        let (early, late) = ((of(more) - of(few)) / 16, (of(most) - of(more)) / 32);
+        let [few, more, most] = [few, more, most].map(|cost| i64::try_from(of(cost)).unwrap());
+        let (early, late) = ((more - few) / 16, (most - more) / 32);
         println!("{what} for each module: {early}, {late}");
-        assert!(late < LIBRARY / 16, "{late} bytes are {what} for each module");
+        let totals = format!("{few}, {more} and {most} bytes are {what} for 16, 32 and 64 modules");
+        assert!(early >= 0 && late >= 0, "{totals}: a build of more modules is {what} less");
+        assert!(late < i64::try_from(LIBRARY / 16).unwrap(), "{late} bytes are {what} for each module: {totals}");
         assert!(
             late < early * 5 / 4,
-            "{early} bytes are {what} for each of the first modules, and {late} for each later one"
+            "{early} bytes are {what} for each of the first modules, and {late} for each later one: {totals}"
         );
     }
 }
