@@ -206,6 +206,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	if !scrubbed {
+		if err := checkCopyJSON(ctx, database.Pool); err != nil {
+			return nil, err
+		}
 		checkpoint := &copyScrubCheckpoint{progress: progress, record: rec}
 		pending, err := checkpoint.pending(ctx)
 		if err != nil {

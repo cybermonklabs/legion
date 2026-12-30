@@ -313,6 +313,9 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
+			if copyJSONShapes[table][c.name] != nil {
+				continue
+			}
 			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(copyPathColumns[table], c.name) || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
 				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
@@ -630,6 +633,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	jsonColumns, err := copyJSONColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	publicJSON, err := x.readJSON(ctx, pool, jsonColumns, schema, privateProjects, collect, publicBranches)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -677,6 +688,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			}
 		}
 	}
+	maps.DeleteFunc(words, func(word string, _ bool) bool { return publicJSON[word] })
 	private := slices.Sorted(maps.Keys(words))
 	drawn := map[string][]string{}
 	for _, word := range private {
@@ -721,6 +733,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	if err := documentMaps.rewriteJSON(ctx, tx, jsonColumns, schema, privateProjects); err != nil {
 		return nil, err
 	}
 

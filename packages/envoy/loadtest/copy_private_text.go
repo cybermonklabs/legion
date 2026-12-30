@@ -98,21 +98,7 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 }
 
 func copyPlanTasksJSON(raw []byte, seed uint64) ([]byte, error) {
-	var tasks []workflowstore.PlanTask
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&tasks); err != nil {
-		return nil, err
-	}
-	for i := range tasks {
-		if len(tasks[i].Steps) == 0 {
-			return nil, fmt.Errorf("plan task %s has no steps", tasks[i].ID)
-		}
-		for j, word := range tasks[i].Steps {
-			tasks[i].Steps[j] = copyPlanStepRoles(word, seed)
-		}
-	}
-	return json.Marshal(tasks)
+	return copyJSONList(copyPlanTask).rewrite(raw, privateJSONText(seed))
 }
 
 func copyPlanStepRoles(word string, seed uint64) string {
@@ -539,7 +525,12 @@ func readCopyRepositories(ctx context.Context, pool *store.Pool, byTable map[str
 	if public, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
 	}
-	return private, public, documented, nil
+	stored, named, err := jsonRepositories(ctx, pool, privateProjects)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	maps.Copy(documented, stored)
+	return private, append(public, named...), documented, nil
 }
 
 const copyRepositoryImageDraws = 64

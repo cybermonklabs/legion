@@ -209,12 +209,7 @@ var copyIssueReferences = map[string]bool{
 
 var copyIssueStateTypes = asof.IssueStateTypes()
 
-var copyTaskIssueReferences = map[string]bool{"team_issue": true, "child_issue": true}
-
 func issueReferencesKept(table, col, eventType string) map[string]bool {
-	if table == "workflow_task_attempts" && col == "task" {
-		return copyTaskIssueReferences
-	}
 	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
 		return copyIssueReferences
 	}
@@ -398,6 +393,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase, checkpoint); err != nil {
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
+	}
+	if err := scrubPrivateJSON(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
+		return nil, nil, err
 	}
 	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
@@ -932,9 +930,18 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 					continue
 				}
 			}
+			if shape := copyJSONShapes[table][col]; shape != nil && orig != nil {
+				if newVals[i], err = shape.scrub(orig, types[col], seedBase); err != nil {
+					return fmt.Errorf("scrub %s.%s: %w", table, col, err)
+				}
+				continue
+			}
 			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
+			}
+			if reason, ok := scrubbed.(string); ok && table == "workflow_run_reports" && col == "rating_reason" {
+				scrubbed = scrubbedRatingReason(reason)
 			}
 			newVals[i] = scrubbed
 		}
@@ -967,6 +974,12 @@ func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
 	h.Write([]byte(col))
 	sum := h.Sum(nil)
 	return binary.LittleEndian.Uint64(sum[:8])
+}
+
+// scrubbedRatingReason holds a made-up reason to the most characters the server takes: it has one for
+// each byte of the reason it replaces.
+func scrubbedRatingReason(reason string) string {
+	return reason[:min(len(reason), contracts.PlanReasonMax)]
 }
 
 func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool, kept copyKept) (any, error) {
