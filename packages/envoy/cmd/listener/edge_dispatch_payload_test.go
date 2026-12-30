@@ -123,6 +123,15 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func smallCopy(t *testing.T, frame []byte) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	return withPayload(t, frame, model.StandInFrame(item.Payload))
+}
+
 func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	t.Helper()
 	var item contracts.Envelope
@@ -564,6 +573,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	notHeld := frameDrops(withheldProjectNotHeld)
 	target := "session:" + payloadSession
 	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
+	tooLongToKeep := strings.Repeat("a", model.StandInFieldBytes)
 	sessionID := payloadSession
 	other := "ses_w"
 	issue := "PRIV-1"
@@ -656,7 +666,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
-			verdictCase{frame.name + ", with the command that answers it", own, post(frame.frame, directPostReplyWith), framePasses()})
+			verdictCase{frame.name + ", with the command that answers it", own, post(frame.frame, directPostReplyWith), framePasses()},
+			verdictCase{frame.name + ", its text left out", own, smallCopy(t, post(frame.frame, payloadSet("body", tooLongToKeep))), framePasses()})
 		for _, row := range withheld {
 			data := post(frame.frame, row.change)
 			if row.envelope != "" {
@@ -724,22 +735,24 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread, ""},
 		} {
 			t.Run(rule.name+": "+row.name, func(t *testing.T) {
-				data := post(row.change)
-				verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, data))
-				if verdict.action != row.want.action || verdict.reason != row.want.reason {
-					t.Fatalf("verdict = {action %d, reason %q}, want {action %d, reason %q}",
-						verdict.action, verdict.reason, row.want.action, row.want.reason)
-				}
-				if verdict.action != framePass {
-					return
-				}
-				shown := decodedPayload(t, verdict.data(data))
-				stored := decodedPayload(t, data)
-				if row.recipient == "" {
-					stored["deliveries"].([]any)[0].(map[string]any)["session_id"] = nil
-				}
-				if !reflect.DeepEqual(shown, stored) {
-					t.Errorf("the session gets %v, want %v", shown, stored)
+				whole := post(payloadSet("body", tooLongToKeep), row.change)
+				for name, data := range map[string][]byte{"whole": whole, "with its text left out": smallCopy(t, whole)} {
+					verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, data))
+					if verdict.action != row.want.action || verdict.reason != row.want.reason {
+						t.Fatalf("%s: verdict = {action %d, reason %q}, want {action %d, reason %q}",
+							name, verdict.action, verdict.reason, row.want.action, row.want.reason)
+					}
+					if verdict.action != framePass {
+						continue
+					}
+					shown := decodedPayload(t, verdict.data(data))
+					stored := decodedPayload(t, data)
+					if row.recipient == "" {
+						stored["deliveries"].([]any)[0].(map[string]any)["session_id"] = nil
+					}
+					if !reflect.DeepEqual(shown, stored) {
+						t.Errorf("%s: the session gets %v, want %v", name, shown, stored)
+					}
 				}
 			})
 		}
@@ -760,9 +773,10 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		name    string
 		of      reflect.Type
 		allowed []string
+		standIn []string
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys},
+		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, nil},
+		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}},
 	} {
 		keys := jsonKeysOf(c.of)
 		if len(keys) < 8 {
@@ -774,8 +788,8 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 			}
 		}
 		for _, key := range c.allowed {
-			if !slices.Contains(keys, key) {
-				t.Errorf("%s: directMessageSession's list holds %q, which %s does not write", c.name, key, c.of)
+			if !slices.Contains(keys, key) && !slices.Contains(c.standIn, key) {
+				t.Errorf("%s: directMessageSession's list holds %q, which neither %s nor model.StandInFrame writes", c.name, key, c.of)
 			}
 		}
 	}
@@ -1213,6 +1227,38 @@ func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestASmallCopyHidesAPrivateProjectsWriterAsTheWholeCopyDoes(t *testing.T) {
+	t.Parallel()
+	subject := contracts.LegacyAgentSubject(payloadSession)
+	origin := &model.ActorOrigin{SessionTitle: "the private plan"}
+	for _, writer := range []struct {
+		name  string
+		actor model.Actor
+	}{
+		{"named by its project", model.Actor{Kind: "session", ID: "ses_private_writer", Origin: origin, Project: new("PRIV")}},
+		{"named by the session it acts through", model.Actor{Kind: "session", ID: "ses_private_writer", Origin: origin, Act: &model.ActorAct{Session: "legion-daemon:PRIV"}}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			event := issueEvent("PUB", "workflow.task.changed", map[string]string{"issue": "PUB-1", "work": strings.Repeat("a", model.StandInFieldBytes)})
+			event.Actor = writer.actor
+			whole := routed(t, event, subject, "")
+			for name, data := range map[string][]byte{"the whole copy": whole, "the small copy": smallCopy(t, whole)} {
+				verdict := edgeFrameVerdict(nil, []string{"PUB"}, storedScope(payloadSession, subject, data))
+				if verdict.action != framePass || verdict.projected == nil {
+					t.Fatalf("%s is judged {action %d, reason %q, cut %t}, want it passed with its writer cut", name, verdict.action, verdict.reason, verdict.projected != nil)
+				}
+				var shown contracts.Envelope
+				if err := json.Unmarshal(*verdict.projected, &shown); err != nil {
+					t.Fatalf("decode %s: %v", name, err)
+				}
+				if strings.Contains(shown.Payload, writer.actor.ID) || strings.Contains(shown.Payload, "PRIV") {
+					t.Errorf("%s shows a reader without the project its writer: %s", name, shown.Payload)
+				}
 			}
 		})
 	}
