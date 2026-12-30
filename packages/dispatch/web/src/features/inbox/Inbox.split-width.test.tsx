@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
@@ -80,6 +81,56 @@ test.each([
       answer.resolve(rows);
       await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
       expect(inHead(), "once the list is drawn").toBe(drawn);
+    } finally {
+      unmount();
+      restoreWidth();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { focus: "the search box", key: "f" },
+  { focus: "the open item's row", key: "{Escape}" },
+])(
+  "$key in the pane with the list hidden shows the list and puts the focus on $focus",
+  async ({ key }) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: 1280 });
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const reads = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+      spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listMyReplies").mockResolvedValue({
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 0,
+        offset: 0,
+        rows: [],
+        total: 0,
+      }),
+    ];
+    const { unmount } = renderInbox("/?item=ask-b");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      const pane = await screen.findByTestId("inbox-pane");
+      await user.click(await within(pane).findByRole("button", { name: "Hide the list" }));
+      expect(within(pane).getByRole("button", { name: "Show the list" })).toHaveFocus();
+      const list = screen.getByTestId("inbox-list");
+      expect(list.closest(".hidden"), "the list is hidden").not.toBeNull();
+
+      await user.keyboard(key);
+
+      expect(list.closest(".hidden"), "the list is shown").toBeNull();
+      expect(within(pane).getByRole("button", { name: "Hide the list" })).toBeTruthy();
+      const search = screen.getByRole("searchbox", { name: "Search asks" });
+      expect(search.closest(".hidden"), "the bar is shown").toBeNull();
+      const target = key === "f" ? search : document.querySelector('[data-inbox-row="ask-b"]');
+      expect(document.activeElement).toBe(target);
     } finally {
       unmount();
       restoreWidth();

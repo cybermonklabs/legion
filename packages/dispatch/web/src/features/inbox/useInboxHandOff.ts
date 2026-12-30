@@ -63,6 +63,7 @@ export function useInboxHandOff({
   listScroller,
   mode,
   ownSendLeaving,
+  paneAlone,
   paneRef,
   paneScroller,
   paneSelection,
@@ -77,6 +78,7 @@ export function useInboxHandOff({
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
   ownSendLeaving: (id: string) => boolean;
+  paneAlone: () => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: Pick<
@@ -155,7 +157,8 @@ export function useInboxHandOff({
           ? listScroller.current
           : inboxRef.current;
       }
-      if (place.ask || pressByPointer.current) return nextPaneControl(place, "scroller");
+      if (place.ask || pressByPointer.current || paneAlone())
+        return nextPaneControl(place, "scroller");
     }
     const remaining = rows();
     if (remaining.length === 0) return listScroller.current ?? inboxRef.current;

@@ -79,7 +79,8 @@ have read them all. A folded conversation is not marked read.
 
 The first line of the card's head stays at the top of the column. Its **Previous item** and **Next
 item** buttons step through the list, and **Hide the list** gives the item the list's width until
-you choose **Show the list**.
+you choose **Show the list**. While the list is hidden, `f` shows it and puts the focus in
+**Search asks**, and `Escape` in the item shows it and puts the focus on the item's row.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.

@@ -1923,6 +1923,12 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
+  const paneAlone = () => mode === "columns" && listHidden && paneRef.current !== null;
+  const hideList = (hidden: boolean) =>
+    keepThePlaceAcross(paneScroller(), () => flushSync(() => setListHidden(hidden)));
+  const showHiddenList = () => {
+    if (listHidden) hideList(false);
+  };
   useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
   useSearchFocusAcrossLayouts(
     phonePage,
@@ -2064,6 +2070,7 @@ function InboxBody({
     listScroller,
     mode,
     ownSendLeaving: (id) => ownSend.leaving(id),
+    paneAlone,
     paneRef,
     paneScroller,
     paneSelection,
@@ -2383,10 +2390,11 @@ function InboxBody({
     deferPane = false
   ) => {
     const inPane = focusInPane();
-    const inColumn = mode === "columns" && inPane;
+    const besideList = mode === "columns" && !paneAlone();
+    const inColumn = besideList && inPane;
     if (inPane) armPaneKey();
     else paneFocus.current = null;
-    const from = mode === "columns" ? paneSelection.selectedRow() : null;
+    const from = besideList ? paneSelection.selectedRow() : null;
     const handle = dismissedWindow.current;
     const index = handle === null ? -1 : dismissedRowIndex(next);
     if (inColumn && handle?.focusTarget() !== undefined) {
@@ -2406,7 +2414,7 @@ function InboxBody({
         if (inColumn) from.focus({ preventScroll: true });
         handle.focusRow(next, index, "auto");
       }
-    } else if (mode === "columns" && from === null && index !== -1) {
+    } else if (besideList && from === null && index !== -1) {
       handle?.carryFocus(next, index);
     }
     startOpenTiming(next, event);
@@ -3098,6 +3106,7 @@ function InboxBody({
       label: "Back to the row, then clear the focused row",
       run: () => {
         if (mode === "columns" && focusInPane()) {
+          showHiddenList();
           paneWayBack()?.();
           return;
         }
@@ -3345,7 +3354,7 @@ function InboxBody({
         // doing (`causedByReader`), so a focus put on it would fall to the body. With no drawn
         // row left that the bar's write is not taking away, the bar itself is the level out: it
         // holds the count and the way to clear it.
-        (mode === "reading"
+        (mode === "reading" || paneAlone()
           ? (paneScroller() ?? bulkBarRef.current)
           : ([listedRow(pickerOrigin.current), ...rows()].find(
               (row) => row !== null && !bulkSnoozing.has(row.dataset.inboxRow ?? "")
@@ -3386,8 +3395,12 @@ function InboxBody({
       keys: "f",
       label: "Search asks",
       run: () => {
-        if (searchRef.current === null) openPhoneSearch();
-        else searchRef.current.focus();
+        if (searchRef.current === null) {
+          openPhoneSearch();
+          return;
+        }
+        showHiddenList();
+        searchRef.current.focus();
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
@@ -3560,7 +3573,7 @@ function InboxBody({
   /** The list's own stop for the bar's hand-off: the reading view's scroller while a row is open
    *  in it, else the list column. */
   const barStop = (): HTMLElement | null =>
-    barOpenRow === undefined ? listScroller.current : paneScroller();
+    barOpenRow === undefined && !paneAlone() ? listScroller.current : paneScroller();
   /** In the Dismissed view, which draws a window of its loaded rows, has the window draw the loaded
    *  row `id` and lands on its mark once drawn (`MarkedList`'s `drawRow`): shown whole at its
    *  nearest edge, with no scroll of the engine's own, as the hand-off lands a drawn mark. */
@@ -3569,6 +3582,10 @@ function InboxBody({
       const mark = row.querySelector<HTMLElement>(MARK_SELECTOR);
       if (mark !== null && landMarkedControl(mark, bulkBarRef.current)) onLand?.(mark);
     });
+  const takeBarHandOff = () => {
+    const target = paneSelection.takeHandOff();
+    return paneAlone() ? undefined : target;
+  };
   // The bar's Snooze settles after the reading view and column have answered the commit.
   useLayoutEffect(paneSelection.settleBarSnooze);
   // An earlier Dismiss refusal does not decide the landing of a later Snooze.
@@ -3581,12 +3598,12 @@ function InboxBody({
     // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
     // view would be one of the question's own options.
     control: (id) =>
-      barOpenRow === undefined
+      barOpenRow === undefined && !paneAlone()
         ? (listedRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
         : null,
     // Below the column's width with a row open, the window is not the list the reader sees: the
     // reading view stands in its place, and its one row has no mark to land on.
-    drawRow: barOpenRow === undefined && done ? drawDismissedRow : undefined,
+    drawRow: barOpenRow === undefined && done && !paneAlone() ? drawDismissedRow : undefined,
     lastMarked,
     leaving: (id) => leavingNow(id) || id === openRowTaken.current,
     list: barStop,
@@ -3594,7 +3611,7 @@ function InboxBody({
     pressRefused: barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
     row: barOpenRow === undefined ? undefined : barReadingView,
     shown: bulkBarShown,
-    takeHandOff: paneSelection.takeHandOff,
+    takeHandOff: takeBarHandOff,
   });
 
   // The bar's Snooze is held from its pick through the commit after its write's answer
@@ -4305,7 +4322,7 @@ function InboxBody({
       // Else the hand-off above lands by its own rule, and the list's own stop (`barStop`) is the
       // last place the focus can go.
       returnFocus={() =>
-        landAtPlace.land(paneSelection.takeHandOff()) ? null : focusListStop(barStop())
+        landAtPlace.land(takeBarHandOff()) ? null : focusListStop(barStop())
       }
       // The Inbox's own property, which its list reads for its end room: never the List's.
       roomProperty={INBOX_SELECTION_BAR_TOP_PROPERTY}
@@ -4575,7 +4592,7 @@ function InboxBody({
       listHidden: listGone,
       next: press(phoneItem.steps.next, "next"),
       previous: press(phoneItem.steps.previous, "previous"),
-      toggleList: () => keepThePlaceAcross(paneScroller(), () => flushSync(() => setListHidden(!listGone))),
+      toggleList: () => hideList(!listGone),
     };
     const content = (
       // Every thread this list draws - in the column or the reading view, and in a card of the
