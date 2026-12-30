@@ -605,6 +605,7 @@ go_test_part(
 go_test_part(
     name = "outbox_delivery_cost_current_test",
     size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
@@ -633,6 +634,7 @@ go_test_part(
 go_test_part(
     name = "outbox_delivery_mapped_cost_current_test",
     size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
@@ -697,6 +699,7 @@ go_test_part(
 go_test_part(
     name = "outbox_private_lane_test",
     size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
@@ -710,6 +713,7 @@ go_test_part(
 go_test_part(
     name = "outbox_private_channel_test",
     size = "small",
+    timeout = "short",
     of = "outbox_test",
     args = [
         "-test.run",
