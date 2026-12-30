@@ -200,7 +200,7 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 						return err
 					}
 				}
-				return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+				return c.runner.engine.CatchUpOnWhatTheTreeIsOwed(ctx, tx, "INFRA-12")
 			})
 			c.drained()
 		}},

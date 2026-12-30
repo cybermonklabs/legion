@@ -75,6 +75,7 @@ func told(t *testing.T, pool *pgxpool.Pool, owed []owedApproval) {
 func aReadmittedOrphanRecordsWhatItIsOwed(t *testing.T) {
 	pool := migratedPool(t)
 	handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
+	handover.StatusChanged = true
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, step := range []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec} {
 			if err := record.NewStore().KeepReadmittedApproval(context.Background(), tx, pathsChild,
