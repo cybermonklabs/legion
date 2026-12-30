@@ -2,8 +2,8 @@ package cmdtest
 
 import "testing"
 
-//nolint:paralleltest // it sets environment variables and the package's directory of builds, both of the whole process.
 func TestABuildIsFoundAgainUntilTheGoCommandsOwnSettingsChange(t *testing.T) {
+	// Not parallel: t.Setenv.
 	builds = t.TempDir()
 	t.Cleanup(func() { builds = "" })
 	command := Command{Name: "one", Dir: t.TempDir()}
