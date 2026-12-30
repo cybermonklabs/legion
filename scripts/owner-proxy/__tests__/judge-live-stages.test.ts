@@ -145,6 +145,21 @@ else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
   { id: "01222222-1111-4222-8333-555555555555", question: "Which prior build queue worked?" }
 ];
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
+else if (url.pathname === "/api/v1/search" && url.searchParams.get("q") === "prior build queue") result = {
+  results: [
+    { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: ${JSON.stringify(sensitive)} },
+    { kind: "comment", id: "01222222-1111-4222-8333-777777777777", snippet: "Independent precedent" },
+    { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: "Use a new queue" },
+  ], total: 3, offset: 0, limit: 20,
+};
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-666666666666" &&
+  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: ${JSON.stringify(askId)} }
+};
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-777777777777" &&
+  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null }
+};
 else if (url.pathname === "/api/v1/search") result = { results: [] };
 else throw new Error("Unexpected Dispatch route " + url.pathname);
 console.log(JSON.stringify(result));
@@ -179,6 +194,14 @@ for await (const line of console) {
         throw new Error("Earlier sibling decision did not reach the reader");
       if (JSON.stringify(asks).includes(${JSON.stringify(sensitive)}) || JSON.stringify(asks).includes("Use a new queue"))
         throw new Error("The current ask reached Decision Support before the first verdict");
+      const search = await tools.get("decision_dispatch_read").execute("search", {
+        path: "/api/v1/search?q=prior+build+queue"
+      });
+      const page = JSON.parse(search.content[0].text);
+      if (page.results.length !== 3 || !page.results.some(row => row.snippet === "Independent precedent"))
+        throw new Error("Unrelated search evidence or search pagination was lost");
+      if (JSON.stringify(page).includes(${JSON.stringify(sensitive)}) || JSON.stringify(page).includes("Use a new queue"))
+        throw new Error("The current ask reached Decision Support in a historical search snippet");
     }
     reply = [];
   } else if (++turn === 1) {

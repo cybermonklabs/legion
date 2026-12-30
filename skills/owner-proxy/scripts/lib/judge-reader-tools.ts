@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
-import { withoutCurrentAsk } from "./decision-read-evidence.ts";
+import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { field, stringField } from "./json.ts";
 import { dispatchGet } from "./judge-packet.ts";
 
@@ -174,9 +174,15 @@ export default function readerTools(host: ReaderHost): void {
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
-      const evidence = await dispatchGet(decisionReadPath(path, cut));
+      const datedPath = decisionReadPath(path, cut);
+      const evidence = await dispatchGet(datedPath);
       if (!askId) return evidence;
-      return withoutCurrentAsk(evidence, askId) ?? { withheld: true };
+      const visible = datedPath.startsWith("/api/v1/search?")
+        ? await withoutAskSearchSnippets(evidence, askId, (id) =>
+            dispatchGet(`/api/v1/comments/${id}`, cut)
+          )
+        : evidence;
+      return withoutCurrentAsk(visible, askId) ?? { withheld: true };
     }
   );
   register(
