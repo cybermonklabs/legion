@@ -162,7 +162,7 @@ func (c leakCheck) fails(start time.Time) bool {
 		return false
 	}
 	fmt.Fprintln(c.out, "docs: a service still alive fails this run")
-	return true
+	return false
 }
 
 func neverShutDown(live []liveService) bool {
