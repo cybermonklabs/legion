@@ -36,28 +36,33 @@ func countPrivateWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if !private || bus.IsLegionWakeSubject(public) {
 		return
 	}
-	interval := cfg.now().Truncate(followedWakeInterval)
-	for _, follower := range cfg.registry.MatchStopped(public) {
-		countPrivateWake(cfg, message, interval, project, subject, follower.SessionID, privateWakeStopped)
-	}
-	for _, follower := range cfg.registry.Match(cfg.machineID, public) {
-		if _, state := cfg.sessions.Lookup(follower.SessionID); state == session.Gone {
-			countPrivateWake(cfg, message, interval, project, subject, follower.SessionID, privateWakeGone)
+	unsent := map[string]string{}
+	for _, spelling := range contracts.PublicSpellings(subject) {
+		for _, follower := range cfg.registry.MatchStopped(spelling) {
+			unsent[follower.SessionID] = privateWakeStopped
+		}
+		for _, follower := range cfg.registry.Match(cfg.machineID, spelling) {
+			if _, state := cfg.sessions.Lookup(follower.SessionID); state == session.Gone {
+				unsent[follower.SessionID] = privateWakeGone
+			}
 		}
 	}
-}
-
-func countPrivateWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, interval time.Time, project, subject, sessionID, reason string) {
+	if len(unsent) == 0 {
+		return
+	}
 	var item contracts.Envelope
-	if err := decodeStoredEnvelope(message.data, &item); err == nil && item.SourceSession == sessionID {
-		return
+	if err := decodeStoredEnvelope(message.data, &item); err == nil {
+		delete(unsent, item.SourceSession)
 	}
-	if !cfg.followedWakes.first(interval, followedWakeKey{session: sessionID, subject: subject}) {
-		return
-	}
-	cfg.privateWakesUnsent.Inc(reason)
-	if cfg.followedWakes.first(interval, followedWakeKey{subject: contracts.PrivatePrefix + project}) {
-		cfg.logger.Warn(privateWakesUnsentLine, slog.String("project", project))
+	interval := cfg.now().Truncate(followedWakeInterval)
+	for sessionID, reason := range unsent {
+		if !cfg.followedWakes.first(interval, followedWakeKey{session: sessionID, subject: subject}) {
+			continue
+		}
+		cfg.privateWakesUnsent.Inc(reason)
+		if cfg.followedWakes.first(interval, followedWakeKey{subject: contracts.PrivatePrefix + project}) {
+			cfg.logger.Warn(privateWakesUnsentLine, slog.String("project", project))
+		}
 	}
 }
 

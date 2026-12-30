@@ -62,7 +62,7 @@ test("private dependency frames retain their target and canonical receipt", () =
 test("an ordinary private issue subject names its wrapper's project before its key", () => {
   expect(
     privateEventSubjectParts("private.BB.notifications.dispatch.issue.BB.BB-1.comment.created")
-  ).toEqual({ project: "BB", issue: "BB-1", type: "comment.created" });
+  ).toEqual({ project: "BB", issue: "BB-1", document: undefined, type: "comment.created" });
   expect(
     privateEventSubjectParts("private.BB.notifications.dispatch.issue.BB-1.comment.created")
   ).toBeUndefined();

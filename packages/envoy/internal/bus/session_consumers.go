@@ -121,6 +121,7 @@ type SessionConsumers struct {
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
+	pendingConfigs             map[string]jetstream.ConsumerConfig
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -344,6 +345,9 @@ type SessionConsumerStart struct {
 	PriorCreated   time.Time
 	PriorSent      uint64
 	Position       SessionPosition
+	// FilterRefused is why a restart kept the filters the consumer had: a request with the wanted
+	// ones is past the server's max payload (ErrTooLarge).
+	FilterRefused error
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
@@ -450,7 +454,8 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // the consumer and creates it at the sequence after its ack floor where the consumer has delivered
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
-// or while the filter changes.
+// or while the filter changes. Where the wanted filter does not fit one request, the restart does
+// all of this with the filter the consumer has and answers why (SessionConsumerStart.FilterRefused).
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -486,12 +491,46 @@ const (
 	recreateConsumerGone   recreateCause = "consumer_gone"
 )
 
+type consumerUpsert struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
+}
+
+func filterChanged(current, next jetstream.ConsumerConfig) bool {
+	return next.FilterSubject != current.FilterSubject || !slices.Equal(next.FilterSubjects, current.FilterSubjects)
+}
+
+// fittingFilters answers wanted, or the filters of current and the refusal where a request with
+// wanted is past the server's max payload. A restart asks it before it deletes a consumer, whose
+// replacement would otherwise be refused with the consumer gone. The size is that of the largest
+// request a restart sends: an update of current, at the longest start sequence.
+func (s *SessionConsumers) fittingFilters(current jetstream.ConsumerConfig, wanted []string) (filters []string, refused error) {
+	next, _ := s.updated(current, wanted)
+	if !filterChanged(current, next) {
+		return wanted, nil
+	}
+	next.OptStartSeq = math.MaxUint64
+	data, err := json.Marshal(consumerUpsert{Stream: Stream, Config: &next, Action: "update"})
+	if err == nil {
+		err = s.client.checkSend(&nats.Msg{Data: data})
+	}
+	switch {
+	case err == nil:
+		return wanted, nil
+	case current.FilterSubject != "":
+		return []string{current.FilterSubject}, err
+	default:
+		return current.FilterSubjects, err
+	}
+}
+
 func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops) recreateCause {
 	if info.NumWaiting > 0 && (drops >= dropRequests || info.NumAckPending > 0) {
 		return recreateWaitingRequest
 	}
 	next, _ := s.updated(info.Config, filters)
-	if info.NumAckPending > 0 && (drops == dropUnfollowed || next.FilterSubject != info.Config.FilterSubject || !slices.Equal(next.FilterSubjects, info.Config.FilterSubjects)) {
+	if info.NumAckPending > 0 && (drops == dropUnfollowed || filterChanged(info.Config, next)) {
 		return recreateFilterChanged
 	}
 	return ""
@@ -563,8 +602,12 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
 	var cause recreateCause
+	var refused error
 	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
+		if filters, refused = s.fittingFilters(info.Config, filters); refused != nil {
+			drops = min(drops, dropRequests)
+		}
 		cause = s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" && pastEnd {
 			cause = recreatePastStreamEnd
@@ -572,6 +615,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
+				start.FilterRefused = refused
 				return start, err
 			}
 		}
@@ -588,7 +632,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		dropped := s.droppedFilterSubjects(info.Config, filters)
 		var startOf string
 		if cause == recreateConsumerGone {
-			s.setPendingStart(name, startSeq)
+			s.setPendingRestart(name, startSeq, info.Config)
 			if read, err := stream.wait(ctx); err == nil {
 				startOf = read.id
 			}
@@ -599,7 +643,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			}
 			return SessionConsumerStart{}, err
 		}
-		s.setPendingStart(name, startSeq)
+		s.setPendingRestart(name, startSeq, info.Config)
 		if pastEnd {
 			s.setPendingPastEnd(name)
 		}
@@ -616,6 +660,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		startSeq = pending
+		if deleted, ok := s.pendingConfig(name); ok {
+			filters, refused = s.fittingFilters(deleted, filters)
+		}
 	default:
 		return SessionConsumerStart{}, err
 	}
@@ -624,7 +671,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
-	start.Redeliver = redeliver
+	start.Redeliver, start.FilterRefused = redeliver, refused
 	if prior != nil {
 		start = start.withPrior(prior)
 	}
@@ -858,6 +905,7 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	delete(s.pendingPastEnd, name)
+	delete(s.pendingConfigs, name)
 	if start == 0 {
 		delete(s.pending, name)
 		return
@@ -866,6 +914,23 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 		s.pending = map[string]uint64{}
 	}
 	s.pending[name] = start
+}
+
+func (s *SessionConsumers) setPendingRestart(name string, start uint64, deleted jetstream.ConsumerConfig) {
+	s.setPendingStart(name, start)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingConfigs == nil {
+		s.pendingConfigs = map[string]jetstream.ConsumerConfig{}
+	}
+	s.pendingConfigs[name] = deleted
+}
+
+func (s *SessionConsumers) pendingConfig(name string) (jetstream.ConsumerConfig, bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	config, ok := s.pendingConfigs[name]
+	return config, ok
 }
 
 func (s *SessionConsumers) setPendingPastEnd(name string) {
@@ -1682,11 +1747,7 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 }
 
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerUpsert{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err

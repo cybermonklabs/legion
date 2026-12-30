@@ -403,6 +403,7 @@ go_test(
         "session_reply_test.go",
         "session_restart_cut_hooks_test.go",
         "session_restart_cut_test.go",
+        "session_restart_filter_size_test.go",
         "session_resume_closed_test.go",
         "session_resume_resend_test.go",
         "session_resume_restart_test.go",
