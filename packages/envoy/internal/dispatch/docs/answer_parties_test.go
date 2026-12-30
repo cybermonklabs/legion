@@ -84,7 +84,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("begin the answer: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := tx.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	answered := model.Ask{ID: askID, IssueKey: issueKey, ArtifactID: ownerArtifact, State: "answered", Answer: &answer}
@@ -117,15 +117,12 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("the answered ask whose block left reads state %q, want answered", state)
 	}
 	if _, err := service.store.Pool.Exec(ctx, `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed the earlier release's retraction: %v", err)
 	}
