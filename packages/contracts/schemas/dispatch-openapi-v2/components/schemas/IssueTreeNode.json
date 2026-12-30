@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/IssueTreeAnswer"
+    },
     "attribute_trees": {
       "additionalProperties": {
         "additionalProperties": true,
@@ -77,6 +80,9 @@
         "string"
       ]
     },
+    "on": {
+      "$ref": "#/components/schemas/IssueTreeOn"
+    },
     "parent": {
       "anyOf": [
         {
@@ -114,6 +120,9 @@
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
     },
+    "revision": {
+      "type": "string"
+    },
     "role": {
       "enum": [
         "tree",
@@ -121,6 +130,12 @@
         "query"
       ],
       "type": "string"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "state": {
       "enum": [

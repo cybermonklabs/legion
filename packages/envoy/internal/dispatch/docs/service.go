@@ -156,6 +156,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	formsDutyIdle               time.Duration
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -1228,7 +1229,7 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at, between func()) (*pmdoc.Node, int, []stampedAsk, bool, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, at, between func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, bool, error) {
 	minted := 0
 	var stamped []stampedAsk
 	moved := false
@@ -1238,7 +1239,7 @@ func stampBlockIDs(doc *crdt.Doc, origin any, at, between func()) (*pmdoc.Node, 
 			at()
 		}
 		before := askBlockOrder(live)
-		minted = pmdoc.EnsureBlockIDsCount(live)
+		minted = pmdoc.EnsureBlockIDsWith(live, mint)
 		if minted > 0 && len(before) > 0 {
 			if between != nil {
 				between()
@@ -1703,7 +1704,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, _, err := stampBlockIDs(doc, origin, nil, nil)
+		_, minted, stampRenamed, _, err := stampBlockIDs(doc, origin, nil, nil, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
