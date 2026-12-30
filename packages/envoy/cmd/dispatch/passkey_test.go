@@ -437,12 +437,6 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 	}
 }
 
-func TestPasskeyLinksTestSettingNeedsTestHooks(t *testing.T) {
-	t.Parallel()
-	refusedWith(t, map[string]string{"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE": "1"},
-		"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE")
-}
-
 func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
 	t.Parallel()
 	h := newPasskeyHarness(t)

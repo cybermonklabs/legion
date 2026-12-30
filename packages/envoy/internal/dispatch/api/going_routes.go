@@ -111,7 +111,10 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
+		// A restricted member's token is held to what its person reads on a private project, as
+		// projectScopeRefusal holds it, so the answer is a missing project's.
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) ||
+			private && viewer.Restricted && !core.ViewerReads(viewer, project) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}

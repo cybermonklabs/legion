@@ -300,6 +300,23 @@ func requireSameSocketRefusal(t *testing.T, what string, held, absent invitation
 	}
 }
 
+// requireGoingRefusal holds a going request that names project, which the token lists and its person
+// does not see, to the answer the same token gets for a project that does not exist.
+func requireGoingRefusal(t *testing.T, write invitationRequest, project string) {
+	t.Helper()
+	const missing = "NOPE"
+	body := func(key string) string { return `{"words":"Which way does this project go?","project":"` + key + `"}` }
+	held := write(t, http.MethodPost, "/api/v2/going-requests", body(project), uuid.NewString())
+	absent := write(t, http.MethodPost, "/api/v2/going-requests", body(missing), uuid.NewString())
+	heldText := strings.ReplaceAll(string(held.body), project, "{key}")
+	absentText := strings.ReplaceAll(string(absent.body), missing, "{key}")
+	if held.status < 400 || held.status != absent.status || held.code() != absent.code() || heldText != absentText {
+		t.Errorf("POST /api/v2/going-requests naming %s: held %s, missing %s, want the same refusal", project, held, absent)
+	} else {
+		t.Logf("POST /api/v2/going-requests naming %s held and missing: %d %s", project, held.status, held.code())
+	}
+}
+
 func invitationSocketHeader(session *http.Cookie) http.Header {
 	header := http.Header{"Origin": {passkeyOrigin}, "Host": {passkeyHost(passkeyOrigin)}}
 	if session != nil {
@@ -503,6 +520,7 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 		requireRestrictedHold(t, unnamed, []invitationSubject{invited, private, public}, invitationRestrictedHeldPaths...)
 		requireInvitationRefusal(t, unnamed, private, http.StatusNotFound, "ISSUE_NOT_FOUND")
 		requireInvitationWriteRefusal(t, unnamed, private)
+		requireGoingRefusal(t, unnamed, invitationPrivate)
 	})
 	t.Run("full-member-not-listed-on-the-private-projects", func(t *testing.T) {
 		requireInvitationSubject(t, member, public)
