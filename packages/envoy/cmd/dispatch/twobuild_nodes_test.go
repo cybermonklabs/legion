@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,17 +133,16 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		objectNodes := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`)
 		var ticks []string
 		written := 0
-		for _, line := range strings.Split(current.Output.String(), "\n") {
-			if !strings.Contains(line, `msg="dispatch: block index"`) {
+		for _, line := range current.serverLines() {
+			if line.Message != "dispatch: block index" {
 				continue
 			}
-			ticks = append(ticks, line)
-			if field := objectNodes.FindStringSubmatch(line); field != nil {
-				count, _ := strconv.Atoi(field[1])
-				written += count
+			ticks = append(ticks, line.Raw)
+			count, _ := line.Field("object_nodes")
+			if nodes, err := strconv.Atoi(count); err == nil {
+				written += nodes
 			}
 		}
 		t.Logf("this build's block-index ticks: %q", ticks)

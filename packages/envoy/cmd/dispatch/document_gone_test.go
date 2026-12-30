@@ -76,7 +76,6 @@ func goneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 		"DISPATCH_AGENT_TOKEN":       dispatchTestAgentToken,
 		"DISPATCH_NATS_DISABLED":     "1",
 		"DISPATCH_SIGNING_KEY":       previousBuildSigningKey,
-		"DISPATCH_TEST_HOOKS":        "1",
 		"DISPATCH_TEST_SETTLE_DELAY": oneAnswerSettleDelay.String(),
 	})))
 	if err != nil {
