@@ -513,27 +513,51 @@ test("Escape with an empty inline reply collapses the thread", async () => {
   }
 });
 
-test("a held Enter that closed the thread does not open it again from its card", () => {
-  const view = renderCard(undefined, { expanded: false });
-  try {
-    const opener = screen.getByRole("button", { expanded: false });
-    const opens = (init: KeyboardEventInit) =>
-      opener.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
-      );
-    expect(opens({ key: "Enter" })).toBe(true);
-    expect(opens({ key: "Enter", repeat: true })).toBe(false);
-  } finally {
-    view.unmount();
-  }
-});
-
 function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
   const [expanded, setExpanded] = useState(true);
   return (
     <EditableCard {...props} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
   );
 }
+
+test("an Enter held on Cancel reply closes the thread and does not open it again from its card, until it is let go", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ToggledCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={thread()}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("button", { name: "Cancel reply" }).focus());
+    await user.keyboard("{Enter>}");
+    const card = await screen.findByRole("button", { expanded: false });
+    expect(card).toHaveFocus();
+    const opens = (repeat: boolean) =>
+      card.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(opens(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(opens(false)).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
 
 const replyKey = marginReplySendKey(root.id);
 
