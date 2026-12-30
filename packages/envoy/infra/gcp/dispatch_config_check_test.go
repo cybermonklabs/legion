@@ -111,6 +111,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			"DISPATCH_GITHUB_READ_BROKER_PROFILE", "DISPATCH_GITHUB_READ_REPOSITORY",
 			"DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE",
 		}},
+		{"web search", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.WebSearchKind = pulumi.StringRef("parallel")
+			a.WebSearchEndpoint = pulumi.String(webSearchEndpoint)
+			a.WebSearchKeySecret = pulumi.String(webSearchKeySecret)
+		}), webSearchEnv},
 		{"session-move consumers", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:agent-session-watch=other"}
