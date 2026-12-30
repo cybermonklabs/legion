@@ -94,6 +94,7 @@ describe("the child branches a live event reads again", () => {
     });
     client.setQueryData(["issue", "CORE-2"], { parent: "CORE-1" });
     client.setQueryData(["issue", "ROOT-1"], { parent: null });
+    client.setQueryData(["issue", "ROOT-1", "coverage"], {});
     const removed = {
       type: "child.removed",
       issue_key: "CORE-2",
@@ -107,6 +108,7 @@ describe("the child branches a live event reads again", () => {
     expect(changed.map(({ queryKey }) => queryKey)).toEqual([
       [...childBranchKey, "ROOT-1", "ROOT-1"],
       ["issue", "ROOT-1"],
+      ["issue", "ROOT-1", "coverage"],
     ]);
   });
 

@@ -98,6 +98,7 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
+  coverage: { key: ["issue", "CORE-1", "coverage"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -863,6 +864,7 @@ const rules: Record<string, Rule> = {
   "a child removal with visible ancestry refreshes ancestor issue details": {
     event: event("child.removed", { ancestors: ["CORE-0", "CORE-00"], child_key: "CORE-2" }),
     refreshes: [
+      "coverage",
       "parent",
       "parentCoverage",
       "grandparent",
