@@ -112,8 +112,15 @@ func (d *Directory) Version() string {
 	return "groups." + strconv.FormatInt(v.Revision, 10) + ".stale"
 }
 
-// AsOf is when the sync that told the broker the held set read it, zero before any set.
-func (d *Directory) AsOf() time.Time { return d.View().AsOf }
+// Held says when the sync that told the broker the held set read it, and how long ago by the
+// Directory's clock, for a refusal's words.
+func (d *Directory) Held() string {
+	v := d.View()
+	if v.AsOf.IsZero() {
+		return "no sync has told this broker any group's members"
+	}
+	return fmt.Sprintf("the set of group members this broker holds was read at %s, %s ago", v.AsOf.UTC().Format(time.RFC3339), d.now().Sub(v.AsOf).Round(time.Second))
+}
 
 // Membership answers whether group lists login, and whether the broker holds a fresh list of it:
 // a group the last set left out, or a set older than StaleAfter, is not fresh.
@@ -267,7 +274,8 @@ func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[stri
 	if result.Changed {
 		lists := make(map[string][]string, len(set))
 		for name, members := range set {
-			lists[name] = slices.Sorted(maps.Keys(members))
+			// A group told with no member is an empty list, never JSON null.
+			lists[name] = append([]string{}, slices.Sorted(maps.Keys(members))...)
 		}
 		payload, err := json.Marshal(lists)
 		if err != nil {

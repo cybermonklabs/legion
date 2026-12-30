@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -138,20 +137,7 @@ func startPodSessionRig(t *testing.T, binary, cli string) *podSessionRig {
 			map[string]string{policy.TagMaxGrant: grantSessionTTL})},
 	}
 	secrets.write(t)
-	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if req.URL.Path != "/admin/directory/v1/groups/"+podPersonEngineering+"/members" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"members": []map[string]string{
-			{"email": personPodPerson, "type": "USER"}, {"email": grantGrace, "type": "USER"},
-		}})
-	}))
-	t.Cleanup(directory.Close)
+	tellGroupsInDatabase(t, databaseURL, map[string][]string{podPersonEngineering: {personPodPerson, grantGrace}})
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -171,8 +157,6 @@ func startPodSessionRig(t *testing.T, binary, cli string) *podSessionRig {
 		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
 		"BROKER_PERSON_POD_ATTESTED_AFTER=" + grantPodNamespace + "=" + created.Add(-time.Hour).Format(time.RFC3339),
 		"BROKER_PERSON_DOMAIN=example.com",
-		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
-		"BROKER_DIRECTORY_URL=" + directory.URL,
 		"BROKER_SIGNIN_ISSUER=" + issuer.URL(),
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),

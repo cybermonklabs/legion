@@ -1384,11 +1384,7 @@ func (m *Machine) groupsHeld() string {
 	if m.Groups == nil {
 		return "this broker holds no group members"
 	}
-	asOf := m.Groups.AsOf()
-	if asOf.IsZero() {
-		return "no sync has told this broker any group's members"
-	}
-	return fmt.Sprintf("the set of group members this broker holds was read at %s, %s ago", asOf.UTC().Format(time.RFC3339), time.Since(asOf).Round(time.Second))
+	return m.Groups.Held()
 }
 
 func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, frozenDecision, decidedBy string, lifetime *int, requester policy.Requester) error {

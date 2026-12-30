@@ -2,32 +2,26 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "groups",
-    srcs = [
-        "reader.go",
-        "token.go",
-    ],
+    srcs = ["directory.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/groups",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/cipher/secrets",
-        "//packages/envoy/internal/redirects",
-        "@org_golang_x_oauth2//:oauth2",
+        "//packages/envoy/internal/pglisten",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
 go_test(
     name = "groups_test",
     size = "small",
-    srcs = [
-        "export_test.go",
-        "reader_test.go",
-        "token_test.go",
-    ],
-    embed = [":groups"],
+    srcs = ["directory_test.go"],
+    services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/logtest",
+        ":groups",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testwait",
-        "@org_golang_x_oauth2//:oauth2",
     ],
 )

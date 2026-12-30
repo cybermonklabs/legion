@@ -144,13 +144,13 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 
 // GroupMembers is the broker's group members as the machine reads them (groups.Directory): who is
 // a member (record.Directory); CatchUp, which brings this process's snapshot to the store's
-// committed revision; Version, which names that snapshot and whether it is fresh now; and AsOf,
-// when the sync that told the broker the set read it (zero before any).
+// committed revision; Version, which names that snapshot and whether it is fresh now; and Held,
+// which says when the sync that told the broker the set read it, for a refusal's words.
 type GroupMembers interface {
 	record.Directory
 	CatchUp(ctx context.Context) error
 	Version() string
-	AsOf() time.Time
+	Held() string
 }
 
 // catchUpGroups brings this process's group members to the store's committed revision

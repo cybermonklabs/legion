@@ -1,13 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
@@ -24,35 +23,18 @@ const (
 	podPersonHumanSecret   = "ADA_HUMAN_TOKEN"
 	podPersonEngineering   = "engineering@example.com"
 	podPersonResearch      = "research@example.com"
-	podPersonTeam          = "team@example.com"
-	podPersonGroupReader   = "group-reader@example-project.iam.gserviceaccount.com"
+	podPersonGroupSync     = "system:serviceaccount:cipher:workspace-groups"
 	podPersonClusterReader = "pod-reader@example-project.iam.gserviceaccount.com"
 	podPersonAPIAccount    = "system:serviceaccount:dispatch:api"
 )
 
-func startPodPersonDirectory(t *testing.T) string {
+// tellGroups sends told, every group's members, to the broker as a sync does (PUT /v1/groups),
+// with bearer, and answers the status and the body.
+func tellGroups(t *testing.T, live *liveBroker, bearer string, told map[string][]string) (int, []byte) {
 	t.Helper()
-	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
-			http.Error(w, `{"error":{"code":401,"errors":[{"reason":"authError"}]}}`, http.StatusUnauthorized)
-			return
-		}
-		members := []map[string]string{}
-		switch r.URL.Path {
-		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members":
-			members = append(members, map[string]string{"email": podPersonTeam, "type": "GROUP"})
-			if r.URL.Query().Get("includeDerivedMembership") == "true" {
-				members = append(members, map[string]string{"email": personPodPerson, "type": "USER"})
-			}
-		case "/admin/directory/v1/groups/" + podPersonResearch + "/members":
-		default:
-			http.Error(w, `{"error":{"code":404,"errors":[{"reason":"notFound"}]}}`, http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"members": members})
-	}))
-	t.Cleanup(directory.Close)
-	return directory.URL
+	call := jsonCall(t, "/v1/groups", map[string]any{"as_of": time.Now().UTC().Format(time.RFC3339Nano), "groups": told}, bearer)
+	call.method = http.MethodPut
+	return live.send(t, live.plain, call)
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
@@ -90,15 +72,33 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		"BROKER_PERSON_POD_API=" + apiURL,
 		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
 		"BROKER_PERSON_DOMAIN=example.com",
-		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
-		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
-		"BROKER_API_ACCOUNTS=dispatch=" + podPersonAPIAccount + "=" + podPersonCluster,
+		"BROKER_API_ACCOUNTS=dispatch=" + podPersonAPIAccount + "=" + podPersonCluster + " group-sync=" + podPersonGroupSync + "=" + podPersonCluster,
 	}, google.env()...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
 		t.Fatalf("the broker refused a secret at boot, %v; it must serve ada's two secrets:\n%s", refused, broker.Boot)
+	}
+
+	t.Log("--- the sync tells the broker the roster groups' members; no other caller may")
+	told := map[string][]string{podPersonEngineering: {personPodPerson}, podPersonResearch: {}}
+	plain := newPlainBroker(broker.Addr)
+	dispatchBearer := central.Mint(t, centralKey, central.Claims(podPersonAPIAccount, personPodAudience))
+	for _, refused := range []struct {
+		who, bearer string
+		status      int
+	}{
+		{"no caller", "", http.StatusUnauthorized},
+		{"dispatch, a listed caller without the power", dispatchBearer, http.StatusForbidden},
+	} {
+		if status, answer := tellGroups(t, plain, refused.bearer, told); status != refused.status {
+			t.Fatalf("PUT /v1/groups as %s = %d %s, want %d", refused.who, status, answer, refused.status)
+		}
+	}
+	syncBearer := central.Mint(t, centralKey, central.Claims(podPersonGroupSync, personPodAudience))
+	if status, answer := tellGroups(t, plain, syncBearer, told); status != http.StatusOK {
+		t.Fatalf("PUT /v1/groups as group-sync = %d %s, want 200", status, answer)
 	}
 
 	enrol := func(session requesterSession, issuer *oidctest.Issuer, key *oidctest.Key, account, podName string, labels map[string]string) (requesterSession, int, string) {
@@ -130,18 +130,13 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 	if reviews, reads := cluster.Calls(); reviews < 2 || reads < 2 {
 		t.Fatalf("the cluster answered %d TokenReviews and %d pod reads, want at least two of each: the login and the enrolment each ask it", reviews, reads)
 	}
-	wantMints := []string{
-		"/v1/projects/-/serviceAccounts/" + podPersonClusterReader + ":generateAccessToken",
-		"/v1/projects/-/serviceAccounts/" + podPersonGroupReader + ":generateAccessToken",
-	}
-	for _, want := range wantMints {
-		if !slices.Contains(google.mints(), want) {
-			t.Fatalf("the broker minted at %v, want %s among them", google.mints(), want)
-		}
+	wantMint := "/v1/projects/-/serviceAccounts/" + podPersonClusterReader + ":generateAccessToken"
+	if !slices.Contains(google.mints(), wantMint) {
+		t.Fatalf("the broker minted at %v, want %s among them", google.mints(), wantMint)
 	}
 	wantScopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	for _, mint := range google.mintRequests() {
-		if mint.path == wantMints[0] && !slices.Equal(mint.scopes, wantScopes) {
+		if mint.path == wantMint && !slices.Equal(mint.scopes, wantScopes) {
 			t.Fatalf("the cluster account's mint asked for scopes %v, want exactly %v", mint.scopes, wantScopes)
 		}
 	}

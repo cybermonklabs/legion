@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -26,6 +27,20 @@ const (
 	wiredOutsider = "outsider@example.com"
 	podBearer     = "pod-" + "own"
 )
+
+// tellGroupsInDatabase writes told as the group members of the broker database at databaseURL,
+// as PUT /v1/groups writes them (groups.Directory.Replace), for a broker that then starts on it.
+func tellGroupsInDatabase(t *testing.T, databaseURL string, told map[string][]string) {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatalf("open the broker database: %v", err)
+	}
+	defer pool.Close()
+	if _, err := (&groups.Directory{Pool: pool}).Replace(t.Context(), time.Now(), told, "group-sync"); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+}
 
 // toldMembers is the broker's group members over a test database, told groups as main's
 // PUT /v1/groups tells them (groups.Directory.Replace).

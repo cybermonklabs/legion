@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apiserver.go",
         "podperson.go",
+        "token.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/podperson",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -27,6 +28,7 @@ go_test(
         "apiserver_test.go",
         "podperson_test.go",
         "snapshot_identity_test.go",
+        "token_test.go",
     ],
     deps = [
         ":podperson",

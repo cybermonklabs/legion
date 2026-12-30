@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -28,10 +27,7 @@ const (
 	approversForm     = record.GroupPrefix + approversGroup
 	groupMember       = "member@example.com"
 	groupOutsider     = "outsider@example.com"
-	readerAccount     = "group-reader@example-project.iam.gserviceaccount.com"
 	federationAccount = "anthropic-admin@example-project.iam.gserviceaccount.com"
-	podOwnBearer      = "pod-" + "own"
-	readerBearer      = "reader-" + "minted"
 	identityBearer    = "identity-" + "minted"
 	federatedToken    = "sk-ant-oat01-" + "e2e-federated"
 )
@@ -69,20 +65,17 @@ func (c *e2eClock) advance(d time.Duration) {
 }
 
 type groupStands struct {
-	iam, directory, anthropic *httptest.Server
+	iam, anthropic *httptest.Server
 
-	mu         sync.Mutex
-	members    []string
-	failing    bool
-	iamAsked   []map[string]any
-	iamPaths   []string
-	exchanges  []map[string]any
-	dirBearers []string
+	mu        sync.Mutex
+	iamAsked  []map[string]any
+	iamPaths  []string
+	exchanges []map[string]any
 }
 
-func newGroupStands(t *testing.T, members ...string) *groupStands {
+func newGroupStands(t *testing.T) *groupStands {
 	t.Helper()
-	s := &groupStands{members: members}
+	s := &groupStands{}
 	s.iam = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		raw, _ := io.ReadAll(r.Body)
@@ -90,35 +83,13 @@ func newGroupStands(t *testing.T, members ...string) *groupStands {
 		s.mu.Lock()
 		s.iamPaths, s.iamAsked = append(s.iamPaths, r.URL.Path), append(s.iamAsked, body)
 		s.mu.Unlock()
-		switch r.URL.Path {
-		case "/v1/projects/-/serviceAccounts/" + readerAccount + ":generateAccessToken":
-			_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": readerBearer, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-		case "/v1/projects/-/serviceAccounts/" + federationAccount + ":generateIdToken":
-			_ = json.NewEncoder(w).Encode(map[string]string{"token": identityBearer})
-		default:
+		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+federationAccount+":generateIdToken" {
 			http.Error(w, `{"error":{"code":403,"status":"PERMISSION_DENIED"}}`, http.StatusForbidden)
+			return
 		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": identityBearer})
 	}))
 	t.Cleanup(s.iam.Close)
-	s.directory = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.dirBearers = append(s.dirBearers, r.Header.Get("Authorization"))
-		members, failing := append([]string(nil), s.members...), s.failing
-		s.mu.Unlock()
-		switch {
-		case failing:
-			http.Error(w, `{"error":{"code":503,"errors":[{"reason":"backendError"}]}}`, http.StatusServiceUnavailable)
-		case r.Header.Get("Authorization") != "Bearer "+readerBearer || r.URL.Path != "/admin/directory/v1/groups/"+approversGroup+"/members":
-			http.Error(w, `{"error":{"code":401,"errors":[{"reason":"authError"}]}}`, http.StatusUnauthorized)
-		default:
-			listed := make([]map[string]string, 0, len(members))
-			for _, m := range members {
-				listed = append(listed, map[string]string{"email": m, "type": "USER", "role": "MEMBER"})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"members": listed})
-		}
-	}))
-	t.Cleanup(s.directory.Close)
 	s.anthropic = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		raw, _ := io.ReadAll(r.Body)
@@ -134,6 +105,17 @@ func newGroupStands(t *testing.T, members ...string) *groupStands {
 	}))
 	t.Cleanup(s.anthropic.Close)
 	return s
+}
+
+// tell sends told, every group's members as a sync read them at asOf, to PUT /v1/groups with
+// bearer, and answers the status and the body.
+func (s *e2eServer) tell(t *testing.T, bearer string, asOf time.Time, told map[string][]string) (int, []byte) {
+	t.Helper()
+	headers := map[string]string{}
+	if bearer != "" {
+		headers["Authorization"] = "Bearer " + bearer
+	}
+	return s.req(t, http.MethodPut, "/v1/groups", headers, map[string]any{"as_of": asOf.UTC().Format(time.RFC3339Nano), "groups": told})
 }
 
 type groupAsk struct {
@@ -169,21 +151,43 @@ func (s *e2eServer) refused(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, g
 // If this test fails because it is brittle, delete it.
 func TestGroupOwnersEndToEnd(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
-	stands := newGroupStands(t, groupMember)
+	stands := newGroupStands(t)
 	clock := &e2eClock{now: time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)}
 	ts := newE2EServerWith(t, e2eOptions{
-		secrets:      groupSecrets(),
-		directoryURL: stands.directory.URL, directoryAccount: readerAccount, iamURL: stands.iam.URL,
+		secrets:         groupSecrets(),
+		iamURL:          stands.iam.URL,
 		anthropicURL:    stands.anthropic.URL + "/v1/oauth/token",
 		serviceAccounts: map[string]string{"FED_ADMIN": federationAccount},
 		now:             clock.Now,
 	})
-	testwait.Until(t, "the first policy load's read of the group", func() (bool, bool) {
-		_, fresh := ts.Groups.Membership(approversGroup, "")
-		return fresh, fresh
-	})
-	if log := ts.Log.String(); !strings.Contains(log, groups.ReadMessage+" group="+approversGroup+" members=1 result=ok") {
-		t.Fatalf("the broker logged no successful read of %s:\n%s", approversGroup, log)
+	told := map[string][]string{approversGroup: {groupMember}}
+	for _, refused := range []struct {
+		who, bearer string
+		status      int
+		code        string
+	}{
+		{"no caller", "", http.StatusUnauthorized, ""},
+		{"dispatch, which does not hold the power", ts.uiToken, http.StatusForbidden, ""},
+	} {
+		if status, body := ts.tell(t, refused.bearer, clock.Now(), told); status != refused.status {
+			t.Fatalf("PUT /v1/groups as %s = %d %s, want %d", refused.who, status, body, refused.status)
+		}
+	}
+	if _, fresh := ts.Groups.Membership(approversGroup, groupMember); fresh {
+		t.Fatal("a refused write told the broker the group")
+	}
+	status, body := ts.tell(t, ts.syncToken, clock.Now(), told)
+	if answer := decode[map[string]any](t, body); status != http.StatusOK || answer["revision"] != float64(1) || answer["changed"] != true {
+		t.Fatalf("PUT /v1/groups as group-sync = %d %s, want 200 at revision 1, changed", status, body)
+	}
+	if log := ts.Log.String(); !strings.Contains(log, groups.ReplaceMessage+" by=group-sync revision=1 changed=true groups=1 members=1") {
+		t.Fatalf("the broker logged no write of the set by group-sync:\n%s", log)
+	}
+	if status, body := ts.tell(t, ts.syncToken, clock.Now(), map[string][]string{approversGroup: {groupOutsider}}); status != http.StatusConflict || decode[wireError](t, body).Code != "GROUPS_OUTDATED" {
+		t.Fatalf("PUT /v1/groups of a set read no later than the held one = %d %s, want 409 GROUPS_OUTDATED", status, body)
+	}
+	if listed, _ := ts.Groups.Membership(approversGroup, groupOutsider); listed {
+		t.Fatal("a refused older set changed the members the broker holds")
 	}
 
 	member, memberKey := ts.loginAndEnroll(t, groupMember, "e2e-member")
@@ -250,13 +254,9 @@ func TestGroupOwnersEndToEnd(t *testing.T) {
 		t.Fatalf("IAM minted the bound account's identity token for Anthropic: %v; Anthropic got one exchange of it: %v", minted, exchanged)
 	}
 
-	stands.mu.Lock()
-	stands.failing = true
-	stands.mu.Unlock()
-	clock.advance(2*time.Hour + time.Minute)
-	ts.Groups.ReadAll(t.Context())
+	clock.advance(groups.StaleAfter + time.Minute)
 	if _, fresh := ts.Groups.Membership(approversGroup, ""); fresh {
-		t.Fatal("the group is fresh after a failed read and two hours")
+		t.Fatalf("the group is fresh %s after the sync last told the broker", groups.StaleAfter+time.Minute)
 	}
 	ts.refused(t, outsiderKey, outsider, approved, "GRANT_NOT_LIVE")
 	ts.refused(t, memberKey, member, *automatic.GrantID, "GRANT_NOT_LIVE")
@@ -267,7 +267,12 @@ func TestGroupOwnersEndToEnd(t *testing.T) {
 	if strings.Contains(log, requests.GrantChainInvalidMessage) {
 		t.Fatalf("a lapsed group approval was logged as a broken chain:\n%s", log)
 	}
-	if !strings.Contains(log, groups.ReadMessage+" group="+approversGroup+" members=1 result=") || !strings.Contains(log, "503") {
-		t.Fatalf("the broker logged no failed read of %s:\n%s", approversGroup, log)
+
+	clock.advance(time.Minute)
+	if status, body := ts.tell(t, ts.syncToken, clock.Now(), told); status != http.StatusOK {
+		t.Fatalf("PUT /v1/groups of the same set read later = %d %s, want 200", status, body)
+	} else if answer := decode[map[string]any](t, body); answer["revision"] != float64(1) || answer["changed"] != false {
+		t.Fatalf("PUT /v1/groups of the same set read later = %s, want revision 1, unchanged", body)
 	}
+	ts.awaitValue(t, memberKey, member, *automatic.GrantID, "TEAM_TOKEN", "team-token-v1")
 }

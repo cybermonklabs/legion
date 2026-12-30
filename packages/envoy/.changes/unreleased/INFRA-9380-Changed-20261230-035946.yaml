@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The broker no longer reads Google Workspace. A sync outside it tells it every group's members, the whole set at once, at `PUT /v1/groups`, as the new caller `group-sync` of `BROKER_API_ACCOUNTS`; the broker keeps the set in its database. A set not read after the held one is refused `409 GROUPS_OUTDATED`, and a set more than 15 minutes old, or a group the set leaves out, admits nobody. The airlock proxy now reads a grant's values again at the next call after the set changes or goes stale, so a person removed from a group is refused at that call, on every broker process. `BROKER_DIRECTORY_URL` and `BROKER_DIRECTORY_ACCOUNT` are ignored, with a warning, and `BROKER_PERSON_ROSTER_GROUPS` no longer needs a directory account.
+time: 2026-12-30T03:59:46Z
+custom:
+  Issue: INFRA-9380

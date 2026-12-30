@@ -4269,6 +4269,7 @@ func TestHoldRequiresDeadlineIsAnOnOffSetting(t *testing.T) {
 // deployment that sets them boots the image that ignores them, and neither is a setting the
 // broker reads.
 func TestTheDirectorySettingsAreIgnored(t *testing.T) {
+	t.Parallel()
 	e := validEnv()
 	e["BROKER_DIRECTORY_URL"] = "https://admin.googleapis.com"
 	e["BROKER_DIRECTORY_ACCOUNT"] = "group-reader@example-project.iam.gserviceaccount.com"

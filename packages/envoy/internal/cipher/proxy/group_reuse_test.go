@@ -1,0 +1,611 @@
+package proxy
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// These rows ask what the airlock proxy does with a stored value it holds once the full release
+// checks would refuse the grant, while the grant's connection read (AirlockConnection) still finds
+// it live: a sync tells the broker that the person left a group the secret's requesters tag names,
+// that the group is no longer in the set, or no sync tells the broker anything for longer than
+// groups.StaleAfter. Each row wants the next call after that event refused, and fails where the
+// proxy keeps carrying the value; the failure line holds the whole timeline, every call the walk
+// made, moving the proxy's clock, until the first one the proxy refused.
+//
+// The broker is the real one (requests.Machine over Postgres) and the proxy is the real one
+// (Server over the rig), wired as cmd/cipherd wires them but for AirlockPod. The group members are
+// the real groups.Directory over the rig's database, told as PUT /v1/groups tells it (Replace),
+// read through the policy set, Machine.Groups and the chain verifier.
+
+// The one secret these rows grant: REUSE_TOKEN, a stored value (no expiry of its own), shared and
+// agent tier, behind reuseKind on the bound host, whose requesters tag names reuseGroup. A session
+// of reuseMember is granted it at once while the group lists them.
+const (
+	reuseName     = "REUSE_TOKEN"
+	reuseValue    = "the-real-reuse-token"
+	reuseKind     = "reuse"
+	reuseAudience = "broker"
+	reuseGroup    = "approvers@example.com"
+	reuseOther    = "reviewers@example.com"
+	reuseMember   = "member@example.com"
+	reuseTeammate = "teammate@example.com"
+)
+
+// reuseFile is the broker's profiles file: reuseKind on the bound host, whose stored values travel
+// in Authorization, and no profile.
+var reuseFile = policytest.KindsFileOf(`[{"name": "` + reuseKind + `", "hosts": ["` + boundHost + `"], "headers": ["authorization"], "ways": ["swap"]}]`)
+
+// reuseOptions is one rig's secret and group members: whether REUSE_TOKEN carries
+// default-grant=session (a grant with no end) or not (the 12-hour default grant), and the
+// requesters entries it names beside reuseGroup.
+type reuseOptions struct {
+	session    bool
+	requesters []string
+}
+
+// reuseSecret is REUSE_TOKEN as the store holds it.
+func reuseSecret(o reuseOptions) memory.Secret {
+	s := policytest.Proxied(policytest.Secret(reuseName, policy.OwnerShared, policy.TierAgent, reuseValue), reuseKind)
+	s.Tags[policy.TagRequesters] = strings.Join(append([]string{record.GroupPrefix + reuseGroup}, o.requesters...), " ")
+	if o.session {
+		s.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
+	}
+	return s
+}
+
+// reuseStart is the set every rig starts with: reuseGroup lists reuseMember and reuseTeammate.
+var reuseStart = map[string][]string{reuseGroup: {reuseMember, reuseTeammate}}
+
+// reuseRig is one broker process and its proxy: a database, the store holding REUSE_TOKEN, a fake
+// clock the proxy and the group members read, and one live session of reuseMember's. A second
+// process over the same database is newReuseRig's with a first.
+type reuseRig struct {
+	*rig
+	st           *store.Store
+	local        *memory.Store
+	m            *requests.Machine
+	grants       *reuseCounted
+	clock        *clocktest.Fake
+	start        time.Time
+	registry     *metrics.Registry
+	groups       *groups.Directory
+	enrollmentID string
+	key          *ecdsa.PrivateKey
+}
+
+// reuseCounted is the broker's machine as the proxy's grant source, counting each release
+// (AirlockValues) the proxy asks of it.
+type reuseCounted struct {
+	*requests.Machine
+	releases atomic.Int64
+}
+
+func (g *reuseCounted) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
+	g.releases.Add(1)
+	return g.Machine.AirlockValues(ctx, grantID)
+}
+
+// newReuseRig is a broker process and its proxy under o. With first, it is a second process over
+// first's database, store, clock and session, with group members of its own read from that
+// database: told nothing but what the database holds, and sent no notification.
+func newReuseRig(t *testing.T, o reuseOptions, first ...*reuseRig) *reuseRig {
+	t.Helper()
+	r := &reuseRig{registry: metrics.New()}
+	if len(first) == 0 {
+		r.start = time.Now().UTC().Truncate(time.Second)
+		r.clock = clocktest.New(r.start)
+		r.st = storetest.Open(t)
+		r.local = memory.New(reuseSecret(o))
+	} else {
+		r.start, r.clock, r.st, r.local = first[0].start, first[0].clock, first[0].st, first[0].local
+		r.enrollmentID, r.key = first[0].enrollmentID, first[0].key
+	}
+	r.groups = &groups.Directory{Pool: r.st.Pool, Now: r.clock.Now}
+	if err := r.groups.Load(t.Context()); err != nil {
+		t.Fatalf("load the group members: %v", err)
+	}
+	if len(first) == 0 {
+		r.tell(t, r.start, reuseStart)
+	}
+	loader := policytest.Loader(r.local)
+	loader.Profiles = policytest.Profiles(t, reuseFile)
+	loader.Groups = r.groups
+	current := policytest.Bound(t, loader, r.st, nil)
+	if listed, fresh := r.groups.Membership(reuseGroup, reuseMember); !listed || !fresh {
+		t.Fatalf("before anything, Membership(%s, %s) = listed %t, fresh %t; want both", reuseGroup, reuseMember, listed, fresh)
+	}
+	m := &requests.Machine{
+		Store: r.st, Policy: current, Secrets: r.local, PendingTTL: 12 * time.Hour,
+		Audience: reuseAudience, Skew: time.Minute, Replay: replayOnce(r.st),
+		AirlockProxyURL: "http://127.0.0.1:13381",
+		ProxyRoots: func() string {
+			return "-----BEGIN CERTIFICATE-----\nreuse-airlock-ca\n-----END CERTIFICATE-----\n"
+		},
+		Groups: r.groups,
+	}
+	m.Chain = requests.NewChainVerifier(r.st, reuseAudience, time.Minute, current)
+	m.Chain.Groups = r.groups
+	r.m = m
+	r.grants = &reuseCounted{Machine: m}
+	r.rig = newRig(t, Options{Grants: r.grants, Clock: r.clock, ValueEntries: NewValueEntries(r.registry)})
+	if len(first) == 0 {
+		r.enrollmentID, r.key = ciphertest.InsertSession(t, r.st.Pool, reuseMember)
+	}
+	return r
+}
+
+// tell makes told the whole set the broker holds, read at at, as PUT /v1/groups does.
+func (r *reuseRig) tell(t *testing.T, at time.Time, told map[string][]string) {
+	t.Helper()
+	if _, err := r.groups.Replace(t.Context(), at, told, "group-sync"); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+}
+
+// ask is a request for REUSE_TOKEN from enrollmentID, signed with key, naming no lifetime.
+func (r *reuseRig) ask(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey) requests.Request {
+	t.Helper()
+	signed, err := record.Sign(key, reuseAudience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: reuseName, Actions: []string{"inject"}}},
+		"call the service through the proxy", "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("sign the request object: %v", err)
+	}
+	request, err := r.m.Create(t.Context(), fixturePrincipal(t, r.m, enrollmentID), signed, "")
+	if err != nil {
+		t.Fatalf("Create(%s): %v", reuseName, err)
+	}
+	return request
+}
+
+// grantFor is the grant of REUSE_TOKEN to enrollmentID's session, released behind the proxy as
+// the session's own release (Values) holds it: its id, the proxy password and REUSE_TOKEN's
+// placeholder.
+func (r *reuseRig) grantFor(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey) (grantID, password, held string) {
+	t.Helper()
+	request := r.ask(t, enrollmentID, key)
+	if request.GrantID == nil {
+		t.Fatalf("Create(%s) = %+v; want a grant at once", reuseName, request)
+	}
+	release, err := r.m.Values(t.Context(), *request.GrantID, enrollmentID, requests.ReleaseCall{})
+	if err != nil || release.Airlock == nil {
+		t.Fatalf("Values(%s) = %+v, %v; want it held behind the proxy", reuseName, release, err)
+	}
+	return *request.GrantID, release.Airlock.ProxyPassword, placeholderOf(t, release.Airlock, reuseName, requests.SlotValue)
+}
+
+// newAsk is what a NEW request for REUSE_TOKEN gets now, from a second session of the same person,
+// so the grant under test is not the reuse candidate: its state and its detail.
+func (r *reuseRig) newAsk(t *testing.T) (state, detail string) {
+	t.Helper()
+	enrollmentID, key := ciphertest.InsertSession(t, r.st.Pool, reuseMember)
+	request := r.ask(t, enrollmentID, key)
+	if request.Detail != nil {
+		detail = *request.Detail
+	}
+	return request.State, detail
+}
+
+// requireLive fails t unless grantID's row is neither revoked nor expired by the database's clock:
+// what the proxy's connection read finds live.
+func (r *reuseRig) requireLive(t *testing.T, grantID, when string) {
+	t.Helper()
+	var revoked, expired bool
+	if err := r.st.Pool.QueryRow(t.Context(), `select revoked_at is not null, coalesce(expires_at <= now(), false) from grants where id=$1`, grantID).Scan(&revoked, &expired); err != nil {
+		t.Fatalf("read grant %s: %v", grantID, err)
+	}
+	if revoked || expired {
+		t.Fatalf("%s: grant %s is revoked=%t expired=%t; want it live, so only the proxy's hold decides the next call", when, grantID, revoked, expired)
+	}
+}
+
+// reuseAnswer is what one call of the bound host through the proxy came back with.
+type reuseAnswer struct {
+	status              int
+	code, removed, body string
+	// carried is whether the call reached the service once with REUSE_TOKEN's real value.
+	carried bool
+}
+
+func (a reuseAnswer) String() string {
+	if a.carried {
+		return "carried with the stored value"
+	}
+	body := a.body
+	if len(body) > 300 {
+		body = body[:300] + "..."
+	}
+	return fmt.Sprintf("%d %s, %s %q (%s)", a.status, a.code, valuesRemovedHeader, a.removed, strings.TrimSpace(body))
+}
+
+// call is one GET of the bound host on client, carrying held in Authorization.
+func (r *reuseRig) call(client *http.Client, held string) reuseAnswer {
+	r.t.Helper()
+	seen := len(r.requests())
+	answer, body := r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+held)
+	got := r.requests()[seen:]
+	return reuseAnswer{
+		status: answer.StatusCode, code: answer.Header.Get(codeHeader), removed: answer.Header.Get(valuesRemovedHeader), body: body,
+		carried: answer.StatusCode == http.StatusOK && len(got) == 1 && got[0].Header.Get("Authorization") == "Bearer "+reuseValue,
+	}
+}
+
+// reuseCall is one call of a walk: how long after the event it was made, and what it got.
+type reuseCall struct {
+	after  time.Duration
+	answer reuseAnswer
+}
+
+// timeline is every call a walk made after an event, ending at the first the proxy refused or
+// at the walk's last point.
+type timeline struct {
+	calls    []reuseCall
+	releases int64 // AirlockValues reads the proxy made during the walk
+	end      time.Duration
+}
+
+func (tl timeline) firstRefused() (reuseCall, bool) {
+	for _, c := range tl.calls {
+		if !c.answer.carried {
+			return c, true
+		}
+	}
+	return reuseCall{}, false
+}
+
+func (tl timeline) String() string {
+	var carried []reuseCall
+	for _, c := range tl.calls {
+		if c.answer.carried {
+			carried = append(carried, c)
+		}
+	}
+	var b strings.Builder
+	if len(carried) == 0 {
+		b.WriteString("carried at no call")
+	} else {
+		fmt.Fprintf(&b, "carried at %d calls from +%s through +%s", len(carried), carried[0].after, carried[len(carried)-1].after)
+	}
+	if first, ok := tl.firstRefused(); ok {
+		fmt.Fprintf(&b, "; first refused at +%s: %s", first.after, first.answer)
+	} else {
+		fmt.Fprintf(&b, "; never refused up to +%s, the walk's end", tl.calls[len(tl.calls)-1].after)
+	}
+	if tl.end > 0 {
+		fmt.Fprintf(&b, "; the grant's own end is at +%s", tl.end)
+	} else {
+		b.WriteString("; the grant has no end of its own")
+	}
+	fmt.Fprintf(&b, "; %d AirlockValues reads during the walk", tl.releases)
+	return b.String()
+}
+
+// walkPoints is when a walk calls, after the event: each minute up to 20 minutes, then each ten
+// minutes, then a second before the grant's end and at its end, up to limit (the grant's end, or
+// a cap for a grant with none). Every gap is under valueUnusedFor, so no point finds the entry
+// gone for want of use.
+func walkPoints(end, limit time.Duration) []time.Duration {
+	var points []time.Duration
+	for d := time.Duration(0); d <= 20*time.Minute && d <= limit; d += time.Minute {
+		points = append(points, d)
+	}
+	for d := 30 * time.Minute; d < limit; d += 10 * time.Minute {
+		if end > 0 && d >= end-time.Second {
+			break
+		}
+		points = append(points, d)
+	}
+	if end > 20*time.Minute {
+		points = append(points, end-time.Second, end)
+	} else if end == 0 {
+		points = append(points, limit)
+	}
+	return points
+}
+
+// walk calls the grant at each walk point after event, moving the clock there first, and stops at
+// the first call the proxy does not carry. A group members' set that goes stale on the way stays
+// told by the sync at every point but the first, as a sync that keeps running tells it, so the
+// walk measures the event alone.
+func (r *reuseRig) walk(t *testing.T, client *http.Client, grantID, held string, event time.Time, told map[string][]string) timeline {
+	t.Helper()
+	entry := heldEntry(r.proxy, grantID)
+	if entry == nil {
+		t.Fatal("the proxy holds no entry for the grant before the walk")
+	}
+	var end time.Duration
+	limit := 24 * time.Hour
+	if !entry.ends.IsZero() {
+		end = entry.ends.Sub(event)
+		limit = end
+	}
+	tl := timeline{end: end}
+	before := r.grants.releases.Load()
+	for _, d := range walkPoints(end, limit) {
+		r.clock.Set(event.Add(d))
+		if told != nil && d > 0 {
+			r.tell(t, event.Add(d), told)
+		}
+		answer := r.call(client, held)
+		tl.calls = append(tl.calls, reuseCall{after: d, answer: answer})
+		if !answer.carried {
+			break
+		}
+	}
+	tl.releases = r.grants.releases.Load() - before
+	return tl
+}
+
+// firstCall is the session's first call of its grant, which reads its values (one AirlockValues)
+// and must be carried.
+func (r *reuseRig) firstCall(t *testing.T) (grantID, held string, client *http.Client) {
+	t.Helper()
+	grantID, password, held := r.grantFor(t, r.enrollmentID, r.key)
+	client = r.client(password)
+	if first := r.call(client, held); !first.carried {
+		t.Fatalf("the grant's first call answered %s; want it carried with the stored value", first)
+	}
+	if got := r.grants.releases.Load(); got != 1 {
+		t.Fatalf("the first call ran AirlockValues %d times; want once", got)
+	}
+	if n := valueEntriesOf(t, r.registry); n != 1 {
+		t.Fatalf("broker_airlock_value_entries = %d after the first call; want 1", n)
+	}
+	return grantID, held, client
+}
+
+// reuseRow is one row of the gap arms.
+type reuseRow struct {
+	name string
+	reuseOptions
+}
+
+// reuseRows are the 12-hour grant and a session grant.
+func reuseRows() []reuseRow {
+	return []reuseRow{{name: "12h-grant"}, {name: "session-grant", reuseOptions: reuseOptions{session: true}}}
+}
+
+// leftReuseGroup is reuseStart without reuseMember.
+var leftReuseGroup = map[string][]string{reuseGroup: {reuseTeammate}}
+
+// TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall is the membership
+// arm. A person's session gets REUSE_TOKEN, whose requesters name reuseGroup, and the proxy carries
+// it once, reading its value. A minute later a sync tells the broker the group without the
+// person; a new request from the person is refused requester-not-listed; the grant's row stays
+// live. The next call on the same grant is refused, and the walk records it.
+func TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall(t *testing.T) {
+	t.Parallel()
+	for _, c := range reuseRows() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReuseRig(t, c.reuseOptions)
+			grantID, held, client := r.firstCall(t)
+
+			event := r.start.Add(time.Minute)
+			r.clock.Set(event)
+			r.tell(t, event, leftReuseGroup)
+			if listed, fresh := r.groups.Membership(reuseGroup, reuseMember); listed || !fresh {
+				t.Fatalf("after the leave, Membership(%s, %s) = listed %t, fresh %t; want not listed, fresh", reuseGroup, reuseMember, listed, fresh)
+			}
+			if state, detail := r.newAsk(t); state != "denied" || !strings.Contains(detail, policy.ReasonRequesterNotListed) {
+				t.Fatalf("a new request after the leave = %s %q; want denied %s", state, detail, policy.ReasonRequesterNotListed)
+			}
+			r.requireLive(t, grantID, "after the leave")
+
+			tl := r.walk(t, client, grantID, held, event, leftReuseGroup)
+			t.Logf("membership arm (%s): event +%s after the read; %s", c.name, event.Sub(r.start), tl)
+			if tl.calls[0].answer.carried {
+				t.Errorf("membership arm (%s): the call right after %s left %s (new request denied %s, grant row live) was carried with the stored value; want it refused. Timeline after the leave: %s",
+					c.name, reuseMember, reuseGroup, policy.ReasonRequesterNotListed, tl)
+			}
+		})
+	}
+}
+
+// TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold is the stale arm. Same start; then no
+// sync tells the broker anything. The session keeps using the value every five minutes, carried,
+// while the set is younger than groups.StaleAfter. One second past that, a new request from the
+// person is refused requester-group-unread, and the grant's row stays live (paused, not ended).
+// The next use of the stored value is refused, and its refusal says how old the set is.
+func TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold(t *testing.T) {
+	t.Parallel()
+	for _, c := range reuseRows() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReuseRig(t, c.reuseOptions)
+			grantID, held, client := r.firstCall(t)
+			for d := 5 * time.Minute; d <= groups.StaleAfter; d += 5 * time.Minute {
+				r.clock.Set(r.start.Add(d))
+				if got := r.call(client, held); !got.carried {
+					t.Fatalf("stale arm (%s): a use at +%s, the set %s old (fresh), answered %s; want it carried", c.name, d, d, got)
+				}
+			}
+			event := r.start.Add(groups.StaleAfter + time.Second)
+			r.clock.Set(event)
+			if listed, fresh := r.groups.Membership(reuseGroup, reuseMember); fresh {
+				t.Fatalf("at +%s, Membership(%s, %s) = listed %t, fresh %t; want not fresh", event.Sub(r.start), reuseGroup, reuseMember, listed, fresh)
+			}
+			if state, detail := r.newAsk(t); state != "denied" || !strings.Contains(detail, policy.ReasonRequesterGroupUnread) {
+				t.Fatalf("a new request once the set is stale = %s %q; want denied %s", state, detail, policy.ReasonRequesterGroupUnread)
+			}
+			r.requireLive(t, grantID, "once the set is stale")
+
+			tl := r.walk(t, client, grantID, held, event, nil)
+			t.Logf("stale arm (%s): event +%s after the read; %s", c.name, event.Sub(r.start), tl)
+			if tl.calls[0].answer.carried {
+				t.Errorf("stale arm (%s): the use right after the set went stale past StaleAfter (new request denied %s) was carried with the stored value; want it refused. Timeline after the set went stale: %s",
+					c.name, policy.ReasonRequesterGroupUnread, tl)
+			}
+			if !strings.Contains(tl.calls[0].answer.body, "read at "+r.start.Format(time.RFC3339)) {
+				t.Errorf("stale arm (%s): the refusal %s does not name when the held set was read, %s", c.name, tl.calls[0].answer, r.start.Format(time.RFC3339))
+			}
+			r.tell(t, event.Add(time.Second), reuseStart)
+			if got := r.call(client, held); !got.carried {
+				t.Errorf("stale arm (%s): the use after a sync told the broker the set again answered %s; want it carried: the grant was paused, not ended", c.name, got)
+			}
+		})
+	}
+}
+
+// TestAGroupLeftOutOfTheSetIsRefusedAtTheNextCall: a set that leaves reuseGroup out tells the
+// broker nothing of its members from then on, so the next call is refused, the grant paused and
+// not ended; a set naming the group again carries it again.
+func TestAGroupLeftOutOfTheSetIsRefusedAtTheNextCall(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	grantID, held, client := r.firstCall(t)
+	event := r.start.Add(time.Minute)
+	r.clock.Set(event)
+	r.tell(t, event, map[string][]string{reuseOther: {reuseMember}})
+	if got := r.call(client, held); got.carried {
+		t.Fatalf("the call after a set leaving %s out was carried; want it refused", reuseGroup)
+	}
+	r.requireLive(t, grantID, "after a set left the group out")
+	r.tell(t, event.Add(time.Second), reuseStart)
+	if got := r.call(client, held); !got.carried {
+		t.Fatalf("the call after the group was told again answered %s; want it carried", got)
+	}
+}
+
+// TestAMembershipChangeRefusesTheNextCallOnAnOpenConnection: a command that keeps its proxy
+// connection open across the change is refused its next request on that same connection.
+func TestAMembershipChangeRefusesTheNextCallOnAnOpenConnection(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	_, held, client := r.firstCall(t)
+	r.tell(t, r.start.Add(time.Minute), leftReuseGroup)
+	answer, body, reused := onConnection(t, client, "/v1/things", held)
+	if !reused {
+		t.Fatal("the request after the change opened a new connection; want it on the connection of the first call")
+	}
+	if answer.StatusCode == http.StatusOK {
+		t.Fatalf("the request on the open connection after the change = 200 %s; want it refused", body)
+	}
+}
+
+// TestAnotherGroupOrADirectEntryKeepsThePersonsAccess: a person who leaves reuseGroup but whom the
+// requesters tag still admits, through another group it names or by name, keeps the grant: the
+// next call reads the values again under the release checks, which still admit them, and is
+// carried.
+func TestAnotherGroupOrADirectEntryKeepsThePersonsAccess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		requesters []string
+		told       map[string][]string
+	}{
+		{"another group", []string{record.GroupPrefix + reuseOther}, map[string][]string{reuseGroup: {reuseTeammate}, reuseOther: {reuseMember}}},
+		{"a direct entry", []string{reuseMember}, leftReuseGroup},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReuseRig(t, reuseOptions{requesters: row.requesters})
+			_, held, client := r.firstCall(t)
+			r.tell(t, r.start.Add(time.Minute), row.told)
+			before := r.grants.releases.Load()
+			if got := r.call(client, held); !got.carried {
+				t.Fatalf("%s: the call after %s left %s answered %s; want it carried", row.name, reuseMember, reuseGroup, got)
+			}
+			if r.grants.releases.Load() != before+1 {
+				t.Fatalf("%s: the call after the change ran AirlockValues %d times; want once, the release checks run again", row.name, r.grants.releases.Load()-before)
+			}
+		})
+	}
+}
+
+// TestATeammatesCallsAreCarriedAfterAnotherMemberLeaves: reuseTeammate, whom the group still
+// lists, keeps its grant's calls carried while reuseMember, who left, is refused.
+func TestATeammatesCallsAreCarriedAfterAnotherMemberLeaves(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	_, held, client := r.firstCall(t)
+	mateEnrollment, mateKey := ciphertest.InsertSession(t, r.st.Pool, reuseTeammate)
+	_, matePassword, mateHeld := r.grantFor(t, mateEnrollment, mateKey)
+	mate := r.client(matePassword)
+	if got := r.call(mate, mateHeld); !got.carried {
+		t.Fatalf("the teammate's first call answered %s; want it carried", got)
+	}
+	r.tell(t, r.start.Add(time.Minute), leftReuseGroup)
+	if got := r.call(client, held); got.carried {
+		t.Fatal("the call of the member who left was carried; want it refused")
+	}
+	for i := range 3 {
+		if got := r.call(mate, mateHeld); !got.carried {
+			t.Fatalf("the teammate's call %d after the other member left answered %s; want it carried", i+1, got)
+		}
+	}
+}
+
+// TestAChangeToldOnOneProcessIsRefusedOnAnotherAtTheNextCall: two broker processes, each with its
+// proxy, over one database. The change is told on the first; the second, which got no
+// notification (none listens here), refuses the grant's next call, since its connection read
+// catches its group members up to the store first.
+func TestAChangeToldOnOneProcessIsRefusedOnAnotherAtTheNextCall(t *testing.T) {
+	t.Parallel()
+	for _, session := range []bool{false, true} {
+		t.Run(fmt.Sprintf("session-grant=%t", session), func(t *testing.T) {
+			t.Parallel()
+			a := newReuseRig(t, reuseOptions{session: session})
+			b := newReuseRig(t, reuseOptions{session: session}, a)
+			_, password, held := a.grantFor(t, a.enrollmentID, a.key)
+			client := b.client(password)
+			if got := b.call(client, held); !got.carried {
+				t.Fatalf("the first call on process B answered %s; want it carried", got)
+			}
+			a.tell(t, a.start.Add(time.Minute), leftReuseGroup)
+			if listed, _ := b.groups.Membership(reuseGroup, reuseMember); !listed {
+				t.Fatal("process B's group members followed the write before any call: the control of this row cannot fail")
+			}
+			if got := b.call(client, held); got.carried {
+				t.Fatal("the call on process B after the change told on process A was carried; want it refused")
+			}
+		})
+	}
+}
+
+// TestARevokedGrantsStoredValueIsRefusedAndRemovedAtTheNextCall is the control arm, on the same
+// rig: the grant is revoked (Machine.RevokeGrant, as the session's own revoke route calls it), and
+// the next call is refused 407 GRANT_NOT_LIVE before anything is forwarded, its read taking the
+// grant's entry out of the cache (Cipher-Proxy-Values-Removed 1, broker_airlock_value_entries 0).
+// It shows the rig sees a refusal where the proxy makes one.
+func TestARevokedGrantsStoredValueIsRefusedAndRemovedAtTheNextCall(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	grantID, held, client := r.firstCall(t)
+	r.clock.Set(r.start.Add(time.Minute))
+	if err := r.m.RevokeGrant(t.Context(), grantID, r.enrollmentID, nil); err != nil {
+		t.Fatalf("RevokeGrant(%s): %v", grantID, err)
+	}
+	got := r.call(client, held)
+	if got.carried || got.status != http.StatusProxyAuthRequired || got.code != codeGrantNotLive || got.removed != "1" {
+		t.Fatalf("the call after the revoke answered %s; want 407 %s with %s \"1\"", got, codeGrantNotLive, valuesRemovedHeader)
+	}
+	if heldEntry(r.proxy, grantID) != nil {
+		t.Fatal("the proxy still holds the grant's entry after the 407")
+	}
+	if n := valueEntriesOf(t, r.registry); n != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d after the 407; want 0", n)
+	}
+	again := r.call(client, held)
+	if again.carried || again.status != http.StatusProxyAuthRequired || again.code != codeGrantNotLive || again.removed != "" {
+		t.Fatalf("the call after that answered %s; want 407 %s and no %s", again, codeGrantNotLive, valuesRemovedHeader)
+	}
+}
