@@ -835,10 +835,15 @@ A move back takes the lock on the default partition only for its last few vector
 A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
 Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
 Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
-The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graph take none.
+The two steps that make a name, the one that makes the table and the attach, also take the project's owner lock; the detach and the drop of the graph take none.
+So those two steps end the vacuum in a transaction of its own, which holds no owner lock and ends before they wait for the project (`store.Pool.InBackground`).
+Do not make one transaction of it: a step that has waited takes its owner lock first when it opens its next transaction, so it would hold up every write of the project for as long as it then waits for a vacuum.
+The second transaction locks both tables in that mode again, within 500 ms: another server's attach then waits in its first transaction, where it holds nothing, and no routine autovacuum starts before the exclusive lock.
+The wait for the project ends after 5 s, and a later pass goes on, because the same pass takes away the partition of a project that became private.
+The second transaction asks again under the owner lock whether the project is hidden, before it makes a name.
 Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
-It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
-Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+It counts what is left in the first transaction, so that a large project gets its table without waiting and no writer waits for the count.
+Count only after that transaction's table lock: the count's own lock on the default partition stays until the transaction ends, and the step would then wait for another server's attach while that one waits for it.
 The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
 Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
 The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
