@@ -22,6 +22,7 @@ go_test(
         "lenses_v2_test.go",
         "link_seed_test.go",
         "main_test.go",
+        "move_posts_test.go",
         "node_address_test.go",
         "node_facts_test.go",
         "node_facts_version_test.go",

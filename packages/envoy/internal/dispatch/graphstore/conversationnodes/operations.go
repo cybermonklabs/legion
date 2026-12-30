@@ -1,6 +1,7 @@
 // Package conversationnodes writes the requirement and check nodes of an issue's conversation
-// tree: the ops of POST /api/v2/issues/{key}/node-operations, applied in one transaction under the
-// issue's owner lock. The store's writer holds each write to the rules of these two kinds
+// tree, and moves its asks and root comments in it: the ops of POST
+// /api/v2/issues/{key}/node-operations, applied in one transaction under the issue's owner lock.
+// The store's writer holds each write to the rules of the requirement and check kinds
 // (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch
 // once (graphstore.WriteEach); this package turns ops into writes and answers each refusal with its
 // code (StoreRefusal).
@@ -59,6 +60,9 @@ const (
 // earlier op of the write named the node's revision, is refused the same way when it would replace
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
 // person's words unseen.
+// A move also takes, as its node, an ask or a root comment of the issue that every reader of the
+// issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
+// place in the tree (movePost): no other op takes one.
 type NodeOperation struct {
 	Op       string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
 	Kind     string            `json:"kind,omitempty" enum:"requirement,check"`
@@ -71,16 +75,26 @@ type NodeOperation struct {
 	Revision string            `json:"revision,omitempty"`
 }
 
-// Written is one node a write leaves, as the store holds it once the whole write is applied.
+// Written is one node a write leaves, as the store holds it once the whole write is applied: a
+// requirement or a check of the issue Issue, or an ask or a comment a move placed, whose State is
+// its graph node's, live.
 type Written struct {
-	Kind, ID, State, Revision string
+	Kind, ID, Issue, State, Revision string
 }
 
 // Address is the written node's address.
-func (w Written) Address() string { return Address(w.Kind, w.ID) }
+func (w Written) Address() string {
+	if graphstore.IsConversationKind(w.Kind) {
+		return Address(w.Kind, w.ID)
+	}
+	return PostAddress(w.Issue, w.Kind, w.ID)
+}
 
 // Address is the address of the requirement or check kind/id.
 func Address(kind, id string) string { return "dispatch://" + kind + "/" + id }
+
+// PostAddress is the address of the ask or comment kind/id of issue.
+func PostAddress(issue, kind, id string) string { return "dispatch://" + issue + "/" + kind + "/" + id }
 
 // Refusal is a write refused for a reason of its caller's: Code answers it, Detail says why. A
 // NODE_CHANGED refusal names the node and its current revision, and a REQUIREMENT_HAS_CHECKS one the
@@ -153,7 +167,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	}
 	written := make([]Written, len(answered))
 	for index, key := range answered {
-		held, _, err := graphstore.ReadConversationNode(ctx, tx, key.kind, key.id)
+		state, err := writtenState(ctx, tx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -161,9 +175,21 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		if err != nil {
 			return nil, err
 		}
-		written[index] = Written{Kind: key.kind, ID: key.id, State: held.State, Revision: revision}
+		written[index] = Written{Kind: key.kind, ID: key.id, Issue: issue, State: state, Revision: revision}
 	}
 	return written, nil
+}
+
+func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
+	if graphstore.IsConversationKind(key.kind) {
+		held, _, err := graphstore.ReadConversationNode(ctx, tx, key.kind, key.id)
+		return held.State, err
+	}
+	var state string
+	if err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state); err != nil {
+		return "", fmt.Errorf("read the state of the %s %s: %w", key.kind, key.id, err)
+	}
+	return state, nil
 }
 
 func opRefusal(index int, op NodeOperation, err error) error {
@@ -234,25 +260,30 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	}
 	key, ok := parseNodeAddress(op.Node)
 	if !ok {
+		if post, isPost := postNodeOf(b.issue, op.Node); isPost {
+			return post, b.movePost(ctx, op, post)
+		}
 		return nodeKey{}, refuse(apicode.NodeOperationInput,
-			"node %q is no address of a requirement or a check: dispatch://requirement/<uuid> or dispatch://check/<uuid>", op.Node)
+			"node %q is no address of a requirement or a check, dispatch://requirement/<uuid> or dispatch://check/<uuid>, "+
+				"nor, for a move, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
+			op.Node, b.issue)
 	}
+	switch op.Op {
+	case OpSettle, OpUnsettle, OpDelete, OpRestore:
+		// These four write the node's state alone and read no words, place, serves or fields: a
+		// write that names one believes something was written that was not.
+		if op.Text != "" || op.Under != "" || op.Serves != nil || op.Fields != nil {
+			return key, refuse(apicode.NodeOperationInput,
+				"%s takes node and revision alone: it writes the state of the node, and reads no text, under, serves or fields", op.Op)
+		}
+	}
+
 	held, err := b.lock(ctx, key)
 	if err != nil {
 		return key, err
 	}
-	if op.Revision != "" {
-		current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
-		if err != nil {
-			return key, err
-		}
-		if current != op.Revision {
-			return key, &Refusal{
-				Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
-				Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
-			}
-		}
-		b.checked[key] = true
+	if err := b.refuseOldRevision(ctx, op, key); err != nil {
+		return key, err
 	}
 	if err := refuseHeldState(op, key, held); err != nil {
 		return key, err
@@ -286,6 +317,24 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 	case op.Op == OpUnsettle && held.State != graphstore.StateSettled:
 		return refuse(apicode.NodeNotSettled, "the %s %s is %s, and only a settled node is unsettled", key.kind, address, held.State)
 	}
+	return nil
+}
+
+func (b *batch) refuseOldRevision(ctx context.Context, op NodeOperation, key nodeKey) error {
+	if op.Revision == "" {
+		return nil
+	}
+	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return err
+	}
+	if current != op.Revision {
+		return &Refusal{
+			Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
+			Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
+		}
+	}
+	b.checked[key] = true
 	return nil
 }
 
@@ -779,10 +828,10 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 }
 
 func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
-	refused := refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
+	refused := refuse(apicode.UnderInput, "%s", AfterRefused(article(key.kind), under, after))
 	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
 	if after != "" {
-		if named, ok := b.treeNode(after); ok && named == parent {
+		if named, ok := b.treeNode(after); ok && named == parent || parent.kind == graphstore.KindIssue && after == under {
 			place.AfterKind, place.AfterID = parent.kind, parent.id
 		} else {
 			kind, id, ok, err := AfterNode(ctx, b.tx, b.issue, after)
