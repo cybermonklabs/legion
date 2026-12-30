@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -278,7 +279,7 @@ type legionSubCheck struct {
 }
 
 func (view *deliveryView) legionSubsLocked() []legionSubCheck {
-	if view.spec.kind != LegionBoardView {
+	if !LegionLiveView(view.spec.kind) {
 		return nil
 	}
 	checks := make([]legionSubCheck, 0, len(view.subs))
@@ -307,9 +308,16 @@ func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 		}
 		switch {
 		case !slices.Contains(check.viewer.Sees, view.spec.project):
-			sub.conn.Send(LiveRefusal(sub.id, apicode.ProjectNotFound, "project not found"))
+			refusal := LiveRefusal(sub.id, apicode.ProjectNotFound, "project not found")
+			if view.spec.kind == legionIssueView {
+				refusal = LiveRefusal(sub.id, apicode.NotFound, "not found")
+			}
+			if !sub.told {
+				sub.conn.Send(refusal)
+			}
 			h.dropLocked(sub.conn, sub.id)
-		case !seesAll(check.viewer.Sees, view.spec.visible):
+		case !seesAll(check.viewer.Sees, view.spec.visible),
+			view.spec.kind == legionIssueView && view.spec.reader == nil && !access.SeesEveryRow(check.viewer):
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
 		}
 	}
@@ -326,8 +334,10 @@ func seesAll(sees, visible []string) bool {
 
 func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
 	spec := sub.view.spec
-	spec.key, spec.visible = LegionBoardView+"|"+spec.project+"|", nil
-	_ = spec.seenBy(viewer.Sees)
+	if spec.kind == LegionBoardView {
+		spec.key, spec.visible = LegionBoardView+"|"+spec.project+"|", nil
+		_ = spec.seenBy(viewer.Sees)
+	}
 	reader := sub.caller
 	reader.Viewer = &viewer
 	spec.forReader(reader, nil)
@@ -472,9 +482,13 @@ func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.dirtyLegionProjectLocked(g, project, now, deliveryMarkLegionState)
+}
+
+func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string, now time.Time, mark string) {
 	for _, view := range g.views {
-		if view.spec.classes().reads == viewReadsLegion && view.spec.project == project {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionState)
+		if LegionLiveView(view.spec.kind) && view.spec.project == project {
+			h.markDirtyLocked(g, view, now, mark)
 		}
 	}
 }

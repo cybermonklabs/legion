@@ -553,8 +553,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }

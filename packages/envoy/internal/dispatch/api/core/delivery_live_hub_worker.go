@@ -191,7 +191,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
-		if spec.kind == LegionBoardView {
+		if LegionLiveView(spec.kind) {
 			sent = h.sendCheckedLocked(g, view, checks, now)
 		} else {
 			sent = h.sendLocked(g, view)
@@ -300,6 +300,9 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 }
 
 func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	if spec.reader != nil {
+		ctx = WithHeldViewer(ctx, *spec.reader.Viewer)
+	}
 	answer, err := h.Server.ReadLegionIssue(ctx, spec.issue, nil)
 	if err != nil {
 		return nil, err

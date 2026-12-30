@@ -231,7 +231,7 @@ func TestAPublicProjectsBoardShowsTheEventStoresNumbers(t *testing.T) {
 // PROJECT_NOT_FOUND. INFRA becomes public again: alice's next frame sets the telemetry member alone,
 // back to the snapshot's rows with no note, and bob is sent nothing more of the board. The hub owes
 // nothing before each change, so only the change can start the recompute. Control: drop
-// applyEventLocked's call of dirtyLegionBoardLocked and alice is sent no frame.
+// applyEventLocked's call of dirtyLegionProjectLocked and alice is sent no frame.
 func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
@@ -354,11 +354,11 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 
 // TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt: a restricted member named on
 // INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
-// off VAULT's access list, which sends the page no frame of its own; the next record of VAULT's
-// daemon moves the board, and its recompute reads the member's projects again before it answers
-// them (recheckLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and
-// sent no frame of the board's new state. Control: drop holdLegionSubsLocked's call from recompute
-// and the member is sent the board's delta in place of the refusal.
+// off VAULT's access list and VAULT's daemon records a change, each of which marks the board; its
+// recompute reads the member's projects again before it answers them (recheckLegionSubs), so they
+// are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame of the board's new
+// state. Control: drop holdLegionSubsLocked's call from recompute and the member is sent the
+// board's delta in place of the refusal.
 func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)

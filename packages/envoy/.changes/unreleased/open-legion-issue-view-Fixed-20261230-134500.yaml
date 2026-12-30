@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A live view of an issue's Legion state (`legion_issue` on `/ws/live`) is served only to a reader who sees the issue's project.
+  A reader who does not see the project gets `NOT_FOUND`, as for an issue that does not exist.
+  When the project's visibility, owner or access list changes, Dispatch checks the readers of its open boards and issue views again, and refuses each reader who no longer sees the project.
+  The view also leaves out blockers, places in the waiting line and questions of projects that its reader does not see, as the HTTP routes do.
+time: 2026-12-30T13:45:00.000000000Z
+custom:
+    Issue: open-legion-issue-view
