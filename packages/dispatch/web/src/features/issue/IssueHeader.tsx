@@ -33,11 +33,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  borderStrongHover,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
   calloutWarningBg,
