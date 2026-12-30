@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,6 +164,98 @@ func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 		if builtInBlockNode(active.Load().schema, nodeType) {
 			t.Errorf("a block[] attribute can target %s, which no block list holds", nodeType)
 		}
+	}
+}
+
+// A plan task's serves names a requirement of an issue's conversation tree by its address,
+// dispatch://requirement/<uuid> with the uuid as the store writes it, beside requirement blocks. No
+// other attribute takes the address, and neither does a reading that names no attribute.
+func TestAPlanTasksServesNamesARequirementOfAConversationTree(t *testing.T) {
+	t.Parallel()
+	attr := BlockAttributeSchema{Kind: BlockAttributeBlockList, Targets: []string{"requirement"}}
+	node := "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+	for _, row := range []struct {
+		why, blockType, name, value string
+		ok                          bool
+	}{
+		{"a requirement of a conversation tree", "plan_task", "serves", node, true},
+		{"a requirement block and a requirement node", "plan_task", "serves", "dispatch://CORE-1/spec#b-r1 " + node, true},
+		{"a uuid in upper case", "plan_task", "serves", "dispatch://requirement/0B7E2A52-4C4F-4F3E-9D55-2F1A8F6F0C10", false},
+		{"a uuid without its hyphens", "plan_task", "serves", "dispatch://requirement/0b7e2a524c4f4f3e9d552f1a8f6f0c10", false},
+		{"a uuid in braces", "plan_task", "serves", "dispatch://requirement/{0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10}", false},
+		{"no uuid", "plan_task", "serves", "dispatch://requirement/r1", false},
+		{"a check node", "plan_task", "serves", "dispatch://check/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10", false},
+		{"one node twice", "plan_task", "serves", node + " " + node, false},
+		{"a check block's serves", "check", "serves", node, false},
+		{"a plan task's needs", "plan_task", "needs", node, false},
+	} {
+		if _, err := parseTypedAttributeValue(row.blockType, row.name, attr, row.value); (err == nil) != row.ok {
+			t.Errorf("parseTypedAttributeValue(%s, %s, %q) (%s) = %v, want accepted %t", row.blockType, row.name, row.value, row.why, err, row.ok)
+		}
+		items := []any{}
+		for _, item := range strings.Split(row.value, " ") {
+			items = append(items, item)
+		}
+		if err := validateAttributeValue(row.blockType, row.name, attr, items); (err == nil) != row.ok {
+			t.Errorf("validateAttributeValue(%s, %s, %q) (%s) = %v, want accepted %t", row.blockType, row.name, items, row.why, err, row.ok)
+		}
+	}
+	if _, err := ParseBlockPointerValue(node); err == nil {
+		t.Errorf("ParseBlockPointerValue(%q) took the address of a node; a reading that names no attribute takes block references alone", node)
+	}
+	if parsed, err := ParseTypedBlockPointerValue("plan_task", "serves", "dispatch://CORE-1/spec#b-r1 "+node); err != nil || len(parsed) != 2 {
+		t.Errorf("ParseTypedBlockPointerValue(plan_task, serves) = %q, %v; want the block and the node", parsed, err)
+	}
+	_, err := parseTypedAttributeValue("plan_task", "serves", attr, "dispatch://requirement/r1")
+	if err == nil || !strings.Contains(err.Error(), "dispatch://requirement/<uuid>") || !strings.Contains(err.Error(), "dispatch://<ISSUE>/spec#b-<id>") {
+		t.Errorf("a plan task's serves naming no requirement is refused with %v, want both forms it takes named", err)
+	}
+}
+
+// The requirement nodes a write adds to a plan task's serves are resolved once, together, and a
+// node the resolver does not hold refuses the write with the same words whatever the reason; a
+// node the document already named is not resolved again, and a document no issue holds names none.
+func TestOnlyTheRequirementNodesAWriteAddsAreResolved(t *testing.T) {
+	t.Parallel()
+	parse := func(markdown string) *Node {
+		t.Helper()
+		tree, err := Parse(LineFeeds(markdown))
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		return tree
+	}
+	first := "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+	second := "dispatch://requirement/5d1c9f0e-8a2b-4c3d-9e4f-a0b1c2d3e4f5"
+	task := func(serves string) string { return ":::plan_task{#t1 serves=\"" + serves + "\"}\nDo the work.\n:::\n" }
+	prior, tree := parse(task(first)), parse(task(first+" "+second))
+	var asked [][]string
+	resolve := func(issue string, held ...string) func([]string) (string, map[string]bool, error) {
+		return func(ids []string) (string, map[string]bool, error) {
+			asked = append(asked, ids)
+			found := map[string]bool{}
+			for _, id := range held {
+				found[id] = true
+			}
+			return issue, found, nil
+		}
+	}
+	err := CheckRequirementNodes(tree, prior, resolve("CORE-1"))
+	if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), "CORE-1") || strings.Contains(err.Error(), first) {
+		t.Errorf("a new node the resolver does not hold: %v, want a block pointer refusal naming %s and CORE-1 alone", err, second)
+	}
+	if want := [][]string{{second[len("dispatch://requirement/"):]}}; !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("the resolver was asked %q, want %q: the new node alone, once", asked, want)
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("CORE-1", second[len("dispatch://requirement/"):])); err != nil {
+		t.Errorf("a new node of the issue: %v, want none", err)
+	}
+	asked = nil
+	if err := CheckRequirementNodes(prior, prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
+		t.Errorf("an unchanged node: %v after %d reads, want no refusal and no read", err, len(asked))
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("")); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "no issue") {
+		t.Errorf("a document no issue holds: %v, want a refusal that says no issue holds it", err)
 	}
 }
 

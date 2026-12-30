@@ -175,6 +175,36 @@ test("the Go schema's table of block[] values is the same table", async () => {
   expect(JSON.parse(await Bun.file(path).text())).toEqual([...DISPATCH_BLOCK_POINTER_VALUES]);
 });
 
+test("a plan task's serves names a requirement of a conversation tree by its address, and no other attribute does", () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const reading = (type: string, attribute: string) => ({
+    type,
+    attribute,
+    attrs: undefined,
+    issueTreeCreatableSince: undefined,
+  });
+  const rows: readonly (readonly [string, string, string, string, boolean])[] = [
+    ["a requirement of a conversation tree", "plan_task", "serves", node, true],
+    ["a requirement block and a requirement node", "plan_task", "serves", `dispatch://CORE-1/spec#b-r1 ${node}`, true],
+    ["a uuid in upper case", "plan_task", "serves", "dispatch://requirement/0B7E2A52-4C4F-4F3E-9D55-2F1A8F6F0C10", false],
+    ["a uuid without its hyphens", "plan_task", "serves", "dispatch://requirement/0b7e2a524c4f4f3e9d552f1a8f6f0c10", false],
+    ["a uuid in braces", "plan_task", "serves", "dispatch://requirement/{0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10}", false],
+    ["no uuid", "plan_task", "serves", "dispatch://requirement/r1", false],
+    ["a check node", "plan_task", "serves", "dispatch://check/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10", false],
+    ["one node twice", "plan_task", "serves", `${node} ${node}`, false],
+    ["a check block's serves", "check", "serves", node, false],
+    ["a plan task's needs", "plan_task", "needs", node, false],
+  ];
+  for (const [why, type, attribute, value, ok] of rows) {
+    expect(blockPointerValueProblem(value, reading(type, attribute)) === undefined, why).toBe(ok);
+    expect(parseBlockPointerValue(value, reading(type, attribute)) !== undefined, why).toBe(ok);
+  }
+  expect(parseBlockPointerValue(node)).toBeUndefined();
+  const problem = blockPointerValueProblem("dispatch://requirement/r1", reading("plan_task", "serves"));
+  expect(problem).toContain("dispatch://requirement/<uuid>");
+  expect(problem).toContain("dispatch://<ISSUE>/spec#b-<id>");
+});
+
 test.each([...DISPATCH_TYPED_BLOCK_ID_SPELLINGS])("writes typed block id %p", (row) => {
   expect(typedBlockIdAttribute(row.id)).toBe(row.written);
 });

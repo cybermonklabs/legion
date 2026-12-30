@@ -11285,14 +11285,15 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, and says when it was not read", async () => {
-    const request = async (coverage: readonly string[], unread = false) => {
+  test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, says when it was not read, and asks for requirement blocks only on an issue that does not work in its conversation tree", async () => {
+    const request = async (coverage: readonly string[], unread = false, tree?: boolean) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
+            ...(tree === undefined ? {} : { conversation_nodes: tree }),
             artifacts: [
               {
                 id: "artifact-42",
@@ -11359,6 +11360,17 @@ describe("executeDispatchTool", () => {
     expect(unread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
+    expect(await request(["r1 has no check"], false, false)).toEndWith(
+      `\nCoverage of spec.md: r1 has no check. ${advice}`
+    );
+    const tree = await request(["the spec marks no requirements"], false, true);
+    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
+    expect(tree).not.toContain("requirement block");
+    const treeUnread = await request([], true, true);
+    expect(treeUnread).toEndWith(
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
+    );
+    expect(treeUnread).not.toContain("requirement block");
   });
 
   test("dispatch_request_approval says a repeat changed nothing and quotes the open request's question", async () => {

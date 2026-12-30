@@ -297,6 +297,27 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
   expect(getReferences).not.toHaveBeenCalled();
 });
 
+test("a task that serves a requirement of the conversation tree shows its address beside the requirement blocks, and asks no name for it", async () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "serves", value: `dispatch://CORE-1/spec#b-r1 ${node}` }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const task = within(await screen.findByTestId("plan-task"));
+  const serves = within(task.getByTestId("plan-task-serves"));
+  await serves.findByRole("link", { name: "Every issue page shows a Plan tab." });
+  expect(serves.getByText(node)).toBeTruthy();
+  expect(names.mock.calls.flat(2)).not.toContain(node);
+});
+
 test("the plan review's approval shows on the tab", async () => {
   renderTab(
     plan({

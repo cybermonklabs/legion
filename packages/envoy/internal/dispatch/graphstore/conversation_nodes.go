@@ -599,6 +599,34 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
+// RequirementsOfIssue answers which of ids name a requirement of issue's conversation tree that is
+// not deleted: one of the issue's project, which every reader of the project sees, whose newest
+// of_issue to issue is asserted.
+func RequirementsOfIssue(ctx context.Context, q store.Queryer, issue string, ids []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		select n.id from graph_nodes n
+		join issues i on i.key = $2 and i.project_key = n.project_key
+		where n.kind = '`+KindRequirement+`' and n.id = any($1::text[]) and n.state <> '`+StateGone+`'
+		  and n.visibility = '`+VisibilityProject+`' and coalesce(cardinality(n.parties), 0) = 0
+		  and coalesce((
+			select t.asserted from graph_tuples t
+			where t.from_kind = n.kind and t.from_id = n.id and t.kind = '`+TupleOfIssue+`'
+			  and t.to_kind = '`+KindIssue+`' and t.to_id = $2
+			order by t.seq desc limit 1), false)`, ids, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", issue, err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", issue, err)
+	}
+	held := make(map[string]bool, len(found))
+	for _, id := range found {
+		held[id] = true
+	}
+	return held, nil
+}
+
 var requirementOfIssueSQL = `exists (
 		select 1 from graph_nodes q
 		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'

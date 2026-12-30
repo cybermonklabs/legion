@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch request-approval` no longer tells an agent to mark requirement blocks in the
+  Verification document on an issue whose conversation tree holds its requirements.
+time: 2026-12-30T13:43:52Z
+custom:
+  Issue: INFRA-1253
