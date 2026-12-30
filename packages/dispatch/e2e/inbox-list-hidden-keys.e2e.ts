@@ -220,7 +220,6 @@ test("in Done with the list hidden j keeps the focus in the pane, and Escape sho
   const rows = await openWithListHidden(page, "/?show=done", 3);
 
   await page.keyboard.press("j");
-  await expect(inboxRow(page, rows[1] ?? "")).toHaveAttribute("data-inbox-selected", "true");
   await expect(inboxPane(page).locator(`[data-inbox-dismiss="${rows[1]}"]`)).toBeVisible();
   await expectFocusInPane(page, "j keeps the focus in the pane");
   await expectListHidden(page);

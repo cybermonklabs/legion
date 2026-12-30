@@ -1923,7 +1923,10 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
-  const paneAlone = () => mode === "columns" && listHidden && paneRef.current !== null;
+  const paneAlone = () =>
+    mode === "columns" &&
+    listHidden &&
+    (paneRef.current !== null || presented.current.length > 0);
   const hideList = (hidden: boolean) =>
     keepThePlaceAcross(paneScroller(), () => flushSync(() => setListHidden(hidden)));
   const showHiddenList = () => {
@@ -3480,8 +3483,9 @@ function InboxBody({
   // (`openRowTaken`), so a landing the bar's press owes waits for the next row's view and lands on
   // its scroller.
   /** The row open in the reading view, by id, while the view stands in the list's place (`mode`
-   *  is `reading`), else undefined. */
-  const barOpenRow = mode === "reading" ? paneSelection.id : undefined;
+   *  is `reading`, or the reader has hidden the list), else undefined. */
+  const barOpenRow =
+    mode === "reading" || (mode === "columns" && listHidden) ? paneSelection.id : undefined;
   /** The open row whose name a press of the reader's made (`leavingNow`) and the names' effect
    *  below ended as the list let its row go, while the selection is still on it and the list does
    *  not draw it; else undefined. The hand-off's one row is the open row, so its name lasts until
@@ -3573,7 +3577,7 @@ function InboxBody({
   /** The list's own stop for the bar's hand-off: the reading view's scroller while a row is open
    *  in it, else the list column. */
   const barStop = (): HTMLElement | null =>
-    barOpenRow === undefined && !paneAlone() ? listScroller.current : paneScroller();
+    barOpenRow === undefined ? listScroller.current : paneScroller();
   /** In the Dismissed view, which draws a window of its loaded rows, has the window draw the loaded
    *  row `id` and lands on its mark once drawn (`MarkedList`'s `drawRow`): shown whole at its
    *  nearest edge, with no scroll of the engine's own, as the hand-off lands a drawn mark. */
@@ -3582,10 +3586,6 @@ function InboxBody({
       const mark = row.querySelector<HTMLElement>(MARK_SELECTOR);
       if (mark !== null && landMarkedControl(mark, bulkBarRef.current)) onLand?.(mark);
     });
-  const takeBarHandOff = () => {
-    const target = paneSelection.takeHandOff();
-    return paneAlone() ? undefined : target;
-  };
   // The bar's Snooze settles after the reading view and column have answered the commit.
   useLayoutEffect(paneSelection.settleBarSnooze);
   // An earlier Dismiss refusal does not decide the landing of a later Snooze.
@@ -3598,12 +3598,12 @@ function InboxBody({
     // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
     // view would be one of the question's own options.
     control: (id) =>
-      barOpenRow === undefined && !paneAlone()
+      barOpenRow === undefined
         ? (listedRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
         : null,
     // Below the column's width with a row open, the window is not the list the reader sees: the
     // reading view stands in its place, and its one row has no mark to land on.
-    drawRow: barOpenRow === undefined && done && !paneAlone() ? drawDismissedRow : undefined,
+    drawRow: barOpenRow === undefined && done ? drawDismissedRow : undefined,
     lastMarked,
     leaving: (id) => leavingNow(id) || id === openRowTaken.current,
     list: barStop,
@@ -3611,7 +3611,7 @@ function InboxBody({
     pressRefused: barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
     row: barOpenRow === undefined ? undefined : barReadingView,
     shown: bulkBarShown,
-    takeHandOff: takeBarHandOff,
+    takeHandOff: paneSelection.takeHandOff,
   });
 
   // The bar's Snooze is held from its pick through the commit after its write's answer
@@ -4322,7 +4322,7 @@ function InboxBody({
       // Else the hand-off above lands by its own rule, and the list's own stop (`barStop`) is the
       // last place the focus can go.
       returnFocus={() =>
-        landAtPlace.land(takeBarHandOff()) ? null : focusListStop(barStop())
+        landAtPlace.land(paneSelection.takeHandOff()) ? null : focusListStop(barStop())
       }
       // The Inbox's own property, which its list reads for its end room: never the List's.
       roomProperty={INBOX_SELECTION_BAR_TOP_PROPERTY}
@@ -4654,6 +4654,7 @@ function InboxBody({
                               ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
                               : "row-start-3"
                           } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""} ${listGone ? "w-full max-w-[808px] justify-self-center" : ""}`}
+                          data-inbox-reading-row={listGone ? rowId(subject) : undefined}
                           onBlur={forgetPaneReturn}
                           onFocusCapture={(event) => {
                             if (
