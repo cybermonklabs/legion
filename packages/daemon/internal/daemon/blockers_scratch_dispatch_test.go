@@ -516,20 +516,20 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return launch.Claim != ""
 	})
 	registerLaunch(t, d, launch)
-	var ranBlocker, held struct {
+	var blockerFlow, childFlow struct {
 		Plan  *struct{} `json:"plan"`
 		Tasks []struct {
 			Role  string `json:"role"`
 			Ready bool   `json:"ready"`
 		} `json:"tasks"`
 	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+blocked+"/workflow", nil, &ranBlocker)
-	if ranBlocker.Plan == nil {
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+blocked+"/workflow", nil, &blockerFlow)
+	if blockerFlow.Plan == nil {
 		t.Fatalf("Dispatch shows no plan of %s, which Legion took into work before a person closed it; want the plan Legion selected", blocked)
 	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, &held)
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, &childFlow)
 	planners := 0
-	for _, task := range held.Tasks {
+	for _, task := range childFlow.Tasks {
 		if task.Role != string(claim.RolePlanner) {
 			continue
 		}
