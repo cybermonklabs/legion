@@ -2465,13 +2465,16 @@ impl World {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |change: &races::Change| spans.who_changed(change, target);
         let mut found: BTreeMap<String, Gap> = BTreeMap::new();
+        // For the log: how often by the changes in one directory, with one of them.
+        let mut dirs: BTreeMap<(&'static str, Vec<u8>), (usize, String)> = BTreeMap::new();
         let mut strike = |path: &[u8], kind: u8, key: &[u8], unit: String| {
             let named = self.named(path);
             if self.is_left_out(question(kind), &named) {
                 return;
             }
             let what = answer::text(if key.starts_with(b"\0") { path } else { key });
-            races::log(format_args!("{rule:?}\t{}\t{unit}\t{named}\t{}\t{what}", spans.name(target), question(kind)));
+            let dir = split(if key.starts_with(b"\0") { path } else { key }).0.to_vec();
+            dirs.entry((question(kind), dir)).or_insert_with(|| (0, format!("{named}\t{unit}\t{what}"))).0 += 1;
             found.entry(unit).or_insert_with_key(|unit| match unit.is_empty() {
                 true => {
                     let what = format!("what belongs to no unit changed {what} while this one ran");
@@ -2511,6 +2514,10 @@ impl World {
         }
         for (name, unit) in all.numbers(&beside) {
             strike(&name, FILE, &name, unit);
+        }
+        for ((kind, dir), (times, one)) in dirs {
+            let name = spans.name(target);
+            races::log(format_args!("{rule:?}\t{name}\t{kind}\t{}\t{times}\t{one}", answer::text(&dir)));
         }
         found.into_values().collect()
     }
