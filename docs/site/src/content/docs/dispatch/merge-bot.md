@@ -638,8 +638,9 @@ each later push's send budget from its own intent time, and a concluded-run verd
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time and completion time. Another process's progress prevents a
-stale stall result. Other transitions compare their expected phase. A lost conditional build
+SHA, push number, run, send time, completion time, and the number of the push's stored lost works
+and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
+included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
 write requests a fresh state read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
