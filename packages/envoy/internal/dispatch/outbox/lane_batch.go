@@ -36,10 +36,9 @@ func (d Deps) laneWindow() int {
 // copy the stream has not committed yet, where a single publish answers that the message is still in
 // process. So does a send on another form of its destination's name: a single publish of it carries
 // the old form's message id (publishCopy) and a batch the id of the subject as it is, so a stopped
-// batch's rest, sent again alone, would be stored twice. A copy that Dispatch's form cannot name goes
-// alone too, since the send of it writes its own warning (warnNoForm).
+// batch's rest, sent again alone, would be stored twice.
 func (s *chainSend) batchable() bool {
-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" && s.dest.unnamed == nil &&
+	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
 		(s.after == nil || s.after.passed()) && !s.event.mayBeSent &&
 		subjectnames.OldForm(s.dest.subject) == s.dest.subject
 }

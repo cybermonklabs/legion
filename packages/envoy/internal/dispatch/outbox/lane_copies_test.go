@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -218,13 +220,13 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing.T) {
-	const unnameable = "lane~reader"
+	unnameable := strings.Repeat("s", native.NativeSessionIDMaxBytes+1)
 	for _, tc := range []struct {
 		name, session, subject string
-		warned                 bool
+		onForm                 bool
 	}{
-		{"on the form", laneReader, "notifications.dispatch.agent.TT." + laneReader, false},
-		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), true},
+		{"on the form", laneReader, "notifications.dispatch.agent.TT." + laneReader, true},
+		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Recorder
@@ -246,12 +248,15 @@ func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing
 				}
 			}
 			ids := laneEventIDs(written)
-			want := map[string][]string{laneSubjects()[0]: ids, laneSubjects()[1]: ids}
-			if !reflect.DeepEqual(batched, want) {
-				t.Errorf("the fast batches hold %v, want each event on the issue's subjects alone: %v", batched, want)
+			want, wantAlone := map[string][]string{laneSubjects()[0]: ids, laneSubjects()[1]: ids}, ids
+			if !tc.onForm {
+				want[tc.subject], wantAlone = ids[1:], ids[:1]
 			}
-			if alone := scene.singlesOn(laneMark{}, tc.subject); !slices.Equal(alone, ids) {
-				t.Errorf("the copies of events %v went alone on %s, want %v", alone, tc.subject, ids)
+			if !reflect.DeepEqual(batched, want) {
+				t.Errorf("the fast batches hold %v, want %v", batched, want)
+			}
+			if alone := scene.singlesOn(laneMark{}, tc.subject); !slices.Equal(alone, wantAlone) {
+				t.Errorf("the copies of events %v went alone on %s, want %v", alone, tc.subject, wantAlone)
 			}
 			var warned []string
 			for _, record := range logged.Records() {
@@ -263,7 +268,7 @@ func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing
 				})
 			}
 			var wantWarned []string
-			if tc.warned {
+			if !tc.onForm {
 				for _, event := range written {
 					wantWarned = append(wantWarned, events.EnvelopeEventID(event.ID))
 				}

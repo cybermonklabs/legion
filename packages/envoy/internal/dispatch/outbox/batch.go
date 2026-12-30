@@ -514,9 +514,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			if send.dest.unnamed != nil {
-				warnNoForm(routed.EventID, send.dest.subject, send.dest.unnamed)
-			}
 			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
@@ -707,6 +704,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.launchedAhead = false
 		if err == nil && send.published != "" {
 			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+			if send.dest.unnamed != nil {
+				warnNoForm(send.event.item.EventID, send.dest.subject, send.dest.unnamed)
+			}
 		}
 		settle(index, err)
 	}
