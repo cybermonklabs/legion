@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1606,9 +1607,9 @@ func requireCrossPageCommentHydration(t *testing.T, response *httptest.ResponseR
 	t.Helper()
 	page := apitest.DecodeBody[struct {
 		Items []struct {
-			ID               string                      `json:"id"`
-			QuestionDocument *string                     `json:"question_document"`
-			ReplyBlock       *core.ReplyBlockReadForTest `json:"reply_block"`
+			ID               string                       `json:"id"`
+			QuestionDocument *string                      `json:"question_document"`
+			ReplyBlock       *displaymodel.ReplyBlockRead `json:"reply_block"`
 		} `json:"items"`
 	}](t, response)
 	found := make(map[string]bool)
@@ -1661,7 +1662,7 @@ func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
 			}
-			answered := apitest.DecodeBody[core.PageForTest[core.ShapedCommentForTest]](t, response).Items
+			answered := apitest.DecodeBody[core.PageForTest[displaymodel.ShapedComment]](t, response).Items
 			page := apitest.DecodeBody[commentsPage](t, response)
 			want := list.ids[min(offset, len(list.ids)):min(offset+limit, len(list.ids))]
 			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
@@ -1697,7 +1698,7 @@ func costOf(reads apitest.RequestReads) commentPageCost {
 	return commentPageCost{reads.Custom.Heap(commentsTable), reads.Generic.Heap(commentsTable)}
 }
 
-func commentPageOverreads(reads apitest.RequestReads, statement string, answered []core.ShapedCommentForTest, limit int) []string {
+func commentPageOverreads(reads apitest.RequestReads, statement string, answered []displaymodel.ShapedComment, limit int) []string {
 	beside := 0
 	for _, row := range answered {
 		if row.ReplyTo != nil {
@@ -1838,12 +1839,12 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			target := fmt.Sprintf("%s?limit=%d&offset=%d", listed.path, limit, offset)
 			response, reads := rig.Read(t, target, "alice")
 			apitest.WantStatus(t, "read "+target, response, http.StatusOK)
-			answered := apitest.DecodeBody[core.PageForTest[core.ShapedCommentForTest]](t, response)
+			answered := apitest.DecodeBody[core.PageForTest[displaymodel.ShapedComment]](t, response)
 			if answered.Total != listed.size || len(answered.Items) != limit {
 				t.Fatalf("%s: a total of %d and %d comments, want %d and %d", listed.name, answered.Total, len(answered.Items), listed.size, limit)
 			}
 			onPage := func(id *string) bool {
-				return id != nil && slices.ContainsFunc(answered.Items, func(row core.ShapedCommentForTest) bool { return row.ID == *id })
+				return id != nil && slices.ContainsFunc(answered.Items, func(row displaymodel.ShapedComment) bool { return row.ID == *id })
 			}
 			reply, quote := answered.Items[4], answered.Items[6]
 			if reply.ReplyTo == nil || onPage(reply.ReplyTo) {
@@ -1902,7 +1903,7 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	target := fmt.Sprintf("%s?artifact=%s&limit=%d&offset=100", filtered.path, *filtered.spec, limit)
 	response, reads := rig.Read(t, target, "alice")
 	apitest.WantStatus(t, "read "+target, response, http.StatusOK)
-	if answered := apitest.DecodeBody[core.PageForTest[core.ShapedCommentForTest]](t, response); answered.Total != shorter/5 || len(answered.Items) != limit {
+	if answered := apitest.DecodeBody[core.PageForTest[displaymodel.ShapedComment]](t, response); answered.Total != shorter/5 || len(answered.Items) != limit {
 		t.Fatalf("%s: a total of %d and %d comments, want %d and %d", target, answered.Total, len(answered.Items), shorter/5, limit)
 	}
 	reads.Log(t, target)

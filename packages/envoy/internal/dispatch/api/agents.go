@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -36,7 +37,7 @@ type agentActivity struct {
 }
 
 func agentAnswerRow(session envoy.Session, kept agentActivity) core.AgentResponse {
-	return core.AgentResponse{Session: core.HostedSession(session), OpenAsks: kept.openAsks, LastActivity: core.TimestampPtr(kept.lastActivity)}
+	return core.AgentResponse{Session: core.HostedSession(session), OpenAsks: kept.openAsks, LastActivity: apiform.TimestampPtr(kept.lastActivity)}
 }
 
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {

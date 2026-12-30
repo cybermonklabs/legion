@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,10 +38,6 @@ const (
 	frozenRestampClosedAt = `
 				update issues set closed_at = clock_timestamp() where key = $1 and closed_at is not null returning closed_at
 			`
-	frozenAskWording = `
-	update asks a
-	set (question, options, multiple, urgency) = ($2, $3::jsonb, $4, $5)
-	where a.id = $1::uuid`
 )
 
 const (
@@ -383,22 +378,6 @@ func projectionAskRows() []projectionRow {
 				apitest.WantStatus(t, "reword the asker's first ask", apitest.SessionRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+rig.askerAsks[0], map[string]any{
 					"question": "The asker's first, reworded?", "actor": map[string]any{"kind": "session", "id": projectionAsker},
 				}), http.StatusOK)
-			},
-		},
-		{
-			name: "the decided-wording restoration's write of an ask's wording (docs/decided_wording.go)",
-			write: func(t *testing.T, rig *projectionRig) {
-				if tag, err := rig.database.Pool.Exec(ctx, frozenAskWording, rig.askerAsks[0], "The decided wording?", []byte(`[]`), false, "high"); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("restore the decided wording: %d rows, %v", tag.RowsAffected(), err)
-				}
-			},
-		},
-		{
-			name: "the graph census' backfill, which marks every ask row of the release before (graphcensus.BackfillAsks)",
-			write: func(t *testing.T, rig *projectionRig) {
-				if _, err := graphcensus.BackfillAsks(ctx, rig.database); err != nil {
-					t.Fatalf("backfill the asks' nodes: %v", err)
-				}
 			},
 		},
 		{

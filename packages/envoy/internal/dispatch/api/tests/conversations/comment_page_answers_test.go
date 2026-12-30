@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func requireCommentPageLive(t *testing.T, served *api.ServerForTest, owned core.OwnerForTest, who model.Actor, offset int, what string) core.ShapedCommentForTest {
+func requireCommentPageLive(t *testing.T, served *api.ServerForTest, owned core.OwnerForTest, who model.Actor, offset int, what string) displaymodel.ShapedComment {
 	t.Helper()
 	ctx := context.Background()
 	live, err := api.ServerLoadOwnerCommentsForTest(served, ctx, api.ServerDepsForTest(served).Store.Pool, core.EveryReaderForTest, who, owned, "")
@@ -32,7 +34,7 @@ func requireCommentPageLive(t *testing.T, served *api.ServerForTest, owned core.
 		want, _ := json.Marshal(live[offset])
 		t.Fatalf("after %s, page %d as %s differs from the whole list (scope included): total %d/%d\npage: %s\nlist: %s", what, offset, who.ID, listed.Total, len(live), got, want)
 	}
-	return core.NewShapedComment(listed.Items[0], false)
+	return texttrees.NewShapedComment(listed.Items[0], false)
 }
 
 func TestColdCommentPagesKeepDirectAskQuoteScopeAndAdmissionSeparate(t *testing.T) {

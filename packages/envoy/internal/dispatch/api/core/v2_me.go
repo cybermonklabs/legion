@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -54,22 +57,22 @@ func AgentMark(session string, state UserAgentState) MarkV2 {
 }
 
 func StoredDocumentMark(id string, version int, readAt time.Time) MarkV2 {
-	return MarkV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(TimestampValue(readAt))}
+	return MarkV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(apiform.Timestamp(readAt))}
 }
 
 func StoredThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, version int64) MarkV2 {
 	return MarkV2{
-		Kind: "thread", ID: id, ReadThrough: new(TimestampValue(readThrough)),
-		Dismissed: new(dismissedAt != nil), DismissedAt: TimestampPtr(dismissedAt), Version: &version,
+		Kind: "thread", ID: id, ReadThrough: new(apiform.Timestamp(readThrough)),
+		Dismissed: new(dismissedAt != nil), DismissedAt: apiform.TimestampPtr(dismissedAt), Version: &version,
 	}
 }
 
 func StoredMessageMark(id string, dismissedAt time.Time) MarkV2 {
-	return MarkV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(TimestampValue(dismissedAt))}
+	return MarkV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(apiform.Timestamp(dismissedAt))}
 }
 
 func StoredAskMark(id string, snoozedUntil time.Time) MarkV2 {
-	return MarkV2{Kind: "ask", ID: id, SnoozedUntil: new(TimestampValue(snoozedUntil))}
+	return MarkV2{Kind: "ask", ID: id, SnoozedUntil: new(apiform.Timestamp(snoozedUntil))}
 }
 
 func defaultMark(kind, id string) MarkV2 {
@@ -94,9 +97,10 @@ const (
 		where login = $1 and thread_id::text = $2`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
 		where login = $1 and message_id::text = $2`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ask_id::text = $2`
 )
+
+var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+	where s.login = $1 and s.ask_id::text = $2`
 
 func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind, id string) ([]MarkV2, error) {
 	if kind == "agent" {
