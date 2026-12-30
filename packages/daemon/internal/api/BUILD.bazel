@@ -235,6 +235,7 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
+    shared = True,
     tags = ["x86_64"],
     tools = ["jj"],
 )
