@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,6 +100,16 @@ func (s *Postgres) LandOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWr
 		return fmt.Errorf("land the status write of %s at sequence %d at %d: %w", asker.Issue, asker.ReadingSeq, landedSeq, err)
 	}
 	return nil
+}
+
+func OwnWriteLanded(ctx context.Context, s Store, tx pgx.Tx, issue, status string, readFrom int64) (bool, error) {
+	askers, err := s.OwnWriteAskersBelow(ctx, tx, issue, math.MaxInt64)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(askers, func(asker OwnWriteAsker) bool {
+		return asker.Status == status && asker.LandedSeq > 0 && asker.ReadingSeq >= readFrom
+	}), nil
 }
 
 func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error) {

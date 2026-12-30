@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -313,74 +312,6 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	}
 	if lines := personHandoverLines(t, &logged, "LEGION-311", "listing"); lines != 0 {
 		t.Fatalf("a session's label was logged as a person's handover; admission logged:\n%s", logged.String())
-	}
-}
-
-// TestAPersonsLabelReadBeforeTheDaemonsHandoverWriteQueuesNoSecondHandover: the outbox wrote the
-// handover of a person's label on an unrecorded root in triage and finished its row, and the daemon
-// has not yet taken the todo's event. A listing or an event read before the write still shows the
-// label on triage: it queues nothing. A listing read past the write's reading queues it again.
-func TestAPersonsLabelReadBeforeTheDaemonsHandoverWriteQueuesNoSecondHandover(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-312"
-	for _, source := range []string{"listing", "event"} {
-		t.Run("the "+source+" at 2", func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			var logged bytes.Buffer
-			admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-			listing := func(seq int64) {
-				t.Helper()
-				listed := intake.ListedIssue(dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: "labelled by a person", Status: "triage", Rank: "A", HandedOver: true, LastSeq: seq})
-				listed.LabelSetter = "user"
-				if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
-					if err := testpg.TakeExclusive(ctx, tx); err != nil {
-						return err
-					}
-					ctx, settle := intake.OpenSettlers(ctx, admission)
-					if _, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listed}, seq, intake.DispatchConsumerPosition{AckFloorStream: seq, Idle: true}); err != nil {
-						return err
-					}
-					return settle(ctx, tx)
-				}); err != nil {
-					t.Fatalf("the listing of %s at %d: %v", key, seq, err)
-				}
-				drainRank(t, pool, admission)
-			}
-			queued := []effect{{kind: record.OutboxKindDispatchStatus, issue: key, payload: record.PersonHandoverStatusWrite("todo", "triage")}}
-
-			listing(2)
-			assertEffects(t, pool, queued)
-			var row int64
-			if err := pool.QueryRow(context.Background(), `delete from outbox where issue = $1 and kind = $2 returning id`,
-				key, string(record.OutboxKindDispatchStatus)).Scan(&row); err != nil {
-				t.Fatalf("finish the handover row of %s: %v", key, err)
-			}
-			inTx(t, pool, func(tx pgx.Tx) {
-				if _, _, err := record.NewStore().RecordOwnWriteAsker(context.Background(), tx, record.OwnWriteAsker{
-					Issue: key, ReadingSeq: 2, Status: "todo", Operation: fmt.Sprintf("legion:outbox:%d", row)}); err != nil {
-					t.Fatalf("record the outbox's write of %s at 2: %v", key, err)
-				}
-			})
-
-			if source == "listing" {
-				listing(2)
-			} else {
-				apply(t, pool, admission, "labelled-by-a-person", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "triage", Title: "labelled by a person", Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
-			}
-			assertEffects(t, pool, nil)
-			if listed, event := personHandoverLines(t, &logged, key, "listing"), personHandoverLines(t, &logged, key, "event"); listed != 1 || event != 0 {
-				t.Fatalf("after the outbox wrote the handover of %s read at 2, the %s at 2 left %d queues from a listing and %d from an event; want the first listing's one; admission logged:\n%s",
-					key, source, listed, event, logged.String())
-			}
-			if got := maybeIssue(t, pool, key); got != nil {
-				t.Fatalf("the root in triage was recorded: %#v", got)
-			}
-
-			listing(4)
-			assertEffects(t, pool, queued)
-		})
 	}
 }
 

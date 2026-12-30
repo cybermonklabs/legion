@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -768,8 +767,8 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key stri
 	if err != nil || pending {
 		return err
 	}
-	written, err := a.ownTodoWriteSince(ctx, tx, key, seq, source)
-	if err != nil || written {
+	landed, err := a.ownTodoLanded(ctx, tx, key, seq, source)
+	if err != nil || landed {
 		return err
 	}
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
@@ -1432,14 +1431,11 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 	return a.summaryOutdated(summary, applied), nil
 }
 
-func (a *Admission) ownTodoWriteSince(ctx context.Context, tx pgx.Tx, key string, seq int64, source string) (bool, error) {
-	writes, err := a.store.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
+func (a *Admission) ownTodoLanded(ctx context.Context, tx pgx.Tx, key string, seq int64, source string) (bool, error) {
+	covered, err := record.OwnWriteLanded(ctx, a.store, tx, key, "todo", seq)
 	if err != nil {
 		return false, fmt.Errorf("read the daemon's own status writes of %s: %w", key, err)
 	}
-	covered := slices.ContainsFunc(writes, func(write record.OwnWriteAsker) bool {
-		return write.Status == "todo" && write.LandedSeq > 0 && write.ReadingSeq >= seq
-	})
 	if !covered {
 		return false, nil
 	}

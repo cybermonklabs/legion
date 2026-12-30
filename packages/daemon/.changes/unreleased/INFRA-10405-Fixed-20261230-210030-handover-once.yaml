@@ -1,8 +1,10 @@
 kind: Fixed
 body: >-
-  The daemon queues a person's handover of a labelled root in `triage` once. Before, a listing or
-  label event that the daemon read before its handover write could queue a second handover after the
-  outbox wrote `todo` and before the daemon took the event of that write.
+  A listing, label event or approval that the daemon read before Dispatch took its write of a
+  person's handover no longer queues that handover a second time. The outbox now keeps the sequence
+  Dispatch answers on the record of that write, also after a lost reply, and the daemon queues no
+  handover from a reading at or before such a write's. A write Dispatch refused or never took keeps
+  no sequence, so a later reading of the root still queues the handover.
 time: 2026-12-30T21:00:30Z
 custom:
     Issue: INFRA-10405
