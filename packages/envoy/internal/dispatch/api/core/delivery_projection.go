@@ -114,6 +114,7 @@ func (s *Server) ProjectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		return answer, nil
 	}
 	texts := deliveryMeasuresText(&answer.Measures)
+	var jobs []*string
 	answer.PRs = slices.Clone(answer.PRs)
 	var from IssueKeyProjection
 	for i := range answer.PRs {
@@ -125,11 +126,11 @@ func (s *Server) ProjectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		run := &answer.Runs[i]
 		run.FailedJobs = slices.Clone(run.FailedJobs)
 		for j := range run.FailedJobs {
-			texts = append(texts, &run.FailedJobs[j].Name)
+			jobs = append(jobs, &run.FailedJobs[j].Name)
 		}
 		if run.RootFailingJob != nil {
 			run.RootFailingJob = new(*run.RootFailingJob)
-			texts = append(texts, &run.RootFailingJob.Name)
+			jobs = append(jobs, &run.RootFailingJob.Name)
 		}
 		run.PRs = slices.Clone(run.PRs)
 		for j := range run.PRs {
@@ -164,7 +165,7 @@ func (s *Server) ProjectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		answer.Freshness.LastError = new(*answer.Freshness.LastError)
 		texts = append(texts, answer.Freshness.LastError)
 	}
-	if err := s.ProjectRelationshipText(ctx, s.Deps.Store.Pool, texts, nil); err != nil {
+	if err := s.ProjectRelationshipText(ctx, s.Deps.Store.Pool, texts, jobs); err != nil {
 		return deliveryTimelineWithMeasures{}, err
 	}
 	if err := from.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
@@ -198,28 +199,29 @@ func (s *Server) ProjectDeliveryPipeline(ctx context.Context, answer deliveryPip
 	if !ViewerHidesRows(ctx) {
 		return answer, nil
 	}
-	texts := []*string{&answer.ProductionApply.Job}
+	jobs := []*string{&answer.ProductionApply.Job}
 	if answer.StagingE2E != nil {
 		answer.StagingE2E = new(*answer.StagingE2E)
-		texts = append(texts, &answer.StagingE2E.Job)
+		jobs = append(jobs, &answer.StagingE2E.Job)
 	}
 	if answer.StagingApply != nil {
 		answer.StagingApply = new(*answer.StagingApply)
-		texts = append(texts, &answer.StagingApply.Job)
+		jobs = append(jobs, &answer.StagingApply.Job)
 	}
 	answer.PRChecks.SlowestJobs = slices.Clone(answer.PRChecks.SlowestJobs)
 	for i := range answer.PRChecks.SlowestJobs {
-		texts = append(texts, &answer.PRChecks.SlowestJobs[i].Name)
+		jobs = append(jobs, &answer.PRChecks.SlowestJobs[i].Name)
 	}
 	answer.PRChecks.FailingJobs = slices.Clone(answer.PRChecks.FailingJobs)
 	for i := range answer.PRChecks.FailingJobs {
-		texts = append(texts, &answer.PRChecks.FailingJobs[i].Name)
+		jobs = append(jobs, &answer.PRChecks.FailingJobs[i].Name)
 	}
+	var texts []*string
 	if answer.Freshness.LastError != nil {
 		answer.Freshness.LastError = new(*answer.Freshness.LastError)
 		texts = append(texts, answer.Freshness.LastError)
 	}
-	if err := s.ProjectRelationshipText(ctx, s.Deps.Store.Pool, texts, nil); err != nil {
+	if err := s.ProjectRelationshipText(ctx, s.Deps.Store.Pool, texts, jobs); err != nil {
 		return deliveryPipelineResponse{}, err
 	}
 	return answer, nil
