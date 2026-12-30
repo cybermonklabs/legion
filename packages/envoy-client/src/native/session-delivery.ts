@@ -26,10 +26,8 @@ import { refusalOf, remember, restore as restoreRefusals, seen } from "./session
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 export function free(state: Session): boolean {
-  let open = 0;
-  for (const { place } of state.row.entries)
-    if (place.kind === "open" && ++open >= state.limits.hostCalls) return false;
-  return open < state.limits.hostCalls;
+  const open = state.row.entries.filter(({ place }) => place.kind === "open");
+  return open.length < state.limits.hostCalls;
 }
 
 export function hasWaiting(state: Session): boolean {
@@ -62,7 +60,7 @@ export function movedStore(turn: Turn): void {
 export function restore(turn: Turn, store: string): void {
   const before = turn.state.mailbox.store;
   update(turn, { mailbox: otherMailbox(turn.state.mailbox, store) });
-  if (before !== undefined && before !== turn.state.mailbox.store) movedStore(turn);
+  if (before !== turn.state.mailbox.store) movedStore(turn);
 }
 
 function refuse(
@@ -88,17 +86,13 @@ function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
     update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
 }
 
-function queue(turn: Turn, items: readonly Queued[]): void {
+function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unknown }>[]): void {
   const named = items
+    .map((item) => ({ key: item.mail.message_id, item }))
     .filter(
       (item) =>
-        !turn.state.row.entries.some(
-          ({ key, place }) =>
-            place.kind !== "gone" &&
-            key === ("gap" in item ? gapKey(item.gap) : item.mail.message_id)
-        )
-    )
-    .map((item) => ({ key: "gap" in item ? gapKey(item.gap) : item.mail.message_id, item }));
+        !turn.state.row.entries.some(({ key, place }) => place.kind !== "gone" && key === item.key)
+    );
   let row = put(
     turn.state.row,
     named,
@@ -160,7 +154,7 @@ export function takeCapabilities(turn: Turn, capabilities: readonly string[]): v
 }
 
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
-  const items: Queued[] = [];
+  const items: Extract<Queued, { readonly mail: unknown }>[] = [];
   for (const mail of copies) {
     if (turn.state.refusals.reasons.has(mail.message_id)) {
       reapply(turn, mail, store);
@@ -194,8 +188,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   const known =
     id !== undefined &&
     (turn.state.refusals.reasons.has(id) ||
-      isComplete(turn.state.mailbox, id) ||
-      turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
+      turn.state.row.entries.some(({ key }) => key === id));
   const before = turn.state.mailbox.store;
   const next = isNext(turn.state.mailbox, copy, {
     firstList: turn.state.follows.firstList,
@@ -208,7 +201,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   update(turn, { mailbox: next.state });
   if (own && "log_id" in copy.copy)
     update(turn, { follows: underLog(turn.state.follows, copy.copy.log_id) });
-  if (before !== undefined && before !== next.state.store) movedStore(turn);
+  if (before !== next.state.store) movedStore(turn);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
     ingest(turn, [copy.copy], copy.mailbox_id);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
@@ -271,12 +264,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
 }
 
 export function give(turn: Turn): void {
-  if (
-    !turn.state.up ||
-    turn.state.mailbox.reading === "none" ||
-    turn.state.end !== undefined ||
-    !free(turn.state)
-  )
+  if (turn.state.mailbox.reading === "none" || turn.state.end !== undefined || !free(turn.state))
     return;
   const result = giveNext(turn.state.row, turn.now);
   update(turn, { row: result.row });
@@ -291,10 +279,6 @@ export function give(turn: Turn): void {
         ? { kind: "gap", gap: item.gap, ...(item.followsSlept ? { followsSlept: true } : {}) }
         : item.item,
   });
-  if (
-    "mail" in item &&
-    item.store === turn.state.mailbox.store &&
-    item.mail.seq > turn.state.atHost
-  )
+  if ("mail" in item && item.mail.seq > turn.state.atHost)
     update(turn, { atHost: item.mail.seq });
 }

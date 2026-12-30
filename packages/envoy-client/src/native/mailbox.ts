@@ -15,6 +15,13 @@ export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
 export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
 
+interface Dropped {
+  readonly id: string;
+  readonly store: string;
+  readonly seq: bigint;
+  readonly since: number;
+}
+
 export interface Mailbox {
   readonly session: string;
   readonly reads: number;
@@ -31,6 +38,7 @@ export interface Mailbox {
     string,
     { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
   >;
+  readonly dropped: readonly Dropped[];
   readonly savedGaps: readonly SessionMailGap[];
   readonly confirmedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
@@ -39,6 +47,7 @@ export interface Mailbox {
   readonly answered?: Spot;
   readonly sentPlace?: bigint;
   readonly isReadOwed?: true;
+  readonly hasNumberAhead?: true;
 }
 
 export interface LiveGate {
@@ -82,6 +91,7 @@ export function newMailbox(session: string): Mailbox {
     passed: [],
     lastHandled: new Map(),
     identities: new Map(),
+    dropped: [],
     savedGaps: [],
     confirmedGaps: [],
     reach: 0n,
@@ -189,7 +199,7 @@ export function isNext(
 } {
   if (!gate.isOwn) return { state, kind: "drop" };
   const { copy, mailbox_id: store } = live;
-  const observed = "message_id" in copy ? hear(state, store, [copy]) : state;
+  const observed = "message_id" in copy ? drop(state, store, [copy]) : state;
   if (state.store === undefined)
     return { state: hearReach(otherMailbox(observed, store), store, copy.seq), kind: "read" };
   if (state.store !== store) {
@@ -240,6 +250,51 @@ function hear(
   return identities === state.identities ? state : { ...state, identities };
 }
 
+function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
+  const answered = state.store === store ? (state.answered?.seq ?? -1n) : -1n;
+  const words = copies
+    .filter(({ message_id: id, seq }) => seq > answered && !isComplete(state, id))
+    .map(({ message_id: id, seq }) => ({ id, store, seq, since: state.reads }));
+  const isAgain = (one: Dropped): boolean =>
+    words.some(({ id, seq }) => one.store === store && one.id === id && one.seq === seq);
+  return {
+    ...hear(state, store, copies),
+    dropped: [...state.dropped.filter((one) => !isAgain(one)), ...words],
+  };
+}
+
+function goOver(state: Mailbox, read: ReadCall, page: SessionMailPage): Mailbox {
+  const from = read.after.get(state.session) ?? -1n;
+  const through = page.through.get(state.session)?.seq ?? from;
+  const isOver = ({ id, store, seq, since }: Dropped): boolean =>
+    store === page.mailbox_id &&
+    (page.copies.some(({ message_id }) => message_id === id) ||
+      (since < read.moment && seq > from && seq <= through));
+  return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
+}
+
+function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
+  return dropped
+    .filter((one) => one.store === store)
+    .reduce<bigint | undefined>(
+      (lowest, { seq }) => (reaches(seq, lowest) ? lowest : seq),
+      undefined
+    );
+}
+
+const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
+  lowest !== undefined && seq >= lowest;
+
+const isFromStartOwed = (state: Mailbox): boolean =>
+  state.reading !== "stands" ||
+  state.otherStores !== undefined ||
+  state.dropped.some(
+    ({ id, store, seq }) =>
+      store === state.store &&
+      seq <= state.number.seq &&
+      !state.passed.some(({ message_id }) => message_id === id)
+  );
+
 export function readWanted(
   state: Mailbox,
   options: {
@@ -255,9 +310,9 @@ export function readWanted(
     return undefined;
   if (isWaiting(state, options.now)) return undefined;
   const checkingStore = state.otherStores !== undefined;
-  const fromPlace = state.reading !== "stands" || checkingStore;
+  const fromPlace = isFromStartOwed(state);
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  const hasUnread = state.hasMore || state.reach > state.number.seq;
+  const hasUnread = state.hasMore || state.hasNumberAhead || state.reach > state.number.seq;
   if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
   return {
     moment: state.reads + 1,
@@ -346,10 +401,10 @@ export function takePage(
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id) ||
     (isOther && after.isFirst === true);
   if (isLate) {
-    let next = hear(ended, page.mailbox_id, page.copies);
+    let next = drop(lowerAnswered(ended, after, page), page.mailbox_id, page.copies);
     if (isOther && !state.leftStores.has(page.mailbox_id)) next = hearOther(next, page.mailbox_id);
     const top = page.copies.reduce((highest, { seq }) => higher(seq, highest), through?.seq ?? 0n);
-    next = hearReach(lowerAnswered(next, after, page), page.mailbox_id, top);
+    next = hearReach(next, page.mailbox_id, top);
     return {
       kind: "stale",
       state: heldBack(renewGaps(next, page), page, now, random),
@@ -382,7 +437,15 @@ export function takePage(
     if (!known.has(copy.message_id)) fresh.push(copy);
     known.add(copy.message_id);
   }
-  const { otherStores, isReadOwed, ...reading } = hear(current, page.mailbox_id, page.copies);
+  const { otherStores, isReadOwed, hasNumberAhead, ...reading } = hear(
+    goOver(current, after, page),
+    page.mailbox_id,
+    page.copies
+  );
+  const isAhead = reading.dropped.some(
+    ({ store, seq, since }) =>
+      store === page.mailbox_id && since >= after.moment && seq > number.seq
+  );
   const next: Mailbox = {
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
@@ -402,6 +465,7 @@ export function takePage(
     ),
     lastHandled: newestHandled(current),
     hasMore,
+    ...(isAhead ? { hasNumberAhead: true } : {}),
   };
   return {
     kind: "page",
@@ -477,7 +541,7 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
     numbers: before?.numbers ?? new Map(),
     completed: byHost || before?.completed === "host" ? "host" : "library",
   });
-  return { ...state, identities };
+  return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
 }
 
 export function isComplete(state: Mailbox, id: string): boolean {
@@ -495,7 +559,9 @@ const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>
 export function standingPlace(state: Mailbox): Spot | undefined {
   if (state.reading === "none") return undefined;
   let place: Spot | undefined;
+  const dropped = lowestDropped(state);
   for (const one of state.passed) {
+    if (reaches(one.seq, dropped)) break;
     if (one.seq > state.number.seq || isUnfinished(state, one)) break;
     place = spotOf(one);
   }
@@ -551,6 +617,7 @@ export function isSafe(
       : state.passed.find(({ seq }) => seq === candidate.seq);
   if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)
     return false;
+  if (reaches(candidate.seq, lowestDropped(state))) return false;
   if (state.passed.some((one) => one.seq <= candidate.seq && isUnfinished(state, one)))
     return false;
   for (const unfinished of row)
@@ -593,8 +660,8 @@ export function acknowledge(
 }
 
 function retire(state: Mailbox, now: number): Mailbox {
-  const isFromStartOwed = state.reading !== "stands" || state.otherStores !== undefined;
-  if (isFromStartOwed || [...state.tries.values()].some((at) => now - at < TRY_MS)) return state;
+  if (isFromStartOwed(state) || [...state.tries.values()].some((at) => now - at < TRY_MS))
+    return state;
   const own = standingPlace(state);
   const { answered, store } = state;
   if (answered === undefined || own === undefined || store === undefined) return state;
