@@ -458,7 +458,11 @@ func routes() []apiRoute {
 		// refused 503 MEMBER_KIND_UNCHECKABLE while that cannot be read from Dispatch. The broker
 		// keeps the kind Dispatch last answered for each person, so while Dispatch does not answer
 		// a person it last answered a full member enrolls as one; a person it last answered a
-		// restricted member, or of whom it keeps no kind, is refused 503.
+		// restricted member, or of whom it keeps no kind, is refused 503. Another key for a live
+		// enrollment's runtime id and slot is refused 409 ALREADY_ENROLLED, except from a pod's own
+		// login for its own pod's enrollment that this login made for the same person or for none:
+		// the broker ends that enrollment as a revoke by the login ends it (enrollment.replaced),
+		// then enrolls the new key, so a pod whose sandbox restarted and lost its key enrolls at once.
 		{http.MethodPost, "/v1/enrollments", launcherAuth((*server).createEnrollment)},
 		// Revoke an enrollment made under the caller's machine credential's operator, or a pod
 		// enrollment the caller's own machine credential made.

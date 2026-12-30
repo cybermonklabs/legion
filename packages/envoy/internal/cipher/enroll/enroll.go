@@ -788,9 +788,11 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	defer tx.Rollback(ctx)
 	var existing Enrollment
 	var live bool
-	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
+	var kind string
+	var subject, operator *string
+	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at), kind, subject, operator from enrollments
 		where launcher_credential_id=$1 and runtime_id=$2 and slot=$3 and revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot).
-		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live)
+		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live, &kind, &subject, &operator)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, true, nil
 	}
@@ -804,7 +806,13 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 		return Enrollment{}, true, tx.Commit(ctx)
 	}
 	if existing.Thumbprint != in.Thumbprint {
-		return Enrollment{}, false, ErrAlreadyEnrolled
+		if !podLoginRetakesItsSlot(cred, in, kind, subject, operator) {
+			return Enrollment{}, false, ErrAlreadyEnrolled
+		}
+		if _, err := s.endEnrollment(ctx, tx, existing.ID.String(), record.LauncherActor(cred.ID.String()), "enrollment.replaced", "its pod enrolled a new key in its slot", endMayCarry); err != nil {
+			return Enrollment{}, false, err
+		}
+		return Enrollment{}, true, tx.Commit(ctx)
 	}
 	if err := tx.QueryRow(ctx, `select projects from enrollments where id=$1`, existing.ID).Scan(&existing.Projects); err != nil {
 		return Enrollment{}, false, err
@@ -814,6 +822,11 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	}
 	in.ID, in.LeaseExpires, in.Existing = existing.ID, existing.LeaseExpires, true
 	return in, false, nil
+}
+
+func podLoginRetakesItsSlot(cred Credential, in Enrollment, kind string, subject, operator *string) bool {
+	return in.Kind == "pod" && kind == "pod" && subject != nil && ownPod(cred, *subject) &&
+		cred.PodUID == in.RuntimeID && loginOperator(operator) == loginOperator(cred.Operator)
 }
 
 type endMode int
