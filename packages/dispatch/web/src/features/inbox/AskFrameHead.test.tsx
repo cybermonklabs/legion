@@ -251,7 +251,9 @@ test("on a phone More stays open and says Assigning until the assign settles, th
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
     await user.click(within(head).getByRole("menuitem", { name: "Assign CORE-1 to me" }));
-    expect(await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })).toBeVisible();
+    expect(
+      await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })
+    ).toBeVisible();
     expect(more).toHaveAttribute("aria-expanded", "true");
 
     save.reject(new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee" }));
