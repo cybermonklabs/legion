@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -84,6 +87,7 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
+	bustest.NoBatches
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
@@ -140,6 +144,8 @@ func awaitObserved(t testing.TB, rig timedRig, destination string, want float64)
 	})
 }
 
+var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept}
+
 func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -155,13 +161,15 @@ func oneSend(event *batchEvent, dest destination) *chain {
 
 // Each send that reaches a destination is observed once, under its destination's kind: the owner's
 // topic family, each session's agent subject - one whose first send NATS refused is observed once,
-// when its stand-in reaches it - and a role's forward to its holder. A send that fails is not.
+// when its stand-in reaches it - another issue's wake, and a role's forward to its holder. A send
+// that fails is not.
 func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
 	rig := newTimedRig(fake)
 	event := eventCreated(1, rig.clock.Now())
 	const topic, first, second, failing = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1", "notifications.agent.s2", "notifications.agent.s3"
+	wake := laneWakeSubject()
 	holder := contracts.LegacyAgentSubject(roleHolder)
 	sender := newHeldSender()
 	sender.refuse[second] = true
@@ -170,13 +178,14 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 		oneSend(event, destination{subject: first}),
 		oneSend(event, destination{subject: second}),
 		oneSend(event, destination{subject: failing}),
+		oneSend(event, destination{subject: wake}),
 		oneSend(event, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: roleHolder, resolvedAt: rig.clock.Now()}}),
 	})
-	for range 5 {
+	for range 6 {
 		testwait.Receive(t, "each send to be made", sender.sent)
 	}
 	fake.Advance(time.Second)
-	for _, subject := range []string{topic, first, second, holder} {
+	for _, subject := range []string{topic, first, second, wake, holder} {
 		sender.answer(t, subject, nil)
 	}
 	sender.answer(t, failing, fmt.Errorf("%w: no", bus.ErrNotAcknowledged))
@@ -184,7 +193,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	for _, want := range []struct {
 		destination string
 		count       float64
-	}{{sendOwnerTopic, 1}, {sendSession, 2}, {sendRoleForward, 1}, {sendRoleKept, 0}} {
+	}{{sendOwnerTopic, 1}, {sendSession, 2}, {sendTaskDependency, 1}, {sendRoleForward, 1}, {sendRoleKept, 0}} {
 		if count, sum, _ := sendSeries(t, rig.registry, want.destination, "1"); count != want.count || sum != want.count {
 			t.Errorf("destination %s observed %v sends summing %v s, want %v of 1 s each", want.destination, count, sum, want.count)
 		}
@@ -250,6 +259,36 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Fatalf("the stored forward observed %v sends, want one", count)
 		}
 	})
+	for outcome, kind := range map[rolesend.Outcome]string{
+		rolesend.Delivered: sendRoleForward, rolesend.Stored: sendRoleKept, rolesend.Unavailable: "", rolesend.Refused: "",
+	} {
+		t.Run("a copy that the role service answers "+string(outcome), func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(begin)
+			rig := newTimedRig(fake)
+			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				fake.Set(begin.Add(8 * time.Second))
+				return rolesend.Answer{Outcome: outcome}
+			})
+			forward := &roleForward{holder: roleHolder, resolvedAt: begin, service: &serviceSend{role: "reviewer"}}
+			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, nil, eventCreated(1, begin).item, nil))
+			for _, series := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				want := 0.0
+				if series == kind {
+					want = 1
+				}
+				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
+					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+			}
+		})
+	}
+}
+
+type sendsRoles func(rolesend.Request) rolesend.Answer
+
+func (f sendsRoles) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	return f(request)
 }
 
 // A send is timed from its event's created_at on the database's clock to the outbox's own clock, and
@@ -313,7 +352,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
 				}
-				done := runChains(rig.deps, nil, []*chain{oneSend(event, destination{
+				done := runChains(rig.deps, newHeldSender(), []*chain{oneSend(event, destination{
 					subject: intentSubject(intent.ID), intent: &intent,
 				})})
 				testwait.Receive(t, "the destination acknowledgement", sent)
@@ -330,7 +369,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
 				}
-				for _, other := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				for _, other := range sendKinds {
 					if other != kind {
 						if count, _, _ := sendSeries(t, rig.registry, other, "1"); count != 0 {
 							t.Errorf("the %s send also observed %v sends under %s", kind, count, other)
@@ -364,10 +403,10 @@ func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
 			) (model.IntentOutcome, error) {
 				return row.outcome, row.err
 			}
-			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, nil, []*chain{
+			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, newHeldSender(), []*chain{
 				oneSend(event, destination{subject: intentSubject(intent.ID), intent: &intent}),
 			}))
-			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+			for _, kind := range sendKinds {
 				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 					t.Errorf("settlement without a send observed %v sends under %s", count, kind)
 				}
@@ -382,7 +421,7 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 	rig := newTimedRig(clocktest.New(begin))
 	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{EventID: new(int64(1)), EventCreatedAt: &begin})
 	fence.Delivered("notifications.agent.unbounded")
-	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 			t.Errorf("an unknown destination kind observed %v sends under %s", count, kind)
 		}
@@ -394,7 +433,7 @@ func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
 	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
 	fence.Delivered(sendSession)
-	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 			t.Errorf("an intent with no event observed %v sends under %s", count, kind)
 		}
@@ -432,7 +471,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
-	due, err := New(rig.deps).loadDuePassIntents(ctx, false)
+	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
 	if err != nil {
 		t.Fatalf("load the pass's intents: %v", err)
 	}
@@ -474,11 +513,11 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 				subject: contracts.LegacyAgentSubject(session), postIntentComment: comment,
 				postIntentTargets: []string{target},
 			})
-			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, nil, []*chain{c}))
+			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, newHeldSender(), []*chain{c}))
 			if send := c.sends[0]; send.state != row.want || send.sent() {
 				t.Fatalf("the copy was settled %v and counted sent %v, want %v and no send", send.state, send.sent(), row.want)
 			}
-			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+			for _, kind := range sendKinds {
 				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
 					t.Errorf("a copy sent to nobody observed %v sends under %s", count, kind)
 				}
@@ -588,6 +627,42 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	}
 	if total := publishedTotal(t, registries[0]) + publishedTotal(t, registries[1]); total != 1 {
 		t.Fatalf("the two overlapping records counted %v and %v, want 1 between them", publishedTotal(t, registries[0]), publishedTotal(t, registries[1]))
+	}
+}
+
+// An event that went out in a batch and also alone to a session counts once, by the record that
+// marks it published: a record made after the hold was lost keeps the send that went alone and
+// leaves the event open, so the next holder's record is the one that counts it.
+func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"},
+	})
+	registry, counter := publishedCounter()
+	deps := Deps{Store: database, EventsPublished: counter}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
+	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
+
+	if held, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
+		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)
+	}
+	if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{session}) || publishedAt(t, database, event.ID) != nil {
+		t.Fatalf("the former holder's record left %v reached and published_at %v, want %s alone and the event open", reached, publishedAt(t, database, event.ID), session)
+	}
+	if got := publishedTotal(t, registry); got != 0 {
+		t.Fatalf("the former holder's record counted %v events published, want 0 while the event is open", got)
+	}
+	if held, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("the current holder's record: held %t, %v", held, err)
+	}
+	if got := publishedTotal(t, registry); got != 1 || publishedAt(t, database, event.ID) == nil {
+		t.Fatalf("the current holder's record brought the count to %v with published_at %v, want 1 and the event marked", got, publishedAt(t, database, event.ID))
 	}
 }
 
