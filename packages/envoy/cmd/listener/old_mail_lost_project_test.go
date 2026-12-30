@@ -480,6 +480,8 @@ func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) 
 			token := r.mintPerson(t, mailPerson, id, named...)
 			stand := startSessionStandIn(t, r.url, id, answerDone)
 			r.register(t, id, token)
+			relayed, _ := r.storeEvent(t, infraEvent)
+			requireMarkerFirst(t, id+" before its row is lost", stand, relayed)
 			r.loseProject(t)
 			interests, err := r.harness.client.JS().KeyValue(bus.InterestBucket)
 			if err != nil {
