@@ -10,6 +10,7 @@ depends_on:
   dispatch-corpora: build
   dispatch-docs: build
   dispatch-documents: build
+  dispatch-duty: build
   dispatch-events: build
   dispatch-graph: build
   dispatch-identity: build
