@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `dispatch-side-by-side` builds Dispatch's server at a pull request's base and at its head, serves
+  each on its own clone of one seed, sends both the requests of the route drives and the caller
+  record, and reports each difference of an answer, a stored row, an event or a published envelope
+  by request, table and column, with what the run did not cover. The server it builds is each
+  commit's `internal/dispatch/api` test binary as its caller worlds serve it, so `envoy-dispatch`'s
+  own wiring is not compared.
+time: 2026-12-27T23:30:00Z
+custom:
+  Issue: INFRA-7486

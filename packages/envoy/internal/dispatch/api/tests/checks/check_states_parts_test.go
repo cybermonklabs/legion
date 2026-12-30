@@ -178,7 +178,7 @@ func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 	const heads, checks = 25, 20
 	rig := newManyHeadsRig(t, heads, checks)
 	hold := newHoldOnce(t)
-	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.hook
+	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.Hook
 	after := apitest.LastEventID(t, rig.Database)
 	settled := make(chan [3]bool, 1)
 	go func() {
