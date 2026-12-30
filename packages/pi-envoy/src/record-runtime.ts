@@ -11,6 +11,7 @@ import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/i
 import {
   createDeliveryCoordinator,
   createStoreHold,
+  createStoreSilence,
   type DeliveryRequest,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
@@ -25,16 +26,18 @@ import type {
   RecordView,
   Unavailable,
 } from "@legion/envoy-client/host/records";
+import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
-import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import type { Removal } from "@legion/envoy-client/host/removals";
+import {
+  followChange,
+  relayPosition,
+  savedFollows,
+  withoutRemoved,
+} from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  createEntryRecords,
-  type HandledOutcome,
-  hostRecord,
-  type RecordHost,
-} from "./host-records";
+import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -103,6 +106,7 @@ export interface RecordRuntime {
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
+  saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
@@ -153,30 +157,13 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS);
   };
-  const silentPeriods: { readonly from: number; readonly until: number }[] = [];
-  let silentFrom: number | undefined;
-  const silentMs = (since: number): number =>
-    silentPeriods.reduce(
-      (total, { from, until }) => total + Math.max(0, until - Math.max(since, from)),
-      0
-    ) + (silentFrom === undefined ? 0 : Math.max(0, Date.now() - Math.max(since, silentFrom)));
+  const silence = createStoreSilence();
   const hold = createStoreHold({
     awaitRetry: waitOut,
-    refused: (answer, askedAt) => {
-      silentFrom = Math.min(silentFrom ?? askedAt, askedAt);
-      for (
-        let previous = silentPeriods.at(-1);
-        previous !== undefined && previous.until >= silentFrom;
-        previous = silentPeriods.at(-1)
-      ) {
-        silentFrom = Math.min(silentFrom, previous.from);
-        silentPeriods.pop();
-      }
-      options.outage.refused(answer, RECORDS_PLACE, silentFrom);
-    },
+    refused: (answer, askedAt) =>
+      options.outage.refused(answer, RECORDS_PLACE, silence.refused(askedAt)),
     answered: () => {
-      if (silentFrom !== undefined) silentPeriods.push({ from: silentFrom, until: Date.now() });
-      silentFrom = undefined;
+      silence.answered();
       options.outage.answered();
     },
   });
@@ -247,6 +234,15 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     hold,
   });
 
+  let isEmptyTopicTold = false;
+  const emptyTopicLeftOut = (): void => {
+    if (isEmptyTopicTold) return;
+    isEmptyTopicTold = true;
+    log("envoy: this session's older Envoy state follows an empty topic; it is left out", {
+      sessionID: binding.sessionId,
+    });
+  };
+
   let stateWrites: Promise<void> = Promise.resolve();
   const inOrder = (write: () => Promise<void>): Promise<void> => {
     const run = stateWrites.then(write);
@@ -263,7 +259,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     async open() {
       try {
         const opened = await opening.ask(
-          () => takeOverRecords(records, Date.now()),
+          () => takeOverRecords(records, Date.now(), emptyTopicLeftOut),
           (work) => untilClosed(work)
         );
         options.outage.answered();
@@ -278,7 +274,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
-    silentMs,
+    silentMs: silence.msSince,
     untilAnswering,
     deliver(request) {
       const closing =
@@ -340,6 +336,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         const change = followChange(follows ?? savedFollows(await view()).state, state);
         if (change !== undefined) await save("follow-change", change);
         follows = state;
+      }),
+    saveRemoval: (removal) =>
+      inOrder(async () => {
+        await save("removal", removal);
+        if (removal.state === "taken-out") follows = withoutRemoved(follows, removal.topics);
       }),
     savePosition(next) {
       position = next;
