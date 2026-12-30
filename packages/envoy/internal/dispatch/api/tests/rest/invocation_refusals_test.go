@@ -529,7 +529,7 @@ func commitItsStep(t *testing.T, rig *testserver.KeyedRig, r *http.Request) {
 func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
-	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
+	write := func(w http.ResponseWriter, r *http.Request) {
 		thing := r.PathValue("thing")
 		if thing == "ok" {
 			testserver.AnswerRun(rig.Runs.Add(1), w, r)
@@ -546,7 +546,8 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_, _ = io.WriteString(w, opening+strings.Repeat("x", size-len(opening)-len(closing))+closing)
-	})
+	}
+	mux := rig.V2Writes(write)
 	send := func(thing, key string, size int) *httptest.ResponseRecorder {
 		return apitest.InvocationRequest(t, mux, http.MethodPost, fmt.Sprintf("/api/v2/test/%s/writes?size=%d", thing, size), nil, "alice", "a-large-refusal", strings.Repeat("d", 64), key)
 	}
@@ -561,6 +562,7 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 		t.Fatalf("the first step: %d %s", first.Code, first.Body)
 	}
 	const earlier = `[{"key":"first","state":"answered","status":201}]`
+	const withItsOwn = `[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`
 	for _, row := range []struct {
 		thing, key string
 		size       int
@@ -569,8 +571,7 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	}{
 		{"refused", "at-the-limit", core.KeyedAnswerKeptForTest, "REFUSED", earlier},
 		{"refused", "over-the-limit", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept, earlier},
-		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept,
-			`[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`},
+		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept, withItsOwn},
 	} {
 		t.Run(row.key, func(t *testing.T) {
 			refusal := send(row.thing, row.key, row.size)
@@ -582,6 +583,10 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 				t.Errorf("its repeat is %s and names the steps %s (replayed %t), want %s, %s and true", code, got, apitest.Replayed(repeat), row.code, row.repeat)
 			}
 		})
+	}
+	mux = rig.V2Answers(func(core.ApiRouteForTest) http.HandlerFunc { return write })
+	if got := steps(send("refused", "wrote", core.KeyedAnswerKeptForTest+1)); got != withItsOwn {
+		t.Errorf("a large refusal that tells of an earlier attempt names the steps %s, want %s", got, withItsOwn)
 	}
 }
 
