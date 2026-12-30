@@ -28,7 +28,9 @@ func applyPhaseEntryMigration(t *testing.T, st *store.Store) {
 	if at < 0 {
 		t.Fatalf("no embedded phase entry migration %d", phaseEntryMigration)
 	}
-	applyMigrationsByHand(t, st, all[at:at+1])
+	if applied, err := st.PG().Migrate(t.Context(), all[at:at+1]); err != nil || applied != 1 {
+		t.Fatalf("apply the historical phase entry migration: applied %d, error %v, want one application", applied, err)
+	}
 }
 
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
@@ -115,7 +117,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	}
 }
 
-func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, root record.Issue) {
+func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
 	t.Helper()
 	ctx := context.Background()
 	pool := st.Pool()
@@ -155,7 +157,10 @@ func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, ro
 		t.Fatalf("record the claim the older daemon left on %s: %v", key, err)
 	}
 
-	applyPhaseEntryMigration(t, st)
+	applied, err := st.Migrate(ctx)
+	if want := 1 + migrationsAbove(t); err != nil || applied != want {
+		t.Fatalf("roll forward onto the record the older daemon left: applied %d, error %v, want %d applications", applied, err, want)
+	}
 	var entry int64
 	var entryTask string
 	if err := pool.QueryRow(ctx, "select entry, entry_task from phases where issue = $1 and role = 'tester'",
@@ -174,6 +179,22 @@ func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, ro
 	if given != 0 || served != 0 {
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
+	}
+	var before int64
+	if err := pool.QueryRow(ctx, "select coalesce(max(id), 0) from outbox").Scan(&before); err != nil {
+		t.Fatalf("read the last outbox row before admission: %v", err)
+	}
+	applyFactPass(t, pool, key, "roll-forward-pass", w.handlers...)
+	if starts := sweptStarts(t, pool, key); len(starts) != 0 {
+		t.Fatalf("the pass after the roll-forward sent %s %+v, want no positional start", key, starts)
+	}
+	var added int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where id > $1 and kind = 'supervise'
+		and payload->>'op' = 'start'`, before).Scan(&added); err != nil {
+		t.Fatalf("count the starts written after the roll-forward: %v", err)
+	}
+	if added != 0 {
+		t.Fatalf("the pass after the roll-forward wrote %d start rows, want none", added)
 	}
 }
 

@@ -328,17 +328,17 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 		}
 	}
 
-	if wayBack {
-		upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
-		upgradeRollForwardRetainsTheNewClaimEntry(t, st, root)
-		return
-	}
-
 	w := &workflowRuntime{pool: pool, records: records, dispatchProject: upgradeProject, bootID: "test-boot", log: log}
 	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
+	if wayBack {
+		upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
+		upgradeRollForwardRetainsTheNewClaimEntry(t, st, w, root)
+		return
+	}
+
 	applyFactPass(t, pool, upgradeRoot, "upgrade-pass", w.handlers...)
 	for _, shape := range shapes {
 		stage, err := store.ReadTaskWorkflowImport(ctx, pool, shape.key)
