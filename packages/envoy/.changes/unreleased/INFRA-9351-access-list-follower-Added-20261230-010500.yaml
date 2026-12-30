@@ -7,10 +7,13 @@ body: |-
   `BROKER_NATS_ACCESS_LIST_KEYS` names the public keys that Dispatch signs with, and switches this on.
   It needs `BROKER_PROJECT_ACCESS_URL` and a Dispatch that answers `POST /api/v2/access/list`. Set it once
   every auth pod runs this release and Dispatch serves the route, and take it away first to go back.
+  The ten seconds hold from ten minutes after the last auth pod without it has ended, since such a pod
+  lets sessions in without the list.
   Connections are cut only where `BROKER_NATS_SERVER_NAMES` is set; elsewhere they stay until their login
   ends.
   While Dispatch gives no usable answer, a login with a private or preparing project, or of a limited
-  member, ends ten minutes after the last one. The others go on.
+  member, ends ten minutes after the last one. The others go on, while all of Dispatch is away too, as
+  long as their token lasts: nobody gets a new one then.
   `broker_nats_access_list_answers_total` and `broker_nats_access_list_failures_total` count how each
   question ended, and an alert on
   `time() - max(broker_nats_access_list_contact_timestamp_seconds) > 60` sees within a minute that the list

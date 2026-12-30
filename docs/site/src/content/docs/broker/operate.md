@@ -439,7 +439,8 @@ It counts as `project_list,changed`, not a refusal.
 
 A person's member kind is classified from Dispatch's existing person answer.
 `full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
-An unknown or unanswered kind refuses the sign-in as `path_try_again`, unless the existing kept answer remains usable.
+While Dispatch cannot be asked, its last answer about the person counts here for one hour, whatever kind it names.
+Without such an answer, or with a kind that the broker does not know, the sign-in is refused as `path_try_again`.
 The young answer and the kept answer use the same cache as the hold gate, without another Dispatch question in the ordinary case.
 A person whom the applied list limits counts as limited at once, whatever the kept answer says.
 The way back to full waits for the next answer about the person, at most 30 seconds.
@@ -455,19 +456,23 @@ It waits up to 2 seconds between two questions, as the signed answer says, and g
 The processes share the one applied list in the login's database, so an answer to any of them counts for all.
 Where the broker cuts connections (`BROKER_NATS_SERVER_NAMES`), a process that applies a new list has the cut begin at once for each right that the list takes away.
 Such a connection ends within ten seconds of the change in Dispatch, while Dispatch, the login's database and the hub's servers answer.
+That holds from ten minutes after the last auth pod without `BROKER_NATS_ACCESS_LIST_KEYS` has ended, since such a pod lets sessions in without the list, each for up to ten minutes.
 Without that cut, the connection stays until its login ends, and the stored cuts begin once the cut is set up.
 The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=false`, and with `state=off` where the setting is unset.
 
 **While Dispatch gives no usable answer,** the last applied list goes on counting:
 
 - Full members whose projects are all public, and platform services that name no project, stay connected.
-  They also sign in again, a person as long as the broker's kept answer about that person is usable.
+  They also sign in again, a person for one hour after Dispatch's last answer about that person.
 
 - Sessions with a private or preparing project, and sessions of limited members, stay until ten minutes after the last usable question.
   From then on they are refused as `access_contact_lost`.
 
 - A hold, or a right that somebody loses in Dispatch in that time, is not known to the auth service.
   It takes effect with Dispatch's next usable answer.
+
+While all of Dispatch is away, nobody gets a new token from the broker either.
+So each session signs in again only as long as its token lasts, 15 minutes by default.
 
 [What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
 
@@ -5024,6 +5029,10 @@ So 21,700 sign-ins within three seconds, at two auth pods, took up to 4 processo
 A database with 8 let every one of them in.
 With 2, the auth service refused thousands, since more than 1,024 waited at a pod, and those clients had to try again.
 A larger `BROKER_NATS_PATH_POOL_SIZE` does not help there: 32 connections refused more than 8.
+
+An auth pod far from that database is the other case, since each sign-in keeps its connection for whole round trips.
+With 50 ms to the database, set `BROKER_NATS_PATH_POOL_SIZE` and `BROKER_NATS_HOLD_POOL_SIZE` to 64 there.
+21,700 sessions at two pods, one of them that far away, were then all in after 25 to 27 seconds in the median, and with the defaults after 33.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
