@@ -62,6 +62,11 @@ function shownKey(hotkey: string): { drawn: string; named: string } {
 }
 
 const HALF = "min-h-[42px]";
+
+const SIZES = {
+  regular: { action: `${HALF} pr-3.5 pl-4 text-sm`, chevron: `${HALF} px-2.5` },
+  small: { action: "min-h-[26px] px-2 text-xs", chevron: "min-h-[26px] px-1" },
+} as const;
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 
@@ -77,6 +82,7 @@ export function SplitButton({
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
+  size = "regular",
   wordsMark,
 }: {
   action?: string;
@@ -90,6 +96,7 @@ export function SplitButton({
   menuOpen: boolean;
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
+  size?: keyof typeof SIZES;
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -155,8 +162,8 @@ export function SplitButton({
           <button
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
-            // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is; the card look is the shared dsControlBox
-            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
+            // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold ${actionLook}`}
             data-ask-action=""
             onClick={(event) => {
               close();
@@ -197,8 +204,8 @@ export function SplitButton({
             ? action === undefined
               ? refusableLook("card-secondary", tooltips)
               : `${dsControlBox} rounded-l-none ${chevronLook}`
-            : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is
-              `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
+            : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
+              `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`
         }
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
