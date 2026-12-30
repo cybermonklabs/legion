@@ -126,7 +126,7 @@ func (m *followedWakeMemo) project(interval int64, sessionID string, read func()
 		m.readIn, m.projects = interval, make(map[string]*followedProjectRead)
 	}
 	pending, found := m.projects[sessionID]
-	if !found && len(m.projects) >= followedWakesKept {
+	if !found && len(m.projects) >= 2*followedWakesKept {
 		m.mu.Unlock()
 		return read()
 	}
