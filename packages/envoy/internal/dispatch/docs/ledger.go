@@ -626,9 +626,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 
 // Commit runs the queue, commits with the written documents' rooms locked, and publishes the
 // documents and the events. A write that fails rolls back the whole transaction and publishes
-// nothing. Its rooms stay open only where the error proves that COMMIT was never sent
-// (store.CommitWasNotSent): after a COMMIT whose answer was lost the write may be stored, and a room
-// that went on without it would contradict the stored history, so its rooms fail and load again.
+// nothing. Where COMMIT itself fails without proof that it was never sent (store.CommitWasNotSent),
+// the write may be stored, and a room that went on without it would contradict the stored history,
+// so its rooms fail and load again.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }

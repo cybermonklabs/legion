@@ -803,7 +803,8 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // request's own context has ended canceled: its client ended it while its handler ran
 // (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
 // Detached masks, and a context.WithoutCancel of the request's context, which carries its line
-// but never ends, answer false, so a statement detached from an ended request runs as any other.
+// but never ends, answer false. A child of such a context that the server cancels itself answers
+// true once the client has left.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false

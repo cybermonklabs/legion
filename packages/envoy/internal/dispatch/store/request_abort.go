@@ -78,11 +78,11 @@ import (
 // connection's next Prepare, so a batch of the same text fails with SQLSTATE 42P05 and a later
 // statement with 26000. The cleanup is a second Prepare, since that call alone clears pgx's own
 // record of the name, and it rests on the order inside that call: pgx closes the failed name, calls
-// TracePrepareStart, and refuses an ended context before it sends a Parse. So the tracer that ends
-// the context there must stay the pool's outermost prepare tracer: one composed around it that
-// replaces the context would let the cleanup send a Parse. The pools that close their connection on
-// an ended context keep the cleanup within the statement's own context, so that it cannot extend a
-// health probe's bound.
+// TracePrepareStart, and refuses an ended context before it sends a Parse. The tracer of
+// withFailedPreparationCleanup ends the context there, so it must stay the pool's outermost prepare
+// tracer: one composed around it that replaces the context would let the cleanup send a Parse. The
+// pools that close their connection on an ended context keep the cleanup within the statement's own
+// context, so that it cannot extend a health probe's bound.
 const AbortedStatementBound = 3 * time.Second
 
 const requestAbortKey = "dispatch.request_abort"

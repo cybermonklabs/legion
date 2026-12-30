@@ -210,11 +210,13 @@ func sessionLockExecutionOnly(sql string) bool {
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
 // hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
-// the catalog alone decides, from literals, parameters cast to a pg_catalog type, hashtext,
-// hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with no from, subquery or row name; a
-// statement of public.owner_lock as this package writes it; and those of
-// sessionLockExecutionOnlyStatements. Any other, and a QueryRewriter argument, is refused before
-// anything is sent, and the session stays open.
+// the catalog alone decides, from literals, parameters cast to pg_catalog's text, int4, int8 or
+// bool, hashtext, hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with pg_catalog.
+// before each function's and type's name and no from, subquery or row name; a statement of
+// public.owner_lock as this package writes it; and those of sessionLockExecutionOnlyStatements. Any
+// other, and a QueryRewriter argument, is refused before anything is sent, and the session stays
+// open. The forms are this narrow because preparing a statement can itself wait for a relation's
+// lock, through a table reference, a composite type or the resolution of a function's name.
 //
 // It sends the lift and sql unprepared, in one batch that ends with one Sync, so their implicit
 // transaction keeps the lift in force while sql is parsed and runs. pgx prepares the new statements

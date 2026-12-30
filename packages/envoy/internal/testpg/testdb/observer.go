@@ -120,8 +120,9 @@ func (endpoint *PlaintextEndpoint) Lookup(_ context.Context, host string) ([]str
 // config as it is given, so a pool resolves and dials only what the whole original fixture approved.
 // Both callbacks read the live TLS policy again and refuse the whole fixture once validation has failed.
 //
-// An observer wraps the socket because pgconn.ExecBatch writes past Frontend.Trace, and it needs a
-// fixture without TLS because pgx reads the concrete *tls.Conn for SCRAM channel binding.
+// An observer wraps the socket because pgconn.ExecBatch writes past Frontend.Trace. Under TLS that
+// socket carries ciphertext, and a wrapper above TLS is no way out, since pgx reads the concrete
+// *tls.Conn for SCRAM channel binding, so the observer needs a fixture without TLS.
 func PlaintextObserverDial(config *pgconn.Config) pgconn.DialFunc {
 	original := config.Copy()
 	var mu sync.Mutex
