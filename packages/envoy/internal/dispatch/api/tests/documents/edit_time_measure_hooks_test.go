@@ -698,7 +698,7 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if cell.operation == editOften {
 		last = 1
 	}
-	control := m.controls[shape.name].session(t, rig.database)
+	control := m.controls[cell.shape].session(t, rig.database)
 	m.profiled(t, cell, run, func() {
 		for number := 1; number <= last; number++ {
 			op, place, ok := places.operation(cell.operation, number)
@@ -748,7 +748,7 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
 	warmUp(t, rig, small)
-	control := m.controls[shape.name].session(t, rig.database)
+	control := m.controls[cell.shape].session(t, rig.database)
 	document := rig.upload(t, measuredDocument, shape.markdown(t))
 	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
 	if !ok {
