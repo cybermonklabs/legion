@@ -100,3 +100,29 @@ func TestProseCutAtItsOutputTokensIsALengthFault(t *testing.T) {
 		t.Fatalf("an answer cut at its output tokens answered %q, %v; want no words and a %s fault", written.Words, err, agentloop.FaultLength)
 	}
 }
+
+func TestProseCutOffByItsLengthIsAFaultAndNotAnAnswer(t *testing.T) {
+	for _, fault := range []agentloop.Fault{"", agentloop.FaultLength, agentloop.FaultTime} {
+		answerer, err := going.NewAnswerer(going.AnswererConfig{
+			Model: agentloop.Model{ID: "test", Endpoint: agentloop.Endpoint{BaseURL: "http://unused", Token: func(context.Context) (string, error) { return "test", nil }}},
+			Loop: func(context.Context, agentloop.Request) (agentloop.Result, error) {
+				return agentloop.Result{Fault: fault, Text: "The deployment is safe"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, err := answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "system", "input", func(string) error { return nil })
+		text := written.Words
+		var said going.ProseFault
+		if fault == "" {
+			if err != nil || text != "The deployment is safe" {
+				t.Errorf("a whole answer is %q with %v", text, err)
+			}
+			continue
+		}
+		if !errors.As(err, &said) || said.Fault != fault || text != "" {
+			t.Errorf("a model fault of %q answers %q with %v, want that fault", fault, text, err)
+		}
+	}
+}

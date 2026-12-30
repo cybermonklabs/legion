@@ -1,8 +1,8 @@
 # Every table, partition and view of the schema: whose rows it holds, and which part of Dispatch it belongs to.
 #
 # Dispatch will let a person make a project private. A request then reads a table through a rule that hides that project's
-# rows, and a table without a class gets no rule. So a migration that adds a table, a partition or a view adds its line
-# here, and one that drops it takes the line out. TestEveryTableStatesItsClass compares this file with the schema.
+# rows, and a table without a class gets no rule. Add new relation names, remove names that leave the schema, and update
+# the class when an existing name changes to a view. TestEveryTableStatesItsClass compares this file with the schema.
 #
 # A line is a name, one class and one area. A table outside the schema public has its schema in the name, as in
 # reporting.totals. The classes:
@@ -21,6 +21,7 @@
 access_group_members none issues
 access_groups none issues
 agent_read_tokens none issues
+agent_sessions owned content
 agent_tokens server issues
 answer_agreements project content
 applied_deliveries server repositories
@@ -403,6 +404,7 @@ user_sessions none issues
 user_threads project content
 word_questions link content
 word_records_cursor server content
+workflow_launch_task_texts project repositories
 workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
 workflow_people_waits open repositories
@@ -413,9 +415,9 @@ workflow_run_launches project repositories
 workflow_run_report_acceptances open repositories
 workflow_run_report_refusals open repositories
 workflow_run_reports project repositories
-workflow_step_counts project repositories
+workflow_step_counts asker repositories
 workflow_step_fill server repositories
-workflow_step_groups project repositories
+workflow_step_groups asker repositories
 workflow_step_order project repositories
 workflow_task_attempt_inputs open repositories
 workflow_task_attempts open repositories

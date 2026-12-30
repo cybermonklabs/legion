@@ -3246,7 +3246,8 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		e := exchangeTaking("first,second")()
 		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=ACME " +
 			workerSubject + "=public,PRIVA==second,first " +
-			daemonSubject + "=ACME=example-job:ACME=1=second"
+			daemonSubject + "=ACME=example-job:ACME=1=second " +
+			viewerSubject + "=public=example-probe>example-probe:sender=1=second"
 		cfg, err := Load(env(e))
 		if err != nil {
 			t.Fatal(err)
@@ -3255,6 +3256,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 			{Account: jobAccount, Job: jobList(t, "ACME"), Issuers: []string{"first"}},
 			{Account: workerSubject, Job: jobList(t, "public,PRIVA"), Issuers: []string{"second", "first"}},
 			{Account: daemonSubject, Job: jobList(t, "ACME"), Session: "example-job:ACME=1", Issuers: []string{"second"}},
+			{Account: viewerSubject, Job: jobList(t, "public"), Session: "example-probe>example-probe:sender=1", Issuers: []string{"second"}},
 		}
 		if got := podsOf(cfg).Accounts; !reflect.DeepEqual(got, want) {
 			t.Errorf("the exchange's job entries = %+v, want %+v", got, want)

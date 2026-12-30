@@ -74,16 +74,16 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	s.holdWriters(t, holdKey)
 	s.requireOperatorWritesAndReads(t)
 	p := s.session(t, "ses_moved")
-	p.requireAdmittedOn(t, "native")
+	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	p.holdListForAnHour(t, login)
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 	if status, answer := s.ask(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); status != http.StatusConflict {
 		t.Fatalf("a move from a path that the session left = %d %v, want 409", status, answer)
 	}
 
-	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "nats_login_schema_migrations": 2,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 3,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -246,7 +246,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
-					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query like '%session_paths%'`)
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)'`)
 					return refused, refused == 8
 				})
 				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
@@ -261,8 +261,8 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.WithinPolling(t, time.Minute, pathAskEvery, "the login's database to be ready", func() bool {
 				return strings.Contains(s.brokers[0].Output.String(), `"state":"ready"`)
 			})
-			if _, trips := s.firstSignIn(t, login); trips != 3 {
-				t.Errorf("the first sign-in took %d trips to a database whose tables were made after the start, want 3", trips)
+			if _, trips := s.firstSignIn(t, login); trips != 4 {
+				t.Errorf("the first sign-in took %d trips to a database whose tables were made after the start, want 4", trips)
 			}
 			s.requireEverybodyWithinAMinute(t, began, s.session(t, "ses_new"), "after a start whose first connection went silent")
 			said := s.brokers[0].Output.String()
@@ -312,8 +312,8 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 		readsTheHold  bool
 		first, stored int64
 	}{
-		"without-the-hold": {false, 3, 1},
-		"with-the-hold":    {true, 4, 2},
+		"without-the-hold": {false, 4, 2},
+		"with-the-hold":    {true, 5, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -412,7 +412,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	type opened struct{ paths, holds, others int }
 	count := func(t *testing.T, watch *pgx.Conn) (now opened) {
 		t.Helper()
-		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query like '%session_paths%'), count(*) filter (where query like '%nats_hold%'), count(*)
+		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)'), count(*) filter (where query like '%nats_hold%'), count(*)
 			from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&now.paths, &now.holds, &now.others); err != nil {
 			t.Fatal(err)
 		}
@@ -439,13 +439,13 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		withoutAHub := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
 		startBroker(t, brokerOptions{Binary: s.binary, Env: withoutAHub})
 		watch := connectTo(t, s.databaseURL)
-		testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
+		testwait.Until(t, "the copy to delete old paths and lists, which it begins after it has opened its pools", func() (opened, bool) {
 			now := count(t, watch)
 			return now, now.paths > 0
 		})
 		testwait.Pause(time.Second)
-		if now := count(t, watch); now.paths > 1 || now.holds > 0 {
-			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
+		if now := count(t, watch); now.paths > 2 || now.holds > 0 {
+			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the two that delete old paths and lists", now.paths, now.holds)
 		}
 	})
 }

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,8 +136,9 @@ var treeSources = withTreeStatements([]treeSource{
 	textSource(kindMessage, "messages", "body"),
 	textSource(kindBroadcast, "broadcasts", "body"),
 	{kind: kindAsk, row: `'', stored.id::text`,
-		texts: []string{`stored.question`, `stored.options`, `stored.answer`, `stored.resolution`},
-		from:  `asks stored`, walk: `true`, take: inFillWindow(`stored.created_at`),
+		texts: []string{`stored.question`, `stored.options`, `stored.row_answer`, `stored.row_resolution`},
+		from:  askrows.Unchecked(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution, askrows.CreatedAt) + ` stored`,
+		walk:  `true`, take: inFillWindow(`stored.created_at`),
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),

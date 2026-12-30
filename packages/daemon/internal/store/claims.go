@@ -206,6 +206,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, err
 	}
+	save := upsertClaimAndWork
 	if c.Issue != "" {
 		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
@@ -213,19 +214,22 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 			return false, err
 		}
 		if taskClaim {
-			return s.putTaskClaim(ctx, tx, c)
+			save = saveTaskClaimProcess
 		}
 	}
-	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
+	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
-	if !holders && state == nil && !left && worker == nil {
-		return upsertClaimAndWork(ctx, tx, c)
+	if !holders && !left && worker == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return save(ctx, tx, c)
 	}
-	stored, err := lockedClaim(ctx, tx, c, state)
+	stored, err := lockedClaim(ctx, tx, c)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	over, err := upsertClaimAndWork(ctx, tx, c)
+	if staleProcessEnd(c, stored) {
+		return stored.over, nil
+	}
+	over, err := save(ctx, tx, c)
 	if err != nil {
 		return false, err
 	}
@@ -236,15 +240,6 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 		}
 		if queued {
 			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
-		}
-	}
-	if state != nil {
-		queued, err := queueClaimState(ctx, tx, state, c, stored)
-		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-		if queued {
-			pg.OnCommit(ctx, state.woken)
 		}
 	}
 	if worker != nil {
@@ -261,50 +256,24 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	return over, nil
 }
 
-// putTaskClaim saves a claim a task launch holds. A write that leaves the claim's session behind queues
-// the release of that session's Dispatch claim, as putClaim does for every other claim of an issue.
-func (s *Store) putTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	left := s.queuesLeftSessionRelease(c)
-	var stored storedClaim
-	if left {
-		var err error
-		if stored, err = lockedClaim(ctx, tx, c, nil); err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-	}
-	over, err := saveTaskClaimProcess(ctx, tx, c)
-	if err != nil || !left || stored.session == "" || c.Session == stored.session {
-		return over, err
-	}
-	if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-	}
-	pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
-	return over, nil
-}
-
 type storedClaim struct {
-	state      supervise.ClaimState
-	session    string
-	over       bool
-	hasProcess bool
-	unlisted   bool
+	state       supervise.ClaimState
+	session     string
+	over        bool
+	hasProcess  bool
+	role        claim.Role
+	generation  uint64
+	incarnation string
 }
 
-func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
+func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
-	err := tx.QueryRow(ctx, `select state, session, over, locator is not null from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess)
+	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
+		coalesce(locator->>'incarnation', '') from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
+		&stored.incarnation)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if state == nil {
-			return stored, nil
-		}
-		if err := tx.QueryRow(ctx, `select case when exists (select 1 from issues where key = $1 and project = $2) then false
-			else not exists (select 1 from claims where issue = $1 and project = $3) end`,
-			c.Issue, state.project, c.Project).Scan(&stored.unlisted); err != nil {
-			return storedClaim{}, fmt.Errorf("read whether %s lists %s first: %w", c.Token, c.Issue, err)
-		}
 		return stored, nil
 	}
 	if err != nil {
@@ -805,9 +774,7 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatch
 		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
 			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.over)
 			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.over
-				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
-					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
-						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
+				and `+overClaimShown+`)) shown
 			order by token collate "C"`, project, dispatchProject, now, issues)
 	})
 }

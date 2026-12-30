@@ -114,6 +114,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
+- Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
+
 ## Role mail
 
 `RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.

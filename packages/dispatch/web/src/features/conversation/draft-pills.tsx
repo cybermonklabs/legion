@@ -1,7 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
-import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -143,7 +143,7 @@ export function DraftPills({
   holdOn,
   pills,
 }: {
-  holdOn: RefObject<(() => void) | undefined>;
+  holdOn: RefObject<((press: HeldPress) => void) | undefined>;
   pills: readonly ReferencePill[];
 }): ReactNode {
   const { drawn, holdThroughPress } = useHeldThroughPress(pills);
