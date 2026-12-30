@@ -540,6 +540,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_GITHUB_BODIES":                   {"on", whyLive},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_MERGE_STATE_FORM":         {"", whyDefault},
+	"ENVOY_GITHUB_REPOSITORY_CACHE":         {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},
 	"ENVOY_INSTANCE_ID":                     {"", whyDefault},
