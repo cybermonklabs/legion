@@ -193,6 +193,8 @@ var (
 	rolloutEventIDs = regexp.MustCompile(`"\w*event_ids?":(?:\d+|\[[\d,]*\])`)
 	rolloutNumber   = regexp.MustCompile(`\d+`)
 	rolloutDuration = regexp.MustCompile(`"took_ms":\d+`)
+	rolloutID       = regexp.MustCompile(`\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+	rolloutTime     = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
 )
 
 func (s *rolloutSide) placeholders(text string) string {
@@ -206,7 +208,7 @@ func (s *rolloutSide) placeholders(text string) string {
 		return rolloutNumber.ReplaceAllStringFunc(member, func(id string) string { return name("event " + id) })
 	})
 	text = rolloutDuration.ReplaceAllString(text, `"took_ms":"<time>"`)
-	return orderTime.ReplaceAllString(orderID.ReplaceAllStringFunc(text, name), "<time>")
+	return rolloutTime.ReplaceAllString(rolloutID.ReplaceAllStringFunc(text, name), "<time>")
 }
 
 func keptMember(body []byte, path string) string {
@@ -589,7 +591,7 @@ func (r *rollout) requireRounds(t *testing.T, migrations []pgmigrate.Migration) 
 		r.apply(t, migration.Version)
 		when := "after " + migration.Name
 		for _, fault := range r.round(t, when) {
-			kind := orderTime.ReplaceAllString(orderID.ReplaceAllString(strings.ReplaceAll(fault, when, ""), "<id>"), "<time>")
+			kind := rolloutTime.ReplaceAllString(rolloutID.ReplaceAllString(strings.ReplaceAll(fault, when, ""), "<id>"), "<time>")
 			if !r.told[kind] {
 				r.told[kind] = true
 				t.Errorf("%s (a later migration with the same fault is not named)", fault)
