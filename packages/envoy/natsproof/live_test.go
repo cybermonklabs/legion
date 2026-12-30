@@ -3,6 +3,9 @@ package natsproof_test
 import (
 	"context"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,8 +52,8 @@ func TestLiveAccountsOfARightHubAreProved(t *testing.T) {
 func TestLiveAccountsAreProvedInEachLayout(t *testing.T) {
 	t.Parallel()
 	for name, text := range map[string]string{
-		"closed from the start": replacedOnce(t, closedText(t, openText(t)), `{"service": "example.project-7.open"}`,
-			`{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`) + "leafnodes {\n  port: -1\n}\n",
+		"closed from the start": replacedOnce(t, closedText(t, openText(t)), `"service": "example.project-7.open"}`,
+			`"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`) + "leafnodes {\n  port: -1\n}\n",
 		"containment": golden(t, "authorization-containment.golden"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -105,7 +108,8 @@ func edited(from, to string) func(t *testing.T, text string) string {
 func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 	t.Parallel()
 	const oneImport = `      {"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}` + "\n"
-	const sameExport = "  EXAMPLE_C {\n    exports: [\n      {\"service\": \"example.project-7.one\"}\n    ]\n  }\n"
+	const openExport = `      {"accounts": ["EXAMPLE_B"], "service": "example.project-7.open"}` + "\n"
+	const sameExport = "  EXAMPLE_C {\n    exports: [\n      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.one\"}\n    ]\n  }\n"
 	machine := natsgrant.EdgeInboxPrefix("machine-9") + ".>"
 	for group, rows := range map[string][]struct {
 		name  string
@@ -117,8 +121,8 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			{"an account too few", edited("  EXAMPLE_C {}\n", ""), []string{`lacks the account "EXAMPLE_C"`}},
 			{"an import too many", edited(oneImport, oneImport+strings.Replace(oneImport, ".one", ".two", 1)), []string{`"EXAMPLE_B" has 1 service import`}},
 			{"an import too few", edited(oneImport, ""), []string{`"EXAMPLE_B" lacks 1 service import`}},
-			{"an export too many", edited(`      {"service": "example.project-7.open"}`+"\n", `      {"service": "example.project-7.open"}`+"\n"+`      {"stream": "example.project-7.more"}`+"\n"), []string{`"EXAMPLE_A" has 1 stream export`}},
-			{"an export too few", edited(`      {"service": "example.project-7.open"}`+"\n", ""), []string{`"EXAMPLE_A" lacks 1 service export`}},
+			{"an export too many", edited(openExport, openExport+`      {"stream": "example.project-7.more"}`+"\n"), []string{`"EXAMPLE_A" has 1 stream export`}},
+			{"an export too few", edited(openExport, ""), []string{`"EXAMPLE_A" lacks 1 service export`}},
 			{"an export to one more account", edited(`["EXAMPLE_B"], "service": "example.project-7.two"`, `["EXAMPLE_B", "EXAMPLE_C"], "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"an export with another kind of answer", edited(`"service": "example.project-7.two"`, `"response_type": "stream", "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"a crossing of one more machine", func(t *testing.T, text string) string {
@@ -127,7 +131,10 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 				requireOneDigest(t, []byte(text), []byte(other))
 				return other
 			}, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
-			{"an import of the system account", edited("  \"$SYS\" {\n", "  \"$SYS\" {\n    imports: [\n      {\"service\": {\"account\": \"EXAMPLE_A\", \"subject\": \"example.project-7.open\"}}\n    ]\n"), []string{`"$SYS" has 1 service import`}},
+			{"an import of the system account", func(t *testing.T, text string) string {
+				text = replacedOnce(t, text, openExport, strings.Replace(openExport, `"EXAMPLE_B"`, `"EXAMPLE_B", "$SYS"`, 1))
+				return replacedOnce(t, text, "  \"$SYS\" {\n", "  \"$SYS\" {\n    imports: [\n      {\"service\": {\"account\": \"EXAMPLE_A\", \"subject\": \"example.project-7.open\"}}\n    ]\n")
+			}, []string{`"$SYS" has 1 service import`}},
 		},
 		"closed": {
 			{"a crossing of the link too few", func(t *testing.T, text string) string {
@@ -233,8 +240,9 @@ func TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused(t *testing.T) {
 	}
 }
 
-// A server that names the hub's file before its first answer and another one after its last, or the
-// other way round, does not run the file for the whole of the reading, however often it is read.
+// A server that names the hub's file before its first answer and another one after its last runs that
+// other one. One that names them the other way round took the file while it was read. Neither ran the
+// hub's file for the whole of the reading, however often it is read.
 func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
@@ -242,9 +250,11 @@ func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 	for _, row := range []struct {
 		name          string
 		before, after []byte
+		differs       bool
+		says          string
 	}{
-		{"after the last answer", r.file, older},
-		{"before the first answer", older, r.file},
+		{"after the last answer", r.file, older, true, `"n3" (nats-server 2.`},
+		{"before the first answer", older, r.file, false, `"n3" took the hub's file while it was read`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hub := r.hub()
@@ -252,9 +262,9 @@ func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 				r.give(t, 2, row.before)
 				return r.readAround(ctx, func() { r.give(t, 2, row.after) })
 			}
-			err := r.requireRefusedInTime(t, hub, true)
-			require.Contains(t, err, `"n3" (nats-server 2.`)
-			require.Contains(t, err, "runs another file")
+			err := r.requireRefusedInTime(t, hub, row.differs)
+			require.Contains(t, err, row.says)
+			require.Equal(t, row.differs, strings.Contains(err, "runs another file"), err)
 		})
 	}
 }
@@ -333,4 +343,39 @@ func TestLiveAccountsOfAFileThatComesBackAreProvedAnew(t *testing.T) {
 	r.requireRefusedInTime(t, r.hub(), true)
 	r.giveAll(t, a)
 	r.requireProved(t)
+}
+
+// Three servers that run a text whose entry was not renewed after a change do not make it the hub's
+// file: the entry names the text of before.
+func TestLiveAccountsOfAFileWhoseEntryWasNotRenewedAreNotCompared(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, openText(t))
+	r.requireProved(t)
+	r.file = []byte(replacedOnce(t, string(r.file), "  EXAMPLE_C {}\n", "  EXAMPLE_C {}\n  EXAMPLE_D {}\n"))
+	r.giveAll(t, r.file)
+	require.Contains(t, r.requireRefused(t, r.hub(), false), natslayout.FileEntryKey)
+	r.file = named(t, configMap, string(r.file))
+	r.giveAll(t, r.file)
+	r.requireProved(t)
+}
+
+// The server that reads the file in this process writes no line of a log: it would name crossings.
+func TestLiveAccountsAreComparedWithoutALogLine(t *testing.T) {
+	// Not parallel: it takes the process's standard output and error.
+	r := startRig(t, openText(t))
+	r.give(t, 2, []byte(replacedOnce(t, string(r.file), `"weight": 30`, `"weight": 40`)))
+	path := filepath.Join(t.TempDir(), "output")
+	output, err := os.Create(path)
+	require.NoError(t, err)
+	stdout, stderr, logged := os.Stdout, os.Stderr, log.Writer()
+	os.Stdout, os.Stderr = output, output
+	log.SetOutput(output)
+	_, compared := natsproof.Compare(testwait.Context(t), r.hub())
+	os.Stdout, os.Stderr = stdout, stderr
+	log.SetOutput(logged)
+	require.NoError(t, output.Close())
+	require.ErrorIs(t, compared, natsproof.ErrDiffers)
+	text, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Empty(t, string(text))
 }

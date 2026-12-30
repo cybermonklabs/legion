@@ -1,0 +1,16 @@
+# nats-proof-gives-up-on-an-unread-account: an account that cannot be read ends the look at the other accounts of its server.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_an_unknown_field_of_the_server
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -195,7 +195,8 @@
+ 		switch {
+ 		case err != nil:
+ 			r.unread[at] = true
+-			causes = append(causes, fmt.Sprintf("%s account %q: %v", versioned(server), name, err))
++			r.found = nil
++			return append(causes, fmt.Sprintf("%s account %q: %v", versioned(server), name, err))
+ 		case !inFile:
+ 			add("account", fmt.Sprintf("has the account %q, which the file does not declare", name))
+ 		default:

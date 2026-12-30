@@ -1,15 +1,15 @@
 # nats-proof-leaves-the-global-account-out: the account $G is not compared.
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/mappings_and_JetStream
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -234,6 +234,9 @@
- 	names := maps.Clone(declared)
- 	maps.Copy(names, live)
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -181,6 +181,9 @@
+ 		names[name] = true
+ 	}
  	for _, name := range slices.Sorted(maps.Keys(names)) {
-+		if name == "$G" {
++		if name == globalName {
 +			continue
 +		}
- 		want, inFile := declared[name]
- 		got, onServer := live[name]
- 		switch {
+ 		at := accountOn{server.Name, name}
+ 		add := func(kind, text string) {
+ 			r.found = append(r.found, difference{place: place{at, kind}, label: versioned(server), text: text})

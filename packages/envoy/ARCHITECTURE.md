@@ -701,9 +701,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A server can lag behind the file, and nats-server drops an error that it meets while it takes accounts in at a reload, so neither the file nor a server's word for it is enough.
   `natsproof` removes the proof before it reads anything, because an old file can come back after one that a server never took, and its hash with it.
   The same write puts a random value of the run beside the proof: Kubernetes keeps an object's version where a write changes nothing, and an older run could else write its proof after a newer one had failed.
-  No answer of a server shows an export's `response_threshold`, the order in which an import places its wildcards, the `leafnodes` block or who may sign in, so for these only the server's `envoy-file` speaks.
-  A file with any other setting that no answer shows is refused, not passed over: `natsproof` reads the settings from the graph that `natslayout` hashes, so a setting that the hash starts to cover is refused until `natsproof` compares it.
-  A file that nats-server does not read the same way each time, or shows only in part, is refused too, such as one with two mappings of one account that overlap.
+  Equal answers prove equal accounts only for a file that nats-server reads in one way and shows whole.
+  So `natsproof` takes only the forms that the hub component renders, and mappings, and refuses every other file by the name of what it does not take.
+  A form that the component starts to write joins that list in the same change: a test holds every golden file with accounts against it.
+  No answer of a server shows an export's `response_threshold`, the `leafnodes` block, who may sign in, or what the server kept of an earlier file at a reload, so for these only the server's `envoy-file` speaks.
 
 - A level's record on `main` never changes, because a hub that runs the level relies on what the record says.
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).

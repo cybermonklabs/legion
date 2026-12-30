@@ -1,14 +1,14 @@
 # nats-proof-compares-what-its-reader-left-out: a server that said another thing of itself between its answers is compared, and with it what its reader left out for it.
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_that_said_another_thing_of_itself
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -193,7 +193,7 @@
- 		case before != d.entry || after != d.entry:
- 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
- 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -157,8 +157,6 @@
+ 		case after != d.entry:
+ 		case before != d.entry:
+ 			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))
 -		case !server.Before.Equal(server.After):
-+		case false:
- 			missing(name, "said another thing of itself after its answers than before them")
+-			missing(name, "said another thing of itself after its answers than before them")
  		}
  	}
+ 	if r.complete {

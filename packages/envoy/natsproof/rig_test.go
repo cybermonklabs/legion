@@ -32,7 +32,7 @@ const exampleAccounts = `  EXAMPLE_A {
       {"accounts": ["EXAMPLE_B"], "service": "example.project-7.one"}
       {"accounts": ["EXAMPLE_B"], "service": "example.project-7.two"}
       {"accounts": ["EXAMPLE_B"], "stream": "_INBOX.example-reply.machine-9.>"}
-      {"service": "example.project-7.open"}
+      {"accounts": ["EXAMPLE_B"], "service": "example.project-7.open"}
     ]
     mappings: {"example.project-7.old": "example.project-7.new", "example.split.*": [{"destination": "example.project-7.left.$1", "weight": 30}, {"destination": "example.project-7.right.$1", "weight": 20}]}
   }
@@ -111,6 +111,7 @@ type proofs struct {
 	version int
 	data    map[string]string
 	refused error
+	written int
 }
 
 func (p *proofs) object() natsproof.ConfigMap {
@@ -132,6 +133,9 @@ func (p *proofs) Update(_ context.Context, object natsproof.ConfigMap) (natsproo
 	}
 	if object.Version != strconv.Itoa(p.version) {
 		return natsproof.ConfigMap{}, errors.New("the object has been modified")
+	}
+	if _, proved := object.Data[natsproof.LayoutKey]; proved {
+		p.written++
 	}
 	if !maps.Equal(object.Data, p.data) {
 		p.version++
@@ -241,8 +245,10 @@ func (r *rig) hub() natsproof.Hub {
 
 func (r *rig) requireProved(t *testing.T) {
 	t.Helper()
+	before := r.proofs.written
 	digest, err := natsproof.Prove(testwait.Context(t), r.hub())
 	require.NoError(t, err)
+	require.Equal(t, before+1, r.proofs.written, "the writes that set the key")
 	want, err := natslayout.DeclaredGraphDigestOf(r.file)
 	require.NoError(t, err)
 	require.Equal(t, want, digest)
@@ -263,7 +269,7 @@ func (p *proofs) requireNone(t *testing.T, digest string, err error, differs boo
 	require.Error(t, err)
 	require.Empty(t, digest)
 	require.Equal(t, differs, errors.Is(err, natsproof.ErrDiffers), "%v", err)
-	require.Equal(t, !differs, strings.Contains(err.Error(), "could not compare"), "%v", err)
+	require.True(t, differs || strings.Contains(err.Error(), "could not compare"), "%v", err)
 	requireNoCrossing(t, err.Error())
 	_, ok := p.proof(t)
 	require.False(t, ok, "a proof stands after a failure")

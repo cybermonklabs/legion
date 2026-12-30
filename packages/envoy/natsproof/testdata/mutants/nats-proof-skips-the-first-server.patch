@@ -1,14 +1,14 @@
 # nats-proof-skips-the-first-server: the accounts of the first server are not compared.
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -200,7 +200,7 @@
- 	if !found.complete() {
- 		return found
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -162,7 +162,7 @@
+ 		}
  	}
--	for _, name := range servers {
-+	for _, name := range servers[1:] {
- 		server := answered[name]
- 		live, err := accountsOf(server.Accounts)
- 		if err != nil {
+ 	if r.complete {
+-		for _, name := range servers {
++		for _, name := range servers[1:] {
+ 			causes = append(causes, r.compare(answered[name], d.accounts)...)
+ 		}
+ 	}

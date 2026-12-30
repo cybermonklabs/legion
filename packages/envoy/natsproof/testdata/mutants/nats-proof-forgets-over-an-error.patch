@@ -2,13 +2,16 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_an_error_of_the_reader
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/before_an_error_of_the_reader_at_the_end
---- a/packages/envoy/natsproof/natsproof.go
-+++ b/packages/envoy/natsproof/natsproof.go
-@@ -144,6 +144,7 @@
- 			}
- 			last = refused
- 		case ctx.Err() == nil || last == nil:
-+			seen = standing{}
- 			last = seen.refusal(nil, fmt.Errorf("read the servers' accounts: %w", err))
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -49,6 +49,9 @@
+ 	for _, r := range readings {
+ 		maps.Copy(files, r.files)
+ 		if !r.complete {
++			if r.files == nil {
++				seen = map[place]sight{}
++			}
+ 			continue
  		}
- 		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
+ 		looked := map[place]sight{}

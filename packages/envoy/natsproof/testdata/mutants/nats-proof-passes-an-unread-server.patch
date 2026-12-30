@@ -1,25 +1,29 @@
 # nats-proof-passes-an-unread-server: a server of the hub that a reader leaves out is passed over.
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -185,7 +185,6 @@
- 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
- 		switch {
- 		case !ok:
--			missing(name, "did not answer")
- 		case server.Before.ID == "":
- 			missing(name, "gave no id")
- 		case server.Before.ID != server.After.ID:
-@@ -201,7 +200,10 @@
- 		return found
- 	}
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -142,7 +142,10 @@
  	for _, name := range servers {
--		server := answered[name]
-+		server, ok := answered[name]
+ 		server, ok := answered[name]
+ 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
+-		if !ok || server.Before.ID == "" || server.After.ID == "" {
 +		if !ok {
 +			continue
 +		}
- 		live, err := accountsOf(server.Accounts)
- 		if err != nil {
- 			found.unknown = append(found.unknown, versioned(server)+" "+err.Error())
++		if server.Before.ID == "" || server.After.ID == "" {
+ 			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+ 			continue
+ 		}
+@@ -163,7 +166,9 @@
+ 	}
+ 	if r.complete {
+ 		for _, name := range servers {
+-			causes = append(causes, r.compare(answered[name], d.accounts)...)
++			if server, ok := answered[name]; ok {
++				causes = append(causes, r.compare(server, d.accounts)...)
++			}
+ 		}
+ 	}
+ 	if len(causes) > 0 {

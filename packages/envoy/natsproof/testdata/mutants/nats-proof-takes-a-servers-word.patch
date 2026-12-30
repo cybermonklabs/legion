@@ -2,14 +2,14 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -197,7 +197,7 @@
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -161,7 +161,7 @@
  			missing(name, "said another thing of itself after its answers than before them")
  		}
  	}
--	if !found.complete() {
-+	if len(d.accounts) > 0 {
- 		return found
- 	}
- 	for _, name := range servers {
+-	if r.complete {
++	if r.complete && len(d.accounts) == 0 {
+ 		for _, name := range servers {
+ 			causes = append(causes, r.compare(answered[name], d.accounts)...)
+ 		}

@@ -5,11 +5,11 @@
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
 @@ -146,7 +146,7 @@
- 		case ctx.Err() == nil || last == nil:
- 			last = seen.refusal(nil, fmt.Errorf("read the servers' accounts: %w", err))
+ 		if now.settled && now.err == nil {
+ 			return declared.digest, nil
  		}
--		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
-+		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || true {
- 			return "", last
+-		if now.settled || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
++		if len(readings) > 0 || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
+ 			return "", now.err
  		}
  	}

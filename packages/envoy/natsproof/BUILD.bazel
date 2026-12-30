@@ -5,7 +5,9 @@ go_library(
     srcs = [
         "accounts.go",
         "declaration.go",
+        "forms.go",
         "natsproof.go",
+        "readings.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsproof",
     visibility = ["//visibility:public"],
@@ -13,7 +15,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/natscensus",
         "//packages/envoy/natslayout",
-        "//packages/envoy/natslayout/verify",
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
@@ -23,14 +24,13 @@ go_test(
     size = "small",
     srcs = [
         "export_test.go",
+        "forms_test.go",
         "live_test.go",
         "natsproof_test.go",
+        "readings_test.go",
         "rig_test.go",
     ],
-    data = [
-        "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
-        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",  # keep
-    ],
+    data = ["//packages/envoy/infra/core:authorization_goldens"],  # keep
     embed = [":natsproof"],
     deps = [
         "//packages/envoy/internal/testnats",

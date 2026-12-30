@@ -1973,12 +1973,24 @@ A refusal names each server, each account and the kind of what differs:
 - A server that names the file and runs other accounts met an error while it took them in.
   Restart it.
   nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
+- A server that "took the hub's file while it was read" named another file before its first answer.
+  Run the comparison again.
 - "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
   Run the comparison again with more time.
-- The comparison refuses a file with a setting that no server reports, such as a limit of an account.
-  It also refuses what nats-server does not read the same way each time, or shows only in part: two mappings of one account that overlap, an import that two exports match and none names exactly, a subject with a placeholder (`$1`, `{{...}}`) in a crossing or before a mapping, an import with both a `prefix` and a `to`, and a mapping to an empty subject.
+- "The comparison takes no file with" names each form of the file that the comparison does not take.
   Another run does not help: change the file.
-  An export's `response_threshold`, the order in which an import places its wildcards, the `leafnodes` block and the users are left out of it: for these, only the entry `envoy-file` speaks.
+  It takes what the component renders, and mappings:
+  - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
+    `$SYS` may have `users` alone.
+  - In an export: one subject, and `accounts` with at least one name.
+    An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
+  - In an import: an account and exactly the subject of one of its exports, of the same kind.
+    Where that subject has no wildcard, the import may have a `to` without one.
+  - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
+    No two mappings of one account overlap.
+  - Beside the accounts: `leafnodes`, `mappings`, and the settings that the digest leaves out, such as `authorization`.
+- No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
+  For these, only the entry `envoy-file` speaks.
 
 ### The login level
 

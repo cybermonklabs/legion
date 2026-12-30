@@ -1,15 +1,14 @@
 # nats-proof-passes-mappings-that-overlap: a file with two mappings that overlap is compared, whichever of them a server takes first.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_mappings_that_overlap
-# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_of_the_global_account
---- a/packages/envoy/natsproof/declaration.go
-+++ b/packages/envoy/natsproof/declaration.go
-@@ -206,7 +206,7 @@
- 		if mappings[source] == "" {
- 			h.add(at + ": a mapping: an empty destination")
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/two_mappings_that_overlap
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/two_global_mappings
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -166,7 +166,6 @@
+ 	for i, source := range sources {
+ 		o.text(where, "a source of another form", source, subjectForm)
+ 		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
+-			o.add(at + ": two mappings that overlap")
  		}
--		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
-+		if slices.ContainsFunc(sources[:i], func(other string) bool { return source == other }) {
- 			h.add(at + ": the order of two mappings that overlap")
- 		}
- 		destinations, _ := mappings[source].([]any)
+ 		targets, several := mappings[source].([]any)
+ 		if !several {

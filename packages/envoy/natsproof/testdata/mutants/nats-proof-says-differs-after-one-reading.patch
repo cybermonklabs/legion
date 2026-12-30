@@ -1,14 +1,15 @@
 # nats-proof-says-differs-after-one-reading: a hub that differs in the only reading that the time of the caller allows is said to differ.
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -140,7 +140,7 @@
- 		if d.among(s.counted) || d.among(s.once) {
- 			next.counted = append(next.counted, d)
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -72,7 +72,7 @@
+ 	for _, at := range slices.SortedFunc(maps.Keys(seen), func(a, b place) int {
+ 		return cmp.Or(cmp.Compare(a.server, b.server), cmp.Compare(a.account, b.account), cmp.Compare(a.kind, b.kind))
+ 	}) {
+-		if seen[at].times > 1 {
++		if seen[at].times > 0 {
+ 			counted = append(counted, seen[at].difference)
  		} else {
--			next.once = append(next.once, d)
-+			next.counted = append(next.counted, d)
- 		}
- 	}
- 	return next
+ 			once = append(once, seen[at].difference)

@@ -129,6 +129,10 @@ check "authorization-callout-private.golden reads as authorization-callout-priva
 echo "case: a layout render, which opens with accounts {, is refused as at the base"
 for golden in authorization-containment.golden authorization-first-hold.golden authorization-first-hold-private.golden; do
   check "$golden is refused at its accounts block" "$layout" "$(reading <"${goldens[$golden]}")"
+  check "$golden with an envoy-file entry is refused at the same line" "$layout" "$({
+    cat "${goldens[$golden]}"
+    echo 'server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}'
+  } | reading)"
 done
 
 echo "case: a callout render with another line in the timeout line's place is refused there"

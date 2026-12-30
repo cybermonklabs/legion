@@ -2,17 +2,19 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -188,7 +188,6 @@
+ 		want, inFile := declared[name]
+ 		raw, onServer := server.Accounts[name]
+ 		if !onServer {
+-			add("account", fmt.Sprintf("lacks the account %q", name))
+ 			continue
+ 		}
+ 		got, err := accountOf(name, raw)
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -238,7 +238,6 @@
- 		got, onServer := live[name]
- 		switch {
- 		case !onServer:
--			add(name, "account", fmt.Sprintf("lacks the account %q", name))
- 		case !inFile:
- 			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
- 		default:
-@@ -258,7 +257,7 @@
+@@ -85,7 +85,7 @@
  	maps.Copy(rows, got)
  	for r := range rows {
  		c := counts[r.kind]

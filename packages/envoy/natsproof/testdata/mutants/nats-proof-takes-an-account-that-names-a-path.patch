@@ -1,14 +1,14 @@
-# nats-proof-takes-an-account-that-names-a-path: a server of this process keeps the store of an account where the name of the account leads.
+# nats-proof-takes-an-account-that-names-a-path: an account of any name is loaded, and a server of this process keeps its store where the name leads.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared
---- a/packages/envoy/natsproof/declaration.go
-+++ b/packages/envoy/natsproof/declaration.go
-@@ -60,7 +60,7 @@
- 		return nil, refused
- 	}
- 	for _, account := range declared.Accounts {
--		if name := account.Name; name == "." || name == ".." || strings.Contains(name, "/") {
-+		if name := account.Name; name == "" {
- 			return nil, fmt.Errorf("natsproof: could not compare, and another run does not help: nats-server would keep the store of the account %q of the hub's file outside the account's own directory", name)
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_account_outside
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_account_below
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -50,7 +50,6 @@
+ 			continue
  		}
- 	}
+ 		if !nameForm.MatchString(name) {
+-			others.add(at + ": its name")
+ 		}
+ 		others.keys(at, account, "exports", "imports", "jetstream", "mappings", "users")
+ 		if stream, set := account["jetstream"]; set && stream != "enabled" {

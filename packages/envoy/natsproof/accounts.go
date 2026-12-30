@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-
-	"github.com/sjawhar/envoy/natscensus"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 type row struct{ kind, text string }
@@ -22,18 +18,6 @@ type row struct{ kind, text string }
 type account map[row]int
 
 const settingKind = "setting "
-
-func accountsOf(raw map[string]json.RawMessage) (map[string]account, error) {
-	accounts := make(map[string]account, len(raw))
-	for _, name := range slices.Sorted(maps.Keys(raw)) {
-		read, err := accountOf(name, raw[name])
-		if err != nil {
-			return nil, fmt.Errorf("account %q: %w", name, err)
-		}
-		accounts[name] = read
-	}
-	return accounts, nil
-}
 
 func accountOf(name string, raw json.RawMessage) (account, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -92,163 +76,6 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 		rows[row{settingKind + name, string(value)}]++
 	}
 	return rows, nil
-}
-
-type difference struct{ server, account, kind, label, text string }
-
-func (d difference) among(others []difference) bool {
-	return slices.ContainsFunc(others, func(e difference) bool {
-		return e.server == d.server && e.account == d.account && e.kind == d.kind
-	})
-}
-
-func byServer(found []difference) []string {
-	var texts []string
-	for i, d := range found {
-		if i > 0 && found[i-1].server == d.server {
-			texts[len(texts)-1] += ", " + d.text
-			continue
-		}
-		texts = append(texts, d.label+" "+d.text)
-	}
-	return texts
-}
-
-type findings struct {
-	missing, otherFile, unknown []string
-	accounts                    []difference
-}
-
-func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 }
-
-func (f findings) uncompared() error {
-	why := slices.Concat(f.missing, f.unknown)
-	if len(why) == 0 {
-		return nil
-	}
-	return errors.New(strings.Join(why, "; "))
-}
-
-type standing struct{ counted, once []difference }
-
-func (s standing) after(f findings) standing {
-	if !f.complete() {
-		return s
-	}
-	var next standing
-	for _, d := range f.accounts {
-		if d.among(s.counted) || d.among(s.once) {
-			next.counted = append(next.counted, d)
-		} else {
-			next.once = append(next.once, d)
-		}
-	}
-	return next
-}
-
-func (s standing) refusal(otherFile []string, uncompared error) error {
-	differing := strings.Join(slices.Concat(otherFile, byServer(s.counted)), "; ")
-	if len(s.once) > 0 {
-		once := "no second reading shows again that " + strings.Join(byServer(s.once), "; ")
-		if uncompared == nil {
-			uncompared = errors.New(once)
-		} else {
-			uncompared = fmt.Errorf("%w; %s", uncompared, once)
-		}
-	}
-	switch {
-	case differing == "" && uncompared == nil:
-		return nil
-	case differing == "":
-		return fmt.Errorf("natsproof: could not compare: %w", uncompared)
-	case uncompared == nil:
-		return fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
-	}
-	return fmt.Errorf("%w, as nats-server %s reads it: %s; and could not compare: %w", ErrDiffers, natsserver.VERSION, differing, uncompared)
-}
-
-func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) findings {
-	var found findings
-	missing := func(server, why string) { found.missing = append(found.missing, strconv.Quote(server)+" "+why) }
-	answered := map[string]natscensus.ServerAccounts{}
-	for _, server := range read {
-		if _, twice := answered[server.Name]; twice {
-			missing(server.Name, "answered twice")
-		}
-		if !slices.Contains(servers, server.Name) {
-			missing(server.Name, "answered and is no server of the hub")
-		}
-		answered[server.Name] = server
-	}
-	for _, name := range servers {
-		server, ok := answered[name]
-		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
-		switch {
-		case !ok:
-			missing(name, "did not answer")
-		case server.Before.ID == "":
-			missing(name, "gave no id")
-		case server.Before.ID != server.After.ID:
-			missing(name, "started anew between two of its answers")
-		case before != d.entry || after != d.entry:
-			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
-				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
-		case !server.Before.Equal(server.After):
-			missing(name, "said another thing of itself after its answers than before them")
-		}
-	}
-	if !found.complete() {
-		return found
-	}
-	for _, name := range servers {
-		server := answered[name]
-		live, err := accountsOf(server.Accounts)
-		if err != nil {
-			found.unknown = append(found.unknown, versioned(server)+" "+err.Error())
-			continue
-		}
-		found.accounts = append(found.accounts, differences(server, d.accounts, live)...)
-	}
-	return found
-}
-
-func versioned(server natscensus.ServerAccounts) string {
-	return fmt.Sprintf("%q (nats-server %s)", server.Name, server.After.Version)
-}
-
-func fileNamed(entry string) string {
-	switch {
-	case entry == "":
-		return "no file"
-	case !natslayout.IsFileEntry(entry):
-		return "no ConfigMap's name and hash"
-	}
-	return strconv.Quote(entry)
-}
-
-func differences(server natscensus.ServerAccounts, declared, live map[string]account) []difference {
-	var found []difference
-	add := func(account, kind, text string) {
-		found = append(found, difference{server: server.Name, account: account, kind: kind, label: versioned(server), text: text})
-	}
-	names := maps.Clone(declared)
-	maps.Copy(names, live)
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		want, inFile := declared[name]
-		got, onServer := live[name]
-		switch {
-		case !onServer:
-			add(name, "account", fmt.Sprintf("lacks the account %q", name))
-		case !inFile:
-			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
-		default:
-			kinds := differingKinds(want, got)
-			for _, kind := range slices.Sorted(maps.Keys(kinds)) {
-				add(name, kind, fmt.Sprintf("in the account %q %s", name, kinds[kind]))
-			}
-		}
-	}
-	return found
 }
 
 func differingKinds(want, got account) map[string]string {

@@ -1,15 +1,15 @@
 # nats-proof-leaves-the-system-account-out: the account $SYS is not compared.
 # package: ./natsproof/
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/accounts_and_crossings
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -234,6 +234,9 @@
- 	names := maps.Clone(declared)
- 	maps.Copy(names, live)
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -181,6 +181,9 @@
+ 		names[name] = true
+ 	}
  	for _, name := range slices.Sorted(maps.Keys(names)) {
-+		if name == "$SYS" {
++		if name == systemName {
 +			continue
 +		}
- 		want, inFile := declared[name]
- 		got, onServer := live[name]
- 		switch {
+ 		at := accountOn{server.Name, name}
+ 		add := func(kind, text string) {
+ 			r.found = append(r.found, difference{place: place{at, kind}, label: versioned(server), text: text})

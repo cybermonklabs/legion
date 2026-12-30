@@ -2,14 +2,16 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_a_silent_server
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/before_a_silent_server_at_the_end
---- a/packages/envoy/natsproof/accounts.go
-+++ b/packages/envoy/natsproof/accounts.go
-@@ -133,7 +133,7 @@
- 
- func (s standing) after(f findings) standing {
- 	if !f.complete() {
--		return s
-+		return standing{}
- 	}
- 	var next standing
- 	for _, d := range f.accounts {
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -49,6 +49,9 @@
+ 	for _, r := range readings {
+ 		maps.Copy(files, r.files)
+ 		if !r.complete {
++			if r.files != nil {
++				seen = map[place]sight{}
++			}
+ 			continue
+ 		}
+ 		looked := map[place]sight{}

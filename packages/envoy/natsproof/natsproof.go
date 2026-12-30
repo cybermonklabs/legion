@@ -86,21 +86,25 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // named the file by its natslayout.FileEntryKey before its first answer and after its last, and said
 // the same of itself both times. A server takes a changed file a moment after the ConfigMap has it,
 // so Compare reads again until ctx ends where a reading is not complete, and only then refuses. ctx
-// must have a deadline. A difference in the accounts counts once two complete readings, one after the
-// other, show it on the same server, in the same account and of the same kind, since a server that
-// reloads has none of an account's entries for a moment. While one reading alone has shown a
-// difference, Compare reads again, so that its refusal names every difference that stays. Where ctx
-// ends before that, the refusal names those apart, and is no ErrDiffers where it names no other. A
-// difference that counts stays in the refusal until a complete reading does not show it.
+// must have a deadline.
 //
-// The answers of a server leave some settings of the file out. For response_threshold, leafnodes, the
-// order in which an import places its wildcards and everything that says who may sign in, only the name
-// of the file speaks. A file with any other setting that no answer shows is refused. So is one that
-// nats-server does not read the same way each time, or shows only in part: two mappings of one account
-// that overlap, an import that two exports match and none names exactly, a subject with a placeholder
-// in a crossing or before a mapping, an import with a prefix and a to, and a mapping to an empty
-// subject. Compare needs a directory for temporary files, and refuses an account whose name would lead
-// out of it.
+// A difference counts once two looks at an account of a server, one after the other, show it, since a
+// server that reloads has none of an account's entries for a moment. A look is a complete reading in
+// which that account of that server can be read, and nothing else changes what the looks before it
+// showed. Compare ends at the first complete reading after which no difference waits for a second look.
+// A server that names another file runs it until it names the hub's again. The refusal says all that
+// stands at the end, whatever ends it, beside why the last reading could not be compared. It is an
+// ErrDiffers where a difference counts or a server runs another file, and names apart what one look
+// alone showed.
+//
+// nats-server can read some files in more than one way, and does not show all of what it read. So
+// Compare takes only a file in the forms that the hub component renders, and a mapping to one subject or
+// to several with a weight each. In them each import names exactly one export of the file, and a subject
+// is made of plain words and wildcards. Of the settings that the digest covers, a server's answers leave
+// out response_threshold and leafnodes, for which only the name of the file speaks, as for everything
+// that says who may sign in. The name also has to speak for what a server kept of an earlier file at a
+// reload and no answer shows, such as a limit of $SYS. A server that has started on the file kept
+// nothing. Compare needs a directory for temporary files.
 //
 // An error names each server, account and kind of difference, and no subject, since a crossing's can
 // hold a reply address, a project or a machine.
@@ -120,34 +124,31 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	if err != nil {
 		return "", err
 	}
-	var last error
-	var seen standing
+	var readings []reading
 	for {
 		read, err := hub.Read(ctx)
-		switch {
-		case err == nil:
-			found := declared.judge(hub.Servers, read)
-			seen = seen.after(found)
-			refused := seen.refusal(found.otherFile, found.uncompared())
-			now, err := hub.File(ctx)
-			switch {
-			case err != nil && ctx.Err() != nil && refused != nil:
-				return "", refused
-			case err != nil:
-				return "", fmt.Errorf("natsproof: could not compare: read the hub's file again: %w", err)
-			case !bytes.Equal(now, file):
-				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
-			case refused == nil:
-				return declared.digest, nil
-			case found.complete() && len(seen.once) == 0:
-				return "", refused
-			}
-			last = refused
-		case ctx.Err() == nil || last == nil:
-			last = seen.refusal(nil, fmt.Errorf("read the servers' accounts: %w", err))
+		if err != nil && ctx.Err() != nil && len(readings) > 0 {
+			return "", standingAfter(readings).err
 		}
-		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
-			return "", last
+		next := reading{cause: fmt.Errorf("read the servers' accounts: %w", err)}
+		if err == nil {
+			next = declared.judge(hub.Servers, read)
+			now, err := hub.File(ctx)
+			if err != nil {
+				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
+				return "", standingAfter(append(readings, next)).err
+			}
+			if !bytes.Equal(now, file) {
+				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+			}
+		}
+		readings = append(readings, next)
+		now := standingAfter(readings)
+		if now.settled && now.err == nil {
+			return declared.digest, nil
+		}
+		if now.settled || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
+			return "", now.err
 		}
 	}
 }
