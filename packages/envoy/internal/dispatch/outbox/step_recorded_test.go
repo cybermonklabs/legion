@@ -328,7 +328,9 @@ func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
 	t.Parallel()
 	source := contracts.Envelope{EventID: "dispatch-7001", Source: "dispatch", SourceEventID: "7001",
 		DedupeKey: "dispatch-7001", IssuedAt: 1798600000000, TraceID: "trace-7001"}
-	wake, err := taskDependentDestination(source, 7001, taskDependentIssue{project: "TT", issue: recordIssueKey})
+	wake, err := taskDependentDestination(source, 7001, taskDependentIssue{
+		project: "TT", issue: recordIssueKey, visibility: model.ProjectPublic, sourceVisibility: model.ProjectPublic,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
