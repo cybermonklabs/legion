@@ -62,6 +62,10 @@ A place has many names: through a link, over `..`, from an open directory, by a 
 path that the unit used. Who changed what goes by the place itself: the device and the inode of its directory, and the last
 name (`src/name.rs`). So what one unit does under one name closes the answers that another one got under any other.
 
+A directory on the way of a path is looked at once after each begin and each end of a unit, and each time where the work was to
+move or remove a directory or to make a link. So if something outside the work turns such a directory into a link in the middle
+of a unit, the recorder does not see that before the next begin or end.
+
 **A unit raced with another one if that one changed anything that the unit looked at, and had not ended before the look.** Then
 nothing in its record says what it saw, so `Seen::raced` names the place and the other unit, and `Seen::missing` says that the
 record is not whole (`src/races.rs`). These count as a change of a place:

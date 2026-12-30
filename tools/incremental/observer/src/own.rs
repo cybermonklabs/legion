@@ -19,6 +19,7 @@ use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Who did something.
 #[derive(Clone, Copy)]
@@ -136,6 +137,7 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.names.now = self.races.now.load(Relaxed);
         // What the work made is no link unless it made one, so nobody has to look.
         // Where it was to be taken away, the kernel can have refused that.
         if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
@@ -145,6 +147,14 @@ impl Owned {
             }
         }
         self.names.place(path, follow)
+    }
+
+    /// The call can put another directory at this path or take the one there away, or put a link there ([`Names::turns`]).
+    pub fn turns_dir(&mut self, path: &[u8]) {
+        let is_moved = answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR);
+        let name = self.place(path, false).name;
+        // Where the path leads can be another place by the time of the call.
+        [path, &name].into_iter().for_each(|at| self.names.turns(at, is_moved));
     }
 
     /// Whose the answer to a question of this kind about a place is. `is_own` says whether what another span did counts for

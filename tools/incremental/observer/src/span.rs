@@ -627,6 +627,19 @@ impl Spans {
         by
     }
 
+    /// [`Spans::target`] and [`Spans::program`] of a thread, from one look at whether it is still the same one.
+    pub fn who(&mut self, tid: i32) -> (usize, By) {
+        let target = self.target(tid);
+        if target == GONE {
+            return (GONE, UNKNOWN);
+        }
+        let had = self.lines.get(&tid).filter(|_| self.by_family && !self.starting.contains_key(&tid));
+        match had.and_then(|line| line.program) {
+            Some(by) => (target, by),
+            None => (target, self.program(tid)),
+        }
+    }
+
     /// The number of the program in this file, if the work ever was that one.
     pub fn known_program(&self, path: &[u8]) -> Option<By> {
         self.users.programs.get(path).copied()
