@@ -286,7 +286,7 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	if p.ready != nil {
 		return nil, p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
 	}
-	at, done, err := p.builtOf(of)
+	at, done, err := p.builtOf(b)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +301,8 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 			return nil, err
 		}
 	}
+	// Where there is a newer analysis of the same binary, the build noted only here what the rewriter left without a mark.
+	from := at.of
 	changed, err := b.compiler.doubted(ctx, p.root, b.settings)
 	if err != nil {
 		return nil, err
@@ -312,8 +314,10 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	}
 	if changed != "" {
 		at.of = nil
+	} else {
+		at.asked = true
 	}
-	return at, p.each(ctx, b, at.binary, b.place, run, changed, names)
+	return at, p.each(ctx, from, at.binary, from.place, run, changed, names)
 }
 
 // end says that nothing more comes for a run request, whose tests ran from this binary.
@@ -351,7 +355,7 @@ func (p *plugin) leaveTaken(taken int) {
 // as there can be run requests at once are there at most: a run of many packages has no room for all of their binaries.
 //
 // Its name is the same in each run, since the record of a test that uses its own binary holds it. So a later run of the
-// same package takes the directory of an earlier one, and builds there only where the binary is another one now.
+// same package takes the directory of an earlier one where the binary would be the same one.
 type built struct {
 	name  string
 	at    home
@@ -359,27 +363,34 @@ type built struct {
 	busy  bool
 	// runs counts the run requests that took this directory and whose end the engine may not have taken yet.
 	runs int
+	// asked says that the engine can still ask about this binary, since a test that ran from it may be kept. Nothing is built here
+	// again then.
+	asked bool
 	// of is what the binary was built from, or nil where that is not known, and made is the file as the build left it.
 	of     *analysed
 	binary string
 	made   os.FileInfo
 }
 
-func (p *plugin) builtOf(of string) (at *built, done func(), err error) {
+func (p *plugin) builtOf(b *analysed) (at *built, done func(), err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	i := slices.IndexFunc(p.built[of], func(one *built) bool { return !one.busy })
+	all := p.built[b.Name]
+	i := slices.IndexFunc(all, func(one *built) bool { return !one.busy && one.holds(b) })
+	if i < 0 {
+		i = slices.IndexFunc(all, func(one *built) bool { return !one.busy && !one.asked })
+	}
 	if i >= 0 {
-		at = p.built[of][i]
+		at = all[i]
 	} else {
-		at = &built{name: of}
-		if at.at, at.leave, err = claim([]string{"binary", of}); err != nil {
+		at = &built{name: b.Name}
+		if at.at, at.leave, err = claim([]string{"binary", b.Name}); err != nil {
 			return nil, nil, err
 		}
 		if p.built == nil {
 			p.built = map[string][]*built{}
 		}
-		p.built[of] = append(p.built[of], at)
+		p.built[b.Name] = append(all, at)
 	}
 	at.busy = true
 	at.runs++
@@ -398,8 +409,10 @@ func (p *plugin) leaveBuilt() {
 	}
 }
 
+// holds says whether a build from b would give the binary that is here. A file or a directory that the analysis looked at can be
+// another one since, with the same in it, and then there is a new analysis of the same binary.
 func (o *built) holds(b *analysed) bool {
-	if o.of != b {
+	if o.of == nil || o.of != b && (o.of.Bytes() != b.Bytes() || o.of.Paths != b.Paths || o.of.place != b.place) {
 		return false
 	}
 	now, err := os.Lstat(o.binary)

@@ -663,36 +663,50 @@ func (h *host) binary(of string, n int) string {
 func TestTheBinaryStaysUntilTheEngineHasSaidItsLastWord(t *testing.T) {
 	h := only(t, map[string]string{"p.go": "package project\n\nfunc one() int { return 1 }\n", "p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { t.Log(one()) }\n"})
 	of, _, _ := strings.Cut(root, " ")
-	at := h.binary(of, 0)
-	// None of the runs tells the plug-in that the engine has taken the end of another one.
+	at := func(n int) string { return h.binary(of, n) }
+	// None of the four runs tells the plug-in that the engine has taken the end of another one.
 	h.args = append(h.args, "-p", "4")
 	c := h.start()
-	run := func(what string) os.FileInfo {
+	run := func(what string, n int) os.FileInfo {
 		t.Helper()
 		out := map[string]string{}
 		c.say(map[string]any{"run": map[string]any{"id": 7, "units": []map[string]string{{"unit": root + "TestOne"}}}})
 		if h.record(c, out); out[root+"TestOne"] != "done" {
 			t.Fatalf("%s: %v", what, out)
 		}
-		there, err := os.Stat(at)
+		there, err := os.Stat(at(n))
 		if err != nil {
 			t.Fatalf("%s is over, and the engine can still ask: %v", what, err)
 		}
 		return there
 	}
-	first := run("the first run")
-	if again := run("a second run"); !os.SameFile(first, again) || !again.ModTime().Equal(first.ModTime()) {
+	same := func(x, y os.FileInfo) bool { return os.SameFile(x, y) && x.ModTime().Equal(y.ModTime()) }
+	first := run("the first run", 0)
+	if again := run("a second run", 0); !same(first, again) {
 		t.Error("a second run with no edit put another file in the place of the binary")
 	}
+	// Then the plug-in analyses the binary again, and finds the same.
+	h.write("p.go", "package project\n\nfunc one() int { return 1 }\n")
+	if again := run("a run after p.go was written with what it held", 0); !same(first, again) {
+		t.Error("a run after p.go was written with what it held put another file in the place of the binary")
+	}
+	if _, err := os.Stat(at(1)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a run after p.go was written with what it held built the same binary a second time: %v", err)
+	}
 	h.edit("p.go", "return 1", "return 2")
-	if other := run("a run after an edit"); other.ModTime().Equal(first.ModTime()) {
+	if other := run("a run after an edit", 1); other.ModTime().Equal(first.ModTime()) {
 		t.Error("a run after an edit used the binary from before it")
+	}
+	if still, err := os.Stat(at(0)); err != nil || !same(first, still) {
+		t.Errorf("a run after an edit took the binary away about which the engine can still ask: %v", err)
 	}
 	if err := errors.Join(c.in.Close(), c.cmd.Wait()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(at); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the engine has said its last word, and the binary stays: %v", err)
+	for n := range 2 {
+		if _, err := os.Stat(at(n)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the engine has said its last word, and binary %d stays: %v", n, err)
+		}
 	}
 }
 
