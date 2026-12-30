@@ -118,7 +118,7 @@ test("while the run still writes the issue's other values, the notice says it is
       ...runOf(bar, "run-1"),
       issues: ["DEMO-31"],
       plan: filing,
-      state: "running",
+      state: "working",
     });
     await give(bar, "run-1", "row", {});
     expect(screen.getByRole("status").textContent).toContain(
