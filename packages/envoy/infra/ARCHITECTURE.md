@@ -23,7 +23,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while the StatefulSet's status counts a pod that is none of the declared ones.
   It guesses nothing: a volume that does not name one whole file, or a ConfigMap whose name holds the hash of another text, is an error that names the object.
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
-  The legacy-subjects gate is a shell script, so it holds the rules for `auth.conf` a second time, the name's among them, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
+  The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
 
 ## Component contracts
 
