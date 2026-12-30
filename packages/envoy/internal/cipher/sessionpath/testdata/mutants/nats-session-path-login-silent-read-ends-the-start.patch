@@ -3,12 +3,12 @@
 # must fail: TestAStartWhoseReadOfItsOwnDatabaseGoesSilentGoesOn
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -73,7 +73,7 @@
- 
- func (l *loginDatabase) start(ctx context.Context) error {
+@@ -67,7 +67,7 @@
+ // they have a database of their own the start goes on beside them, and turn says whether this copy serves already.
+ func (l *loginDatabase) start(ctx context.Context, anotherServes func(context.Context) (bool, error)) error {
  	if !l.Apart() {
 -		return l.prepareOverSilence(ctx)
 +		return l.prepare(ctx)
  	}
- 	refused := make(chan error, 1)
- 	go l.keepPreparing(ctx, refused)
+ 	go l.keepPreparing(ctx)
+ 	go l.awaitTurn(ctx, anotherServes)
