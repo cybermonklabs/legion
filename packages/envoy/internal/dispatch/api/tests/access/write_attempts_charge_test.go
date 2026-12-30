@@ -78,7 +78,7 @@ func TestAWriteThatRunsAgainIsChargedAsARequestThatRanOnce(t *testing.T) {
 				return charge{response.Code, made[0].Kind, made[0].Key, stored}, timings[1]
 			}
 
-			_, single := send(review("FIRST"), "a-write-before-the-conflict")
+			send(review("FIRST"), "a-write-that-fills-the-caches")
 			conflicting := review("AGAIN")
 			attempts := testserver.MeetConflict(served, http.MethodPost+" "+conflicting, 1,
 				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
@@ -92,13 +92,13 @@ func TestAWriteThatRunsAgainIsChargedAsARequestThatRanOnce(t *testing.T) {
 			if ran := attempts(); len(ran) != 2 || ran[0].CaseID == "" {
 				t.Fatalf("the review ran %d times, want twice with the conflict in the first: %+v", len(ran), ran)
 			}
-			once, _ := send(review("ONCE"), "a-write-that-runs-once")
+			once, single := send(review("ONCE"), "a-write-that-runs-once")
 
 			if want := write.want(token.ID); again != want || once != want {
 				t.Errorf("the write that ran again is charged as %+v and the one that ran once as %+v, want %+v for both", again, once, want)
 			}
 			if twice <= single {
-				t.Errorf("the charge of two runs holds %d statements and that of one run %d, want both runs charged", twice, single)
+				t.Errorf("the charge of the write that ran again holds %d statements and that of the one that ran once %d, want the first run charged too", twice, single)
 			}
 		})
 	}
