@@ -133,7 +133,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
 });
 
 const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(12)) { max-width: calc(100% - 170px) !important; }';
+  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 170px) !important; }';
 
 interface LabelLine {
   chips: number;
@@ -271,17 +271,17 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     const lines = await page.evaluate(() => window.__labelLines ?? []);
     const drawnLines = lines.filter((line) => !line.hidden);
     expect(
-      drawnLines.some((line) => line.chips === 11 && line.maxWidth !== "none"),
-      `${where}: the narrowing rule never held a drawn line of 11 chips: ${JSON.stringify(lines)}`
+      drawnLines.some((line) => line.chips === 12 && line.maxWidth !== "none"),
+      `${where}: the narrowing rule never held a drawn line of 12 chips: ${JSON.stringify(lines)}`
     ).toBe(true);
     expect(
       drawnLines.slice(-2),
-      `${where}: the line did not go from 11 narrowed chips to 10 in one trim: ${JSON.stringify(lines)}`
+      `${where}: the line did not go from 12 narrowed chips to 11 in one trim: ${JSON.stringify(lines)}`
     ).toEqual([
-      { chips: 11, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
-      { chips: 10, hidden: false, maxWidth: "none" },
+      { chips: 12, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
+      { chips: 11, hidden: false, maxWidth: "none" },
     ]);
-    expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 10`).toBe(10);
+    expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 11`).toBe(11);
     expect(drawn.maxWidth, `${where}: the narrowing rule still holds the labels' box`).toBe("none");
     expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
     expect(
@@ -292,6 +292,31 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       drawn.whole + drawn.left,
       `${where}: ${drawn.whole} chips drawn whole and a count of ${drawn.left}, of ${HEADER_LABELS.length} labels`
     ).toBe(HEADER_LABELS.length);
+  });
+});
+
+// SLOW(>=2s): the header's seed with 20 labels written, then one load of the issue.
+test("under a default font of 32 px the header draws each label it holds whole", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
+    await page.context().addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        document.documentElement.style.fontSize = "32px";
+      });
+    });
+    await page.setViewportSize(DESKTOP);
+    await gotoIssue(page, `/issues/${seeded.key}`);
+    await expectHeaderDrawn(page);
+    const drawn = await settledValue("the header's labels under a font of 32 px", () =>
+      labelsAgainstTheCount(page)
+    );
+    expect(drawn.cut, "the labels' box cuts a chip the line holds").toEqual([]);
+    expect(drawn.whole, "the line draws no label whole").toBeGreaterThan(0);
+    expect(drawn.whole + drawn.left, "the chips and the count make all the labels").toBe(
+      HEADER_LABELS.length
+    );
   });
 });
 
