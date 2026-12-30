@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// settle reads until the run's own creates and changes are read, and gives the manager's reads so far.
 func (r *buildRig) settle() int {
 	r.t.Helper()
 	for range 3 {

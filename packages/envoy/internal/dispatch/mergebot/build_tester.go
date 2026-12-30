@@ -26,8 +26,7 @@ type BuildTester struct {
 
 	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
 	PredecessorRunAt func(context.Context, Staging) (BuildRunRef, error)
-	// Clock times the waits of Watch after a failed read.
-	Clock clock.Clock
+	Clock            clock.Clock
 
 	mu      sync.Mutex
 	watched buildWatched
@@ -65,10 +64,8 @@ type BuildRead struct {
 	Cause             *Cause
 	MissingTestOutput string
 	Replayed          bool
-	// ReadAgainAt is the stored time after which a pending run needs a read with no change of its
-	// Jobs: a limit of one of its Jobs. Zero says that only a change moves the run.
-	ReadAgainAt     time.Time
-	reportsRecorded bool
+	ReadAgainAt       time.Time
+	reportsRecorded   bool
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
@@ -179,19 +176,21 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	seen := map[string]BuildJob{}
 	jobs := append([]*buildJobState{plan}, run.parts()...)
+	managerMoved := false
 	for _, j := range jobs {
 		m, err := t.readManagerJob(ctx, s, push.N, j, now, seen)
 		if err != nil {
 			return BuildRead{}, err
 		}
-		moved = moved || m
+		managerMoved = managerMoved || m
 	}
+	moved = moved || managerMoved
 	pending := func(unbound *buildJobState) (BuildRead, error) {
 		again := t.jobLimit(jobs, seen, unbound)
 		t.setReadAgainAt(key, again)
 		return BuildRead{Moved: moved, ReadAgainAt: again}, nil
 	}
-	if moved {
+	if managerMoved {
 		events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 		if err != nil {
 			return BuildRead{}, err
@@ -372,9 +371,6 @@ func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
 	return tests
 }
 
-// jobLimit is the earliest limit of the run's Jobs that have not ended: the end of a Job's
-// admission limit, or of its deadline and the grace after it. For unbound, a Job that ended on the
-// manager before Dispatch saw its pod's end, it is the end of the grace after that end.
 func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob, unbound *buildJobState) time.Time {
 	var at time.Time
 	for _, j := range jobs {

@@ -1,4 +1,5 @@
-// Package mergebotbuild reads the manager and worker Kubernetes APIs and the build service's published results in Cloud Storage.
+// Package mergebotbuild reaches the build service through its manager's and its worker's Kubernetes APIs
+// and reads its published results from Cloud Storage.
 package mergebotbuild
 
 import (
@@ -30,8 +31,7 @@ type Kube struct {
 	endpoint  Endpoint
 	namespace string
 	client    *http.Client
-	// stream carries watches, which stay open until the API server ends them.
-	stream *http.Client
+	stream    *http.Client
 	// WorkloadAPIVersion is the served version of Kueue's Workload API, v1beta2 where unset.
 	WorkloadAPIVersion string
 }

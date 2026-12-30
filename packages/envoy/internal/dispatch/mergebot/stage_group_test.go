@@ -54,7 +54,6 @@ func TestMergeBotStageGroup(t *testing.T) {
 	})
 }
 
-// pendingStaging starts one staging in mode whose GitHub run stays in progress until release.
 func pendingStaging(t *testing.T, mode string) (r *stagingRig, g *landingGitHub, release func()) {
 	t.Helper()
 	r = newStagingRig(t)

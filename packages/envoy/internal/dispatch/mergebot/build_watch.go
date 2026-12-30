@@ -15,21 +15,14 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// buildWatched is what Dispatch's watches saw since the process started, and when each run read
-// the manager last.
 type buildWatched struct {
-	// listed counts the manager's snapshots: a run reads the manager once after each.
-	listed int
-	// tokens are the run tokens of the runs that this process reads.
-	tokens map[string]bool
-	// changed holds each token whose Job or pod changed after its run's last manager read.
+	listed  int
+	tokens  map[string]bool
 	changed map[string]bool
 	worker  map[string]*buildSeen
 	reads   map[string]buildReadMark
 }
 
-// buildSeen is the worker's copies of one run token's Job and their pods, by UID, as the watch
-// saw them last. A pod's end stays after a later state that is not an end, and after its delete.
 type buildSeen struct {
 	jobs map[string]BuildJob
 	pods map[string]BuildPod
@@ -73,8 +66,6 @@ func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	wg.Wait()
 }
 
-// buildWatchWait is the wait before the next read of a watch whose last read failed or whose
-// connection gave nothing: it grows from one second to one minute.
 func buildWatchWait(last time.Duration) time.Duration {
 	return min(max(2*last, time.Second), time.Minute)
 }
@@ -167,7 +158,6 @@ func (w *buildWatched) see(resource string, o BuildWatchObject) {
 	}
 }
 
-// track notes the run's tokens as ones this process reads, so their changes wake the bot.
 func (t *BuildTester) track(run buildRunState) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -185,7 +175,6 @@ func (t *BuildTester) trackToken(token string) {
 	t.watchedLocked().tokens[token] = true
 }
 
-// forget drops what the watches keep of a run that has its result.
 func (t *BuildTester) forget(key string, run buildRunState) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -198,9 +187,6 @@ func (t *BuildTester) forget(key string, run buildRunState) {
 	}
 }
 
-// due says whether the run reads the manager now: on its first read in this process, after a new
-// snapshot of the manager, after a change of one of its Jobs or pods, or after the stored time that
-// its last read gave. A run that reads takes its changes.
 func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -230,9 +216,6 @@ func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
 	}
 }
 
-// recordWorker writes to the journal each copy of the run's Jobs and each pod that the worker's
-// watches saw and the journal does not hold: a pod once when Dispatch first sees it, and once at
-// its end.
 func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run buildRunState) (bool, error) {
 	worker := t.Settings.Worker
 	moved := false
@@ -260,13 +243,9 @@ func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run
 			if pod.terminal() {
 				kind = BuildPodEnd
 			}
-			recorded := false
-			for _, old := range j.workerPods[worker] {
-				if old.UID == pod.UID {
-					recorded = old.ended || kind == BuildPodSeen
-				}
-			}
-			if recorded {
+			if slices.ContainsFunc(j.workerPods[worker], func(old buildObservedPod) bool {
+				return old.UID == pod.UID && (old.ended || kind == BuildPodSeen)
+			}) {
 				continue
 			}
 			if err := t.append(ctx, s, push, BuildEvent{Kind: kind, Job: j.name, Worker: worker, Pod: &pod}); err != nil {

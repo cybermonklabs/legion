@@ -322,8 +322,6 @@ type fakeWatchStream struct {
 	active     int
 }
 
-// fakeWatch is one cluster's watch of one kind of object, each kind its own stream. Its send waits
-// for an open watch to take the change, so a test's next read sees what the watch saw.
 type fakeWatch struct {
 	mu      sync.Mutex
 	t       *testing.T
@@ -450,7 +448,6 @@ func (w *fakeWatch) emit(resource string, o BuildWatchObject, deleted bool) int 
 	return version
 }
 
-// send emits the change and, while a watch is open on its stream, waits until the watch took it.
 func (w *fakeWatch) send(resource string, o BuildWatchObject, deleted bool) {
 	version := w.emit(resource, o, deleted)
 	w.mu.Lock()
@@ -600,7 +597,6 @@ func newBuildRig(t *testing.T) *buildRig {
 	return r
 }
 
-// startWatch runs the tester's watches and waits until each is open.
 func (r *buildRig) startWatch() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -625,8 +621,6 @@ func (r *buildRig) awaitWatches(open int) {
 	}
 }
 
-// restart replaces the tester with a new process's: the same settings, clusters, bucket and journal,
-// and nothing that the old one held in memory.
 func (r *buildRig) restart(edit func(*BuildTester)) {
 	r.t.Helper()
 	r.stopWatch()
@@ -703,7 +697,6 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	return r.tester, finish
 }
 
-// landingRigs finds the rig of a tester that a landing fixture returned.
 var landingRigs sync.Map
 
 // RestartBuildTesterForTest replaces tester, which a landing fixture returned, with a new process's:
@@ -1170,8 +1163,6 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 	return r.read()
 }
 
-// atReadAgain reads a pending run once more at the stored time that its read gave, as the bot does
-// when no change comes first: a Job whose pod end Dispatch has not seen is lost there.
 func (r *buildRig) atReadAgain(read BuildRead) BuildRead {
 	r.t.Helper()
 	if read.State != BuildPending || read.ReadAgainAt.IsZero() {
