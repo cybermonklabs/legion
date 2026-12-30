@@ -260,7 +260,7 @@ func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
+func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()

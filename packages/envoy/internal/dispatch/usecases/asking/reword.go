@@ -45,8 +45,9 @@ func (a *Asks) Reword(
 ) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
-	if err := a.withDocuments(ctx, a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToReword)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}

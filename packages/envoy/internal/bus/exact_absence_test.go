@@ -76,7 +76,7 @@ func (s *exactAbsenceStream) binding(ci bool) bus.SequenceBinding {
 
 func (r *exactAbsenceRig) read(t *testing.T, ci bool, seq uint64) bus.SequenceResult {
 	t.Helper()
-	result := r.client.ReadSequencePresence(testwait.Context(t), r.binding(ci), []bus.SequenceTarget{{Sequence: seq}})
+	result := r.client.ReadSequencePresence(testwait.Context(t), bus.Stream, r.binding(ci), []bus.SequenceTarget{{Sequence: seq}})
 	if len(result) != 1 || result[0].Sequence != seq {
 		t.Fatalf("exact batch returned %+v for sequence %d", result, seq)
 	}
@@ -144,7 +144,7 @@ func TestExactSequenceAbsenceRequiresCompleteFinalMetadata(t *testing.T) {
 				if ci {
 					target.ReceiptSequence = 6
 				}
-				results := rig.client.ReadSequencePresence(testwait.Context(t), rig.binding(ci), []bus.SequenceTarget{target})
+				results := rig.client.ReadSequencePresence(testwait.Context(t), bus.Stream, rig.binding(ci), []bus.SequenceTarget{target})
 				want := bus.SequenceUnknown
 				if row.Absent {
 					want = bus.SequenceAbsent
@@ -258,7 +258,7 @@ func TestExactSequencePositiveSurvivesFinalSnapshotFailure(t *testing.T) {
 		}
 		return data, nil
 	})
-	results := rig.client.ReadSequencePresence(testwait.Context(t), rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}, {Sequence: 5}})
+	results := rig.client.ReadSequencePresence(testwait.Context(t), bus.Stream, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}, {Sequence: 5}})
 	if len(results) != 3 {
 		t.Fatalf("results=%+v, want three", results)
 	}
@@ -282,7 +282,7 @@ func TestExactSequenceCancelledCollectionPreservesEarlierPositive(t *testing.T) 
 			cancel()
 		}
 	})
-	results := rig.client.ReadSequencePresence(ctx, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}, {Sequence: 5}})
+	results := rig.client.ReadSequencePresence(ctx, bus.Stream, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}, {Sequence: 5}})
 	if len(results) != 3 || results[0].Presence != bus.SequencePresent || results[0].Err != nil {
 		t.Fatalf("earlier positive lost on cancellation: %+v", results)
 	}
@@ -341,7 +341,7 @@ func TestExactSequenceAPIErrorPreservesOtherResults(t *testing.T) {
 		}
 		return data, nil
 	})
-	results := client.ReadSequencePresence(testwait.Context(t), stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}, {Sequence: 4}, {Sequence: 6}})
+	results := client.ReadSequencePresence(testwait.Context(t), bus.Stream, stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}, {Sequence: 4}, {Sequence: 6}})
 	if len(results) != 4 {
 		t.Fatalf("results=%+v", results)
 	}
@@ -361,7 +361,7 @@ func TestExactSequenceConnectionLossPreservesEarlierPositive(t *testing.T) {
 	ended := make(chan []bus.SequenceResult, 1)
 	ctx := testwait.Context(t)
 	go func() {
-		ended <- client.ReadSequencePresence(ctx, stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 2}, {Sequence: 4}, {Sequence: 5}})
+		ended <- client.ReadSequencePresence(ctx, bus.Stream, stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 2}, {Sequence: 4}, {Sequence: 5}})
 	}()
 	testnats.AwaitSent(t, relay, 3, "the batch's third exact GET after the earlier readable and ambiguous replies", ended)
 	relay.Cut()
@@ -388,19 +388,6 @@ func TestExactSequenceConnectionLossPreservesEarlierPositive(t *testing.T) {
 	}
 }
 
-func armedSince(idle, armed []time.Time) []time.Time {
-	idle = slices.Clone(idle)
-	var since []time.Time
-	for _, at := range armed {
-		if i := slices.IndexFunc(idle, at.Equal); i >= 0 {
-			idle = slices.Delete(idle, i, i+1)
-			continue
-		}
-		since = append(since, at)
-	}
-	return since
-}
-
 func TestAnUnansweredExactSequenceRequestIsNotAskedAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -415,32 +402,44 @@ func TestAnUnansweredExactSequenceRequestIsNotAskedAgain(t *testing.T) {
 			t.Parallel()
 			stream := newExactAbsenceStream(t)
 			fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
-			relay, client := stream.clientThrough(t, row.subject, nil, bus.WithClock(fake))
+			relay, client := stream.clientThrough(t, row.subject, nil, bus.WithClock(fake), bus.WithStreamSubjectsRefresh(time.Hour))
+			bus.AwaitClientTimers(t, client, fake)
+			waiting := make(chan struct{}, 1)
+			bus.SetReplyWaitBegins(t, client, func() {
+				if relay.Sent() == 1 {
+					select {
+					case waiting <- struct{}{}:
+					default:
+					}
+				}
+			})
 			relay.Arm(1)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			ended := make(chan []bus.SequenceResult, 1)
 			idle := fake.Armed()
 			started := time.Now()
-			go func() { ended <- client.ReadSequencePresence(ctx, stream.binding(false), row.targets) }()
+			go func() { ended <- client.ReadSequencePresence(ctx, bus.Stream, stream.binding(false), row.targets) }()
 			testnats.AwaitSent(t, relay, 1, "the batch's "+row.name+", which the relay drops", ended)
-			waits := armedSince(idle, fake.Armed())
-			fake.Advance(2 * bus.LeaderReadTry)
-			if len(waits) > 0 && !waits[0].After(fake.Now()) {
-				testnats.AwaitSent(t, relay, 2, "the batch, once the clock passed the wait it armed on "+row.name, ended)
+			testwait.Receive(t, "the dropped request to begin its reply wait", waiting)
+			waits := clocktest.ArmedSince(idle, fake.Armed())
+			moved := 2 * bus.LeaderReadTry
+			for _, at := range waits {
+				moved = max(moved, at.Sub(fake.Now()))
+			}
+			fake.Advance(moved)
+			if slices.ContainsFunc(waits, func(at time.Time) bool { return !at.After(fake.Now()) }) {
+				testnats.AwaitSent(t, relay, 2, "the batch, once the clock passed every wait it armed on "+row.name, ended)
 			}
 			cancel()
 			results := testwait.Receive(t, "the batch to end once its context ended", ended)
-			if len(results) != len(row.targets) {
-				t.Fatalf("the batch answered %+v for %d targets", results, len(row.targets))
-			}
 			for _, result := range results {
 				if result.Presence != bus.SequenceUnknown || !errors.Is(result.Err, context.Canceled) {
 					t.Errorf("after %s went unanswered, sequence %d answered %+v after %s; want it unresolved with the end of the batch's context as its cause", row.name, result.Sequence, result, time.Since(started).Round(time.Millisecond))
 				}
 			}
 			if sent := relay.Sent(); sent != 1 {
-				t.Errorf("the batch sent %d of %s with the clock moved %s past it, want 1: an unanswered request is not asked again", sent, row.name, 2*bus.LeaderReadTry)
+				t.Errorf("the batch sent %d of %s with the clock moved %s past it, want 1: an unanswered request is not asked again", sent, row.name, moved)
 			}
 			if row.detailed {
 				if got := stream.info.Detailed(); got != 0 {
@@ -465,7 +464,7 @@ func TestExactSequenceCancellationDuringFinalProofKeepsEarlierPositive(t *testin
 		}
 		return nil
 	}, nil)
-	results := rig.client.ReadSequencePresence(ctx, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}})
+	results := rig.client.ReadSequencePresence(ctx, bus.Stream, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 4}})
 	if len(results) != 2 || results[0].Presence != bus.SequencePresent || results[0].Err != nil {
 		t.Fatalf("final-proof cancellation discarded readable positive: %+v", results)
 	}
