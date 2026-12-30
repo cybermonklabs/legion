@@ -626,7 +626,7 @@ impl Spans {
     /// that counts as where the mark came.
     fn leave_unended(&mut self) {
         let began = |open: &[usize]| open.first().map(|one| self.targets[*one].at);
-        let is_over = |(who, open): &(&i32, &Vec<usize>)| began(open).is_some_and(|at| mem::is_over(**who, at));
+        let is_over = |(who, open): &(&i32, &Vec<usize>)| began(open).is_some_and(|at| mem::is_over_since(**who, at));
         let over: Vec<i32> = self.open.iter().filter(is_over).map(|(who, _)| *who).collect();
         for who in over {
             for target in self.open.remove(&who).unwrap_or_default() {
@@ -709,7 +709,7 @@ impl Spans {
     /// something or not.
     fn hand_on(&mut self, used: usize, is_left: bool) {
         let helpers = std::mem::take(&mut self.targets[used].helpers);
-        if !is_left && !helpers.iter().any(|pid| !mem::is_dead(*pid)) {
+        if !is_left && helpers.iter().all(|pid| mem::is_over(*pid)) {
             return;
         }
         let shared = match self.targets[used].root {
