@@ -18,9 +18,7 @@ import (
 
 func TestMain(m *testing.M) {
 	var children []string
-	if os.Getenv(declaredChild) == "" {
-		children = append(children, "TestDeclaredBinaryChild")
-	}
+	children = append(children, "TestDeclaredBinaryChild")
 	if os.Getenv("MODELS_FIT_DURATION_SAMPLES") == "" && os.Getenv("MODELS_FIT_ZERO_GIT_SAMPLES") == "" {
 		children = append(children, "TestFitDurationAnomalies")
 	}

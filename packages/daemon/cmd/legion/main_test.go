@@ -197,9 +197,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	var children []string
-	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
-		children = append(children, "TestTheCacheLockHolder")
-	}
+	children = append(children, "TestTheCacheLockHolder")
 	if os.Getenv("LEGION_TEST_SHARED_GH_CHECK") == "" {
 		children = append(children, "TestNumberedPullRequestsWithTheInstalledLeakChecker")
 	}

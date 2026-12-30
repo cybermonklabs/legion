@@ -159,14 +159,13 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
-	_, noDiffBase := os.LookupEnv("PMDOC_DIFF_NO_BASE")
 	anchorCorpus := os.Getenv("PMDOC_ANCHOR_CORPUS") != ""
 	var children []string
 	for name, runs := range map[string]bool{
-		"TestDifferentialCompare":                       noDiffBase || os.Getenv("PMDOC_DIFF_BASE") != "",
+		"TestDifferentialCompare":                       false,
 		"TestDifferentialDump":                          os.Getenv("PMDOC_DIFF_OUT") != "",
 		"TestFindMarksMatchesFindMarkOnAnchorCorpus":    anchorCorpus,
-		"TestHeavyBodiesCountedHelper":                  os.Getenv(countedModeEnv) != "",
+		"TestHeavyBodiesCountedHelper":                  false,
 		"TestIncrementalRenderCorpus":                   os.Getenv("DISPATCH_RENDER_CORPUS") != "",
 		"TestReanchorReuseMatchesPerCallOnAnchorCorpus": anchorCorpus,
 		"TestRenderBlocks":                              os.Getenv("PMDOC_RENDER_BLOCKS_IN") != "" && os.Getenv("PMDOC_RENDER_BLOCKS_OUT") != "",

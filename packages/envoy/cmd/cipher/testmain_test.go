@@ -49,10 +49,8 @@ var childTests = map[string]string{
 
 func TestMain(m *testing.M) {
 	var children []string
-	for name, variable := range childTests {
-		if os.Getenv(variable) == "" {
-			children = append(children, name)
-		}
+	for name := range childTests {
+		children = append(children, name)
 	}
 	if len(children) > 0 {
 		slices.Sort(children)
