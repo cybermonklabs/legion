@@ -42,24 +42,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/67863cf6-20e6-447e-8bb9-275b3dcf13b7",
+    request: "GET //stub/api/v1/artifacts/0076e8b8-e5e6-4922-a5dc-16b57f2a88f4",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/67863cf6-20e6-447e-8bb9-275b3dcf13b7/versions/3",
-    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/PANE-2?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/PANE-2/asks?document=67863cf6-20e6-447e-8bb9-275b3dcf13b7&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/0076e8b8-e5e6-4922-a5dc-16b57f2a88f4/versions/3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   }
 );
