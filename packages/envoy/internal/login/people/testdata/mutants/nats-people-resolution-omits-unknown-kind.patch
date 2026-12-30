@@ -1,0 +1,17 @@
+# nats-people-resolution-omits-unknown-kind: a connection from before kinds were stored escapes a membership loss.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/unknown-member-open-loss
+# must fail: TestEachConnectionCarriesItsOwnMemberKind/unlabelled-kind-counts-as-full
+# package: ./cmd/cipherd/
+# must fail: TestLimitedMemberLossCutsWithoutPrivateRowChange
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -190,7 +190,7 @@
+ 	case KindHold:
+ 		return r.ofPerson(row.Record, r.onHold, func(connection) bool { return true })
+ 	case KindMember:
+-		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.member != rights.MemberLimited })
++		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.member == rights.MemberFull })
+ 	case KindContact:
+ 		lost := !r.now.Usable && row.Record == strconv.FormatInt(r.now.Epoch, 10)
+ 		held := r.heldResults(r.now.Source.Rights.Dependent)

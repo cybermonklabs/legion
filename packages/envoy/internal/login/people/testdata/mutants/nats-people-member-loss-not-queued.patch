@@ -1,6 +1,8 @@
 # nats-people-member-loss-not-queued: newly limited members get no semantic loss event.
 # package: ./internal/login/people/
 # must fail: TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions
+# package: ./cmd/cipherd/
+# must fail: TestLimitedMemberLossCutsWithoutPrivateRowChange
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
 @@ -35,7 +35,7 @@

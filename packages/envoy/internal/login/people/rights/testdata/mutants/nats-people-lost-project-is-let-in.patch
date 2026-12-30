@@ -1,0 +1,16 @@
+# nats-people-lost-project-is-let-in: a token that names a lost project is let in.
+# package: ./internal/login/people/rights/
+# must fail: TestEffectiveRightsMatchTheSourceRule
+# package: ./cmd/cipherd/
+# must fail: TestOneLostProjectGetsNewAuthority
+--- a/packages/envoy/internal/login/people/rights/view.go
++++ b/packages/envoy/internal/login/people/rights/view.go
+@@ -89,7 +89,7 @@
+ 		return ErrHeld
+ 	}
+ 	for _, key := range s.Granted {
+-		if !v.sees(s, key) {
++		if false && !v.sees(s, key) {
+ 			return ErrRenew
+ 		}
+ 	}

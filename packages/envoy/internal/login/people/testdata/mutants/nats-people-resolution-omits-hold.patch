@@ -1,0 +1,16 @@
+# nats-people-resolution-omits-hold: a held person keeps every connection.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/represented-machine-hold
+# package: ./cmd/cipherd/
+# must fail: TestHeldPersonCutsWithoutAnotherTokenRequest
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -188,7 +188,7 @@
+ func (r resolving) lost(row ends.Row) func(string, []string) bool {
+ 	switch row.Kind {
+ 	case KindHold:
+-		return r.ofPerson(row.Record, r.onHold, func(connection) bool { return true })
++		return r.ofPerson(row.Record, r.onHold, func(connection) bool { return false })
+ 	case KindMember:
+ 		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.member != rights.MemberLimited })
+ 	case KindContact:
