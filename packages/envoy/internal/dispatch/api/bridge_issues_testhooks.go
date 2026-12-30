@@ -61,6 +61,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+type IssueCollaboratorsForTest = issueCollaborators
+
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
@@ -327,6 +329,8 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
+type ProjectControllerRecordForTest = projectControllerRecord
+
 var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
@@ -441,8 +445,6 @@ var StatusChangeRunNamedCommentForTest = (*statusChangeRun).namedComment
 func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecovery { return v.resumed }
 
 type StoredVersionAnswerForTest = storedVersionAnswer
-
-const TestEventArtifactRemovedForTest = testEventArtifactRemoved
 
 var TreeCursorEncodeForTest = treeCursor.encode
 
