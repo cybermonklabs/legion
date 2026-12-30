@@ -157,14 +157,18 @@ func TestWebhookRedeliveryRefusesAnUnreadableKeyWithoutQuotingIt(t *testing.T) {
 
 // A hook is a name redeliver.ValidHook takes, kept as given; any other refuses the start naming
 // ENVOY_WEBHOOK_REDELIVERY_HOOK. Fails if the listener keeps state under a hook whose keys the
-// bucket cannot hold or the App hook's keys would meet, or drops the hook it was given.
+// bucket cannot hold or the App hook's keys would meet, or drops the hook it was given. "answers"
+// is a hook now: the App hook keeps no answers keys, and the sweep ignores the one an older build
+// left (TestTheSweepIgnoresAnAnswersCheckpoint).
 func TestWebhookRedeliveryHookIsValidated(t *testing.T) {
 	t.Parallel()
-	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, map[string]string{webhookRedeliveryHookEnv: "legion-envoy_2"})))
-	if err != nil || settings == nil || settings.hook != "legion-envoy_2" {
-		t.Errorf("%s=legion-envoy_2: settings %+v, error %v; want that hook", webhookRedeliveryHookEnv, settings, err)
+	for _, hook := range []string{"legion-envoy_2", "answers"} {
+		settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, map[string]string{webhookRedeliveryHookEnv: hook})))
+		if err != nil || settings == nil || settings.hook != hook {
+			t.Errorf("%s=%s: settings %+v, error %v; want that hook", webhookRedeliveryHookEnv, hook, settings, err)
+		}
 	}
-	for _, hook := range []string{"two words", "a.b", "star*", strings.Repeat("h", 65), "hold", "answers", "gate", "lease"} {
+	for _, hook := range []string{"two words", "a.b", "star*", strings.Repeat("h", 65), "hold", "gate", "lease"} {
 		settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, map[string]string{webhookRedeliveryHookEnv: hook})))
 		if err == nil || settings != nil || !strings.Contains(err.Error(), webhookRedeliveryHookEnv) {
 			t.Errorf("%s=%q: settings %+v, error %v; want a refusal naming %s", webhookRedeliveryHookEnv, hook, settings, err, webhookRedeliveryHookEnv)
