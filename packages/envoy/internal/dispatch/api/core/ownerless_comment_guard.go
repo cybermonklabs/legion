@@ -82,11 +82,7 @@ func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, err
 func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.OutlivingFor(r.Context(), KeyedBookkeeping)
 	defer cancel()
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return s.OwnerlessRefusal(ctx, q, requested)
+	return s.OwnerlessRefusal(ctx, s.Database(), requested)
 }
 
 type CommentBodyCheckKey struct{}

@@ -475,11 +475,11 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setGitHubLink(a)
 			a.GitHubLinkClientSecretKey = strings.Repeat("a", 254)
 		}, err: []string{"githubLinkClientSecretKey", "must match"}},
-		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
-		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"verdictAppId is blank: give the verdict App's id, or leave it out"}},
-		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{`verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`}},
-		{name: "a verdict App id with a leading zero", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("05341240") }, err: []string{`verdictAppId "05341240" is not a GitHub App id`}},
-		{name: "a zero verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("0") }, err: []string{`verdictAppId "0" is not a GitHub App id`}},
+		{name: "a verdict App id without the App or reader", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"GitHub App", "broker-backed"}},
+		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"blank"}},
+		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{"GitHub App id"}},
+		{name: "a verdict App id with a leading zero", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("05341240") }, err: []string{"GitHub App id"}},
+		{name: "a zero verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("0") }, err: []string{"GitHub App id"}},
 		{name: "fewer than one replica", input: "replicas", edit: func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(0) }, err: []string{"replicas", "at least 1"}},
 		{name: "fewer than one front-door replica", input: "frontDoorReplicas", edit: func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(0) }, err: []string{"frontDoorReplicas 0", "at least 1"}},
 		{name: "fewer than one listener replica", input: "listenerReplicas", edit: func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(-1) }, err: []string{"listenerReplicas -1", "at least 1"}},
@@ -902,6 +902,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ExistingCluster = exampleExistingCluster()
 			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
+		}},
+		{"a seed inside the adopted network path", "adoptedNetwork.network", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{Network: "projects/example-project/global/networks/" + lower}
+		}},
+		{"a seed inside the adopted subnet path", "adoptedNetwork.subnetwork", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
+				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

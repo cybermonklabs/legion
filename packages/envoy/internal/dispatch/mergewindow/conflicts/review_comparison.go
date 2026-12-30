@@ -144,7 +144,7 @@ func (h *handler) compareReview(ctx context.Context, req ReviewRequest) ReviewAn
 		switch {
 		case err == nil:
 			answer.PreviousAncestor = new(true)
-		case exitOne(err):
+		case ExitedOne(err):
 			answer.PreviousAncestor = new(false)
 		}
 	}

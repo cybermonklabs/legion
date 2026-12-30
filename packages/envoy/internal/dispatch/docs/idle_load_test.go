@@ -470,7 +470,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 		name, before string
 		reach        func(ctx context.Context, holder pgx.Tx)
 	}{
-		{"between two statements", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"between two statements", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			testwait.Receive(t, "the read's own limit to end it", ctx.Done())
 		}},
 		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, holder pgx.Tx) {
@@ -478,7 +478,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 				t.Fatalf("hold up the read: %v", err)
 			}
 		}},
-		{"after its last row", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"after its last row", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
 				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
 					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
@@ -547,7 +547,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 			model.EditOp{Op: "replace", Find: "Charlie paragraph.", With: "Foxtrot paragraph.[^1]\n\n[^1]: A note."},
 			"Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.[^1]\n\n[^1]: A note.\n", 9, unguarded,
 		},
-		{"with block preconditions, which run the edits a second time", last, stored, 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+		{"with block preconditions", last, stored, 6, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
 			blocks, err := service.Blocks(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the blocks' tokens: %v", err)
@@ -649,6 +649,102 @@ func TestAWriteThatFreezesBetweenTwoEditsLosesItsSession(t *testing.T) {
 				t.Errorf("the write said %d times that it still computes, want at least %d: before each edit of each run, and after the retries", steps, frozen.steps)
 			}
 			waitForDocumentText(t, service, artifactID, before)
+		})
+	}
+}
+
+func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
+	t.Parallel()
+	const bound = 10 * time.Second
+	linked := strings.Repeat("[![](i)](https://u.com/"+strings.Repeat("a", 9_900)+")\n\n", 104)
+	prose := strings.TrimSpace(strings.Repeat("word ", 6_000))
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, write := range []struct {
+		name, before    string
+		dropping, steps int
+		run             func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error
+	}{
+		{"an edit", linked + "Before.\n", 5, 8, func(_ *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, alice, nil)
+				return err
+			}
+		}},
+		{"an upload over the document", "Before.\n", 3, 3, func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
+			precondition, err := replacementPrecondition(context.Background(), service, artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func(ctx context.Context) error {
+				_, err := service.ReplaceText(ctx, artifactID, linked+prose+"\n", alice, precondition)
+				return err
+			}
+		}},
+		{"a new document", "Before.\n", 2, 2, func(t *testing.T, service *Service, _ string) func(ctx context.Context) error {
+			created := createIssueDocument(t, service.store, 2, "New.\n")
+			return func(ctx context.Context) error {
+				_, err := service.SeedText(ctx, created, linked+prose+"\n", alice)
+				return err
+			}
+		}},
+	} {
+		t.Run(write.name+" that computes for long", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newImpatientDocument(t, bound, write.before)
+			run, steps := write.run(t, service, artifactID), 0
+			service.whileComputing = func() {
+				if steps++; steps == write.dropping {
+					testwait.Span(t, stillWorkingEvery, "the write says that it still computes only once this time has passed")
+				}
+			}
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				return errors.Join(run(ctx), requireIdleBound(ctx, "75s"))
+			}); err != nil {
+				t.Fatalf("the write = %v, want it taken, and its transaction free to sit idle", err)
+			}
+			if steps != write.steps {
+				t.Errorf("the write said %d times that it still computes, want %d: before the first reading, and between each two steps over the whole text without its links", steps, write.steps)
+			}
+		})
+		t.Run(write.name+" that loses its session", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newImpatientDocument(t, bound, write.before)
+			run, steps := write.run(t, service, artifactID), 0
+			err := joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				var backend int
+				if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+					return err
+				}
+				service.whileComputing = func() {
+					if steps++; steps != write.dropping {
+						return
+					}
+					if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = '100ms'`); err != nil {
+						t.Errorf("shorten the session's idle limit: %v", err)
+					}
+					testwait.Until(t, "Postgres to end the frozen write's session", func() (bool, bool) {
+						var open bool
+						err := service.store.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity where pid = $1)`, backend).Scan(&open)
+						return open, err == nil && !open
+					})
+					testwait.Span(t, stillWorkingEvery, "the write says that it still computes only once this time has passed")
+				}
+				return run(ctx)
+			})
+			if !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+				t.Fatalf("the write = %v, want the error of its lost session", err)
+			}
+			var tooLarge *renderingRefusal
+			if errors.As(err, &tooLarge) {
+				t.Errorf("the write that lost its session answers %v, want no refusal of its size", tooLarge)
+			}
+			if steps != write.dropping {
+				t.Errorf("the write went on for %d steps, want it to end at step %d, where its session was lost", steps, write.dropping)
+			}
+			if stored, err := service.Text(context.Background(), artifactID); err != nil || stored != write.before {
+				t.Errorf("after the lost write the document reads %d bytes (%v), want its %d from before", len(stored), err, len(write.before))
+			}
 		})
 	}
 }

@@ -94,8 +94,10 @@ documents, comments and asks. That includes a project's architecture at
 No setting holds a read entry to some projects.
 
 Dispatch, the Envoy listener and NATS session admission read a token through introspection.
-Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
-The holder starts that duration when it sends the introspection, on its own monotonic clock.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 6.
+Readers accept historical values from 0 to 8, but reuse an answer for at most six seconds.
+This permits either rollout order, mixed broker copies and broker rollback.
+The holder starts that usable duration when it sends the introspection, on its own monotonic clock.
 The opener, every single-flight waiter and every cached use share one deadline.
 A proof check or replay-storage wait does not restart it.
 An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
@@ -128,7 +130,7 @@ Capacity must stay at least twice the measured peak.
 
 A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
-So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+So an answer still on its way when the revocation commits holds no longer than 6 seconds from a send before the commit, even when an older broker reports 8, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
 A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
@@ -323,12 +325,12 @@ records its person as its operator as well.
 
 A person's sign-in on a machine registers one enrollment, which every session of that person on
 the machine signs as, and which names no session. Nothing launches it, so nothing else renews it:
-each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records that
-it used the sign-in, and a request it leaves waiting for a person, in the sign-in's renewal
-directory beside its record (`<hash>.renewal` in the sign-in store), and starts the sign-in's one
-renewer, `agent-secrets renew --sign-in`, where none runs. The renewer runs in a session of its own
-and holds the flock of that directory's `lock` for its whole life, so two commands at once start
-one renewer between them. It renews the enrollment the sign-in's record names when a third of the
+each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records its
+use and any request it leaves waiting for a person in `<hash>.renewal/<scope>` beside the sign-in
+record. The scope identifies the login and broker. If no renewer serves that scope, the command
+starts `agent-secrets renew --sign-in`. The renewer runs in a session of its own and holds the
+scope directory's `lock` for its whole life, so simultaneous commands in the same scope start
+one renewer between them. It renews the enrollment the sign-in record names when a third of the
 lease has passed, as `agent-secrets renew` renews a box, while the machine needs it:
 
 - a command used the sign-in less than one lease ago;
@@ -346,8 +348,9 @@ enrollment for good, as after the person revokes the sign-in or its credential l
 exiting 76; and once for 30 minutes, or two leases where the lease is longer, no renewal got
 through or no answer of the broker said whether anything needs the enrollment, exiting 1, so a
 renewer whose broker went away does not retry forever. A refused enrollment is recorded in the
-`lock` file, and no later renewer sends it again. A new `agent-secrets login` writes a record
-that names a new enrollment, which the running renewer renews from its next renewal on.
+scope's `lock` file. A later renewer for the same login and broker skips that enrollment. A new
+`agent-secrets login` replaces the record, and the renewer for the old login stops when it sees
+the replacement. The next command for the new login starts its renewer.
 
 The broker renews a sign-in's session only while the launcher credential its sign-in holds on
 that machine is live: not revoked, not past its expiry, and the machine's account still listed for
@@ -400,13 +403,12 @@ starts one: the next command of the sign-in, or within a second a use command st
 a person, which looks each second. A grant is lost, and a request cancelled, if neither runs
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
-one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
-it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
-also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
-exits, so the sign-in's renewers are read from that directory rather than from every process on
-the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
-and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+one, as before, and keeps that one renewed. Each renewer writes to `<hash>.renewal/<scope>/renewer.log`
+why it stopped, each renewal or trade that failed, and a record of itself it could not write.
+A renewer stopped by SIGTERM or SIGINT writes no line. While it runs, it also records its process
+ID in that scope's `renewers` directory and removes the file as it exits. A renewer killed outright
+leaves its file, whose process ID the kernel can later give to another process. Read
+`/proc/<pid>/cmdline` before you
 act on a pid from that directory.
 
 ### When no broker is serving
@@ -573,6 +575,23 @@ reports it (`(agent-secrets-helper <release>)`), not the release installed on di
 after an upgrade until the helper restarts. A helper from before that report answers
 `unknown op version`, and the line ends `(a helper from before this release; its binary is
 /proc/<pid>/exe)`, naming the process on the socket.
+
+`agent-secrets identity --source --binding` reports JSON with `broker`, `source` and a signer revision.
+For `sign-in`, the revision is `sign_in.revision` and the report also identifies the login and enrollment.
+For the other sources, use the top-level `revision`.
+Pass those three fields joined by colons as `--identity-binding` to `agent-secrets NAME --identity-binding VALUE -- COMMAND`.
+The command checks the broker, uses the named identity source, and requires the broker to acknowledge a fresh request under that identity.
+An earlier grant or pending request cannot satisfy the bound request.
+A bound request requires a broker release that supports `fresh_grant`.
+Callers that have selected an identity with `--binding` must pass `--identity-binding` on the exec form.
+Callers without a selected identity can continue to use the ordinary exec form.
+The staged developer-box installer will ship an AWS credential program that uses the binding report and the bound exec form.
+Its exec form polls its own request with the selected signer.
+Standalone `request`, standalone `status`, and `github-session` serve other callers.
+A cached machine enrollment and a helper that confirms its own enrollment can be bound.
+A direct sign-in can re-enroll under the same login while the selected record is current.
+The command rechecks a direct sign-in or a bound helper after values arrive and before starting the child.
+A bound helper also confirms its enrollment in each signing reply, including the reply used to release the grant.
 
 ## Machine login
 
@@ -1232,10 +1251,10 @@ of kinds: those blocks apply to their declared profiles, not to generated words.
 ### A GitHub App's own token
 
 A declared profile of a `github-app` source can set `"value": "app"` in its `github` block.
-It must be behind the airlock. The broker signs the App's JSON Web Token at release, without
-calling GitHub, and gives the command only a placeholder. The private key never enters the
-proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
-nor `--target`. An access word never gets this token.
+It must be behind the airlock. The release gives the command only a placeholder, and the broker
+signs the App's JSON Web Token at the grant's first call, without calling GitHub. The private key
+never enters the proxy's grant cache. This token represents the whole App and accepts neither
+`github.repositories` nor `--target`. An access word never gets this token.
 
 The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
 under `/app/`. The kind's and profile's `allow` rules still apply.
@@ -1270,6 +1289,7 @@ The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over
 Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
 The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
 A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
+A call through the airlock's proxy that needs that signature is answered `503 GRANT_UNREADABLE`, which does not name Cloud KMS: the broker's log does.
 A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
 No other way to sign exists.
 
@@ -1761,10 +1781,12 @@ The broker evaluates every name
   to a request that names none. So does a `value: token` profile whose account the App has more
   than one installation on (logins that differ only in case), since a token minted for each would
   leave all but one live with nobody holding it. GitHub's own `422`, such as for a repository the
-  installation does not reach, refuses it the same way. The broker releases a token only once
+  installation does not reach, refuses it the same way. The release of a profile behind the airlock
+  asks GitHub for no token, so there that `422` refuses the grant's first call instead
+  (`403 PROFILE_MINT_REFUSED`). The broker releases a token only once
   GitHub's answer shows it holds no more than the request asked, for every profile, and gives back
-  one that holds more (`502 MINT_FAILED`). A target is an entry of the signed request's
-  `locations`, so the record a
+  one that holds more (`502 MINT_FAILED` at a release, `503 GRANT_UNREADABLE` at a call through the
+  airlock's proxy). A target is an entry of the signed request's `locations`, so the record a
   person approves holds it and the approval page prints it beside the profile's source,
   permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
   `value: app` profile, whose token has no account, repository, permission or target, the page
@@ -1808,8 +1830,9 @@ The broker evaluates every name
   of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
   the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
-  the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
-  limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
+  the refusal, or, for a repository out of reach behind the airlock, the grant's first call. GitHub
+  gives no verdict when it is out of reach, when it answers a 5xx or a rate limit, and when it
+  refuses the App itself with a `401`, `403` or `404`. The broker reaches no
   verdict when it cannot read the stored value or mint from it, when the check passes its own
   bounds (ten seconds for the whole check, five for one mint) or its caller goes away, when the
   enrollment has used its checks (five at once, one more every twelve seconds), and when it
@@ -1823,11 +1846,11 @@ The broker evaluates every name
   one token for each scope, and each broker pod keeps it: the exact stored value the release reads
   (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
   that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
-  version to that one secret, the account, the repositories and the permissions. Every release of
-  such a scope that takes its token, the proxy's and a session's whose check must mint, for any
-  grant, still runs every check of its own grant and writes its own `grant.used` row, and is then
-  served the scope's token while at least five minutes of it are left; the release that finds less
-  mints the next one. So the proxy's calls of every grant of one scope carry one token, while each
+  version to that one secret, the account, the repositories and the permissions. Each read the proxy
+  makes of a grant of such a scope still runs every check of that grant and writes its own
+  `grant.used` row, and is then served the scope's token while at least five minutes of it are left;
+  the read that finds less mints the next one. So the proxy's calls of every grant of one scope
+  carry one token, while each
   grant revalidates only the answers stored for its own calls (the airlock's conditional cache is
   keyed by grant). A new value is a new scope, and a reread of the secret drops its tokens. The broker
   revokes no token other grants are served, only a mint a reread dropped while it ran that no
@@ -1885,8 +1908,12 @@ The broker evaluates every name
   deployment's own check. Any other
   value of `repository_scope` refuses the value, and a `selected` token with no list and no marker
   is refused. A target of such a
-  profile names its account alone: a target that names a repository is refused
-  `400 TARGET_REPOSITORIES_REFUSED` before anybody is asked. The broker hands a stored token over
+  profile names its account alone, or exactly the repositories the profile names of that account,
+  which are the stored token's own list, so the target asks for no cut: that is how a client that
+  always names a repository, such as `agent-secrets github-session`, uses a profile of one
+  repository. A target that names fewer of those repositories, or any repository of a profile that
+  names none, is refused `400 TARGET_REPOSITORIES_REFUSED`, and one that names a repository outside
+  the profile is refused `400 TARGET_REFUSED`, both before anybody is asked. The broker hands a stored token over
   only while more than 20 minutes of its own life are left, so a caller never gets a token about
   to expire: the Legion daemon serves a cached installation token until 20 minutes before its
   expiry, and a minter that stores new tokens every ten minutes, of the hour GitHub gives a token,
@@ -1946,7 +1973,8 @@ The broker evaluates every name
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
   it, as it does for every minted value; the release's `expires_at` is the grant's end. The broker
   reads the stored value for each release, as it reads any secret, and mints from
-  it. It never returns the stored App key or refresh token. It also reads each type secret's value
+  it at that release or, behind the airlock, reads it again at the grant's first call and mints
+  then. It never returns the stored App key or refresh token. It also reads each type secret's value
   once for each new version or type, and checks it as the minter reads it, so a value the
   minter could not mint from leaves the secret out (`value-malformed`) before anyone asks for it.
   `agent-secrets secret` checks a value the same way before it writes one. A token lasts about an
@@ -1970,7 +1998,8 @@ The broker evaluates every name
   ([manage a secret](/legion/broker/guides/manage-a-secret/#change-its-owner-tier-type-requesters-or-max-grant)).
   A change reverted before any release finds
   it leaves the grant as it was: it was approved for that secret, type and source, and its next
-  release mints a token of that same type from that same source, never the stored value. A release
+  mint, at a release or behind the airlock at a call, is a token of that same type from that same
+  source, never the stored value. A release
   reads the source the policy serves the name from: the source the request froze, or, while a
   deployment moves its store to another prefix, the policy's source when the frozen one counts as
   it under `BROKER_SECRETS_SECOND_PREFIX`, and never that frozen one
@@ -2992,8 +3021,8 @@ profile's `proxy` block wrote a `judge` before it became the source's tag, so mo
 from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
-under. The proxy keeps the values it read for a grant until
-the policy moves, a minted value nears its expiry, or a reread finds a new value of the stored
+under. The proxy keeps the values it read for a grant until the policy moves, a minted value nears
+its expiry, a stored value has been held ten minutes, or a reread finds a new value of the stored
 secret it is served from: a reread of a source, or of any profile of it, rereads the one stored
 value they are all served from, so the proxy reads each of their grants' values again and a
 source's new value reaches every profile's requests. A stored value has no version the broker
@@ -3004,6 +3033,23 @@ something uses them: they leave the pod at the grant's end, one hour after a req
 them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
 enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
 
+A stored value, such as a person's GitHub CLI or GitLab token, has no expiry of its own. On use
+after ten minutes the proxy reads its grant again and runs the release checks. Those checks see
+some refusals that a connection check does not, such as a person leaving a Google group in the
+secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
+refuses the request. A call the proxy already carries ends when its next watch check reads the
+refusal. The watch interval is 13 seconds.
+
+The proxy checks the grant's expiry and its cached values again after reading the entire body
+of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
+the grant has expired, a refresh refuses the grant, or the refreshed channel list no longer
+allows the Slack post. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
+stream and are checked by the watch.
+
+Minted values without an expiry get the same ten-minute check, except for minted capabilities,
+which expire with their grants. A refresh reads the whole grant, so a grant that holds both
+stored and minted values may mint new tokens every ten minutes during use.
+
 A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
 and the placeholders it hands over, from the name's type and from what the broker reads without a
 credential: a `github-app` or `github-app-kms` profile's installations from the App's installations
@@ -3012,19 +3058,23 @@ lists again at once when a release needs an account the held listing does not sh
 `github-installations` secret's installations from its stored tokens; an `azure-login` secret's
 tenant and client ids from its stored value, with no read of the projected token file; a stored
 object's slots from its own fields; and one slot for each other type. The release makes each
-refusal the type's minter makes before it asks for a credential, so a release that a mint would
-refuse is refused, with no placeholder. The proxy mints a grant's values at the grant's first
+refusal the type's minter makes before it asks for a credential, and a refused release hands over
+no placeholder. The proxy mints a grant's values at the grant's first
 call on its pod, and again only for the grant's next value generation there, when the values it
-holds stop being usable; calls that arrive together share that one mint. One provider check needs
-a mint: GitHub says whether an installation reaches a repository only in its answer to a token
-request. So a release of a GitHub profile that names repositories mints that token, unless the
-release's pod already holds a value generation of the grant, and the proxy of that pod takes the
-token as the grant's first value generation there and swaps it into the first calls. A grant
-therefore costs one mint for each pod and value generation, and nothing revokes a token that a
-call spends. The token stays in the memory of that one pod: another pod mints its own at its first
-call. A token that no call spends goes back to GitHub when the grant's values leave the pod. The
-check that `Create` makes of a GitHub profile before it asks a person to approve the request still
-mints the token and revokes it at once, since no grant exists yet to hand it to.
+holds stop being usable; calls that arrive together share that one mint. So a grant costs at most
+one mint of each name for each pod and value generation, however long it waits for its first call,
+and none if no call comes. A pod's values stay in its own memory: another pod mints its own at its
+first call. GitHub says whether an installation reaches a repository only in its answer to a token
+request, so the release of a GitHub profile that names a repository out of reach succeeds, and the
+grant's first call is answered `403 PROFILE_MINT_REFUSED`, which names the repositories the token
+request asked for. Where GitHub refuses the token of one name or one account, every call that
+carries a placeholder of the grant is refused, also a call for another name or account. The refusal
+is not kept: each later such call asks GitHub again, and the broker revokes each token that GitHub
+minted for the grant before the refusal, but for the token of a `"value": "token"` profile, which
+its scope keeps for other grants. A call to GitHub that carries no placeholder of the grant takes
+nothing of it, so it asks for no token and is not refused for one. The check that `Create` makes of
+a GitHub profile before it asks a person to approve the request still mints the token and revokes it
+at once, since no grant exists yet to spend it.
 
 The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
 grants that hold the same installation token: an entry's key holds the grant, the token after the
@@ -3059,11 +3109,12 @@ What the airlock does not stop is as much of the design as what it does:
   answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
   the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
   calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
-  call is checked against that read for its own name and slot. The 15 seconds hold while the read
-  after the revocation, and the end of the call, finish within 2 seconds of that read's start: a
-  slower read ends the call when it finishes, and a read that fails ends no call, so a database
-  failover cuts no call the proxy carries. A call handled for another grant of its session is
-  held to both grants ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
+  call is checked against that read for its own name and slot. The 15 seconds hold where no slow
+  read already runs as the revocation commits, and while the read after it, and the end of the call,
+  finish within 2 seconds of that read's start: a slower read ends the call when it finishes, and a
+  read that fails ends no call, so a database failover cuts no call the proxy carries. A call
+  handled for another grant of its session is held to both grants
+  ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
   A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
   of what bounds one. The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the

@@ -56,6 +56,32 @@ func lockPlanHolderIssue(ctx context.Context, tx pgx.Tx, teamIssue string) (bool
 	return true, nil
 }
 
+// LockSuggestionPlanHolder takes the owner lock of the issue whose team holds the plan that
+// comment's suggestion changes. A write that decides or deletes the suggestion takes it in the
+// opening of its transaction, because RequirePlanDocumentWrite asks for it after that.
+func LockSuggestionPlanHolder(ctx context.Context, tx pgx.Tx, comment model.Comment) error {
+	if comment.Suggestion == nil || comment.Anchor == nil {
+		return nil
+	}
+	artifact, err := LoadArtifactRowByID(ctx, tx, comment.Anchor.ArtifactID)
+	if IsArtifactNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	managed, err := ManagedPlanDocument(ctx, tx, artifact)
+	if err != nil || !managed {
+		return err
+	}
+	issue := *artifact.IssueKey
+	held, err := ReadTaskPlanHolder(ctx, tx, issue)
+	if err != nil || held.TeamIssue == issue {
+		return err
+	}
+	return store.LockOwners(ctx, tx, store.IssueOwner(issue), store.IssueOwner(held.TeamIssue))
+}
+
 func ManagedPlanDocument(ctx context.Context, q store.Queryer, artifact model.Artifact) (bool, error) {
 	if artifact.IssueKey == nil || artifact.Kind != "doc" {
 		return false, nil

@@ -107,6 +107,10 @@ func whileLoading(ctx context.Context, load func() error) error {
 	if !joined {
 		return load()
 	}
+	return idleWhileLoading(ctx, tx, load)
+}
+
+func idleWhileLoading(ctx context.Context, tx store.OpenTransaction, load func() error) error {
 	var loadErr error
 	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() { loadErr = load() })
 	switch {
