@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -65,14 +66,52 @@ authorization {
 		t.Fatalf("connect as the hub's admin: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err = conn.JetStream(testnats.MaxWait(t))
+	return url, notificationStream(t, conn)
+}
+
+func notificationStream(t *testing.T, admin *nats.Conn) nats.JetStreamContext {
+	t.Helper()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatalf("make the notification stream: %v", err)
 	}
-	return url, js
+	return js
+}
+
+func wakeTokenFile(t *testing.T, token string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "wake-token")
+	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func requireWakeOnTheLane(t *testing.T, js nats.JetStreamContext, databaseURL, session string) {
+	t.Helper()
+	request, owed := overdueRequest(t, databaseURL, session)
+	lane := "notifications.envoy.brokerwake." + session
+	stored := testwait.Until(t, "the stream to hold the wake on the session's lane", func() (*nats.RawStreamMsg, bool) {
+		message, err := js.GetLastMsg("ENVOY_NOTIFICATIONS", lane)
+		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			t.Fatalf("read the lane: %v", err)
+		}
+		return message, err == nil
+	})
+	testwait.Until(t, "the broker to owe no wake", owed)
+	if !strings.HasPrefix(stored.Header.Get(nats.MsgIdHdr), "brokerwake.") || !strings.Contains(string(stored.Data), request) {
+		t.Fatalf("the lane holds %s under the id %q; want the wake of request %s", stored.Data, stored.Header.Get(nats.MsgIdHdr), request)
+	}
+	info, err := js.StreamInfo("ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 {
+		t.Fatalf("the stream holds %d messages; want the lane's one", info.State.Msgs)
+	}
 }
 
 func overdueRequest(t *testing.T, databaseURL, session string) (requestID string, owed func() (int, bool)) {
@@ -99,43 +138,44 @@ func overdueRequest(t *testing.T, databaseURL, session string) (requestID string
 
 // The broker's own binary tells a session that its request expired: with BROKER_ENVOY_WAKE_LANE set,
 // by one message on the session's wake lane and none on its agent subject, under a hub that lets the
-// broker's service user do nothing else; with it empty, by one call of the listener's send route
-// and one line that names the event and the session.
+// broker's service user do nothing else, also where another broker answers that hub's logins; with it
+// empty, by one call of the listener's send route and one line that names the event and the session.
 func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 	t.Parallel()
 	const session = "ses-waits"
 	t.Run("on the broker's lane", func(t *testing.T) {
 		t.Parallel()
 		const token = "example-platform-token"
-		tokenFile := filepath.Join(t.TempDir(), "wake-token")
-		if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		keys, database := testnats.NewCalloutKeys(t), storetest.URL(t)
 		hub, js := startWakeHub(t, keys, token)
 		startBroker(t, brokerOptions{Env: append(append(wakingBrokerEnv(t, database), calloutSeedEnv(t, keys)...),
-			"BROKER_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+tokenFile)})
-		request, owed := overdueRequest(t, database, session)
-
-		lane := "notifications.envoy.brokerwake." + session
-		stored := testwait.Until(t, "the stream to hold the wake on the session's lane", func() (*nats.RawStreamMsg, bool) {
-			message, err := js.GetLastMsg("ENVOY_NOTIFICATIONS", lane)
-			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-				t.Fatalf("read the lane: %v", err)
-			}
-			return message, err == nil
-		})
-		testwait.Until(t, "the broker to owe no wake", owed)
-		if !strings.HasPrefix(stored.Header.Get(nats.MsgIdHdr), "brokerwake.") || !strings.Contains(string(stored.Data), request) {
-			t.Fatalf("the lane holds %s under the id %q; want the wake of request %s", stored.Data, stored.Header.Get(nats.MsgIdHdr), request)
-		}
-		info, err := js.StreamInfo("ENVOY_NOTIFICATIONS")
+			"BROKER_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+wakeTokenFile(t, token))})
+		requireWakeOnTheLane(t, js, database, session)
+	})
+	t.Run("on the broker's lane, at a hub whose logins another broker answers", func(t *testing.T) {
+		t.Parallel()
+		const account = "system:serviceaccount:example-ns:example-broker"
+		keys := testnats.NewCalloutKeys(t)
+		adminSeed, adminKey := testnats.User(t)
+		hub := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+		admin, err := testnats.ConnectSeed(t, hub, adminSeed)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("connect as the hub's admin: %v", err)
 		}
-		if info.State.Msgs != 1 {
-			t.Fatalf("the stream holds %d messages; want the lane's one", info.State.Msgs)
-		}
+		t.Cleanup(admin.Close)
+		js := notificationStream(t, admin)
+		issuer := oidctest.New(t)
+		token := natsToken(t, issuer, issuer.PublishKey(t, "signing-key"), account)
+		startBroker(t, brokerOptions{Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, keys)...),
+			"BROKER_NATS_URLS="+hub,
+			"BROKER_NATS_SERVICES=broker-wake/-/*="+account,
+			"BROKER_NATS_K8S_AUDIENCE="+namedNATSAudience,
+			"BROKER_K8S_OIDC_ISSUER="+issuer.URL(),
+			"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod")}).Await(t, "broker: the NATS auth service is answering")
+		database := storetest.URL(t)
+		startBroker(t, brokerOptions{Env: append(wakingBrokerEnv(t, database),
+			"BROKER_ENVOY_WAKE_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+wakeTokenFile(t, token))})
+		requireWakeOnTheLane(t, js, database, session)
 	})
 	t.Run("through the listener", func(t *testing.T) {
 		t.Parallel()
