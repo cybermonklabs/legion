@@ -10,48 +10,25 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-var errStaleResolution = errors.New("listener resolution is stale")
-
-const resolutionAttempts = 2
-
-func resolveThenLock[R, T any](
-	ctx context.Context,
-	resolve func(context.Context) (R, error),
-	write func(context.Context, R) (T, error),
-	stale error,
-) (T, error) {
-	var zero T
-	for range resolutionAttempts {
-		resolved, err := resolve(ctx)
-		if err != nil {
-			return zero, err
-		}
-		result, err := write(ctx, resolved)
-		if !errors.Is(err, errStaleResolution) {
-			return result, err
-		}
-	}
-	return zero, stale
-}
-
 func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
-	if s.deps.Envoy == nil {
+	if s.Deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}
 	}
 	var target dispatchenvoy.Session
 	var err error
 	if route.Kind == "role" {
-		target, err = s.deps.Envoy.Role(ctx, route.ID)
+		target, err = s.Deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
 			return unheldRoleTarget(route.ID, err)
 		}
 	} else {
-		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
+		target, err = s.Deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
 			return unknownSessionTarget(route.ID, err)
 		}
@@ -109,16 +86,7 @@ func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
 	if target.State == dispatchenvoy.StateStopped && len(target.Capabilities) == 0 {
 		return true
 	}
-	return hasCapability(target.Capabilities, delivery)
-}
-
-func hasCapability(capabilities []string, value string) bool {
-	for _, capability := range capabilities {
-		if capability == value {
-			return true
-		}
-	}
-	return false
+	return core.HasCapability(target.Capabilities, delivery)
 }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
@@ -194,7 +162,7 @@ func settleDeliveryAttempt[T any](
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
 		return zero, err
 	}
 	attempt, err := settle(ctx, tx)
@@ -211,13 +179,13 @@ func settleDeliveryAttempt[T any](
 	if err != nil {
 		return zero, err
 	}
-	event, err := s.appendEvent(ctx, tx, receiptOf(attempt))
+	event, err := s.AppendEvent(ctx, tx, receiptOf(attempt))
 	if err != nil {
 		return zero, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return zero, err
 	}
-	s.publish(ctx, event)
+	s.Publish(ctx, event)
 	return attempt, nil
 }

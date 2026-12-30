@@ -10,16 +10,18 @@ import { useMotionHold } from "./motion-hold";
 function Harness({
   card = "none",
   data,
+  of,
   onPick,
   settleMs = 400,
 }: {
   card?: "none" | "other" | "own";
   data: string | undefined;
+  of?: string;
   onPick?: (data: string | undefined) => void;
   settleMs?: number;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const listed = useMotionHold(data, root, settleMs);
+  const listed = useMotionHold(data, root, { of, settleMs });
   return (
     <>
       <div data-testid="motion-root" ref={root}>
@@ -67,6 +69,32 @@ test("holds new data until the pointer has settled", () => {
       jest.advanceTimersByTime(1);
     });
     expect(shown()).toBe("second");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a change of subject ends the hold, and a later move holds the new subject's data", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data="first" of="inbox" />);
+
+  try {
+    const root = screen.getByTestId("motion-root");
+    // user-event has no bare pointermove: hover sends a fixed mouse sequence, not the one move this hold arms on.
+    fireEvent.pointerMove(root);
+    view.rerender(<Harness data="second" of="inbox" />);
+    expect(shown()).toBe("first");
+    view.rerender(<Harness data="third" of="done" />);
+    expect(shown()).toBe("third");
+
+    // user-event has no bare pointermove: a move over the new subject's rows arms its own hold.
+    fireEvent.pointerMove(root);
+    view.rerender(<Harness data="fourth" of="done" />);
+    expect(shown()).toBe("third");
+    act(() => {
+      jest.advanceTimersByTime(400);
+    });
+    expect(shown()).toBe("fourth");
   } finally {
     view.unmount();
   }
