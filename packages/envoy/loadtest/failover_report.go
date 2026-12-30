@@ -62,6 +62,14 @@ type failoverSchedule struct {
 	Failover      *failoverMinute     `json:"failover_minute,omitempty"`
 	Minutes       []mixScheduleMinute `json:"minutes,omitempty"`
 	Unmeasured    []shortEntry        `json:"unmeasured_routes,omitempty"`
+	Rare          rareRoutes          `json:"rare_routes"`
+}
+
+type rareRoutes struct {
+	Offered       int64 `json:"offered"`
+	Sent          int64 `json:"sent"`
+	WritesOffered int64 `json:"writes_offered"`
+	WritesSent    int64 `json:"writes_sent"`
 }
 
 type failoverMinute struct {
@@ -128,7 +136,9 @@ type failoverSent struct {
 }
 
 func (s *failoverSchedule) sent(from, to time.Time) (l failoverSent) {
+	var all int64
 	for i, row := range s.Minutes {
+		all += row.Offered
 		switch {
 		case s.during(i, from, to):
 			l.offered, l.sent = l.offered+row.Offered, l.sent+row.Sent
@@ -138,8 +148,9 @@ func (s *failoverSchedule) sent(from, to time.Time) (l failoverSent) {
 		}
 	}
 	for _, e := range s.Unmeasured {
-		// The summary counts a route over the whole window, so the failover's minutes alone can leave it short.
-		if e.Offered >= failoverRouteRequests && float64(e.Sent+l.offered-l.sent) < mixUnmeasuredBelow*float64(e.Offered) {
+		// The summary counts a route over the whole window, so the failover's minutes alone can leave it short, by its share of them at most.
+		excused := min(float64(l.offered-l.sent), float64(e.Offered)*float64(l.offered)/float64(all))
+		if e.Offered >= failoverRouteRequests && float64(e.Sent)+excused < mixUnmeasuredBelow*float64(e.Offered) {
 			l.short = append(l.short, fmt.Sprintf("%s sent %d of %d", e.Entry, e.Sent, e.Offered))
 		} else {
 			l.spared = append(l.spared, fmt.Sprintf("`%s`: %d of %d, not judged", e.Entry, e.Sent, e.Offered))
@@ -326,7 +337,7 @@ func (r *failoverRecord) judge() {
 		unjudged("no write was acknowledged after the failover")
 	}
 	if r.Match == nil {
-		unjudged("the journal was not matched with the database: %s", cmp.Or(r.MatchError, "the run ended before the match"))
+		unjudged("the journal was not matched with the database: %s", cmp.Or(withheld(r.MatchError, "match_error"), "the run ended before the match"))
 	} else {
 		if n := r.Match.Total.Missing; n > 0 {
 			if gates := len(r.Match.LostGates); gates > 0 {
@@ -349,7 +360,7 @@ func (r *failoverRecord) judge() {
 	}
 	switch {
 	case r.Earlier == nil:
-		unjudged("the control on the earlier copy did not run: %s", cmp.Or(r.EarlierError, "no earlier copy was read"))
+		unjudged("the control on the earlier copy did not run: %s", cmp.Or(withheld(r.EarlierError, "earlier_control_error"), "no earlier copy was read"))
 	case r.Earlier.Total.Missing == 0:
 		unjudged("the control on the earlier copy shows no missing write, so the match is not shown to find one")
 	case len(r.Earlier.Blind) > 0:
@@ -357,7 +368,7 @@ func (r *failoverRecord) judge() {
 	}
 	switch {
 	case r.Double == nil:
-		unjudged("the control with a write added twice did not run: %s", cmp.Or(r.DoubleError, "nothing was matched"))
+		unjudged("the control with a write added twice did not run: %s", cmp.Or(withheld(r.DoubleError, "double_control_error"), "nothing was matched"))
 	case !r.Double.shown():
 		unjudged("the control with a write added twice counts %d doubled writes and not one more than %d", r.Double.After.Doubled, r.Double.Before.Doubled)
 	}
@@ -445,13 +456,17 @@ func (r *failoverRecord) markdown() string {
 			line("| Requests sent in each of those minutes | source minute %s offered |", strings.Join(sent.during, ", "))
 		}
 		if len(sent.spared) > 0 {
-			line("| Routes that sent under %.0f%%, too rare or short by no more than those minutes left unsent | %s |", mixUnmeasuredBelow*100, strings.Join(sent.spared, "; "))
+			line("| Routes that sent under %.0f%%, too rare or short by no more than their share of what those minutes left unsent | %s |", mixUnmeasuredBelow*100, strings.Join(sent.spared, "; "))
+		}
+		if rare := s.Rare; rare.Offered > 0 {
+			line("| Routes of under %d requests each, not judged | %d of %d requests sent, and %d of %d of the writes among them |", failoverRouteRequests,
+				rare.Sent, rare.Offered, rare.WritesSent, rare.WritesOffered)
 		}
 	}
 	line("| Instance | %s |", instanceText(r.Instance))
 	line("| Databases | %s |", strings.Join(r.Databases, ", "))
 	if r.Load.Error != "" {
-		line("\nThe load's own judgement of its step, which this verdict does not use: %s", strings.ReplaceAll(r.Load.Error, "\n", " "))
+		line("\nThe load's own judgement of its step, which this verdict does not use: %s.", withheld(r.Load.Error, "load.error"))
 	}
 	if r.IntakeMerge == failoverNoIntakeMerge {
 		line("\n"+failoverIntakeWarning, r.IntakeRule)
@@ -613,6 +628,14 @@ func whyText(why map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s (%d)", text, why[text]))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// The report is made to be posted, and a connection's error names the database's address and user.
+func withheld(text, field string) string {
+	if text == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s gives the error under `%s`", failoverRecordFile, field)
 }
 
 func clockText(t time.Time) string { return t.UTC().Format("15:04:05.000") }
