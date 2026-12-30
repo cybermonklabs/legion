@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -131,7 +132,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	renewed.token = "renewed-access-token-of-ses_a"
 	b := newSession(t, "ses_b", 15*time.Minute)
 	read := introspector(b, &renewed)
-	var life, expiry atomic.Int64
+	var life, expiry, issued, decided atomic.Int64
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		if token != a.token {
 			return read(ctx, token)
@@ -141,8 +142,15 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		answer.ExpiresAt = expiry.Load()
 		answer.Active = time.Now().Before(time.Unix(answer.ExpiresAt, 0))
 		return answer, nil
+	}, Now: func() time.Time {
+		now := time.Now()
+		decided.Store(now.Unix())
+		return now
 	}}
-	service := startService(t, url, keys, deps, Decide)
+	service := startService(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		issued.Store(req.IssuedAt.Unix())
+		return Decide(ctx, deps, services, req)
+	})
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
@@ -161,6 +169,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
 	var nc *nats.Conn
 	var first uint64
+	var ends time.Time
 	for lives := 2 * time.Second; ; lives *= 2 {
 		life.Store(int64(lives))
 		expiry.Store(0)
@@ -170,7 +179,10 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 			defer nc.Close()
 			first, err = nc.GetClientID()
 		}
-		if at := expiry.Load(); at == 0 || time.Now().Before(time.Unix(at, 0)) {
+		at := expiry.Load()
+		left := at - decided.Load()
+		ends = time.Unix(issued.Load()+left, 0)
+		if at == 0 || time.Now().Before(ends) {
 			break
 		}
 		if nc != nil {
@@ -202,7 +214,7 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	for _, conn := range server.Connections(t) {
 		if conn.Reason == "Authentication Expired" && conn.Cid >= first {
 			expired = append(expired, conn.Cid)
-			require.False(t, conn.Stop.Before(time.Unix(expiry.Load(), 0)), "the server closed ses_a's connection at %s, before its user's expiry at %d", conn.Stop, expiry.Load())
+			require.False(t, conn.Stop.Before(ends), "the server closed ses_a's connection at %s, before its login's end at %s", conn.Stop, ends)
 		}
 	}
 	require.Equal(t, []uint64{first}, expired, "the connections the server closed because their user expired; want ses_a's first connection alone")

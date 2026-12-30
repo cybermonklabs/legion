@@ -1094,8 +1094,8 @@ type landingLostStackAfterLowerMerge struct {
 	commit string
 }
 
-func (g *landingLostStackAfterLowerMerge) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
-	id, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows)
+func (g *landingLostStackAfterLowerMerge) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	id, err := g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
 	if err != nil {
 		return id, err
 	}

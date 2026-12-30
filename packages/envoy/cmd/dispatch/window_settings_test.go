@@ -94,6 +94,8 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 			refusal: `DISPATCH_MERGE_WINDOW_QUEUE_CAPS: entry "acme/widgets=7": acme/widgets is named twice`},
 		{name: "a cap of zero", repos: "acme/widgets", value: "acme/widgets=0",
 			refusal: `DISPATCH_MERGE_WINDOW_QUEUE_CAPS: entry "acme/widgets=0": the cap must be a whole number of at least 1`},
+		{name: "a cap with a leading plus", repos: "acme/widgets", value: "acme/widgets=+6",
+			refusal: `DISPATCH_MERGE_WINDOW_QUEUE_CAPS: entry "acme/widgets=+6": the cap must be a whole number of at least 1`},
 		{name: "an entry with no cap", repos: "acme/widgets", value: "acme/widgets",
 			refusal: `DISPATCH_MERGE_WINDOW_QUEUE_CAPS: entry "acme/widgets": want owner/name=<cap>`},
 	} {

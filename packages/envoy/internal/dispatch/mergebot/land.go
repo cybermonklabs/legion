@@ -14,27 +14,27 @@ var errPeerReadPending = errors.New("the window is waiting for facts that decide
 
 var errLandingWaits = errors.New("the landing waits for the next step")
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) error {
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) ([]GroupTargetCheck, error) {
 	if pr.Number == 0 {
-		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
+		return nil, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
 	if pr.Head != member.Head {
-		return fmt.Errorf("member #%d head changed", member.Number)
+		return nil, fmt.Errorf("member #%d head changed", member.Number)
 	}
-	r, _, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, base)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
 	switch {
 	case err == errPeerReadPending:
-		return err
+		return nil, err
 	case err == errNoWindowAdmission:
-		return fmt.Errorf("member #%d has no current window admission", member.Number)
+		return nil, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
-		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+		return nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
-		return fmt.Errorf("member #%d: %s: %w", member.Number, readinessFact(r), errLandingWaits)
+		return nil, fmt.Errorf("member #%d: %s: %w", member.Number, readinessFact(r), errLandingWaits)
 	case !r.Ready:
-		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
+		return nil, fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
-	return nil
+	return checks, nil
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {

@@ -33,7 +33,7 @@ func readWholeTreeLabels(name string) map[string]bool {
 	return labels
 }
 
-func indexFailedTargetOutputs(dir string) map[string]string {
+func indexFailedTargetOutputs(dir string) map[string][]string {
 	if dir == "" {
 		return nil
 	}
@@ -41,7 +41,7 @@ func indexFailedTargetOutputs(dir string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	byLabel := make(map[string]string)
+	byLabel := make(map[string][]string)
 	for _, entry := range entries {
 		stem, ok := strings.CutSuffix(entry.Name(), ".label")
 		if !ok || !entry.Type().IsRegular() {
@@ -55,13 +55,28 @@ func indexFailedTargetOutputs(dir string) map[string]string {
 		if label == "" || strings.ContainsAny(label, "\r\n") {
 			continue
 		}
-		if _, found := byLabel[label]; found {
-			byLabel[label] = ""
-		} else {
-			byLabel[label] = filepath.Join(dir, stem)
-		}
+		byLabel[label] = append(byLabel[label], filepath.Join(dir, stem))
 	}
 	return byLabel
+}
+
+func readTargetFailureRecords(stems []string, workspace, label, class string) (records, paths []string) {
+	remaining := int64(failedTargetLogLimit)
+	for _, stem := range stems {
+		info, err := os.Lstat(stem + ".log")
+		if err != nil || !info.Mode().IsRegular() || info.Size() > remaining {
+			return nil, nil
+		}
+		remaining -= info.Size()
+		fromLog, named := readFailureRecords(stem, workspace, label, class)
+		if len(fromLog) == 0 {
+			return nil, nil
+		}
+		records = append(records, fromLog...)
+		paths = append(paths, named...)
+	}
+	slices.Sort(paths)
+	return records, slices.Compact(paths)
 }
 
 const runnerPathChar = `[^/:=,;|&(){}\[\]<>[:space:]"']`

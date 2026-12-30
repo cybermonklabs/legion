@@ -357,6 +357,7 @@ type Staging struct {
 	EndedMode           string
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
+	Tester              string
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.
@@ -408,6 +409,7 @@ type StagingLeft struct {
 	IssueKey     string
 	Reason       string
 	Run          int64
+	BuildPush    int
 	Test         string
 	Log          string
 	Detail       string

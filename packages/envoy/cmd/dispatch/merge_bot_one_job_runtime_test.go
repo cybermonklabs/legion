@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,6 +44,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_build_without_failure_detail", "build-no-detail", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_command_identity", "unstamped", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -158,6 +160,17 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 
 	at := pull.Head
 	if !red {
+		if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		h.process.WaitExit(t, "switching from the GitHub staging to the build-service tester")
+		h.scenario.BuildService = true
+		h.startServer()
+		buildStaging := h.acceptBuildPassForLanding()
+		h.awaitLanded(buildStaging)
+		h.mu.Lock()
+		pull = h.pulls[0]
+		h.mu.Unlock()
 		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && pull.Merged && pull.MergeCommit != "",
 			fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
 		at = pull.MergeCommit
@@ -200,9 +213,9 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				check.Results[0].ID != "" && check.Results[0].BlockID == runtimeGroupCheck &&
 				check.Results[0].Commit == pull.Head && check.Results[0].Verdict == "pass" && check.Results[0].Run == runtimeGroupCheckRun &&
 				check.Results[0].Session == runtimeResultSession, read)
-		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"},
+		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, nil,
 			!pull.Merged, fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
-		h.assert("failed-group-decision", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingUnknown, s)
+		h.assert("failed-group-decision", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"}, s.Verdict == mergebot.StagingUnknown, s)
 		return
 	}
 	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},

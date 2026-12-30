@@ -516,8 +516,9 @@ func (c *Client) limitNow() time.Time {
 // (CheckResponse): the status, and the whole body GitHub answered. Its text is StatusText's, which
 // leaves out the body of an answer at a 2xx status and shows any other body as ShownBody does.
 type StatusError struct {
-	Status int
-	Body   string
+	Status            int
+	Body              string
+	ProxyNotForwarded bool
 }
 
 func (e *StatusError) Error() string {

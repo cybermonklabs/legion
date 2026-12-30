@@ -38,6 +38,7 @@ type IssueResults struct {
 	RecordUndecided    []string
 	RecordKeys         []string
 	CI                 *OwnCI
+	GroupTargets       []GroupTargetCheck
 	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as
 	// workflowstore's MergeEvidence decided it at EvidenceHead. Each task word in Failing is
 	// the FailingName of one item. Both are empty when no task-form decision was made.

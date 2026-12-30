@@ -40,8 +40,8 @@ as a reason. A target whose own build failed keeps the verdict's failure class, 
 spawn's exit and whether its class is infrastructure, from which the reader names no member,
 as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
 oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
-Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
-the targets that depend on //:tree. The file keeps comparable failure records, named paths
+The optional --outputs directory holds separate logs for each failed test attempt.
+The optional --tree file lists targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
 The JSON writer drops records and named paths first, then other optional evidence, to fit the
 reader's FailedTargetsLimit. If that is not enough, it leaves out the largest target entries.
@@ -224,7 +224,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			}
 		}
 		if t.Status == "FAILED" {
-			records, paths := readFailureRecords(outputs[label], in.workspace, label, rule.class)
+			records, paths := readTargetFailureRecords(outputs[label], in.workspace, label, rule.class)
 			target.Records = records
 			if target.WholeTree {
 				target.NamedPaths = paths
@@ -501,8 +501,8 @@ func executedInputs(executed, tools string) ([]string, error) {
 	if err := json.Unmarshal(b, &list); err != nil {
 		return nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
-	if len(list.Files) == 0 {
-		return nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+	if list.Files == nil {
+		return nil, errors.New("ci-executed.json does not state which files were executed")
 	}
 	paths := append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {
