@@ -137,8 +137,10 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	acting := model.Actor{Kind: "session", ID: apitest.CapabilityActingSession}
 	posted := matrixMessagedKey(matrixMessagedIssue)
 	private := matrixMessagesPrivate + "-1"
-	other := model.Actor{Kind: "user", ID: apitest.SessionPersonOther}
-	recipient, ownSession := apitest.UnreadableRowRecipient, apitest.BrokerTestSession
+	recipient, unread, ownSession := apitest.UnreadableRowRecipient, matrixUnreadSession, apitest.BrokerTestSession
+	if err := fill.readableSession(recipient, matrixMessages); err != nil {
+		return err
+	}
 	for number, message := range []struct {
 		issue, session *string
 		author         model.Actor
@@ -147,11 +149,11 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixRootMessage:                {&posted, nil, person, "The message the matrix's replies answer."},
 		matrixOtherIssueMessage:          {new(matrixMessagedKey(matrixOtherMessagedIssue)), nil, person, "A message of another issue."},
 		matrixWithdrawnMessage:           {&posted, nil, person, "A message its author deletes."},
-		matrixDirectMessage:              {nil, &recipient, other, "Where is the dashboard?"},
+		matrixDirectMessage:              {nil, &unread, person, "Where is the dashboard?"},
 		matrixSessionMessage:             {&posted, nil, session, "A message the broker's session wrote."},
 		matrixActingMessage:              {&posted, nil, acting, "A message the acting session wrote."},
 		matrixPersonMessage:              {&posted, nil, person, "A message the person wrote."},
-		matrixSessionDirectMessage:       {nil, &recipient, session, "A direct message the broker's session wrote."},
+		matrixSessionDirectMessage:       {nil, &unread, session, "A direct message the broker's session wrote."},
 		matrixSessionWithdrawnMessage:    {&posted, nil, session, "A message the broker's session deletes."},
 		matrixPrivateMessage:             {&private, nil, session, "A message of a private issue."},
 		matrixMismatchMessage:            {&posted, nil, session, "A message a body naming another session asks about."},
@@ -248,12 +250,7 @@ var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidd
 	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
-var matrixPersonsDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), map[string]apitest.MatrixWant{
-	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
-})
-
-var matrixSessionsDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidden(), map[string]apitest.MatrixWant{
-	"person-broker": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), "box-sign-in": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
+var matrixReadDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), map[string]apitest.MatrixWant{
 	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
@@ -340,8 +337,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantAllowed(), nil)},
-	{tool: "dispatch_send_to_agent", state: "reply-in-anothers-conversation",
-		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
+	{tool: "dispatch_send_to_agent", state: "reply-in-a-private-conversation",
+		targets: map[string]string{"session": matrixUnreadSession}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
@@ -368,15 +365,15 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_message", state: "own-person-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonMessage)}, withheld: matrixEditBody,
 		want: matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), matrixPersonAuthor)},
-	{tool: "dispatch_edit_message", state: "direct-message-of-another-person",
+	{tool: "dispatch_edit_message", state: "direct-message-its-caller-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)}, withheld: matrixEditBody,
 		want: matrixDirectCorrection},
-	{tool: "dispatch_edit_message", state: "direct-message-of-a-session",
+	{tool: "dispatch_edit_message", state: "direct-message-its-session-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)}, withheld: matrixEditBody,
-		want: matrixSessionsDirectCorrection},
-	{tool: "dispatch_edit_message", state: "persons-direct-message",
+		want: matrixDirectCorrection},
+	{tool: "dispatch_edit_message", state: "direct-message-its-caller-reads",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)}, withheld: matrixEditBody,
-		want: matrixPersonsDirectCorrection},
+		want: matrixReadDirectCorrection},
 	{tool: "dispatch_edit_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)}, withheld: matrixEditBody,
 		want: matrixSessionAuthorWant(apitest.WantDenied("POST_DELETED"))},
@@ -406,15 +403,15 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_message", state: "own-person-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonMessage)},
 		want:    matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), matrixPersonAuthor)},
-	{tool: "dispatch_delete_message", state: "direct-message-of-another-person",
+	{tool: "dispatch_delete_message", state: "direct-message-its-caller-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)},
 		want:    matrixDirectCorrection},
-	{tool: "dispatch_delete_message", state: "direct-message-of-a-session",
+	{tool: "dispatch_delete_message", state: "direct-message-its-session-does-not-read",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)},
-		want:    matrixSessionsDirectCorrection},
-	{tool: "dispatch_delete_message", state: "persons-direct-message",
+		want:    matrixDirectCorrection},
+	{tool: "dispatch_delete_message", state: "direct-message-its-caller-reads",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)},
-		want:    matrixPersonsDirectCorrection},
+		want:    matrixReadDirectCorrection},
 	{tool: "dispatch_delete_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)},
 		want:    matrixSessionAuthorWant(apitest.WantDenied("POST_DELETED"))},

@@ -111,7 +111,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(core.SightRowValueForTest(&row))
 						}
-						marked = core.HidesPathTargetForTest(r.Context(), r)
+						marked = access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key"))
 						w.WriteHeader(http.StatusNoContent)
 					}
 					mux := http.NewServeMux()
@@ -743,9 +743,13 @@ func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
 			t.Errorf("the %s row: read %v, found %t, sees %t, error %v; want one statement read, found and seen", core.SightRowNounForTest(&row), reads.statements, found, sees, err)
 			continue
 		}
-		if other, shared := read[reads.statements[0]]; shared {
+		stored := core.SightRowNounForTest(&row)
+		if of == core.ProjectPathMessageForTest {
+			stored = "comment"
+		}
+		if other, shared := read[reads.statements[0]]; shared && other != stored {
 			t.Errorf("the %s row reads the statement the %s row reads: %s", core.SightRowNounForTest(&row), other, reads.statements[0])
 		}
-		read[reads.statements[0]] = core.SightRowNounForTest(&row)
+		read[reads.statements[0]] = stored
 	}
 }

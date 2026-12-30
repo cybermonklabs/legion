@@ -18,8 +18,8 @@ import (
 // takes them, the list is checked against the written order (requireTheWrittenOrderAdmits), and
 // each step is held in turn while the path's own backend is read at the statement it waits at and
 // the table locks it holds (requireEachStepIsWaitedAtInTurn). The paths are a question on an
-// issue, an approval request (openApprovalAsk), the ask a settled document's new
-// ask block opens (createAskBlock), a broadcast's copy (writeBroadcast) and the removal of an
+// issue, an approval request, the ask a settled document's new
+// ask block opens (asks.Open writes all three), a broadcast's copy (writeBroadcast) and the removal of an
 // untouched document (removeArtifact), once of
 // a document no lens stands on and once of one a lens with a finding stands on, whose lens cascade
 // that removal is held at between the row's delete and the event (lensedDocumentRemoval). The
@@ -34,7 +34,7 @@ import (
 // can hold its node or its row before they exist: those steps are held at their tables' writes
 // (holdTableWrites).
 //
-// Its controls are the ask create's node write skipped (api/asks.go): held at the ask's node, the
+// Its controls are the ask create's node write skipped (asks/open.go): held at the ask's node, the
 // path then waits at the author follow's node write rather than its own, or at none; the removal's
 // gone statement moved after the row's delete (api/artifact_removal.go): held at the document's
 // node, the path then already holds the lock its row takes, and held at its row, it holds no lock
@@ -50,7 +50,7 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
 	rig := testserver.NewStoreWriterRig(t)
 	for _, writer := range []apitest.StoreWriter{
-		rig.ObjectCreate("createAskFor on an issue", "the ask", "asks", "insert into asks (",
+		rig.ObjectCreate("the ask create on an issue", "the ask", "asks", "insert into asks (",
 			[]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(rig.Issue))},
 			"/api/v1/issues/"+rig.Issue+"/asks", map[string]any{"question": "Does the lock order hold?"}),
 		rig.ApprovalRequest(),

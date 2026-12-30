@@ -5,7 +5,7 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 
@@ -13,7 +13,7 @@ import (
 )
 
 func deferredRefusal(err error) (refusal, failure error) {
-	var refused *core.ApiError
+	var refused *apicode.Refused
 	if errors.As(err, &refused) {
 		return err, nil
 	}

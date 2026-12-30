@@ -138,8 +138,8 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 			for _, variant := range directPostReadVariants(t, route, cut.String()) {
 				for _, trees := range []string{"", "1"} {
 					row := apitest.DirectPostRoutes[name]
-					row.Header = map[string]string{core.DisplayTreesHeaderForTest: trees}
-					asked := fmt.Sprintf("%s?%s with %s %q", name, variant.Query, core.DisplayTreesHeaderForTest, trees)
+					row.Header = map[string]string{"Dispatch-Trees": trees}
+					asked := fmt.Sprintf("%s?%s with %s %q", name, variant.Query, "Dispatch-Trees", trees)
 					onIssue := rig.CallAs(t, person, route.Method, apitest.WithQuery(directPath(route.Pattern, issuePost, rig.Issue), variant.Query), row, "")
 					if onIssue.Code != http.StatusOK {
 						t.Errorf("%s of an issue's post: status=%d body=%s, want 200: the option compares nothing", asked, onIssue.Code, onIssue.Body.String())

@@ -103,7 +103,7 @@ func resolveShortIDs(
 	id, blockID string,
 	sees model.Viewer,
 	wholeID wholeIDRead,
-) (*core.ApiError, error) {
+) (*apicode.Refused, error) {
 	if id != "" {
 		scope := refs.Scope{}
 		if entry.WithinIssue {
@@ -168,7 +168,7 @@ type prefixNotFound struct {
 
 func resolvePathValue(
 	set func(name, value string), name, kind string, scope refs.Scope, prefix string, wholeID wholeIDRead, notFound prefixNotFound,
-) (*core.ApiError, error) {
+) (*apicode.Refused, error) {
 	whole, err := wholeID(kind, scope, prefix)
 	if err != nil {
 		return nil, err
@@ -181,7 +181,7 @@ func resolvePathValue(
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		return &core.ApiError{Code: notFound.code, Message: message}, nil
+		return &apicode.Refused{Code: notFound.code, Message: message}, nil
 	}
 	set(name, whole)
 	return nil, nil

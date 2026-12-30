@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -176,7 +177,7 @@ const cursorCheckQuery = `
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so a
 // post the session writes names the post its parent answers too, read through comments; a comment
 // the session writes in an ask's thread makes the session a follower of the ask
-// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into
@@ -307,7 +308,7 @@ func reachStatement(reader readerFlags) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where ` + readablePost("$7", false) + `
 	union all
 	select ` + postKind(reader) + `, x.id

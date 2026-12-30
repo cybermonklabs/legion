@@ -46,7 +46,7 @@ const (
 	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
 	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
-	matrixStrangersPost        = "c0aa0000-0000-4000-8000-00000000000f"
+	matrixUnreadPost           = "c0aa0000-0000-4000-8000-00000000000f"
 	matrixReadersPost          = "c0aa0000-0000-4000-8000-000000000010"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
@@ -128,7 +128,8 @@ func TestADirectPostIsJudgedAsItsWritesWhileNoProjectIsPrivate(t *testing.T) {
 	for _, class := range rig.Classes {
 		t.Run(class.Name, func(t *testing.T) {
 			for _, each := range family.cases {
-				if post := each.targets["comment"]; post == matrixStrangersPost || post == matrixReadersPost {
+				if post := each.targets["comment"]; post == matrixUnreadPost || post == matrixReadersPost {
+					each.want = matrixReadersPostWant
 					capabilityMatrixRig{CapabilityRig: rig.CapabilityRig, class: class}.Run(t, each)
 				}
 			}
@@ -457,11 +458,14 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 	}
-	for id, author := range map[string]string{matrixStrangersPost: apitest.SessionPersonOther, matrixReadersPost: apitest.BrokerTestPerson} {
+	if err := fill.readableSession(apitest.UnreadableRowRecipient, matrixComments); err != nil {
+		return err
+	}
+	for id, session := range map[string]string{matrixUnreadPost: matrixUnreadSession, matrixReadersPost: apitest.UnreadableRowRecipient} {
 		if err := fill.Exec("direct post "+id, `
 			insert into comments (id, direct_session_id, author, body)
 			values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'A post of a direct conversation.')`,
-			id, apitest.UnreadableRowRecipient, author); err != nil {
+			id, session, apitest.BrokerTestPerson); err != nil {
 			return err
 		}
 	}
@@ -495,7 +499,7 @@ var matrixWithheldBody = map[string]any{"body": "The prose the client never send
 var matrixGoneAnchorAtCall = apitest.WantRuleAtCallAnswering("NOT_FOUND", http.StatusNotFound)
 
 var (
-	matrixStrangersPostWant = matrixIssuesWant(wantTargetHidden(),
+	matrixUnreadPostWant = matrixIssuesWant(wantTargetHidden(),
 		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
 	matrixReadersPostWant = matrixIssuesWant(apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
 		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
@@ -678,9 +682,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_edit_comment", state: "direct-post-of-another-person",
-		targets: map[string]string{"comment": matrixStrangersPost}, withheld: matrixWithheldBody,
-		want: matrixStrangersPostWant},
+	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost}, withheld: matrixWithheldBody,
+		want: matrixUnreadPostWant},
 	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-reads",
 		targets: map[string]string{"comment": matrixReadersPost}, withheld: matrixWithheldBody,
 		want: matrixReadersPostWant},
@@ -716,9 +720,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_comment", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_delete_comment", state: "direct-post-of-another-person",
-		targets: map[string]string{"comment": matrixStrangersPost},
-		want:    matrixStrangersPostWant},
+	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixUnreadPostWant},
 	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-reads",
 		targets: map[string]string{"comment": matrixReadersPost},
 		want:    matrixReadersPostWant},
@@ -754,9 +758,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_resolve_comment", state: "direct-post-of-another-person",
-		targets: map[string]string{"comment": matrixStrangersPost},
-		want:    matrixStrangersPostWant},
+	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixUnreadPostWant},
 	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-reads",
 		targets: map[string]string{"comment": matrixReadersPost},
 		want:    matrixReadersPostWant},

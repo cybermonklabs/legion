@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-
 	"net/http"
 	"time"
 
@@ -25,9 +24,11 @@ func AnswerHoldingsVersionDocumentsForTest(v *answerHoldings) []string { return 
 
 func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.versionNumbers }
 
-var AskThreadPageQueryOpenForTest = askThreadPageQueryOpen
-
 var AtCallStepForTest = atCallStep
+
+type AskKitFieldsForTest struct {
+	Server *server
+}
 
 var BeginSuggestionPageForTest = beginSuggestionPage
 
@@ -80,8 +81,6 @@ var ErrSweepCutoffForTest = errSweepCutoff
 
 const EventFeedRouteForTest = eventFeedRoute
 
-const EverySuggestionForTest = everySuggestion
-
 var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
@@ -127,6 +126,10 @@ var LockSessionMovesForTest = lockSessionMoves
 var LockWithdrawnPostsForTest = lockWithdrawnPosts
 
 var MessageThreadPageQueryForTest = messageThreadPageQuery
+
+func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {
+	return &core.AskKit{Server: f.Server.Server}
+}
 
 func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
 	return &drainedBody{ended: f.Ended}
@@ -233,6 +236,8 @@ var ServerAsOfGateForTest = (*server).asOfGate
 
 var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
 
+var ServerBearerSessionActorForTest = (*server).BearerSessionActor
+
 var ServerCallerPrincipalForTest = (*server).CallerPrincipal
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
@@ -279,15 +284,11 @@ func ServerListAgentMessagesFuncForTest(v *server) func(w http.ResponseWriter, r
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerPutAskSnoozeForTest = (*server).putAskSnooze
-
 var ServerQueueForUnknownSessionForTest = (*server).queueForUnknownSession
 
 var ServerReadIssuePartsForTest = (*server).readIssueParts
 
 var ServerRefuseKeyedForTest = (*server).RefuseKeyed
-
-var ServerRefusePersonPodDecisionForTest = (*server).refusePersonPodDecision
 
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
@@ -361,8 +362,6 @@ type SuccessorWriterFieldsForTest struct {
 
 const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
 
-var SuggestionRulesForTest = suggestionRules
-
 var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
@@ -384,20 +383,3 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
-
-var CollectMyAnswersForTest = (*server).collectMyAnswers
-
-var MyAnswerItemColumnsForTest = myAnswerItemColumns
-
-var ParseHistoryFiltersForTest = parseHistoryFilters
-
-type HistoryColumnsForTest struct {
-	Project, Issue, ActRecorded, TokenName, At string
-}
-
-func MyAnswersHistoryWhereForTest(filters historyFilters, args *[]any, columns HistoryColumnsForTest) string {
-	return filters.where(args, historyColumns{
-		project: columns.Project, issue: columns.Issue, actRecorded: columns.ActRecorded,
-		tokenName: columns.TokenName, at: columns.At,
-	})
-}

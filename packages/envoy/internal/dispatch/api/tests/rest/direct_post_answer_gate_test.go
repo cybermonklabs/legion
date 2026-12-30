@@ -555,8 +555,7 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 	rig := testserver.NewDirectPostRig(t)
 	post := rig.Post(t, "v1", apitest.DirectSession, "A direct post to S")
 	rig.WrittenIn(t, post)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "REL", "An issue beside the conversation", "before").Key
-	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment on the issue"}))
+	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": "A comment on the issue"}))
 	actor := model.Actor{Kind: "session"}
 	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Viewer: *model.ServerViewer})
 	mentions := []map[string]any{{"target": "session:" + apitest.StrangerSession}}

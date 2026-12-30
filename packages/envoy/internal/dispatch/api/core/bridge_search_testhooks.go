@@ -18,11 +18,7 @@ import (
 
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
-var AskSearchTextOfForTest = askSearchTextOf
-
 const CrossProjectGraceForTest = crossProjectGrace
-
-type DecisionBlockCheckForTest = decisionBlockCheck
 
 var DuplicateEqualLexemesQueryForTest = duplicateEqualLexemesQuery
 
@@ -122,7 +118,7 @@ func NewSearchTraceForTest(f SearchTraceFieldsForTest) *SearchTrace {
 
 var NewSearchTraceForTest2 = NewSearchTrace
 
-type PastAnswerKeyForTest = pastAnswerKey
+func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
 
 var ProjectKeyProblemForTest = ProjectKeyProblem
 
@@ -185,7 +181,7 @@ var ScanBM25ReadForTest = scanBM25Read
 
 const SearchAccessTestMarkerForTest = searchAccessTestMarker
 
-const SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
+var SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
 
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
@@ -567,7 +563,7 @@ const SearchStepPostMarksForTest = searchStepPostMarks
 
 const SearchStepStatementForTest = searchStepStatement
 
-const SearchTermItemsSQLForTest = searchTermItemsSQL
+var SearchTermItemsSQLForTest = searchTermItemsSQL
 
 const SearchTermModeFullForTest = SearchTermModeFull
 

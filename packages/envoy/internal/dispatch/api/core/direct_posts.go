@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,10 +28,10 @@ type DirectPost struct {
 	ReturnPending  bool        `json:"-" dispatch:"private"`
 }
 
-func (direct *DirectPost) mentions(input CommentInput) (string, CommentParties, error) {
+func (direct *DirectPost) mentions(input CommentInput) (string, threads.Parties, error) {
 	target := "session:" + direct.Session
 	if len(input.Mentions) > 0 {
-		return "", CommentParties{}, Errorf(apicode.MentionInput,
+		return "", threads.Parties{}, Errorf(apicode.MentionInput,
 			"a direct post goes to its session alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",
 			target, input.Mentions[0].Target)
 	}
@@ -38,10 +39,10 @@ func (direct *DirectPost) mentions(input CommentInput) (string, CommentParties, 
 	if input.Delivery != nil {
 		delivery = *input.Delivery
 		if !ValidDelivery(delivery) {
-			return "", CommentParties{}, Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+			return "", threads.Parties{}, Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
-	return delivery, CommentParties{Targets: []string{target}, named: true}, nil
+	return delivery, threads.Parties{Targets: []string{target}, Named: true}, nil
 }
 
 func (direct *DirectPost) author() model.Actor {
@@ -139,7 +140,7 @@ func (s *Server) QueueDirectPost(
 }
 
 func DirectPostOwner(ctx context.Context, q Queryer, id string) (direct bool, session, head string, found bool, err error) {
-	whole, ok := PostgresUUID(id)
+	whole, ok := access.CanonicalID(id)
 	if !ok {
 		return false, "", "", false, nil
 	}

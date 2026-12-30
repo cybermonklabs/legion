@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type messageRead struct {
@@ -123,7 +126,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && core.HasLiveViewMessageSource(r))
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(core.MessageOfComment(comment), core.WantsDisplayTrees(r)))
+	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(core.MessageOfComment(comment), texttrees.Wanted(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -137,7 +140,7 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, http.StatusCreated, stored, core.NewShapedMessage(core.MessageOfComment(comment), core.WantsDisplayTrees(r)))
+	s.WriteRefreshed(w, r, http.StatusCreated, stored, core.NewShapedMessage(core.MessageOfComment(comment), texttrees.Wanted(r)))
 }
 
 func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -168,7 +171,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(core.MessageOfComment(reply), core.WantsDisplayTrees(r)))
+	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(core.MessageOfComment(reply), texttrees.Wanted(r)))
 }
 
 func isSessionSwitchCommand(body string) bool {
@@ -198,7 +201,7 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := s.readMessageThread(r.Context(), who, id, core.WantsDisplayTrees(r))
+	read, err := s.readMessageThread(r.Context(), who, id, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -212,7 +215,7 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
-	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), core.WantsDisplayTrees(r))
+	read, err := s.readMessageConversation(r.Context(), s.RequestReader(r), r.PathValue("id"), texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -306,12 +309,12 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || core.RefuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := core.ParseThreadPage(r.URL.Query(), "in", "none")
+	page, err := threadpage.Parse(r.URL.Query(), "in", "none")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if page != nil {
 		result, err := s.readMessageThreadPage(r.Context(), who, r.PathValue("key"), *page, trees)
 		if err != nil {
@@ -331,7 +334,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, core.ElementsOf(""), trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
 	core.WriteJSON(w, http.StatusOK, result)
 }
 
@@ -356,7 +359,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		select `+inboxsql.CommentColumns+`, unread
 		from comments join ranked using (id)
 		where rank <= 50 or unread
-		order by last_moved desc, id desc`, nil, core.WantsDisplayTrees(r))
+		order by last_moved desc, id desc`, nil, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

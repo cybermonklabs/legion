@@ -124,7 +124,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(ctx)
-	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
+	if _, _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

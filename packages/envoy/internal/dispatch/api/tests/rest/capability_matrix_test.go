@@ -93,6 +93,25 @@ func (fill capabilityMatrixFill) listOnWritingPersonalToken(projects ...string) 
 	return nil
 }
 
+// matrixUnreadSession is a session no row says anything of, so while a project is private nobody but
+// the server reads a post of its conversation.
+const matrixUnreadSession = "ses_matrix_unread"
+
+// readableSession lets every full member read the conversations of session while a project is
+// private: it acted in the public project alone, and the one person tied to it sees no private one.
+func (fill capabilityMatrixFill) readableSession(session, project string) error {
+	for what, statement := range map[string]string{
+		"the session pairs' marker": `insert into session_projects_filled default values on conflict do nothing`,
+		"the project of " + session: `insert into session_projects (session_id, project_key) values ('` + session + `', '` + project + `')`,
+		"the person of " + session:  `insert into session_owners (session_id, login) values ('` + session + `', '` + apitest.UnlistedPerson + `')`,
+	} {
+		if err := fill.Exec(what, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // capabilityMatrixFixture holds the rows of the named families alone, since the first test of a
 // key pays for its fill. The key names the families because one template serves each key.
 func capabilityMatrixFixture(t *testing.T, families ...string) storetest.Filled {
@@ -269,6 +288,7 @@ func wantTargetWritable() apitest.MatrixWant {
 	want.Writable = true
 	return want
 }
+
 func wantGap(reason string) apitest.MatrixWant { return apitest.MatrixWant{Gap: reason} }
 
 var matrixDelegatedAllowed = apitest.WantAllowed()

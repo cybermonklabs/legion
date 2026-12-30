@@ -10,7 +10,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type messageRouteKey struct{}
@@ -39,7 +41,7 @@ func JudgeOnMessageRoute(ctx context.Context, judge func(ctx context.Context) (*
 
 // MessageRouteRefusal is err with the code a message route answers for it.
 func MessageRouteRefusal(err error) error {
-	var refusal *ApiError
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		return err
 	}
@@ -63,22 +65,21 @@ func OnMessageRoute(ctx context.Context) bool {
 
 func AnswerPost(w http.ResponseWriter, r *http.Request, status int, value any) {
 	if route, ok := MessageRouteOf(r); ok {
-		value = route.answer(value, WantsDisplayTrees(r))
+		trees := texttrees.Wanted(r)
+		value = displaymodel.Reshaped(value, func(payload any) any { return route.answer(payload, trees) })
 	}
 	WriteJSON(w, status, value)
 }
 
 func (route messageRoute) answer(value any, trees bool) any {
 	switch value := value.(type) {
-	case advisedResponse:
-		return advisedResponse{payload: route.answer(value.payload, trees), advice: value.advice}
 	case CommentWriteResponse:
 		message := route.answer(value.ShapedComment, trees)
 		if shaped, ok := message.(ShapedMessage); ok && len(value.People) > 0 {
 			return IssueMessageResponse{ShapedMessage: shaped, People: value.People}
 		}
 		return message
-	case ShapedComment:
+	case displaymodel.ShapedComment:
 		if !route.shaped {
 			return MessageOfComment(value.Comment)
 		}
@@ -119,7 +120,7 @@ func messageCodeOf(code apicode.Code) apicode.Code {
 	return code
 }
 
-func ShapedMessageOf(comment ShapedComment) ShapedMessage {
+func ShapedMessageOf(comment displaymodel.ShapedComment) ShapedMessage {
 	return ShapedMessage{
 		Message: MessageOfComment(comment.Comment), BodyTree: comment.BodyTree, ReplyBlock: comment.ReplyBlock,
 		NamedDocument: comment.NamedDocument,

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,7 +25,7 @@ var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core
 		Handler:  (&server{Server: s}).createDirectPost,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: directPostInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedComment{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: displaymodel.ShapedComment{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Replay: core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: []apicode.Refusal{

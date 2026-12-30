@@ -52,8 +52,9 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 			"a quote it lacks": {route.blockField: block, "quote": "no such words"},
 		} {
 			t.Run(route.version+" "+route.collection+" naming "+what, func(t *testing.T) {
+				text := apitest.DirectText("A reply")
 				reply := func(login, named, key string) *httptest.ResponseRecorder {
-					body := map[string]any{"body": apitest.DirectText("A reply"), "delivery": "btw", route.field: named}
+					body := map[string]any{"body": text, "delivery": "btw", route.field: named}
 					maps.Copy(body, naming)
 					request := apitest.UnreadableStateAtABrowser(login)(t, http.MethodPost, "/api/"+route.version+"/agents/"+apitest.DirectSession+"/"+route.collection, body)
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
@@ -84,6 +85,52 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 					t.Errorf("the reply of the person who began the conversation: status=%d body=%s, want %d", own.Code, own.Body.String(), want)
 				}
 			})
+		}
+	}
+}
+
+// TestAShortIDOfADirectPostIsUnknownToACallerWhoDoesNotReadIt: once a conversation is private, a
+// prefix that two of its posts share, and one that a single post carries, is answered to a session
+// and to a person outside it as a prefix no post carries, wherever a read takes a comment's short id.
+// The person who began the conversation is the control: the shared prefix lists both posts for them.
+func TestAShortIDOfADirectPostIsUnknownToACallerWhoDoesNotReadIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	rig.PrivateConversations(t)
+	const two, one, none = "dc000002", "dc000001", "dc000009"
+	first, second := apitest.ChosenID(two, 1), apitest.ChosenID(two, 2)
+	text := apitest.DirectText("A post of alice's private conversation")
+	for _, id := range []string{first, second, apitest.ChosenID(one, 1)} {
+		apitest.SeedExec(t, rig.Database, "the direct post "+id,
+			`insert into comments (id, direct_session_id, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3)`, id, apitest.DirectSession, text)
+	}
+	asPerson := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
+		}
+	}
+	outside := map[string]func(string) *httptest.ResponseRecorder{
+		"mallory": asPerson("mallory"),
+		"a session outside it": func(path string) *httptest.ResponseRecorder {
+			return rig.AsSession(t, rig.SessionToken(apitest.StrangerSession, false), http.MethodGet, path, nil)
+		},
+	}
+	for _, path := range []string{
+		"/api/v2/asks?source=comment:", "/api/v1/references/questions?kind=comment&id=", "/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/",
+	} {
+		for caller, read := range outside {
+			for _, held := range []string{two, one} {
+				hidden, missing := read(path+held), read(path+none)
+				if differences := apitest.AnswerDifferences(hidden, missing, strings.NewReplacer(none, held)); len(differences) > 0 {
+					t.Errorf("GET %s%s, %s: %s; want the answer of the prefix %s, which no post carries", path, held, caller, strings.Join(differences, "; "), none)
+				}
+				if strings.Contains(hidden.Body.String(), text) {
+					t.Errorf("GET %s%s, %s: the answer holds the post's text: %s", path, held, caller, hidden.Body.String())
+				}
+			}
+		}
+		if listed := asPerson("alice")(path + two); listed.Code != http.StatusConflict || !strings.Contains(listed.Body.String(), first) || !strings.Contains(listed.Body.String(), second) {
+			t.Errorf("GET %s%s, the person who began the conversation: status=%d body=%s, want 409 listing %s and %s", path, two, listed.Code, listed.Body.String(), first, second)
 		}
 	}
 }

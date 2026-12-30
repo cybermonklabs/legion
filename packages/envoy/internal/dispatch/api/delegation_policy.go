@@ -14,16 +14,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
-	var parties core.CommentParties
-	_, unroutable := core.ReadBodyParties(&parties, map[string]struct{}{}, body)
+	var parties threads.Parties
+	_, unroutable := threads.ReadParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.Targets) > 0
 }
 
@@ -274,7 +276,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	if core.Unaddressed(err) {
 		return outside
 	}
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) && refusal.Code == apicode.InvalidAnchor {
 		return outside
 	}
@@ -302,7 +304,7 @@ func (s *server) delegatedReplyRefusal(
 	ctx context.Context, q core.Queryer, covers, subject, commentID string, attempt int, target *string,
 ) (*delegatedDelivery, error) {
 	unresolved := core.DelegationRefusal("the comment does not resolve to a project or an authorized conversation delivery")
-	id, ok := core.PostgresUUID(commentID)
+	id, ok := access.CanonicalID(commentID)
 	if !ok {
 		return nil, unresolved
 	}

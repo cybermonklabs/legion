@@ -70,7 +70,7 @@ const copiedDifferences = `
 		('mark', c.moved),
 		('mention', m.target is null or not exists (select from message_deliveries d where d.message_id = m.id)
 			or exists (select from comment_mentions n where n.comment_id = m.id and n.target = m.target and n.added_at is null)),
-		('attempts', (select jsonb_agg(to_jsonb(d) - 'message_id' || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
+		('attempts', (select jsonb_agg(to_jsonb(d) - '{message_id,owner,parties}'::text[] || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
 				from message_deliveries d where d.message_id = m.id)
 			is not distinct from (select jsonb_agg(to_jsonb(d) - '{comment_id,target,resolve_error,queues_unknown_session}'::text[] order by d.attempt)
 				from comment_deliveries d where d.comment_id = m.id and d.target = m.target)),

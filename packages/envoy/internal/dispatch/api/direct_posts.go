@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
@@ -372,8 +374,8 @@ type agentCommentsQuery struct {
 }
 
 type agentComment struct {
-	core.ShapedComment `dispatch:"private"`
-	SendRequestKey     *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
+	displaymodel.ShapedComment `dispatch:"private"`
+	SendRequestKey             *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
 }
 
 type agentCommentRow struct {
@@ -451,7 +453,7 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 		from comments join roots using (id)
 		where not $5::boolean or unread
 		order by last_moved desc, id desc
-		limit $6 offset $7`, []any{query.Limit, query.Offset}, core.WantsDisplayTrees(r))
+		limit $6 offset $7`, []any{query.Limit, query.Offset}, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -509,7 +511,7 @@ func (s *server) agentCommentReads(
 	return items, total, nil
 }
 
-func (s *server) agentCommentRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Comment, unread []bool, reader *core.DisplayTreeReader) ([]agentCommentRow, error) {
+func (s *server) agentCommentRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Comment, unread []bool, reader *texttrees.Reader) ([]agentCommentRow, error) {
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
 	}
@@ -541,7 +543,7 @@ func (s *server) agentCommentRows(ctx context.Context, q core.Queryer, who model
 		return nil, err
 	}
 	keyed := func(post model.Comment) agentComment {
-		shaped := agentComment{ShapedComment: core.ShapedComment{Comment: post}}
+		shaped := agentComment{ShapedComment: displaymodel.ShapedComment{Comment: post}}
 		if key := keys[post.ID]; key != nil && ownsSendRequestKey(who, post.Author) {
 			shaped.SendRequestKey = key
 		}
@@ -559,9 +561,9 @@ func (s *server) agentCommentRows(ctx context.Context, q core.Queryer, who model
 		if item.Replies == nil {
 			item.Replies = []agentComment{}
 		}
-		item.ShapedComment.Shape(reader)
+		texttrees.ShapeComment(&item.ShapedComment, reader)
 		for reply := range item.Replies {
-			item.Replies[reply].ShapedComment.Shape(reader)
+			texttrees.ShapeComment(&item.Replies[reply].ShapedComment, reader)
 		}
 	}
 	return items, nil

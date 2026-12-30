@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -1309,7 +1310,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: api.MisnamedAbsentForTest})
-	ctx := context.WithValue(asof.WithCut(t.Context(), cut), core.PastAnswerKeyForTest{}, answer)
+	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
 	if err := core.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, core.PageItemsAsksForTest(page.Results), false); err != nil {
 		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 	}
@@ -1658,7 +1659,7 @@ func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSea
 
 func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
-	filters := core.SearchAsOfPostFiltersForTest("asks", cut.Literal())
+	filters := core.SearchAsOfPostFiltersForTest(askrows.Judged(askrows.ID, askrows.EditedAt), cut.Literal())
 	if count := strings.Count(search.live.SQL, filters); count != 1 {
 		t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the ask arm's held, want 1: the control has nothing to plant on",
 			label, count)
