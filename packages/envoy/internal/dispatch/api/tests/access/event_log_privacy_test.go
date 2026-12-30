@@ -267,3 +267,47 @@ func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
 		}
 	}
 }
+
+// TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent: a person writes to their own agent and to an agent that acts for
+// somebody else, and neither agent has a project. The person's browser lists both messages. Their agent's token lists the
+// first alone, also where the person is a limited member, who does not see for whom the other agent acts.
+func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
+	t.Parallel()
+	listener := apitest.NewRoleRouteListener(t)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	const othersAgent = "agent-of-another-person"
+	apitest.SeedExec(t, rig.Database, "the other person's agent", `insert into agent_sessions (id, person) values ($1, 'erin')`, othersAgent)
+	apitest.SeedExec(t, rig.Database, "for whom the other agent acts", `insert into session_owners (session_id, login) values ($1, 'erin')`, othersAgent)
+	rig.MakePrivate(t)
+	for _, reader := range []struct{ person, access, projects string }{
+		{"carol", "full", ""}, {"dave", "restricted", apitest.BrokerTestProject},
+	} {
+		t.Run(reader.access, func(t *testing.T) {
+			ownAgent := "agent-of-" + reader.person
+			apitest.SeedExec(t, rig.Database, "the reader's agent", `insert into agent_sessions (id, person) values ($1, $2)`, ownAgent, reader.person)
+			apitest.SeedExec(t, rig.Database, "for whom the reader's agent acts", `insert into session_owners (session_id, login) values ($1, $2)`, ownAgent, reader.person)
+			testserver.SeedMember(t, rig.Database, rig.Deps, reader.person, "full", "")
+			toOwn, toOther := "To my own agent, from "+reader.person, "To another person's agent, from "+reader.person
+			for agent, words := range map[string]string{ownAgent: toOwn, othersAgent: toOther} {
+				apitest.RequireTaken(t, "write to "+agent, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
+					map[string]any{"body": words, "delivery": "btw"}, reader.person), http.StatusCreated)
+			}
+			testserver.SeedMember(t, rig.Database, rig.Deps, reader.person, reader.access, reader.projects)
+			testserver.SettleServed(t, rig.Served)
+			token := apitest.MintPersonalToken(t, rig.Handler, reader.person, "their agent", []string{}).Token
+			for _, path := range []string{"/api/v1/events/log?limit=1000", "/api/v2/events?limit=1000"} {
+				browser := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, reader.person)
+				apitest.RequireTaken(t, path, browser, http.StatusOK)
+				if text := browser.Body.String(); !strings.Contains(text, toOwn) || !strings.Contains(text, toOther) {
+					t.Errorf("%s in the browser lacks a message that %s wrote: %s", path, reader.person, text)
+				}
+				agent := apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token)
+				apitest.RequireTaken(t, path, agent, http.StatusOK)
+				if text := agent.Body.String(); !strings.Contains(text, toOwn) || strings.Contains(text, toOther) {
+					t.Errorf("%s for the agent of %s: lists the message to its person's agent: %t; to the other person's agent: %t",
+						path, reader.person, strings.Contains(text, toOwn), strings.Contains(text, toOther))
+				}
+			}
+		})
+	}
+}
