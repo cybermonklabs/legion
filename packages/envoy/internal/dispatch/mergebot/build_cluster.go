@@ -61,6 +61,11 @@ func (p BuildPod) terminal() bool {
 	return testEnded || p.Phase == "Succeeded" || p.Phase == "Failed"
 }
 
+func (p BuildPod) succeeded() bool {
+	end, testEnded := p.end(buildTestContainer)
+	return p.Phase == "Succeeded" || testEnded && end.ExitCode == 0 && p.Phase != "Failed"
+}
+
 func (p BuildPod) progress() int {
 	switch {
 	case p.Phase == "Succeeded" || p.Phase == "Failed":

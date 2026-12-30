@@ -161,7 +161,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		return BuildRead{Moved: true}, nil
 	}
-	due, again, observed := t.due(key, run, now)
+	due, again, observed, workersListed := t.due(key, run, now)
 	if due {
 		defer func() {
 			if err != nil {
@@ -244,7 +244,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) || t.changedSinceDue(run) {
 				return pending(j)
 			}
-			if limit := j.admittedAt.Add(t.Settings.Deadline + t.Settings.EndGrace); now.Before(limit) && !t.workersListed() {
+			if limit := j.admittedAt.Add(t.Settings.Deadline + t.Settings.EndGrace); now.Before(limit) && !workersListed {
 				t.setReadAgainAt(key, limit)
 				return BuildRead{Moved: moved, ReadAgainAt: limit}, nil
 			}
