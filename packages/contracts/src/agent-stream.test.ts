@@ -25,6 +25,7 @@ import {
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readAgentStreamEventKind,
   readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
@@ -132,6 +133,15 @@ test("an Envoy card's heading names its sender, or names none", () => {
     body: "Hi.",
     heading: "Envoy message:",
   });
+});
+
+test("an event's kind is one the contract names, and any other value reads as no kind", () => {
+  expect(readAgentStreamEventKind("notice")).toBe("notice");
+  expect(readAgentStreamEventKind("compaction")).toBe("compaction");
+  expect(readAgentStreamEventKind(undefined)).toBeUndefined();
+  expect(readAgentStreamEventKind("teammate")).toBeUndefined();
+  expect(readAgentStreamEventKind("Notice")).toBeUndefined();
+  expect(readAgentStreamEventKind(["notice"])).toBeUndefined();
 });
 
 describe("the parts of a card that delivers a Dispatch message", () => {
