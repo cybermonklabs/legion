@@ -16,8 +16,9 @@ import (
 // more than one line. Such a row reads back as several, and moves the rows after it.
 //
 // The answers from the changed rows hold only together: neither says anything of a row that the
-// edit left alone. Those of the whole blocks are what readBack answers for each. Such an answer
-// holds alone, so a caller can keep it for the next edit of the same block.
+// edit left alone, so SettleDerived may be given them only for the tables of TablePairs. Those of
+// the whole blocks are what readBack answers for each. Such an answer holds alone, so a caller can
+// keep it for the next edit of the same block.
 func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
 	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
 		readBefore, beforeOK := readBackRows(before, was, now)

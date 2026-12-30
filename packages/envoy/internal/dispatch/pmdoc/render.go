@@ -25,6 +25,7 @@ type renderer struct {
 	breakLineHTML                      map[*Node]bool
 	openers, escapedOpeners            []angleOpener
 	segments                           *runSegments
+	addresses                          *typedAddresses
 	markRuns                           []markRun
 	footnoteLineAt                     int
 	footnoteLabel                      string
@@ -509,7 +510,9 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 
 func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(children) > 0 && children[0].Type == "paragraph" && !slices.ContainsFunc(children[0].Children, func(child *Node) bool {
+		return child.Type != "hardbreak" || attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
+	})
 }
 
 func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
@@ -914,7 +917,25 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		out = writtenLineBreaks(out)
 		kept = false
 	}
+	if last := len(out) - 1; textblock && last >= 0 && out[last].Type == "hardbreak" {
+		end := last
+		for end > 0 && out[end-1].Type == "hardbreak" {
+			end--
+		}
+		if !breakHoldsHTML(node, out[:end]) {
+			out, kept = out[:end:end], false
+		}
+	}
 	return out, kept
+}
+
+func breakHoldsHTML(textblock *Node, nodes []*Node) bool {
+	if textblock.Type == "paragraph" {
+		return len(nodes) == 1 && nodes[0].Type == "html"
+	}
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	})
 }
 
 func holdsLineBreakToWrite(nodes []*Node) bool {
