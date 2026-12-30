@@ -35,6 +35,12 @@ const (
 
 func recordHold(t *testing.T, database *store.Store, owner store.Owner) (release func()) {
 	t.Helper()
+	_, release = recordHeld(t, database, owner)
+	return release
+}
+
+func recordHeld(t *testing.T, database *store.Store, owner store.Owner) (held pgx.Tx, release func()) {
+	t.Helper()
 	held, err := database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, owner)
 	})
@@ -43,7 +49,7 @@ func recordHold(t *testing.T, database *store.Store, owner store.Owner) (release
 	}
 	release = sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
 	testcleanup.Add(t, release)
-	return release
+	return held, release
 }
 
 type recordScene struct {
@@ -381,13 +387,14 @@ func TestAStatusWriteIsJudgedByTheProvenSessionsSettingWhoseChangeStillWaits(t *
 			serving.Settle = time.Hour
 			rig := testserver.NewLegionStatusRigOn(t, serving)
 			tree := rig.ManagedTree(t, apitest.WorkingChild)
-			unproven := testserver.UnprovenArchitect(rig).As
+			elsewhere, pid := testserver.OneConnectionHandler(t, *api.ServerDepsForTest(rig.Served))
+			unproven := testserver.UnprovenArchitect(&testserver.LegionStatusRig{BrokerTokenRig: &testserver.BrokerTokenRig{Handler: elsewhere}}).As
 			change := func() *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodPut, setting, map[string]any{}) }
 			if !test.on {
 				apitest.RequireTaken(t, "turn proven sessions on", change(), http.StatusOK)
 				change = func() *httptest.ResponseRecorder { return rig.AsPerson(t, http.MethodDelete, setting, nil) }
 			}
-			release := recordHold(t, rig.Database, store.ProjectOwner(apitest.BrokerTestProject))
+			held, release := recordHeld(t, rig.Database, store.ProjectOwner(apitest.BrokerTestProject))
 			changed, cleared := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
 			go func() { changed <- change() }()
 			if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the change of proven sessions", changed); early {
@@ -396,8 +403,11 @@ func TestAStatusWriteIsJudgedByTheProvenSessionsSettingWhoseChangeStillWaits(t *
 			go func() {
 				cleared <- unproven.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"parent": nil})
 			}()
-			response := testwait.Receive(t, "the clear of the child's parent while the change waits", cleared)
+			response, answered := storetest.WaitForQueuedBehind(t, held, pid, cleared)
 			release()
+			if !answered {
+				response = testwait.Receive(t, "the clear of the child's parent", cleared)
+			}
 			apitest.RequireTaken(t, "the change of proven sessions", testwait.Receive(t, "the change of proven sessions", changed), http.StatusOK)
 			parent := ""
 			if test.on {
