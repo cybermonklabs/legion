@@ -219,6 +219,9 @@ test("an encoder refuses a copy that its decoder could not read", () => {
   expect(page({ kind: "digest" as "message" })).toContain("which this release does not know");
   expect(live({ kind: "digest" as "message" })).toContain("which this release does not know");
   expect(live({ kind: "gap" as "message" })).toContain("a gap is no copy");
+  const badName = { mention_dedupe_keys: new Map([["\ud800", "a"]]) };
+  expect(page(badName)).toContain("a lone surrogate");
+  expect(live(badName)).toContain("a lone surrogate");
   expect(later({})).toBeUndefined();
   expect(later({ list_seq: 0n })).toContain("list_seq is not a whole number");
   expect(later({ word: "Later" })).toContain("kind is not one lowercase word");
