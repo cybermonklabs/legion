@@ -39,7 +39,9 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 	}
 	writer := &changeplan.Writer{Model: model, Pace: pace}
 	ended := &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the person's session ended", Reason: "SESSION_ENDED"}
-	planWords := func(ctx context.Context, w *Work) (string, error) { return w.Write(ctx, "Write a title.", "the export page") }
+	planWords := func(ctx context.Context, w *Work) (string, error) {
+		return w.Write(ctx, "Write a title.", "the export page")
+	}
 	answerWords := func(ctx context.Context, w *Work) (string, error) {
 		return w.Question().Write(ctx, "Answer the question.", "How many issues are open?", func(string) error { return nil })
 	}
