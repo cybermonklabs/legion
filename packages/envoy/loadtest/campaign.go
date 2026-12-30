@@ -132,6 +132,7 @@ type campaignConfig struct {
 	NeighbourSchemaArgs []string          `json:"neighbour_schema_args,omitempty"`
 	NeighbourTier       string            `json:"neighbour_tier,omitempty"`
 	NeighbourTierRuling string            `json:"neighbour_tier_ruling,omitempty"`
+	NeighbourReleases   string            `json:"neighbour_releases,omitempty"`
 	FirstWaveWaits      string            `json:"first_wave_waits"`
 	CopyTier            string            `json:"copy_tier"`
 	HyperdiskTier       string            `json:"hyperdisk_copy_tier,omitempty"`
@@ -1134,6 +1135,7 @@ type campaign struct {
 	prepareRecall func(context.Context, string, *campaignRecallVersion) (string, string, error)
 	records       *campaignRecords
 	recordsStore  func(namespace, campaign string) campaignRecordsStore
+	hoursRefused  map[string]string
 }
 
 func (c *campaign) path(parts ...string) string {
@@ -2140,6 +2142,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if held, err := c.cloning(ctx, cp.Instance); err != nil || held {
 		return false, err
 	}
+	if starts, err := c.neighbourHoursLetStart(ctx, j); err != nil || !starts {
+		return false, err
+	}
 	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store,
 		c.pausesForCheck(d, cp, j.Kind) && c.recallHostRun(j))
 	if err != nil {
@@ -2874,7 +2879,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		}
 		held := c.rulingWaits()
 		waiting := len(slices.DeleteFunc(slices.Clone(jobs), func(j *campaignJob) bool {
-			return j.State != jobQueued || held || c.heldForSearchIndex(j) || c.firstHolds(j.Shape)
+			return j.State != jobQueued || held || c.heldForInput(j) || c.firstHolds(j.Shape)
 		}))
 		for i := 0; i < len(jobs); i++ {
 			j := jobs[i]
@@ -4859,7 +4864,7 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 	if c.rulingWaits() && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) && !slices.ContainsFunc(c.st.Jobs, c.settles) {
 		return c.loadRulingWait()
 	}
-	if waits := c.searchIndexWaits(); len(waits) > 0 && !slices.ContainsFunc(c.st.Jobs, c.settles) {
+	if waits := c.inputWaits(); len(waits) > 0 && !slices.ContainsFunc(c.st.Jobs, c.settles) {
 		if err := c.writeResults(); err != nil {
 			return err
 		}
@@ -5686,6 +5691,9 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 	}
 	shape, err := c.shapeOf(j.Shape)
 	if err != nil {
+		return err
+	}
+	if err := c.recordNeighbourHours(ctx, j); err != nil {
 		return err
 	}
 	from, to := stampUTC(j.CreatedAt.Add(-time.Minute)), stampUTC(c.now())
@@ -7288,6 +7296,7 @@ func (c *campaign) writeResults() error {
 		fmt.Fprintf(&b, "\nThe runs' hub claims are held to %.0f bytes together (-campaign-storage-cap, %s), within the namespace's quota.\n", cfg.StorageCap, cfg.StorageCapSource)
 	}
 	b.WriteString(c.productionFlagsText())
+	b.WriteString(c.neighbourHoursText())
 	b.WriteString(c.recallStorageText())
 	b.WriteString(c.recordsText())
 	b.WriteString(c.runFilesText())
@@ -7615,7 +7624,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"load-ruling", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review"}
+	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
@@ -7789,6 +7798,13 @@ In order:
      move that fails or dies makes its runs late from their own steps. One that dies on two dumps
      in a row waits for INFRA-7170's architect's ruling (-copy-ruling), with both dumps' steps
      posted through this issue's architect.
+     Just before a shared run's Job is made, neighbour-hours reads the hours of the other databases'
+     load in production (-neighbour-releases names the releases that changed it), in
+     neighbour-hours-gate.json. Where the calibrated hour no longer stands for that load, the run is not
+     made and stays queued while the other runs go on. Once the run is judged, the hours are read again
+     as of its replay's start, in neighbour-hours.json: shapes-report voids a shared run without that
+     reading, or one it does not hold for. A run whose shape is alone needs neither. A rehearsal may go
+     without -neighbour-releases, and then reads no hour.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
      its table settings (--dispatch-env), --wave and --run-kind, the dump's bounds as --graph-bound
      KIND>N or KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags
@@ -8030,12 +8046,12 @@ stopped (the reason on stdout and in state.json's outcome), 4 when the dump's ru
 next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
 5 when no Job is under way and the runs wait for an input only -resume brings (a fix, a decision, a
 version's dry run, the database owner's ruling on the dry run's degraded causes, INFRA-7170's
-architect's ruling on a database's load at the first dump's hour or INFRA-7302's fix of a copy's
-search index build, named on stdout), or when a running run's data cache has had no reading for 10
+architect's ruling on a database's load at the first dump's hour, INFRA-7302's fix of a copy's
+search index build or an hour that stands for the other databases' load, named on stdout), or when a running run's data cache has had no reading for 10
 minutes, its Jobs going on (resume once Cloud Monitoring answers for it), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
 -campaign, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
--degraded-ruling, -copy-ruling, -load-ruling, -search-index-fix, -recall-fix with its
+-degraded-ruling, -copy-ruling, -load-ruling, -neighbour-releases, -search-index-fix, -recall-fix with its
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
@@ -8118,6 +8134,7 @@ A common defect stays held until -first-passed.`)
 	neighbourSchemaArgs := fs.String("neighbour-schema-args", "", "a JSON array of neighbour-schema's flags but -profile, -repo, -out and -catalog-snapshots, such as -schema-at COMMIT and -release SET=COMMIT: the releases whose schemas the neighbour databases take (required with a shared shape)")
 	neighbourTier := fs.String("neighbour-tier", "", "the calibration's final neighbour-cpu.json, whose tier shape-price -neighbour-tier prices as the alone case's neighbours' own instance, beside -neighbour-profile (required with a shape alone)")
 	neighbourTierRuling := fs.String("neighbour-tier-ruling", "", "the ruling on a -neighbour-tier whose calibration missed its CPU limit in the target's highest minute alone, VALUE,REFERENCE as shape-price takes it; state.json and shapes-result.md then name the miss and the ruling (default: such a calibration is refused)")
+	neighbourReleases := fs.String("neighbour-releases", "", "the releases of the other databases' services, the file neighbour-hours takes as -releases: a JSON list of {at, share, what}, [] where there was none (required with a shared shape, but with -rehearsal); with -resume, a newer file, which every later reading of the hours takes")
 	firstWaveWaits := fs.String("first-wave-waits", "prod-32", "the shape whose first run takes its place last of the runs whose copy is ready (campaign-plan's -seventh), so it waits for the first place to free where those runs outnumber the places")
 	var heldRulings repeatedValues
 	fs.Var(&heldRulings, "held-ruling", "with -resume, the database owner's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop, first (its owed run goes first on the next dump) or window (its window goes to the window's ruling, posted with its basis, and it runs on no dump until -window-ruling), and the ruling's reference (repeated, each of a shape's holds taking the next)")
@@ -8587,6 +8604,12 @@ A common defect stays held until -first-passed.`)
 			}
 			c.say("the runs' hub claims are held to %s from now (%s)", cmp.Or(*storageCap, "the namespace's quota alone"), cmp.Or(st.Config.StorageCapSource, "no cap"))
 		}
+		if given["neighbour-releases"] {
+			if st.Config.NeighbourReleases, err = keepNeighbourReleases(*neighbourReleases, c.path("inputs")); err != nil {
+				return err
+			}
+			c.say("the hours of the other databases' load are read with the releases of %s from now", *neighbourReleases)
+		}
 		if given["room-reserve"] {
 			st.Config.RoomReserve = roomReserve
 			c.say("the runs leave %s of the namespace's quota for others from now", cmp.Or(roomReserve.String(), "nothing"))
@@ -8618,7 +8641,7 @@ A common defect stays held until -first-passed.`)
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), RunLife: campaignDuration(*runLife),
-				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
+				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, NeighbourReleases: *neighbourReleases, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
 				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs,
@@ -8904,6 +8927,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		needs("aprime-sql", aprime && in.aprimeSQL == "", "the table holds an A' shape, whose copy turns A into A' before its multiply"),
 		needs("neighbour-profile", (shared || alone) && in.neighbourProfile == "", "the table holds a shared shape, whose run carries the neighbour load, or a shape alone, whose neighbours' instance is priced from it"),
 		needs("neighbour-schema-args", shared && in.neighbourSchemaArgs == "", "the table holds a shared shape, whose copy's neighbour databases take the neighbours' schemas"),
+		needs("neighbour-releases", shared && cfg.NeighbourReleases == "" && cfg.Rehearsal == "", "the table holds a shared shape, whose run stands on the hour of the other databases' load, read since the last release that changed it: a file that holds [] says that none did"),
 		needs("neighbour-tier", cfg.NeighbourTierRuling != "" && cfg.NeighbourTier == "", "-neighbour-tier-ruling is a ruling on that calibration"),
 		needs("neighbour-tier", alone && cfg.NeighbourTier == "", "the table holds a shape alone, priced with the instance its neighbours would take"),
 		needs("hyperdisk-copy-tier", hyperdisk && cfg.HyperdiskTier == "", "the table holds a Hyperdisk shape, whose copy is built on the largest tier of its series"),
@@ -9047,6 +9071,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 	}
 	if cfg.NeighbourTier, err = keep(cfg.NeighbourTier, "neighbour-tier.json"); err != nil {
+		return err
+	}
+	if cfg.NeighbourReleases, err = keepNeighbourReleases(cfg.NeighbourReleases, inputs); err != nil {
 		return err
 	}
 	if in.neighbourSchemaArgs != "" {
@@ -9765,7 +9792,7 @@ func (k kubeCampaignCluster) SwapAnswer(ctx context.Context, name, answer string
 type podCampaignTools struct{}
 
 var campaignCommands = map[string]func([]string) error{
-	"judge": runJudge, "neighbour-cpu": runNeighbourCPU, "connection-memory": runConnectionMemory, "shape-price": runShapePrice,
+	"judge": runJudge, "neighbour-cpu": runNeighbourCPU, "neighbour-hours": runNeighbourHours, "connection-memory": runConnectionMemory, "shape-price": runShapePrice,
 	"search-times": runSearchTimes, "shapes-report": runShapesReport, "campaign-plan": runCampaignPlan, "neighbour-schema": runNeighbourSchema,
 }
 

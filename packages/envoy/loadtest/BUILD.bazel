@@ -191,6 +191,7 @@ go_library(
         "campaign_connection_memory.go",
         "campaign_first.go",
         "campaign_job_files.go",
+        "campaign_neighbour_hours.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
         "campaign_recall_disposition.go",
@@ -346,6 +347,7 @@ go_library(
         "neighbour_cpu.go",
         "neighbour_drive.go",
         "neighbour_fill.go",
+        "neighbour_hours.go",
         "neighbour_lists.go",
         "neighbour_load.go",
         "neighbour_params.go",
@@ -465,6 +467,7 @@ go_library(
         "shapeprice.go",
         "shapes_connection_memory.go",
         "shapes_disk_reads.go",
+        "shapes_neighbour_hours.go",
         "shapes_production_flags.go",
         "shapes_report.go",
         "sizing.go",
@@ -2650,6 +2653,7 @@ go_test(
 # gazelle:exclude campaign_order_test.go
 # gazelle:exclude campaign_load_test.go
 # gazelle:exclude campaign_marked_recall_test.go
+# gazelle:exclude campaign_neighbour_hours_test.go
 # gazelle:exclude campaign_plan_test.go
 # gazelle:exclude campaign_production_flags_test.go
 # gazelle:exclude campaign_cluster_args_test.go
@@ -2796,6 +2800,7 @@ go_test(
     size = "small",
     srcs = [
         "campaign_fixture_test.go",
+        "campaign_neighbour_hours_test.go",
         "campaign_production_flags_test.go",
         "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
@@ -3071,6 +3076,7 @@ go_test(
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
 # gazelle:exclude neighbour_cpu_test.go
+# gazelle:exclude neighbour_hours_test.go
 # gazelle:exclude neighbour_params_test.go
 # gazelle:exclude neighbour_profile_fixture_test.go
 # gazelle:exclude neighbour_profile_test.go
@@ -3081,6 +3087,7 @@ go_test(
 # gazelle:exclude production_flags_test.go
 # gazelle:exclude shapeprice_test.go
 # gazelle:exclude shapes_connection_memory_test.go
+# gazelle:exclude shapes_neighbour_hours_test.go
 # gazelle:exclude shapes_report_test.go
 # keep
 go_test(
@@ -3098,6 +3105,7 @@ go_test(
         "mix_line_test.go",
         "neighbour_compare_test.go",
         "neighbour_cpu_test.go",
+        "neighbour_hours_test.go",
         "neighbour_params_test.go",
         "neighbour_profile_fixture_test.go",
         "neighbour_profile_test.go",
@@ -3109,6 +3117,7 @@ go_test(
         "shape_fixture_test.go",
         "shapeprice_test.go",
         "shapes_connection_memory_test.go",
+        "shapes_neighbour_hours_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
         "shown_fixture_test.go",
@@ -3116,6 +3125,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

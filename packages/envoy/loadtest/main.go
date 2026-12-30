@@ -123,6 +123,7 @@ var loadgenCommands = []struct {
 	{"neighbour-schema", "Read the schema migrations each neighbour database takes, at its service's release, with git", runNeighbourSchema},
 	{"neighbour-seed", "Make each neighbour database's test-owned database: its schema's migrations and synthetic rows at its measured sizes", runNeighbourSeed},
 	{"neighbour-drive", "Run each neighbour database's statements at the multiple of their calls in each minute and write neighbour.json", runNeighbourDrive},
+	{"neighbour-hours", "Read the hours of the other databases' load before a moment, and say whether the calibrated hour still stands for their busiest", runNeighbourHours},
 	{"neighbour-cpu", "Read the run's instance for each neighbour group's CPU and block accesses by minute beside its targets, and judge a calibration", runNeighbourCPU},
 	{"connection-memory-states", "Record Dispatch's database sessions by pool, and hold the states between which connection-memory divides the instance's memory", runConnectionMemoryStates},
 	{"connection-memory", "Read from Cloud Monitoring what one of Dispatch's database sessions takes of a shape run's instance and what is left for the file cache", runConnectionMemory},
