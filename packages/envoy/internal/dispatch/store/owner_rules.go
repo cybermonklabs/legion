@@ -214,7 +214,7 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 	if err := o.pool.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
+	return o.pool.queryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
 }
 
 type ownerSwitches struct{ to, back int }

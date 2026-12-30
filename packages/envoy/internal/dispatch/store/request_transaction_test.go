@@ -189,6 +189,37 @@ func TestARequestsBeginTakesItsBoundsAndNoModeFromItsSettings(t *testing.T) {
 	}
 }
 
+func TestAnOwnersReadThatEndsATransactionIsNeverSent(t *testing.T) {
+	t.Parallel()
+	trips := &sentTrips{}
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trips })
+	request, err := OpenRequestPoolForTest(t.Context(), system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithOwnerRules(WithViewer(t.Context(), Viewer{}), "GET /probe", []OwnerRule{probeRule})
+	for name, read := range map[string]func(Queryer) error{
+		"Query": func(q Queryer) error {
+			rows, err := q.Query(ctx, `commit`)
+			if err == nil {
+				rows.Close()
+				err = rows.Err()
+			}
+			return err
+		},
+		"QueryRow": func(q Queryer) error { return q.QueryRow(ctx, `commit`).Scan(new(int)) },
+	} {
+		trips.take()
+		var refused *TransactionControlError
+		if err := AsOwnerIn(ctx, request, probeRule, read); !errors.As(err, &refused) {
+			t.Errorf("%s of a commit as the owner: %v, want a TransactionControlError", name, err)
+		}
+		if sent := trips.take(); len(sent) != 0 {
+			t.Errorf("%s of a commit as the owner sent %q, want nothing", name, sent)
+		}
+	}
+}
+
 func TestARequestPoolOpensInTheQueryModeOfItsBatchesAlone(t *testing.T) {
 	t.Parallel()
 	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {

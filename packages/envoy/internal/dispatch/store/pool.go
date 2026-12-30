@@ -139,9 +139,10 @@ type Conn interface {
 }
 
 // BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
-// one message behind the begin. AcquireBound, where it is not nil, bounds the wait for the connection.
-// Snapshot asks for a transaction with the refusals of a Snapshot. Import, where it is not empty, is the id
-// of an exported snapshot, which the transaction takes as its own in the message of its begin.
+// one message behind the begin, and may end in a comment. AcquireBound, where it is not nil, bounds the wait
+// for the connection. Snapshot asks for a transaction with the refusals of a Snapshot. Import, where it is
+// not empty, is the id of an exported snapshot, which the transaction takes as its own in the message of its
+// begin.
 type BeginOptions struct {
 	pgx.TxOptions
 	Settings     string
@@ -163,7 +164,10 @@ func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
 		query += "; " + o.Settings
 	}
 	if viewer != nil {
-		query += ";\n" + viewer.literalStatement()
+		if o.Settings != "" {
+			query += "\n"
+		}
+		query += "; " + viewer.literalStatement()
 	}
 	begin.BeginQuery = query
 	return begin

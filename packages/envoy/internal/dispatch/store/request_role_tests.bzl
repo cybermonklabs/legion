@@ -10,6 +10,7 @@ REQUEST_ROLE_TESTS = [
     "TestARequestsTransactionTakesItsStepsAsTheRequestRole",
     "TestAStatementUnderAViewerCostsOneRoundTrip",
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
+    "TestAnOwnersReadThatEndsATransactionIsNeverSent",
     "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
     "TestAWorkersRequestPoolHoldsRowSecurity",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
