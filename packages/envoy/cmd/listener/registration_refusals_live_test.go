@@ -1080,7 +1080,11 @@ type consumerSeries struct {
 
 func readConsumerSeries(t *testing.T, port int) consumerSeries {
 	t.Helper()
-	text := processMetrics(port)(t)
+	return consumerSeriesIn(t, processMetrics(port)(t))
+}
+
+func consumerSeriesIn(t *testing.T, text string) consumerSeries {
+	t.Helper()
 	series := consumerSeries{
 		without:  seriesOf(t, text, sessionsWithoutConsumerMetric)[""],
 		missing:  seriesOf(t, text, consumerMissingMetric)[""],
@@ -1118,8 +1122,13 @@ func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 	}
 	s.store(t, "stored while the session has no consumer")
 	var series consumerSeries
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, "the relay to find the session's consumer gone", func() (string, bool) {
-		series = readConsumerSeries(t, s.listener.port)
+		text, err := readMetrics(ctx, s.listener.port)
+		if err != nil {
+			return err.Error(), false
+		}
+		series = consumerSeriesIn(t, text)
 		return fmt.Sprintf("%+v", series), series.missing > 0
 	})
 	return series

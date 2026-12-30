@@ -757,6 +757,16 @@ func lifecycleValue(t *testing.T, l *listenertest.Listener, series string) float
 	return value
 }
 
+func awaitLifecycle(t *testing.T, l *listenertest.Listener, series, what string, want float64) float64 {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	return testwait.Until(t, what, func() (seriesReading, bool) {
+		text, err := readMetrics(ctx, l.Port)
+		value, _ := bodySeriesValue(text, series)
+		return seriesReading{Value: value, Err: err}, err == nil && value >= want
+	}).Value
+}
+
 func (p *outcomesProof) putRecord(t *testing.T, bucket, key string, record map[string]any) {
 	t.Helper()
 	kv, err := p.publisher.JS().KeyValue(bucket)
@@ -784,10 +794,7 @@ func (p *outcomesProof) reap(t *testing.T) {
 		})
 	}
 	want := reaped + float64(len(ids))
-	got := testwait.Until(t, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), func() (float64, bool) {
-		got := lifecycleValue(t, p.a, sessionsReapedSeries)
-		return got, got >= want
-	})
+	got := awaitLifecycle(t, p.a, sessionsReapedSeries, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), want)
 	if got != want {
 		t.Errorf("%s grew by %g, want the %d records reaped", sessionsReapedSeries, got-reaped, len(ids))
 	}
@@ -886,10 +893,7 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			"message": fmt.Sprintf("lifecycle topic delivery %d", i+1),
 		}, http.StatusOK)
 	}
-	testwait.Until(t, "the fan-out to skip the past-window follower twice", func() (float64, bool) {
-		got := lifecycleValue(t, p.a, fanoutSkippedSeries)
-		return got, got >= lifecycle[fanoutSkippedSeries]+2
-	})
+	awaitLifecycle(t, p.a, fanoutSkippedSeries, "the fan-out to skip the past-window follower twice", lifecycle[fanoutSkippedSeries]+2)
 	for series, want := range map[string]float64{sendsUnresponsiveSeries: 2, fanoutSkippedSeries: 2, sessionsReapedSeries: 0} {
 		if got := lifecycleValue(t, p.a, series) - lifecycle[series]; got != want {
 			t.Errorf("%s grew by %g, want %g", series, got, want)
