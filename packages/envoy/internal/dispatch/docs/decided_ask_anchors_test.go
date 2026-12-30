@@ -159,6 +159,16 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 			if after := refreshes(); !test.orphaned && after-refreshed != test.announced {
 				t.Errorf("the settlement announced %d refreshes of the anchor, want %d", after-refreshed, test.announced)
 			}
+			if test.announced > 0 {
+				var told string
+				if err := service.store.Pool.QueryRow(context.Background(),
+					`select coalesce(payload->'anchor'->>'block_id', '') from events where type like '%.anchor_refreshed' order by id desc limit 1`).Scan(&told); err != nil {
+					t.Fatalf("read the settlement's refresh: %v", err)
+				}
+				if told != anchored.BlockID {
+					t.Errorf("the settlement's refresh names block %s, want the old %s", told, anchored.BlockID)
+				}
+			}
 			events := eventCount(t, service)
 			settleCurrentGeneration(t, service, document)
 			if after := eventCount(t, service); after != events {
