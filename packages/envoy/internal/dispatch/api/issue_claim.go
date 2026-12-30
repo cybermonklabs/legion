@@ -287,7 +287,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = core.ClaimHolder(current.Actor, "") + core.HoldsClaimWords + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	core.WriteBody(w, r, apicode.ClaimContended, 0, func(name string) any {

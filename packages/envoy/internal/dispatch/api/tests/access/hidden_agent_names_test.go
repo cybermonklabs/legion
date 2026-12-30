@@ -405,6 +405,13 @@ func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 		}
 	}
 
+	frozen := send(nil, func(writer http.ResponseWriter, _ *http.Request, _ *httptest.ResponseRecorder) {
+		core.WriteJSON(writer, http.StatusConflict, json.RawMessage(strings.Replace(whole, "claimed this issue at noon; ask it", "claimed this issue at noon and is frozen", 1)))
+	})
+	if refusal := claimRefusalOf(t, "a refusal with a state in an unknown sentence", frozen, "ISSUE_CLAIMED"); !strings.HasSuffix(refusal.Error, " claimed this issue at noon") {
+		t.Errorf("a refusal with a state in an unknown sentence says %q, want nothing after the time of the claim", refusal.Error)
+	}
+
 	delivered := json.RawMessage(fmt.Sprintf(`{"deliveries":[{"attempt":1,"target":"role:%s","session_id":%q,"envelope_id":"envelope-1","error":null,"resolve_error":null}]}`, openRole, secretAgent))
 	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
 		"under a request key": func(writer http.ResponseWriter, r *http.Request) {
