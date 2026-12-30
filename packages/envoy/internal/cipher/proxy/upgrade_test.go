@@ -682,7 +682,10 @@ func TestAJoinedConnectionSurvivesAnUnreadRequestersGroup(t *testing.T) {
 // the grant ended closes the connection. The control: a values read that finds the grant paused too
 // keeps it open, and its frames still reach the service. The named revert: the watch deciding on the
 // paused connection read as on any read that failed (readCarried), which never reads the values and
-// carries the connection on past the end.
+// carries the connection on past the end: the ended row then finds the connection open, and the
+// control finds no values read. Both waits are bounded by cutWait, not by the binary's shared wait
+// (readDeadline, testwait.GiveUpAt), so the revert fails this test's own rows and leaves the shared
+// wait whole for the rows after it.
 // If this test fails because it is brittle, delete it.
 func TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead(t *testing.T) {
 	paused := requests.RequesterGroupUnread{Name: workerName, Groups: "readers@example.com"}
@@ -707,7 +710,12 @@ func TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead(t *testing.T) {
 			r.grants.setPolicyVersion("policy-v2")
 			if row.closed {
 				r.watchTick(t)
-				waitClosed(t, conn, reader)
+				if err := conn.SetReadDeadline(time.Now().Add(cutWait)); err != nil {
+					t.Fatalf("set the read deadline: %v", err)
+				}
+				if rest, err := io.ReadAll(reader); err != nil || len(rest) != 0 {
+					t.Fatalf("the joined connection was not closed within %v of the values read that found the grant ended (%q, %v)", cutWait, rest, err)
+				}
 				_, _ = conn.Write([]byte("a frame after the grant ended\n"))
 				stand.waitDone(t)
 				if frames := stand.read(); !slices.Equal(frames, []string{carried}) {
@@ -721,10 +729,9 @@ func TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead(t *testing.T) {
 			for range 3 {
 				r.watchTick(t)
 			}
-			testwait.Until(t, "the watcher to have read the paused grant's values three more times", func() (int, bool) {
-				reads := r.grants.valueReads(testGrantID)
-				return reads, reads >= before+3
-			})
+			if !testwait.Holds(cutWait, testwait.Poll, func() bool { return r.grants.valueReads(testGrantID) >= before+3 }) {
+				t.Fatalf("the watcher read the paused grant's values %d times within %v of three watch reads; want 3: a paused connection read reads on to the values read", r.grants.valueReads(testGrantID)-before, cutWait)
+			}
 			frame(t, conn, reader, "a frame while the grant is paused")
 			if frames := stand.read(); len(frames) != 2 {
 				t.Fatalf("the service read %q; want both frames: a paused grant closes no connection", frames)
