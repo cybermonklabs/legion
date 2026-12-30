@@ -3,7 +3,6 @@ package docs
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -595,15 +594,14 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	}
 	defer rows.Close()
 	type askEvent struct {
-		id      int64
+		model.Event
 		ask     string
-		kind    string
 		payload []byte
 	}
 	var events []askEvent
 	for rows.Next() {
 		var event askEvent
-		if err := rows.Scan(&event.id, &event.ask, &event.kind, &event.payload); err != nil {
+		if err := rows.Scan(&event.ID, &event.ask, &event.Type, &event.payload); err != nil {
 			return nil, fmt.Errorf("scan a copied ask's event: %w", err)
 		}
 		events = append(events, event)
@@ -611,34 +609,29 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied asks' events: %w", err)
 	}
-	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.id, b.id) })
+	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.ID, b.ID) })
 	histories := map[string]askHistory{}
 	for _, event := range events {
-		var payload struct {
-			model.AskEditPrevious
-			Previous   *model.AskEditPrevious `json:"previous"`
-			Answer     *model.AskAnswer       `json:"answer"`
-			Resolution *model.AskResolution   `json:"resolution"`
+		if event.Payload, err = model.DecodeEventPayload(event.Type, event.payload); err != nil {
+			return nil, fmt.Errorf("decode event %d (%s) of copied ask %s: %w", event.ID, event.Type, event.ask, err)
 		}
-		if err := json.Unmarshal(event.payload, &payload); err != nil {
-			return nil, fmt.Errorf("decode copied ask %s's %s event: %w", event.ask, event.kind, err)
-		}
+		asked, _ := model.AskOf(event.Event)
 		history := histories[event.ask]
-		switch event.kind {
+		switch event.Type {
 		case "ask.opened", "ask.edited":
 			if last := len(history.wordings) - 1; last >= 0 && history.wordings[last].until == 0 {
-				history.wordings[last].until = event.id
-			} else if payload.Previous != nil {
-				history.wordings = append(history.wordings, askWording{content: *payload.Previous, until: event.id})
+				history.wordings[last].until = event.ID
+			} else if edit, err := model.AskEdited.Payload(event.Event); err == nil {
+				history.wordings = append(history.wordings, askWording{content: edit.Previous, until: event.ID})
 			}
-			history.wordings = append(history.wordings, askWording{content: payload.AskEditPrevious, from: event.id})
+			history.wordings = append(history.wordings, askWording{content: asks.Ask(asked).Previous(), from: event.ID})
 		case "ask.answered":
-			if payload.Answer != nil {
-				history.answers = append(history.answers, askDecision{event: event.id, at: payload.Answer.At})
+			if asked.Answer != nil {
+				history.answers = append(history.answers, askDecision{event: event.ID, at: asked.Answer.At})
 			}
 		case "ask.resolved":
-			if payload.Resolution != nil && !settlementRetraction(*payload.Resolution) {
-				history.resolutions = append(history.resolutions, askDecision{event: event.id, at: payload.Resolution.At})
+			if asked.Resolution != nil && !settlementRetraction(*asked.Resolution) {
+				history.resolutions = append(history.resolutions, askDecision{event: event.ID, at: asked.Resolution.At})
 			}
 		}
 		histories[event.ask] = history

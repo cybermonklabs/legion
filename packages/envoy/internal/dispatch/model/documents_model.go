@@ -67,17 +67,46 @@ type ArtifactApproval struct {
 // that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
 // beside its Kind; a payload a release before it wrote holds no such key.
 type ArtifactReviewEventPayload struct {
-	ArtifactID          string  `json:"artifact_id"`
-	Name                string  `json:"name"`
-	Version             int     `json:"version"`
-	Kind                string  `json:"kind"`
-	CarriesVersion      *int    `json:"carries_version"`
-	Actor               Actor   `json:"actor"`
-	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
-	Reason              *string `json:"reason"`
-	AskID               *string `json:"ask_id"`
-	ContentSHA256       *string `json:"content_sha256,omitempty"`
-	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
+	ArtifactID          string     `json:"artifact_id"`
+	Name                string     `json:"name"`
+	Version             int        `json:"version"`
+	Kind                string     `json:"kind"`
+	CarriesVersion      *int       `json:"carries_version"`
+	Actor               Actor      `json:"actor"`
+	ParentIssueKey      *string    `json:"parent_issue_key,omitempty"`
+	Reason              *string    `json:"reason"`
+	AskID               *string    `json:"ask_id"`
+	ContentSHA256       ReviewHash `json:"content_sha256,omitzero"`
+	ContentSHA256Source ReviewHash `json:"content_sha256_source,omitzero"`
+}
+
+// ReviewHash is a content hash member of a review's event. Where the reviewed version has no stored
+// text, the event that the write publishes leaves the member out (IsZero, read by `omitzero`), and
+// the event's stored row holds null. Value is nil in both, and Recorded tells them apart.
+type ReviewHash struct {
+	Recorded bool
+	Value    *string
+}
+
+// ReviewHashOf is the member that holds value, or the absent member for nil.
+func ReviewHashOf(value *string) ReviewHash {
+	return ReviewHash{Recorded: value != nil, Value: value}
+}
+
+// IsZero reports that the event holds no such member.
+func (h ReviewHash) IsZero() bool { return !h.Recorded }
+
+// MarshalJSON writes the member's value, or null for a recorded member with none.
+func (h ReviewHash) MarshalJSON() ([]byte, error) { return json.Marshal(h.Value) }
+
+// UnmarshalJSON reads a member that the event holds, null included.
+func (h *ReviewHash) UnmarshalJSON(raw []byte) error {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	*h = ReviewHash{Recorded: true, Value: value}
+	return nil
 }
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
