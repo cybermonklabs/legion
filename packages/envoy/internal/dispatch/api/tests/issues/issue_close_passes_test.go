@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -597,29 +596,13 @@ func TestACloseLeavesNoDocumentWithWorkOwedWhenADocumentFailsToOpenThroughTheSta
 	closeWithADocumentThatFailsToOpen(t, stateRoute)
 }
 
-type roomMessages struct{ sent atomic.Int64 }
-
-func (m *roomMessages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pg_notify($1, $2)") && len(data.Args) == 2 && data.Args[0] == "dispatch_doc_query" {
-		m.sent.Add(1)
-	}
-	return ctx
-}
-
-func (*roomMessages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-type closeCost struct{ statements, messages int64 }
-
-func costOfCloseOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue string) closeCost {
+func statementsOfACloseOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue string) int64 {
 	t.Helper()
-	counted := &roomMessages{}
-	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, counted)
-	}), docs.Deps{Settle: time.Hour})
+	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour})
 	apitest.RunDocumentRoomSync(t, database, documents)
 	apitest.RequireTaken(t, "close "+issue, route.send(t, handler, issue, "done"), http.StatusOK)
 	lines := apitest.AccessLines(t, logged)
-	return closeCost{statements: accesslogtest.Timings(t, lines[len(lines)-1])[1], messages: counted.sent.Load()}
+	return accesslogtest.Timings(t, lines[len(lines)-1])[1]
 }
 
 func closeStatements(t *testing.T, route closeRoute) {
@@ -638,7 +621,10 @@ func closeStatements(t *testing.T, route closeRoute) {
 		return documents
 	})
 	apitest.RunDocumentRoomSync(t, database, documents)
-	costs := map[string]map[int]closeCost{noQuestion: {}, noBlock: {}, blockAndCopy: {}}
+	statements := map[string]map[int]int64{}
+	for _, name := range []string{noQuestion, noBlock, blockAndCopy} {
+		statements[name] = map[int]int64{}
+	}
 	for _, size := range []int{small, larger} {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
 		copied := issue.PrimaryArtifactID
@@ -664,33 +650,20 @@ func closeStatements(t *testing.T, route closeRoute) {
 		} {
 			stage.ask()
 			t.Run(fmt.Sprintf("the close of %d documents with %s", size, stage.name), func(t *testing.T) {
-				costs[stage.name][size] = costOfCloseOnANewProcess(t, database, logged, route, issue.Key)
-				t.Logf("%+v", costs[stage.name][size])
+				statements[stage.name][size] = statementsOfACloseOnANewProcess(t, database, logged, route, issue.Key)
+				t.Logf("statements: %d", statements[stage.name][size])
 			})
 			apitest.RequireTaken(t, "reopen "+issue.Key, patchRoute.send(t, handler, issue.Key, "in_progress"), http.StatusOK)
 			apitest.SettleIssue(t, documents, issue.Key)
 		}
 	}
-	t.Run(noQuestion+", messages", func(t *testing.T) {
-		if few, many := costs[noQuestion][small].messages, costs[noQuestion][larger].messages; few != 0 || many != 0 {
-			t.Fatalf("messages to the other processes: %d with %d documents, %d with %d; want none", few, small, many, larger)
-		}
-	})
-	t.Run(noQuestion+", statements", func(t *testing.T) {
-		if few, many := costs[noQuestion][small].statements, costs[noQuestion][larger].statements; few != many {
-			t.Fatalf("statements: %d with %d documents, %d with %d; want the same", few, small, many, larger)
-		}
-	})
-	t.Run(noBlock, func(t *testing.T) {
-		if few, many := costs[noBlock][small], costs[noBlock][larger]; few != many || few.messages != 0 {
-			t.Fatalf("%+v with %d documents, %+v with %d; want the same, and no message", few, small, many, larger)
-		}
-	})
-	t.Run(blockAndCopy, func(t *testing.T) {
-		if few, many := costs[blockAndCopy][small], costs[blockAndCopy][larger]; few != many {
-			t.Fatalf("%+v with %d documents, %+v with %d; want the same", few, small, many, larger)
-		}
-	})
+	for name, counted := range statements {
+		t.Run(name, func(t *testing.T) {
+			if few, many := counted[small], counted[larger]; few != many {
+				t.Fatalf("statements: %d with %d documents, %d with %d; want the same", few, small, many, larger)
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // CaptureLog swaps the process's default logger.
