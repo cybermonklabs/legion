@@ -867,6 +867,8 @@ func issueKeyBodyRows() []issueKeyRow {
 		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.dependency_inputs.0.issue", "$"))),
 		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.report.issue", "$"))),
 		valid(answered(taskImport, "attempts[].launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.launches.0.placement.place_key", "legion/$"))),
+		valid(answered(taskImport, "plan.tasks[].block_id", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportOfWorkAlone,
+			setting(map[string]any{"plan.tasks.0.block_id": "legion/$", "attempts.0.launches.0.placement.place_key": "legion/$"}))),
 		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.1.prepared_placement.place_key", "$"))),
 		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
 		valid(answered(taskImport+"/continuation", "attempt.launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase,
@@ -1027,6 +1029,17 @@ func taskImportBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 		},
 	})
 	request.Path = map[string]string{"key": issue.Key}
+	return project, request
+}
+
+func taskImportOfWorkAlone(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	project, request := taskImportBase(t, tour, route)
+	body := tourBodyMap(t, request.Body)
+	plan := body["plan"].(map[string]any)
+	plan["tasks"] = plan["tasks"].([]any)[1:2]
+	body["attempts"] = body["attempts"].([]any)[:1]
+	request.Body = body
 	return project, request
 }
 

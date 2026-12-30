@@ -2543,7 +2543,7 @@ workflowstore.TaskWorkflowImport plan.tasks[].agent none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].place none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].task none
 workflowstore.TaskWorkflowImport plan.tasks[].attests[] none
-workflowstore.TaskWorkflowImport plan.tasks[].block_id none
+workflowstore.TaskWorkflowImport plan.tasks[].block_id issue
 workflowstore.TaskWorkflowImport plan.tasks[].child_issue issue
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].attempt none
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].evidence none

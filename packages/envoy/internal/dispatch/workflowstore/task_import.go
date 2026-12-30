@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type TaskWorkflowImport struct {
@@ -306,7 +307,7 @@ func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportA
 		}
 		switch place.Workspace {
 		case "issue":
-			if place.PlaceKey != branch && place.PlaceKey != w.Issue && place.PlaceKey != own {
+			if place.PlaceKey != branch && place.PlaceKey != w.Issue && (place.PlaceKey != own || placeNamesAnIssue(own)) {
 				return false
 			}
 		case "worktree":
@@ -320,6 +321,12 @@ func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportA
 		}
 	}
 	return true
+}
+
+func placeNamesAnIssue(key string) bool {
+	first, _, _ := strings.Cut(key, "/")
+	first, _, _ = strings.Cut(first, ".")
+	return strings.HasPrefix(key, "legion/") || dispatchtext.IsIssueKey(strings.ToUpper(first))
 }
 
 func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
