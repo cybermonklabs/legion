@@ -141,7 +141,7 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 		{"a newer task replaces the start that a provider error took back", aReplacedStartLosesNoApproval},
 		{"a newer task replaces a start whose approval cannot be told now", aReplacedStartQueuesNothingToTell},
 		{"what changed during the turn of a start that a provider error took back", aTakenBackStartRestoresNoOldApproval},
-		{"a later admission ends what a start that a provider error took back tells", aLaterAdmissionEndsWhatATakenBackStartTells},
+		{"a start of an earlier run that a provider error took back", aStartOfAnEarlierRunTellsWhatItHolds},
 		{"each write that takes a task back", eachWriteThatTakesATaskBackRestoresItsApproval},
 		{"the store that the daemon opens takes a task back", theStoreTheDaemonOpensRestoresAnApproval},
 		{"the way back over what the daemon recorded", theWayBackReadsWhatTheDaemonRecorded},
