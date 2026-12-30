@@ -1,0 +1,14 @@
+# service-end-cluster-outage-hides-the-end: a trade whose call to the person pods' cluster meets an end is refused as an outage of that cluster.
+# package: ./internal/cipher/oauth/
+# must fail: TestAPersonsPodTradesOnlyWhatItsClusterSays
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -731,7 +731,7 @@
+ 			})
+ 		}
+ 	}
+-	if errors.Is(err, serviceends.ErrEnded) || errors.Is(err, serviceends.ErrUnjudged) {
++	if (errors.Is(err, serviceends.ErrEnded) || errors.Is(err, serviceends.ErrUnjudged)) && !errors.Is(err, podperson.ErrClusterUnavailable) {
+ 		return "", refusedEndedTrade(err)
+ 	}
+ 	if errors.Is(err, podperson.ErrClusterUnavailable) {

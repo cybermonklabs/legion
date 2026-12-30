@@ -1,0 +1,21 @@
+# service-end-pane-call-states-nothing: the open answer of a pane call does not name the account of its machine.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_pane_registration
+--- a/packages/envoy/internal/cipher/oauth/pane_sessions.go
++++ b/packages/envoy/internal/cipher/oauth/pane_sessions.go
+@@ -16,7 +16,6 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/identity"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+-	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+ 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ 	"github.com/sjawhar/envoy/internal/fold"
+ 	"github.com/sjawhar/envoy/internal/oidc"
+@@ -105,7 +104,6 @@
+ 	if err := p.store.RefuseEnded(ctx, origin.Platform()); err != nil {
+ 		return exchange.Claims{}, from, err
+ 	}
+-	openanswer.State(ctx, origin.Platform())
+ 	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+ 	if err != nil {
+ 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineRefused, err)

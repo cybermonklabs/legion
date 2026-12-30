@@ -209,6 +209,12 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
+// WithExchangeAccess gives the token exchange access as its reader of Dispatch, for a test that
+// holds an answer of Dispatch.
+func WithExchangeAccess(access projectaccess.Access) ProviderOption {
+	return func(c *providerConfig) { c.projectAccess = access }
+}
+
 // WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
 // provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
 func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {

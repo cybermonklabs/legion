@@ -11,8 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,12 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -813,6 +818,189 @@ func TestTheOpenAnswerOfADaemonsMintClosesWithItsPod(t *testing.T) {
 	}
 	closesWithItsOrigin(t, f.Broker.Store.Pool, f.Broker.OpenAnswers, "pod_session_registrars",
 		serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}, mint(leakedPod), mint(soundPod))
+}
+
+// endsAndOne answers as the database does, and that one more origin has ended. A write that is under way keeps
+// the database from storing the end of its caller, so a test can only tell the open answers of it like this.
+type endsAndOne struct {
+	serviceends.Store
+	one atomic.Pointer[serviceends.End]
+}
+
+func (e *endsAndOne) Ended(ctx context.Context, origins ...serviceends.Origin) ([]bool, error) {
+	answers, err := e.Store.Ended(ctx, origins...)
+	if end := e.one.Load(); end != nil && err == nil {
+		for i, origin := range origins {
+			answers[i] = answers[i] || end.Kind == serviceends.KindPod && origin.Pod == end.Record ||
+				end.Kind == serviceends.KindAccount && origin.Account == end.Record && !origin.Issued.After(end.At)
+		}
+	}
+	return answers, err
+}
+
+func TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins(t *testing.T) {
+	t.Parallel()
+	const account, subject = ciphertest.GoogleMachineAccount, "110" + ciphertest.GoogleMachineAccount
+	cutoff := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+	older, newer := cutoff.Add(-time.Minute), cutoff.Add(time.Minute)
+	ofAccount := serviceends.End{Kind: serviceends.KindAccount, Record: account, At: cutoff}
+	trade := func(t *testing.T, r *accountRig, form url.Values) func() (*http.Response, error) {
+		call := request(t, http.MethodPost, r.URL+"/v1/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		return func() (*http.Response, error) {
+			return cipherclient.NewDPoPTransport(newSigningKey(t), aloneOnItsConnection()).RoundTrip(call)
+		}
+	}
+	for _, row := range []struct {
+		name, table string
+		end         serviceends.End
+		call        func(t *testing.T, r *accountRig, ended bool) func() (*http.Response, error)
+	}{
+		{"a_trade_of_a_pod", "oauth_access_tokens", serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}, func(t *testing.T, r *accountRig, ended bool) func() (*http.Response, error) {
+			pod := soundPod
+			if ended {
+				pod = leakedPod
+			}
+			return trade(t, r, podExchangeForm(r.audienceToken(t, ciphertest.ExchangeAccount, pod, ciphertest.ExchangeAudience, time.Hour), ciphertest.ExchangeSession))
+		}},
+		{"a_trade_of_a_Google_account", "oauth_access_tokens", ofAccount, func(t *testing.T, r *accountRig, ended bool) func() (*http.Response, error) {
+			issued := newer
+			if ended {
+				issued = older
+			}
+			return trade(t, r, r.googleForm(r.googleToken(t, account, subject, issued), ciphertest.GoogleMachineSession, ""))
+		}},
+		{"a_persons_sign_in_on_a_Google_account", "oauth_access_tokens", ofAccount, func(t *testing.T, r *accountRig, ended bool) func() (*http.Response, error) {
+			issued := newer
+			if ended {
+				issued = older
+			}
+			return trade(t, r, r.signInForm(t, r.googleToken(t, account, subject, issued)))
+		}},
+		{"a_pane_registration", "oauth_pane_sessions", ofAccount, func(t *testing.T, r *accountRig, ended bool) func() (*http.Response, error) {
+			issued := newer
+			if ended {
+				issued = older
+			}
+			call := request(t, http.MethodPost, r.URL+"/v1/oauth/exchange/pane-sessions",
+				jsonBody(t, map[string]any{"session": "example-pane", "thumbprint": thumbprintOf(t, newSigningKey(t)), "generation": 1}), map[string]string{
+					"Authorization": "Bearer " + r.googleToken(t, account, subject, issued), "X-Subject-Token-Type": oauthwire.SubjectTokenTypeGoogle, "Content-Type": "application/json",
+				})
+			return func() (*http.Response, error) { return aloneOnItsConnection().RoundTrip(call) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			issuer := oidctest.New(t)
+			r := &accountRig{issuer: issuer, key: issuer.PublishKey(t, "google-key"), testServer: newProfiledTestServer(t, "", func(*api.Deps) {},
+				ciphertest.WithGoogleIssuer(issuer), ciphertest.WithGooglePaneRegistrar())}
+			for _, ended := range []bool{true, false} {
+				r.ends.one.Store(nil)
+				lock, err := r.Store.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+				if _, err := lock.Exec(t.Context(), `lock table `+row.table+` in access exclusive mode`); err != nil {
+					t.Fatal(err)
+				}
+				call, answered := row.call(t, r, ended), make(chan answeredCall, 1)
+				go func() {
+					response, err := call()
+					answered <- answeredCall{response, err}
+				}()
+				testwait.UntilBeforeAnswer(t, "it waits for the table", "the call", answered, func() (int, bool) {
+					waiting := lockWaiters(t, r.Store.Pool, row.table)
+					return waiting, waiting == 1
+				})
+				r.ends.one.Store(&row.end)
+				if err := r.deps.OpenAnswers.Look(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if ended {
+					if got := testwait.Receive(t, "the open answer of the ended caller to close", answered); got.err == nil {
+						t.Errorf("the ended caller got %s, want a closed connection", got.response.Status)
+					}
+				}
+				if err := lock.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if ended {
+					continue
+				}
+				if got := testwait.Receive(t, "the answer of the other caller", answered); got.err != nil || got.response.StatusCode != http.StatusOK {
+					t.Errorf("the caller beside the end got %+v, %v, want 200", got.response, got.err)
+				}
+			}
+		})
+	}
+}
+
+// heldAccess holds Dispatch's answer about a project until the test lets it go.
+type heldAccess struct {
+	asked, answer chan struct{}
+}
+
+func (h heldAccess) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	h.asked <- struct{}{}
+	select {
+	case <-h.answer:
+		return projectaccess.Answer{Project: project, Visibility: projectaccess.VisibilityPrivate, Owner: person, Person: person,
+			MemberKind: projectaccess.MemberFull, Visible: true, AskedAt: time.Now()}, nil
+	case <-ctx.Done():
+		return projectaccess.Answer{}, ctx.Err()
+	}
+}
+
+func (heldAccess) MemberKind(context.Context, string) (string, error) {
+	return projectaccess.MemberFull, nil
+}
+
+func (heldAccess) States(context.Context, []string) (map[string]projectaccess.Answer, error) {
+	return nil, errors.New("this test asks for no states")
+}
+
+func TestASignInNamesItsMachineBeforeItWaitsForDispatch(t *testing.T) {
+	t.Parallel()
+	const account, subject = ciphertest.GoogleMachineAccount, "110" + ciphertest.GoogleMachineAccount
+	cutoff := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+	end := serviceends.End{Kind: serviceends.KindAccount, Record: account, At: cutoff}
+	held := heldAccess{asked: make(chan struct{}, 2), answer: make(chan struct{}, 1)}
+	issuer := oidctest.New(t)
+	r := &accountRig{issuer: issuer, key: issuer.PublishKey(t, "google-key"), testServer: newProfiledTestServer(t, "", func(*api.Deps) {},
+		ciphertest.WithGoogleIssuer(issuer), ciphertest.WithExchangeAccess(held))}
+	for _, row := range []struct {
+		name   string
+		issued time.Time
+		ended  bool
+	}{
+		{"a machine whose account ended", cutoff.Add(-time.Minute), true},
+		{"a machine with a newer token", cutoff.Add(time.Minute), false},
+	} {
+		r.ends.one.Store(nil)
+		form := r.signInForm(t, r.googleToken(t, account, subject, row.issued))
+		form.Set(oauthwire.FormProjects, ciphertest.ExchangeProject)
+		call := request(t, http.MethodPost, r.URL+"/v1/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		transport, answered := cipherclient.NewDPoPTransport(newSigningKey(t), aloneOnItsConnection()), make(chan answeredCall, 1)
+		go func() {
+			response, err := transport.RoundTrip(call)
+			answered <- answeredCall{response, err}
+		}()
+		testwait.Receive(t, "the question to Dispatch about "+row.name, held.asked)
+		r.ends.one.Store(&end)
+		if err := r.deps.OpenAnswers.Look(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !row.ended {
+			held.answer <- struct{}{}
+		}
+		got := testwait.Receive(t, "the end of the sign-in on "+row.name, answered)
+		if row.ended && got.err == nil {
+			t.Errorf("the sign-in on %s got %s, want a closed connection", row.name, got.response.Status)
+		}
+		if !row.ended && (got.err != nil || got.response.StatusCode != http.StatusOK) {
+			t.Errorf("the sign-in on %s got %+v, %v, want 200", row.name, got.response, got.err)
+		}
+	}
 }
 
 func lockWaiters(t *testing.T, pool *pgxpool.Pool, table string) (waiting int) {

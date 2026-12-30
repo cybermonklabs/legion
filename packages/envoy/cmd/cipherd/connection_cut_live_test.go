@@ -124,7 +124,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			good, goodToken := s.sessionOfPod(t, "ses_good_pod_"+transport, uuid.NewString())
 			badConn, goodConn := s.in(t, bad, url, token), s.in(t, good, url, goodToken)
 			ended := time.Now()
-			_, number := s.end(t, map[string]any{"pod_uid": pod})
+			_, number := s.endAtTheHubAlone(t, pod, map[string]any{"pod_uid": pod})
 			requireCutInTime(t, badConn, ended, bad.name)
 			s.requireSessionOut(t, bad, token)
 			s.awaitCutOf(t, number)
@@ -147,7 +147,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			websocket.name: s.in(t, websocket, s.hubs[1].WebSocketURL(), websocketToken),
 		}
 		ended := time.Now()
-		at, number := s.end(t, map[string]any{"account": "google:" + poolFleetAccount})
+		at, number := s.endAtTheHubAlone(t, poolFleetAccount, map[string]any{"account": "google:" + poolFleetAccount})
 		for name, conn := range conns {
 			requireCutInTime(t, conn, ended, name)
 		}
@@ -328,15 +328,14 @@ func TestASignInThatWasJudgedBeforeTheEndIsCut(t *testing.T) {
 		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
 			name := "late-" + transport
 			token := s.machineToken(t, name, time.Now().Add(-time.Minute))
-			asked := time.Now()
-			stored := s.endMeanwhile(t, map[string]any{"account": "google:" + cutMachine(name)})
+			asked, stored := time.Now(), s.storeEndMeanwhile(t, cutMachine(name))
 			awaitTime(t, asked.Add(4500*time.Millisecond))
 			conn := requireServiceIn(t, url, token, "the machine while its end is not committed")
 			if len(stored) != 0 {
 				t.Fatal("UNKNOWN: the end was committed before the machine signed in")
 			}
-			if answer := testwait.Receive(t, "the end to be committed", stored); answer.err != nil {
-				t.Fatal(answer.err)
+			if err := testwait.Receive(t, "the end to be committed", stored); err != nil {
+				t.Fatal(err)
 			}
 			requireCutInTime(t, conn, time.Now(), "the machine")
 			s.requireServiceOut(t, token, "the ended account's token")

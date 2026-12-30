@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -381,6 +382,23 @@ func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 		status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeKubernetes, agentSession), key)
 		refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "could not be asked whom this pod acts for")
 	})
+	for _, c := range []struct {
+		name       string
+		says       error
+		status     int
+		code, hint string
+	}{
+		{"an end that the call to the cluster meets is refused as an end", serviceends.ErrEnded, http.StatusBadRequest, "invalid_grant", "The operator has ended the pod or the account"},
+		{"an end that the call to the cluster cannot read is refused for now", serviceends.ErrUnjudged, http.StatusServiceUnavailable, "temporarily_unavailable", "Whether the operator has ended the pod or the account that this trade comes from could not be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			token := f.podOf(t, engineeringPods, "engineering", "pod-uid-judged", "ada")
+			f.api.Down(c.says)
+			defer f.api.Down(nil)
+			status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeKubernetes, agentSession), key)
+			refusedSaying(t, status, body, c.status, c.code, c.hint)
+		})
+	}
 	t.Run("an exact entry's pod trades as before", func(t *testing.T) {
 		f.registers(t, account, "pod-uid-exact", "implementer-g1")
 		f.introspectsAs(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-exact", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key), "implementer-g1", person, project)

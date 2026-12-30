@@ -3,11 +3,12 @@
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -54,6 +54,7 @@
- 	}
- 	ended, err := s.deps.NATSEnds.Store.IsEnded(r.Context(), who.Pod, who.Account.Address, who.IssuedAt)
- 	if err != nil {
-+		return false
- 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read whether the caller's pod or account has ended", err)
- 		return true
- 	}
+@@ -125,7 +125,7 @@
+ 
+ func (s *server) refuseEndedCaller(w http.ResponseWriter, r *http.Request, who identity.Caller) (refused bool) {
+ 	err := s.endedAtTheLogin(r.Context(), who)
+-	return refuseHoldEnded(w, err) || refuseJudged(w, err)
++	return refuseHoldEnded(w, err)
+ }
+ 
+ // endCaller is operatorCaller for the call that ends a pod or an account. One database that can be read is
