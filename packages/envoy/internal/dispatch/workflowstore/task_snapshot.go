@@ -296,7 +296,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
 		       coalesce(closer.standing and closer.disposition = $2, false),
-		       coalesce(closer.standing and closer.disposition = $3 and closer.direct and i.status = 'done', false),
+		       coalesce(closer.standing and closer.disposition in ($2, $3) and closer.direct and i.status = 'done', false),
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
 		       coalesce(v.id, ''), coalesce(v.version, 0)
 		from issues i
