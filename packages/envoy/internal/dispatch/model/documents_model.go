@@ -351,7 +351,7 @@ func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) e
 		return err
 	}
 	options := jsonv2.JoinOptions(decoder.Options(), json.ReportErrorsWithLegacySemantics(false))
-	for _, into := range []any{new(any), (*map[string]json.RawMessage)(attributes)} {
+	for _, into := range []any{(*map[string]json.RawMessage)(attributes), new(any)} {
 		if err := jsonv2.Unmarshal(raw, into, options); err != nil {
 			if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
 				fault.JSONPointer = at + fault.JSONPointer

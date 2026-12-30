@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"maps"
@@ -125,36 +126,39 @@ func refuseBody(r *http.Request) error {
 }
 
 func jsonHeld(body []byte) string {
-	var value any
-	if json.Unmarshal(body, &value) != nil {
+	kind := jsontext.Value(body).Kind()
+	var members map[string]*any
+	var held any = &members
+	if kind != '{' {
+		held = new(any)
+	}
+	if json.Unmarshal(body, held) != nil {
 		return "bytes that are not JSON"
 	}
-	switch value.(type) {
-	case nil:
+	switch kind {
+	case 'n':
 		return "JSON null"
-	case []any:
+	case '[':
 		return "a JSON array"
-	case string:
+	case '"':
 		return "a JSON string"
-	case float64:
+	case '0':
 		return "a JSON number"
-	case bool:
+	case 't', 'f':
 		return "a JSON boolean"
 	}
-	var members map[string]json.RawMessage
-	_ = json.Unmarshal(body, &members)
 	if len(members) == 0 {
 		return "an empty JSON object"
 	}
 	names := slices.Sorted(maps.Keys(members))
-	held := "the member " + quotedNames(names)
+	text := "the member " + quotedNames(names)
 	if len(names) > 1 {
-		held = "the members " + quotedNames(names)
+		text = "the members " + quotedNames(names)
 	}
 	if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
-		held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
+		text += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
 	}
-	return held
+	return text
 }
 
 func quotedNames(names []string) string {

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const pauseParkedWait = 10 * time.Second
@@ -32,7 +32,7 @@ type residentRooms struct {
 }
 
 type liveAskAttributes struct {
-	Blocks map[string]map[string]json.RawMessage `json:"blocks"`
+	Blocks map[string]pmdoc.BlockValues `json:"blocks"`
 }
 
 type liveWritePauseState struct {

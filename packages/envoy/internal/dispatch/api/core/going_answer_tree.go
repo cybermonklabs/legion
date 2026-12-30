@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const goingAnswerTreeMember = "text_tree"
@@ -18,11 +19,8 @@ const goingAnswerTreeMember = "text_tree"
 type GoingAnswerTree struct{ text going.AnswerText }
 
 func (a *GoingAnswerTree) endingWithTree(event string, data map[string]json.RawMessage) (map[string]json.RawMessage, bool) {
-	var piece, code string
-	_ = json.Unmarshal(data["text"], &piece)
-	_ = json.Unmarshal(data["code"], &code)
-	a.text.Add(event, piece)
-	if !(going.Event{Name: event}).Terminal() || code == contracts.GoingErrorAnswerWithdrawn {
+	a.text.Add(event, roleframe.JSONText(data["text"]))
+	if !(going.Event{Name: event}).Terminal() || roleframe.JSONText(data["code"]) == contracts.GoingErrorAnswerWithdrawn {
 		return nil, false
 	}
 	text := a.text.String()

@@ -2332,7 +2332,11 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if op.Type == "" {
 			return nil, invalidOp("type")
 		}
-		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, pmdoc.LineFeedAttrs(blockValuesOf(op.Attributes)))
+		attributes, err := blockValuesOf(op.Attributes)
+		if err != nil {
+			return nil, &ErrInvalidOp{Field: "attributes", Reason: err.Error(), Err: err}
+		}
+		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, pmdoc.LineFeedAttrs(attributes))
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		if errors.Is(err, pmdoc.ErrSchema) {
 			field := "attributes"
@@ -2350,14 +2354,16 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 	}
 }
 
-func blockValuesOf(attributes model.EditAttributes) pmdoc.BlockValues {
+func blockValuesOf(attributes model.EditAttributes) (pmdoc.BlockValues, error) {
 	values := make(pmdoc.BlockValues, len(attributes))
 	for name, raw := range attributes {
 		var value any
-		_ = json.Unmarshal(raw, &value)
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, fmt.Errorf("decode the attribute %s: %w", name, err)
+		}
 		values[name] = value
 	}
-	return values
+	return values, nil
 }
 
 func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {

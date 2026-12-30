@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,18 +21,21 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				t.Helper()
 				return apitest.DispatchRequest(t, handler, http.MethodPost, version+"/artifacts/"+artifactID+"/edits", body, "alice")
 			}
-			refused := func(name, artifactID string, body map[string]any, status int, code string) {
+			refused := func(name, artifactID string, body map[string]any, status int, code string) string {
 				t.Helper()
 				before := apitest.ReadDocumentPrecondition(t, handler, artifactID).Markdown
 				response := edit(artifactID, body)
-				if got := apitest.DecodeBody[struct {
-					Code string `json:"code"`
-				}](t, response).Code; response.Code != status || got != code {
+				refusal := apitest.DecodeBody[struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}](t, response)
+				if response.Code != status || refusal.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), status, code)
 				}
 				if after := apitest.ReadDocumentPrecondition(t, handler, artifactID).Markdown; after != before {
 					t.Fatalf("%s: document after the refusal = %q, want %q unchanged", name, after, before)
 				}
+				return refusal.Error
 			}
 
 			link := apitest.CreateInteractionIssue(t, handler, "LINK", "Link edge", "Sami wrote [this](https://example.com/Sami) today.\n")
@@ -46,21 +48,26 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			refused("a heading inserted in a requirement", typed.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "block:" + paragraph, "markdown": "## Latency"}},
 			}, http.StatusBadRequest, "INSERT_DOES_NOT_FIT")
-			pastFloat := json.RawMessage(`{"size":1e999}`)
-			refused("a retype with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": pastFloat}},
-			}, http.StatusBadRequest, "INVALID_JSON")
-			refused("a delete with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{{"op": "delete", "find": "After.", "attributes": pastFloat}},
-			}, http.StatusBadRequest, "INVALID_JSON")
-			noObject := edit(typed.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": "large"}},
-			})
-			if message := apitest.DecodeBody[struct {
-				Error string `json:"error"`
-			}](t, noObject).Error; noObject.Code != http.StatusBadRequest || !strings.HasSuffix(message, "of type map[string]interface {}") {
-				t.Fatalf("a retype whose attributes are no object: status=%d body=%s, want 400 naming the type map[string]interface {}", noObject.Code, noObject.Body.String())
+			const noObject = " into Go struct field EditArtifactInput.ops.0.attributes of type map[string]interface {}"
+			for _, row := range []struct{ attributes, fault string }{
+				{`"large"`, "string" + noObject},
+				{`7`, "number" + noObject},
+				{`1e999`, "number" + noObject},
+				{`true`, "bool" + noObject},
+				{`[1]`, "array" + noObject},
+				{`[1e999]`, "array" + noObject},
+				{`{"size":1e999}`, "number 1e999 into Go struct field EditArtifactInput.ops.0.attributes.size of type float64"},
+			} {
+				got := refused("a retype with the attributes "+row.attributes, typed.PrimaryArtifactID, map[string]any{
+					"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": json.RawMessage(row.attributes)}},
+				}, http.StatusBadRequest, "INVALID_JSON")
+				if want := "invalid JSON body: json: cannot unmarshal " + row.fault; got != want {
+					t.Errorf("a retype with the attributes %s says %q, want %q", row.attributes, got, want)
+				}
 			}
+			refused("a delete with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
+				"ops": []map[string]any{{"op": "delete", "find": "After.", "attributes": json.RawMessage(`{"size":1e999}`)}},
+			}, http.StatusBadRequest, "INVALID_JSON")
 
 			list := apitest.CreateInteractionIssue(t, handler, "LIST", "Marker delete guard", "- Parent\n  - Child\n- Other\n")
 			artifact := list.PrimaryArtifactID

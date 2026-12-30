@@ -2,18 +2,18 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type DocumentTestHooks interface {
 	ResidentRooms() []string
-	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]json.RawMessage, error)
+	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
