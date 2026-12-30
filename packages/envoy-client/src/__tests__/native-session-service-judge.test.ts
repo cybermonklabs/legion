@@ -115,14 +115,14 @@ const GAPS: {
   name: string;
   covers: boolean;
   gap: SessionMailPageGap;
-  recovered?: boolean;
+  known?: number[];
   fanoutAt?: number;
 }[] = [
   { name: "an unknown start 72 hours before", covers: true, gap: openLost(0) },
   { name: "an unknown start later than that", covers: false, gap: openLost(1) },
   { name: "a known start without a recovery", covers: false, gap: lost(0) },
-  { name: "a known start after a recovery", covers: true, gap: lost(0), recovered: true },
-  { name: "a start after this call", covers: false, gap: lost(1), recovered: true },
+  { name: "a known start after a recovery", covers: true, gap: lost(0), known: [START] },
+  { name: "a start after the recovery's", covers: false, gap: lost(1), known: [START] },
   { name: "the time of fan-out's gap", covers: true, gap: lost(-5), fanoutAt: START - 5 },
   { name: "a time after fan-out's gap", covers: false, gap: lost(-4), fanoutAt: START - 5 },
   {
@@ -133,6 +133,6 @@ const GAPS: {
 ];
 
 test.each(GAPS)("the judge says whether a gap tells a lost list with $name", (row) => {
-  const { covers, gap, recovered = false, fanoutAt } = row;
-  expect(coversList(gap, START, recovered, fanoutAt)).toBe(covers);
+  const { covers, gap, known = [], fanoutAt } = row;
+  expect(coversList(gap, START, { known, fanoutAt })).toBe(covers);
 });

@@ -1,8 +1,15 @@
-import type { SessionListBase } from "@legion/contracts/envoy-native";
+import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { SESSION } from "./bench";
 import type { ServiceAnswer, ServiceRestore } from "./service-order-events";
-import { coversList } from "./service-order-gaps";
-import { counted, gapsIn, listsIn, type Reader, unreadLists } from "./service-order-reader";
+import { coversGap, coversList, storeEnds } from "./service-order-gaps";
+import {
+  counted,
+  gapsIn,
+  listsIn,
+  RETAIN_MS,
+  type Reader,
+  unreadLists,
+} from "./service-order-reader";
 import type { Moment } from "./types";
 
 interface Watch {
@@ -79,10 +86,7 @@ export class ConfirmedLists {
       for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
     }
     const [old, now] = [gapsIn(before), gapsIn(after)];
-    const isNewLog =
-      before.records.sessions.get(SESSION)?.log_id !== before.log.id ||
-      (lostBase !== undefined && lostBase.log_id !== before.log.id);
-    const joined = [...old.keys()].filter((name) => !now.has(name));
+    const joined = [...old].filter(([name]) => !now.has(name));
     const isProven = (watch: Watch) =>
       isNamedBy(lostBase, watch) ||
       shown.has(watch) ||
@@ -90,33 +94,27 @@ export class ConfirmedLists {
       !isLost(before, watch);
     const found = this.#watches.filter((watch) => !isLogged(after, watch) && isProven(watch));
     const fresh = [...now.keys()].filter((name) => !old.has(name));
-    const lastFanout = after.mailboxes.entries
+    const fanoutAt = after.mailboxes.entries
       .get(SESSION)
       ?.filter((entry) => entry.type === "gap")
-      .at(-1);
-    const fanoutAt = lastFanout?.type === "gap" ? lastFanout.since : undefined;
+      .at(-1)?.since;
+    const ends = storeEnds(before, lostBase);
+    const startsOf = ({ isRenewed, pending }: Watch) => ({
+      known: [ends.log, isRenewed ? ends.mailboxes : undefined].filter((at) => at !== undefined),
+      ...(pending === undefined || fanoutAt === undefined ? {} : { fanoutAt }),
+    });
+    const toldBy = (gap: SessionMailPageGap) => [
+      ...joined.flatMap(([name, part]) =>
+        coversGap(gap, part) ? [...(this.told.get(name) ?? [])] : []
+      ),
+      ...found.flatMap((watch) =>
+        coversList(gap, nowAt, startsOf(watch)) ? [watch.confirmed] : []
+      ),
+    ];
     this.told = new Map(
-      [...now.keys()].map((name) => [
+      [...now].map(([name, gap]) => [
         name,
-        fresh.includes(name)
-          ? new Set([
-              ...joined.flatMap((one) => [...(this.told.get(one) ?? [])]),
-              ...found
-                .filter((watch) => {
-                  const gap = now.get(name);
-                  return (
-                    gap !== undefined &&
-                    coversList(
-                      gap,
-                      nowAt,
-                      watch.isRenewed || isNewLog,
-                      watch.pending === undefined ? undefined : fanoutAt
-                    )
-                  );
-                })
-                .map(({ confirmed }) => confirmed),
-            ])
-          : (this.told.get(name) ?? new Set()),
+        old.has(name) ? (this.told.get(name) ?? new Set()) : new Set(toldBy(gap)),
       ])
     );
     const isTold = ({ confirmed }: Watch) =>
@@ -161,4 +159,18 @@ export class ConfirmedLists {
   isOpen(moment: Moment): boolean {
     return this.#watches.some((watch) => isLost(moment, watch));
   }
+}
+
+export function badPredecessor(before: Moment, after: Moment): string | undefined {
+  let prior = listsIn(before).at(-1);
+  for (const read of after.log.entries) {
+    if (read.kind !== "list" || read.entry.log_seq <= before.log.last) continue;
+    const { entry, storedAt } = read;
+    const expected =
+      prior !== undefined && storedAt - prior.writtenAt < RETAIN_MS ? prior.write_id : undefined;
+    if (entry.write_before !== expected)
+      return `entry ${entry.log_seq} names predecessor ${entry.write_before}, but the log held ${expected}`;
+    prior = entry;
+  }
+  return undefined;
 }

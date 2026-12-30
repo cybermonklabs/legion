@@ -1,4 +1,5 @@
 import type { SessionList, SessionListBase } from "@legion/contracts/envoy-native";
+import { scatteredBits } from "../random";
 import { A, B, C, HOUR, type Program } from "./bench";
 
 export type Mode = "public" | "fanout-events";
@@ -59,6 +60,9 @@ export interface ServiceAnswer {
   readonly waits: boolean;
   readonly confirmed?: SessionListBase;
 }
+
+export const isListCall = (event: ServiceOrderEvent): event is ServiceCall =>
+  "program" in event && event.kind !== "heartbeat" && event.kind !== "mail";
 
 export function checked(options: ServiceOrderOptions): ServiceOrderOptions {
   const { seed, count, steps } = options;
@@ -128,7 +132,8 @@ export async function askService(
   });
   const absent = "status" in answer && answer.status === "no_list";
   if (absent) caller.whole = true;
-  if (!("list" in answer)) return { gives: false, absent, waits: false };
+  if (!("list" in answer))
+    return { gives: false, absent, waits: "code" in answer && answer.code === "unavailable" };
   caller.saved = answer.list;
   caller.whole = false;
   caller.nullBase = false;
@@ -140,13 +145,8 @@ export async function askService(
 }
 
 export function random(seed: number) {
-  let state = seed >>> 0;
-  return (length: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = Math.imul(state ^ (state >>> 15), state | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) % length;
-  };
+  const bits = scatteredBits(seed);
+  return (length: number) => bits() % length;
 }
 
 export function choose(
