@@ -42,6 +42,7 @@ type bootTestSettings struct {
 	DeliveryCommit           string
 	GoingFrozenSearch        *core.GoingFrozenSearch
 	RoomFaults               roombus.FaultSettings
+	OpenAPIOnFirstRequest    bool
 }
 
 var testSettingRows = []setting{
@@ -112,6 +113,8 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 		Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls."},
+	{Name: "DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", Required: "no",
+		Description: "Set to `1` so a test process renders its `/api/v2` OpenAPI document on the first request for it, rather than before it listens, for an end-to-end test that starts many processes and never reads the document. Such a process starts when the render would fail, and the request answers the failure."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
@@ -429,6 +432,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
+		{"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST", &boot.OpenAPIOnFirstRequest},
 		{"DISPATCH_TEST_DELIVERY_SHORT_HOLDS", &boot.DeliveryShortHolds},
 		{"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", &boot.DeliveryStandbyReports},
 		{"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", &boot.SearchFillShortHold},
