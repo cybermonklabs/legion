@@ -91,8 +91,11 @@ That analysis has the migration runner's bound, not the role's default: nothing 
 A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
 Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
-If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, run the statements it prints in one `psql` session with `PGOPTIONS='-c statement_timeout=0'` and no `options` parameter in the URL, which would replace it, one at a time outside a transaction, then run the backfill again.
-The command migrates the database before it runs, so by then each index's version is recorded, and the runner applies a recorded version no more: an index the refusal names went missing or invalid after its migration ran (its down file run by hand, or a concurrent build by hand that failed), and no boot builds it again.
+If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
+The command migrates the database and raises event ids before it runs, so by then each index's version is recorded: an index the refusal names is owed, its marked build recorded without its build on a table above 64 MiB, cut short, failed, or dropped since its migration ran (its down file run by hand).
+The remedy is the background index build of a serving Dispatch process, which drops an INVALID index of the owed name and builds the index by its migration's own statement ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)); run the backfill again once the catalog reads the index valid.
+No statement is run by hand, which would race that build.
+An index owed for more than six hours writes `dispatch: an index build is overdue` in every process, and a build that fails for good writes `dispatch: an index build failed`.
 
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.

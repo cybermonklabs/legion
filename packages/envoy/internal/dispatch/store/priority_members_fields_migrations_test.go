@@ -338,7 +338,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, true)
+				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration, nil, true)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
