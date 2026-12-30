@@ -22,12 +22,22 @@ func readTaskImportPreparedBasis(ctx context.Context, tx pgx.Tx, issue string, g
 		clause = " for share"
 	}
 	query := fmt.Sprintf(`with own as materialized (
-		select tree, generation, repo, github_repo, default_branch from issues
-		where key = $1 and generation = $2%s
+		select i.tree, i.generation, i.tree_generation, i.project, i.repo, i.github_repo, i.default_branch,
+			i.dispatch_status, i.stopped_by, i.readmitted_generation, i.readmitted_seq
+		from issues i where i.key = $1 and (i.generation = $2 or (
+			i.generation - 1 = $2 and i.tree = i.key and i.tree_generation = i.generation
+			and i.readmitted_generation = i.generation and i.readmitted_seq > 0
+			and exists (select 1 from handed_over_roots h where h.issue = i.key and h.generation = i.generation)
+		)) and exists (
+			select 1 from task_workflow_imports source
+			where source.issue = i.key and source.generation = $2 and source.project = i.project
+		)%s
 	), task as materialized (
-		select t.*, (t.progress).* from plan_tasks t where t.issue = $1 and t.generation = $2 order by t.task%s
+		select t.*, (t.progress).* from plan_tasks t where t.issue = $1
+			and t.generation in ($2, (select generation from own)) order by t.generation, t.task%s
 	), step as materialized (
-		select s.* from retained_roles s where s.issue = $1 and s.generation = $2 order by s.task, s.position%s
+		select s.* from retained_roles s where s.issue = $1
+			and s.generation in ($2, (select generation from own)) order by s.generation, s.task, s.position%s
 	), run as materialized (
 		select r.* from retained_runs r where r.issue = $1 and r.generation = $2 order by r.task, r.kind, r.place, r.starts%s
 	), pull as materialized (
@@ -35,8 +45,8 @@ func readTaskImportPreparedBasis(ctx context.Context, tx pgx.Tx, issue string, g
 		where p.issue = $1 order by p.repo, p.number%s
 	)
 	select jsonb_build_object('issue', to_jsonb(i),
-		'tasks', (select jsonb_agg(to_jsonb(t) - 'progress' order by t.task) from task t),
-		'steps', (select jsonb_agg(to_jsonb(s) order by s.task, s.position) from step s),
+		'tasks', (select jsonb_agg(to_jsonb(t) - 'progress' order by t.generation, t.task) from task t),
+		'steps', (select jsonb_agg(to_jsonb(s) order by s.generation, s.task, s.position) from step s),
 		'runs', (select jsonb_agg(to_jsonb(r) - 'attempt' order by r.task, r.kind, r.place, r.starts) from run r),
 		'pull_requests', (select jsonb_agg(to_jsonb(p) order by p.repo, p.number) from pull p))
 	from own i`, clause, clause, clause, clause, clause)

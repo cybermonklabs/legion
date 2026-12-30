@@ -401,7 +401,18 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		}
 		gates = append(gates, gate)
 	}
-	return gates, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	issues := make([]string, len(gates))
+	for at, gate := range gates {
+		issues[at] = gate.Issue
+	}
+	seen, err := SeenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(gates, func(gate displaymodel.SupersededApprovalGate) bool { return !slices.Contains(seen, gate.Issue) }), nil
 }
 
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {

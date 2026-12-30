@@ -260,9 +260,7 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
 		}
 	}
-	if s.afterSettleWarm != nil {
-		s.afterSettleWarm(room)
-	}
+	s.serviceSeams.runAfterSettleWarm(room)
 	doc := s.srv.GetDoc(room)
 	if doc == nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("hold the room to settle: %w", errRoomReplaced))
@@ -424,9 +422,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 				return settleDone, st.abandon(err)
 			}
 		}
-		if s.afterSettleStamp != nil {
-			s.afterSettleStamp(room)
-		}
+		s.serviceSeams.runAfterSettleStamp(room)
 	}
 
 	state.mu.Lock()
@@ -551,9 +547,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		}
 	}
 	st.reconciliation = reconciliation
-	if s.afterSettleReconcile != nil {
-		s.afterSettleReconcile(st.room)
-	}
+	s.serviceSeams.runAfterSettleReconcile(st.room)
 	return settleOn, settleOutcome{}
 }
 
@@ -626,7 +620,7 @@ func (st *settlement) readVersion(ctx context.Context) error {
 	if len(st.slots) > 0 {
 		st.ledger.tookSchema(room, pmdoc.ServedSchema())
 		var err error
-		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
+		if read, err = s.readSettlementTree(st.state, st.doc, room, true); err != nil {
 			return err
 		}
 		if err := st.ledger.flushThrough(ctx, tx, room, read.point); err != nil {
@@ -644,9 +638,7 @@ func (st *settlement) readVersion(ctx context.Context) error {
 		return err
 	}
 	st.snapshotCursor = stored.head
-	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
-		s.afterSettleVersionRead(room)
-	}
+	s.serviceSeams.runAfterSettleVersionRead(room, len(st.slots) > 0)
 	return nil
 }
 
