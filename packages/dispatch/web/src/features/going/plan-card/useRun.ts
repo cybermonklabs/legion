@@ -205,7 +205,7 @@ export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
-  readonly edit: (row: number, words: string) => void;
+  readonly edit: (row: number, field: string, words: string) => void;
   readonly edits: RowEdits;
   readonly endBeforeNext: () => Promise<boolean>;
   readonly fresh: boolean;
@@ -491,7 +491,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     approve,
     changed: changedOf(plan, local.approved),
     choices,
-    edit: (at, words) => choose((now) => ({ edits: { ...now.edits, [at]: words } })),
+    edit: (at, field, words) =>
+      choose((now) => ({ edits: { ...now.edits, [at]: { ...now.edits[at], [field]: words } } })),
     edits,
     endBeforeNext,
     fresh,

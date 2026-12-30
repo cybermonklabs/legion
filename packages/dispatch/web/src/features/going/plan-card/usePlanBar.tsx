@@ -24,6 +24,7 @@ import {
   TurnView,
   undoneWords,
 } from "./PlanCard";
+import { rowEditors } from "./plan-edits";
 import type { Choices, NotKept } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
 import {
@@ -195,14 +196,25 @@ function choiceName({ on, row }: NotKept): string {
         .replaceAll("”", "’")}”`;
 }
 
+function editedWords(one: NotKept, name: string): string {
+  const fields = Object.keys(one.edit ?? {});
+  const title = one.edit?.title;
+  if (one.row.class === "create_plain" && fields.length === 1 && title !== undefined) {
+    return `you had changed the title of ${name} to “${title}”`;
+  }
+  const labels = rowEditors(one.row, undefined)
+    .filter((editor) => fields.includes(editor.field))
+    .map((editor) => (editor.field === "body" ? "words" : editor.label.toLowerCase()));
+  return labels.length === 0
+    ? `you had changed ${name}`
+    : `you had changed the ${labels.join(" and the ")} of ${name}`;
+}
+
 function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   if (notKept.length === 0) return undefined;
   const said = notKept.map((one) => {
     const name = choiceName(one);
-    if (one.untick) return `you had unticked ${name}`;
-    return one.row.class === "create_plain"
-      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
-      : `you had changed the words of ${name}`;
+    return one.untick ? `you had unticked ${name}` : editedWords(one, name);
   });
   return `Not kept: ${said.join("; ")}.`;
 }

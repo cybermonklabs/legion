@@ -2,7 +2,10 @@ import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
 import { inheritedPriorityWords } from "../../issue/issue-priority";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
+import { type RowEdits, shownAfter } from "./plan-edits";
 import type { ChangePlan, PlanRow } from "./run-api";
+
+export type { RowEdits } from "./plan-edits";
 
 export type Part =
   | { readonly kind: "text"; readonly text: string }
@@ -49,11 +52,14 @@ export interface RowView {
   readonly summary: string | undefined;
 }
 
-export type RowEdits = Readonly<Record<number, string>>;
-
 type Values = Readonly<Record<string, unknown>>;
 
 const NEW_ISSUE = /^\$(\d+)$/u;
+
+const COMPONENT_MODES: Readonly<Record<string, string>> = {
+  inherit: "Inherited",
+  none: "None",
+};
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   advances: PROPERTY_LABELS.advances,
@@ -102,8 +108,9 @@ function valuesOf(value: unknown): Values {
 }
 
 function words(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
+  const items = Array.isArray(value) ? value : valuesOf(value).ids;
+  return Array.isArray(items)
+    ? items.filter((item): item is string => typeof item === "string")
     : [];
 }
 
@@ -145,13 +152,15 @@ class RowReader {
   ) {}
 
   newTitle(row: PlanRow): string {
-    const title = valuesOf(row.after).title;
-    return this.edits[row.row] ?? (typeof title === "string" ? title : "");
+    const title = this.edits[row.row]?.title ?? valuesOf(row.after).title;
+    return typeof title === "string" ? title : "";
   }
 
   body(row: PlanRow, label: string): RowBody | undefined {
     const body = valuesOf(row.after).body;
-    return typeof body === "string" ? { label, text: this.edits[row.row] ?? body } : undefined;
+    return typeof body === "string"
+      ? { label, text: this.edits[row.row]?.body ?? body }
+      : undefined;
   }
 
   issue(reference: string): Part {
@@ -185,6 +194,14 @@ class RowReader {
       case "claim": {
         const holder = typeof value === "string" ? value : valuesOf(value).id;
         return typeof holder === "string" ? [{ kind: "text", text: holder }] : [];
+      }
+      case "components": {
+        const { mode } = valuesOf(value);
+        const ids = words(value);
+        if (mode === "explicit" && ids.length > 0) return [{ kind: "text", text: ids.join(", ") }];
+        return typeof mode === "string" && mode in COMPONENT_MODES
+          ? [{ kind: "text", text: COMPONENT_MODES[mode] ?? mode }]
+          : [];
       }
       default:
         return typeof value === "string" ? [{ kind: "text", text: value }] : [];
@@ -345,7 +362,7 @@ export function rowView(
   edits: RowEdits
 ): RowView {
   const reader = new RowReader(plan, edits);
-  const after = valuesOf(row.after);
+  const after = shownAfter(row, edits[row.row]);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
     body: undefined,
