@@ -27,12 +27,9 @@ describe("faults by call", () => {
   for (const { name, fault, arrives, answered } of cases) {
     test(`${name}: what arrives works, and only what is answered is heard`, async () => {
       const { service, program, pass } = bench();
-      const { log_id, list_seq } = await program.signIn();
+      const first = await program.signIn();
       service.plan("list", fault);
-      program.send(
-        "list",
-        program.listBody({ start: false, base: { log_id, list_seq }, add: [B] })
-      );
+      program.send("list", program.listBody({ start: false, base: first, add: [B] }));
       await pass(39);
       const isEarly = arrives.some((ms) => ms === 0);
       expect(service.list(SESSION)?.topics).toEqual(isEarly ? [A, B] : [A]);
@@ -46,11 +43,11 @@ describe("faults by call", () => {
 
   test("a late request works on the state at its arrival", async () => {
     const { service, clock, program, pass } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const first = await program.signIn();
     service.plan("list", { request: { lateBy: 40 } });
-    program.send("list", program.listBody({ start: false, base: { log_id, list_seq }, add: [B] }));
+    program.send("list", program.listBody({ start: false, base: first, add: [B] }));
     const other = new Program(service, clock, "program-2");
-    await other.stored({ base: { log_id, list_seq }, add: [C] });
+    await other.stored({ base: first, add: [C] });
     await pass(40);
     const late = program.answers().at(-1);
     expect(late && decodeSessionListAnswer(late.body)).toMatchObject({
@@ -60,8 +57,8 @@ describe("faults by call", () => {
 
   test("`unavailable`, `bad_request` and an unknown code do nothing, and garbled bytes hide what was done", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
-    const change = { start: false, base: { log_id, list_seq }, add: [B] };
+    const first = await program.signIn();
+    const change = { start: false, base: first, add: [B] };
     service.plan(
       "list",
       { answer: { tryAgain: 10 } },

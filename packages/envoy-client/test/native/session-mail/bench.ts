@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import {
   type CanonicalScope,
   decodeHeartbeatAnswer,
@@ -15,9 +16,9 @@ import {
   encodeSessionRefuseRequest,
   type HeartbeatMailRequest,
   ROLE_AUTHORITY_HEADER,
+  type SessionListBase,
   type SessionListChange,
   type SessionMailPage,
-  type SessionMailPageGap,
   type SessionPlace,
   type SessionReceiptRequest,
   type SessionRefuseReason,
@@ -37,6 +38,7 @@ export {
   C,
   digest,
   HOUR,
+  listAt,
   lost,
   numbers,
   openLost,
@@ -61,17 +63,25 @@ const at = (seq: number, log_seq: number, log_id = "log-1"): SessionPlace => ({
   log_id,
   log_seq: BigInt(log_seq),
 });
+/** @internal The base of the service's `write`th list. 0 is the id of no list. */
+const listAt = (list_seq: number, write: number, log_id = "log-1"): SessionListBase => ({
+  log_id,
+  list_seq: BigInt(list_seq),
+  write: write.toString(16).padStart(32, "0"),
+});
 const lost = (since: number, last?: number, mailbox_id = "mailbox-1") => ({
+  gap_id: expect.stringMatching(/^[0-9a-f]{32}$/),
   kind: "lost",
   session: SESSION,
   mailbox_id,
   since: START + since,
   ...(last === undefined ? {} : { last_lost: BigInt(last) }),
 });
-const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1"): SessionMailPageGap => ({
+const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1") => ({
   ...lost(atMs - 72 * HOUR, last, mailbox_id),
-  open_start: true,
+  open_start: true as const,
 });
+type ReceiptChange = Partial<SessionReceiptRequest> & { readonly place?: SessionPlace };
 
 function rightsTo(...projects: readonly string[]): CanonicalScope {
   return {
@@ -211,31 +221,21 @@ class Program {
     return answer;
   }
 
-  receiptBody(
-    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
-      readonly place?: SessionPlace;
-      readonly gaps?: readonly SessionMailPageGap[];
-    }
-  ): string {
-    const { place, gaps = [], ...rest } = change;
+  receiptBody(change: ReceiptChange): string {
+    const { place, ...rest } = change;
     return encodeSessionReceiptRequest({
       request_id: this.id(),
       mailbox_id: "mailbox-1",
       log_id: "log-1",
       places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
-      gaps: gaps.map(({ open_start: _, ...name }) => name),
+      gaps: [],
       given_again: [],
       ...rest,
     });
   }
 
-  async receipt(
-    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
-      readonly place?: SessionPlace;
-      readonly gaps?: readonly SessionMailPageGap[];
-    }
-  ) {
+  async receipt(change: ReceiptChange) {
     const answer = decodeSessionReceiptAnswer(await this.ask("receipt", this.receiptBody(change)));
     return "result" in answer ? answer.result.places.get(SESSION) : answer.refusal;
   }

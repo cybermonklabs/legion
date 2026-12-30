@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { encodeSessionReceiptRequest } from "@legion/contracts/envoy-native";
 import {
   A,
   B,
   bench,
   HOUR,
+  listAt,
   lost,
   openLost,
   SESSION,
@@ -112,13 +112,13 @@ describe("lost gap times and open_start", () => {
     service.topic(B, { later: 30_000 });
     await pass(5_000);
     await program.list();
-    await program.stored({ whole: true, add: [A, B] });
+    const { list: base } = await program.stored({ whole: true, add: [A, B] });
     const first = (await program.page()).gaps;
     expect(first).toEqual([openLost(5_000)]);
     await program.receipt({ gaps: first });
     await pass(30_000);
     service.topic(B);
-    await program.stored({ start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] });
+    await program.stored({ start: false, base, add: [B] });
     expect((await program.page()).gaps).toEqual([lost(5_000)]);
   });
 
@@ -164,9 +164,7 @@ describe("lost gap times and open_start", () => {
     await program.signIn();
     service.growLog(2n);
     await pass(8_000);
-    expect(await program.list({ base: { log_id: "log-1", list_seq: 2n } })).toEqual({
-      status: "no_list",
-    });
+    expect(await program.list({ base: listAt(2, 0) })).toEqual({ status: "no_list" });
     expect(service.gaps(SESSION)).toEqual([openLost(8_000)]);
   });
 
@@ -174,7 +172,7 @@ describe("lost gap times and open_start", () => {
     const { service, program, pass } = bench();
     await program.signIn();
     await pass(8_000);
-    await program.list({ base: { log_id: "log-1", list_seq: 1_000_002n } });
+    await program.list({ base: listAt(1_000_002, 0) });
     expect(service.gaps(SESSION)).toEqual([openLost(8_000)]);
   });
 
@@ -222,7 +220,7 @@ describe("lost gap times and open_start", () => {
     expect((await program.page()).gaps).toEqual([openLost(8_000)]);
   });
 
-  test("a receipt confirms an open_start gap by its name alone, and joined gaps keep last_lost and open_start", async () => {
+  test("a receipt confirms an open_start gap by its id alone, and joined gaps keep last_lost and open_start", async () => {
     const { service, program, pass } = bench();
     await program.signIn();
     await pass(5_000);
@@ -231,30 +229,13 @@ describe("lost gap times and open_start", () => {
     const [openGap] = (await program.page()).gaps;
     expect(openGap).toEqual(openLost(5_000));
     if (openGap === undefined) throw new Error("no open gap");
-    expect(() =>
-      encodeSessionReceiptRequest({
-        request_id: program.id(),
-        mailbox_id: "mailbox-1",
-        log_id: "log-1",
-        places: new Map(),
-        handled: null,
-        gaps: [openGap],
-        given_again: [],
-      })
-    ).toThrow("open_start");
-    await program.receipt({ gaps: [openGap] });
+    const { gap_id } = openGap;
+    await program.receipt({ gaps: [{ session: SESSION, gap_id }] });
     expect((await program.page()).gaps).toEqual([]);
 
     for (let n = 1; n <= 31; n += 1) service.noteGap(SESSION, { last_lost: BigInt(n) });
     service.noteGap(SESSION, { since: START + 10_000, last_lost: 32n });
     service.noteGap(SESSION, { since: START + 10_005, open_start: true });
-    expect(service.gaps(SESSION).at(-1)).toEqual({
-      kind: "lost",
-      session: SESSION,
-      mailbox_id: "mailbox-1",
-      since: START + 9_999,
-      last_lost: 32n,
-      open_start: true,
-    });
+    expect(service.gaps(SESSION).at(-1)).toEqual({ ...lost(10_000, 32), open_start: true });
   });
 });

@@ -5,11 +5,13 @@ import type {
   SessionListResult,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
-import type { Ledger } from "./ledger";
+import { noteRefusal } from "./gaps";
+import { cameBack, lacksOf } from "./lacks";
+import type { Ledger, Settled } from "./ledger";
+import { unknownLoss } from "./recovery-view";
 import { listBasis, type ServiceView } from "./view";
 
 const bytes = new TextEncoder();
-const TRY_AGAIN: SessionCallRefusal = { code: "unavailable", retry_after_ms: 1_000 };
 
 interface Topics {
   readonly topics: string[];
@@ -116,7 +118,8 @@ export class Lists {
     session: string,
     change: SessionListChange,
     context: string,
-    scope: CanonicalScope
+    scope: CanonicalScope,
+    { gap: lost }: Settled
   ): SessionListResult | SessionCallRefusal {
     if (
       !change.whole &&
@@ -125,41 +128,52 @@ export class Lists {
       )
     )
       return { code: "list_too_large" };
+    const { state, clock } = this.ledger;
     const view = this.ledger.view(session);
-    const { current } = view;
+    const { current, wanted } = view;
     const basis = listBasis(view, change);
-    if (basis.isNone && !change.whole) return { status: "no_list" };
+    const lacks = current === undefined ? {} : lacksOf(current, scope, change.base);
+    if (basis.isNone && !change.whole) {
+      const came_by = state.cameBy.get(session);
+      return { status: "no_list", ...lacks, ...(came_by === undefined ? {} : { came_by }) };
+    }
     if (
       !basis.isNone &&
       current !== undefined &&
-      (change.whole || change.base?.list_seq !== current.list.list_seq)
+      (change.whole ||
+        change.base?.list_seq !== current.list.list_seq ||
+        change.base.write !== current.list.write)
     )
-      return { status: "changed", list: current.list, context_id: current.context };
+      return {
+        status: "changed",
+        list: current.list,
+        context_id: current.context,
+        ...lacks,
+        ...(lost === undefined ? {} : { gap: lost }),
+      };
     const result = this.#topics(session, change, view, basis);
     if ("code" in result) return result;
-    if ((basis.isGapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
-      return TRY_AGAIN;
+    const found = [
+      ...result.gaps.map((since) => ({ since })),
+      ...(wanted === undefined ? [] : [{ since: wanted.since }]),
+      ...(basis.isGapDue ? [unknownLoss(clock.now())] : []),
+    ];
+    const refusal =
+      found.length > 0 ? noteRefusal(state, this.ledger.record(session).gaps) : undefined;
+    if (refusal !== undefined) return refusal;
+    const list_id = (change.start ? undefined : current?.list.list_id) ?? `list-${++state.serial}`;
     const written = this.ledger.write(
       session,
-      {
-        log_id: this.ledger.state.log.id,
-        list_seq: 1n,
-        list_id: change.start
-          ? `list-${++this.ledger.state.serial}`
-          : (current?.list.list_id ?? `list-${++this.ledger.state.serial}`),
-        topics: result.topics,
-        taken_off: result.taken,
-        leaves_out: [],
-      },
-      { context, scope, waiting: result.waiting }
+      { list_id, topics: result.topics, taken_off: result.taken },
+      { context, scope, waiting: result.waiting, ...cameBack(current, scope) }
     );
-    if (written === undefined) return TRY_AGAIN;
-    const waited = result.gaps.map((since) => ({ since }));
-    if (basis.isGapDue) this.ledger.noteLostList(session, waited);
-    else this.ledger.noteFound(session, waited);
+    if ("code" in written) return written;
+    const isOfList = lost !== undefined || wanted !== undefined || basis.isGapDue;
+    const noted = this.ledger.noteFound(session, found, isOfList) ?? lost;
+    const gap = lost === undefined && wanted === undefined ? undefined : noted;
     const record = this.ledger.record(session);
     record.context = context;
-    if (change.start) record.stated_records_id = this.ledger.state.records.id;
+    if (change.start) record.stated_records_id = state.records.id;
     delete record.whole_wanted;
     return {
       status: "stored",
@@ -176,13 +190,14 @@ export class Lists {
               change.replaces.map((name) => [name, { status: "unknown" as const }])
             ),
           }),
+      ...(gap === undefined ? {} : { gap }),
     };
   }
 
-  /** @internal False where the service has to try again. While the log is short a closed topic stays, and nothing waits. */
-  takeOff(session: string): boolean {
+  /** @internal Why the service has to try again. While the log is short a closed topic stays, and nothing waits. */
+  takeOff(session: string): SessionCallRefusal | undefined {
     const { current: entry, isLogShort } = this.ledger.view(session);
-    if (entry === undefined || entry.ended || isLogShort) return true;
+    if (entry === undefined || entry.ended || isLogShort) return undefined;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);
@@ -190,9 +205,8 @@ export class Lists {
       taken_off.set(rule.refused, [...(taken_off.get(rule.refused) ?? []), topic]);
       return false;
     });
-    return (
-      topics.length === entry.list.topics.length ||
-      this.ledger.write(session, { ...entry.list, topics, taken_off }, entry) !== undefined
-    );
+    if (topics.length === entry.list.topics.length) return undefined;
+    const written = this.ledger.write(session, { ...entry.list, topics, taken_off }, entry);
+    return "code" in written ? written : undefined;
   }
 }

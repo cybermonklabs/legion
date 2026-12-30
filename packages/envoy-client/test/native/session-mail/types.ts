@@ -5,6 +5,7 @@ import type {
   NativeHeaders,
   SessionHandled,
   SessionList,
+  SessionListLacks,
   SessionMailCopy,
   SessionMailPageGap,
   SessionPlace,
@@ -71,7 +72,6 @@ export type TopicRule =
 
 export interface StoredList {
   list: SessionList;
-  readonly write_id: string;
   readonly writtenLog: string;
   /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
   readonly writtenRecords: string;
@@ -81,6 +81,7 @@ export interface StoredList {
   context: string;
   scope: CanonicalScope;
   waiting: Map<string, number>;
+  came_back?: SessionListLacks & { readonly after: bigint };
 }
 export interface Message {
   readonly id: string;
@@ -113,8 +114,13 @@ export type Entry = CopyEntry | GapEntry;
 export interface LogStore {
   id: string;
   last: bigint;
-  lastAt?: number;
-  recovery?: { readonly before: string; readonly at: number };
+  recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
+  /** @internal The messages by number, each list with its id. A run by which the log grew is one, at its last number. */
+  entries: {
+    readonly seq: bigint;
+    readonly write?: string;
+    readonly at: number;
+  }[];
   lists: Map<string, StoredList>;
   messages: Map<string, Message>;
 }
@@ -208,10 +214,12 @@ export interface ServiceState extends Moment {
     readonly notice: string;
   }[];
   topicRules: Map<string, TopicRule>;
+  cameBy: Map<string, bigint>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
   writeSerial: number;
+  gapSerial: number;
 }

@@ -21,9 +21,9 @@ const ORDERS = [
     events:
       "Restore both stores to list 1 with the same ids, grow the log to 2 and send list on base log-1/2. Restore the log alone to list 1, deny ACME-1 with no_right and heartbeat with mail. Grow the log to 2, heartbeat again, then send the whole list ACME-2 on base log-1/2.",
     wants:
-      "The first answer is no_list. The first heartbeat names list 1 with nothing in taken_off, and the log stays at 1; the second names list 3. The whole list names base 2, which is lower now, and is answered changed with list 3: no topic, since ACME-2 stood only in the lost list, and ACME-1 in taken_off.",
+      "The first answer is no_list. The first heartbeat names list 1 with nothing in taken_off, and the log stays at 1; the second names list 3. The whole list names base 2, which is lower now, and is answered changed with list 3 and the gap for its lost list: no topic, since ACME-2 stood only in the lost list, and ACME-1 in taken_off.",
     calls:
-      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session. Part 2: If `base` names a lower number, the answer is `changed`, also if the own list was lost before another program stored a newer one, or before the service wrote an older one again above it: nobody can tell that.",
+      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session. Part 2: If `base` names a lower number, the answer is `changed`. But first the service looks whether the list of `base` still stands in the log.",
     play: async () => {
       const { service, program } = bench();
       const first = await program.signIn();
@@ -44,6 +44,7 @@ const ORDERS = [
       expect(await program.list({ base, whole: true, add: [B] })).toMatchObject({
         status: "changed",
         list: expect.objectContaining({ list_seq: 3n, topics: [], taken_off }),
+        gap: openLost(0),
       });
     },
   },
@@ -73,11 +74,45 @@ const ORDERS = [
     },
   },
   {
+    name: "a topic that the service took off is told at once after a restore of both stores that kept the list of the base",
+    start:
+      "At time 1800000000000 program-1 signs in following ACME-2 at log-1 list 1, and program-2 adds ACME-1 at list 2.",
+    events:
+      "Deny ACME-1 with no_right and heartbeat with mail, losing the answer. Restore both stores as they are, as log-2 and records-2. Program-1 sends list on base log-1/1, then its whole list ACME-2 on that base, and names ACME-1 in saved on the list of that answer.",
+    wants:
+      "Both answers are changed with log-2 list 3, which follows ACME-2 and has ACME-1 in taken_off under no_right, and without a gap for the base. The list that is stored with saved has ACME-1 no more.",
+    calls:
+      "Part 2: A `base` from before a recovery of the log counts as it stands if the log kept its list. Part 2, whole_wanted: The proof of part 2 comes first: a `base` from before counts if the log has kept its list, by its number or by its `write`, and is then answered as any other, also while `every` stands.",
+    play: async () => {
+      const { service, clock, program } = bench();
+      const base = await program.signIn([B]);
+      await new Program(service, clock, "program-2").stored({ base, add: [A] });
+      service.topic(A, { refused: "no_right" });
+      service.plan("heartbeat", { answer: "lost" });
+      await expect(program.beat()).rejects.toThrow("no answer");
+      const { log, records } = service.moment();
+      service.restore({ log, records }, { log: "log-2", records: "records-2" });
+      const taken_off = new Map([["no_right", [A]]]);
+      for (const change of [{ base }, { base, whole: true, add: [B] }]) {
+        const answer = await program.list(change);
+        expect(answer).toMatchObject({ status: "changed", list: { log_id: "log-2" } });
+        expect(answer).toEqual(
+          expect.objectContaining({
+            list: expect.objectContaining({ list_seq: 3n, topics: [B], taken_off }),
+          })
+        );
+        expect(answer).not.toHaveProperty("gap");
+      }
+      const told = await program.stored({ base: service.list(SESSION) ?? null, saved: [A] });
+      expect(told.list.taken_off).toEqual(new Map());
+    },
+  },
+  {
     name: "a topic that the service took off is told through a restore of both stores and a whole list without it",
     start:
       "At time 1800000000000 program-1 signs in following ACME-2 at log-1 list 1, and program-2 adds ACME-1 at list 2.",
     events:
-      "Deny ACME-1 with no_right and heartbeat with mail, losing the answer. Restore both stores as they are, as log-2 and records-2. Program-1 sends list on base log-1/1, then its whole list ACME-2 on that base, heartbeats, and names ACME-1 in saved.",
+      "Deny ACME-1 with no_right and heartbeat with mail, losing the answer. Restore both stores as they are, as log-2 and records-2. Program-1 sends list on a base of null, then its whole list ACME-2 on null, heartbeats, and names ACME-1 in saved.",
     wants:
       "The first answer is no_list. The stored whole list and the heartbeat after it both have ACME-1 in taken_off under no_right; the list that is stored with saved has it no more.",
     calls:
@@ -92,8 +127,8 @@ const ORDERS = [
       const { log, records } = service.moment();
       service.restore({ log, records }, { log: "log-2", records: "records-2" });
       const taken_off = new Map([["no_right", [A]]]);
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
-      const { list } = await program.stored({ base, whole: true, add: [B] });
+      expect(await program.list()).toEqual({ status: "no_list" });
+      const { list } = await program.stored({ whole: true, add: [B] });
       expect(list.topics).toEqual([B]);
       expect(list.taken_off).toEqual(taken_off);
       expect((await program.known()).taken_off).toEqual(taken_off);
@@ -214,7 +249,7 @@ const ORDERS = [
         status: "changed",
         list: { log_id: "log-2", list_seq: 1n, topics: [A] },
       });
-      expect(await program.stored({ base: { log_id: "log-2", list_seq: 1n } })).toMatchObject({
+      expect(await program.stored({ base: service.list(SESSION) ?? null })).toMatchObject({
         list: { log_id: "log-2", list_seq: 2n },
       });
       expect(service.gaps(SESSION)).toEqual([lost(0)]);

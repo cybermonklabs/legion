@@ -1,7 +1,16 @@
 import { expect, test } from "bun:test";
-import { A, B, bench, C, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
+import {
+  A,
+  B,
+  bench,
+  C,
+  listAt,
+  openLost,
+  SESSION,
+  TRY_AGAIN,
+} from "../../test/native/session-mail/bench";
 
-const BASE = { log_id: "log-1", list_seq: 3n };
+const BASE = listAt(3, 3);
 const WHOLE = { whole: true, base: BASE, add: [A, B, C] };
 
 async function lostThird() {
@@ -25,7 +34,7 @@ const ORDERS = [
     events:
       "Grow log-1 to 3. Send list on base log-1/3, then send the same whole list ACME-1, ACME-2 and ACME-3 on that base twice.",
     wants:
-      "The first answer is no_list with one open_start gap since 72 hours before time 1800000000000, and the log stays at 3. The first whole list is unavailable for 1000 milliseconds: it rests on list 2, and the log holds list 1. That loss joins the gap, one millisecond earlier, and list 2 goes back in as list 4. The second whole list is answered changed with list 4, ACME-1 and ACME-2, and nothing follows ACME-3.",
+      "The first answer is no_list with one open_start gap since 72 hours before time 1800000000000, and the log stays at 3. The first whole list is unavailable for 1000 milliseconds: it rests on list 2, and the log holds list 1. That loss joins the gap, which keeps its since, and list 2 goes back in as list 4. The second whole list is answered changed with list 4, ACME-1 and ACME-2, and with that one gap under a new gap_id, and nothing follows ACME-3.",
     calls:
       "Part 2, Envoy-List-Before: The log takes the write only under that condition, so the number is right for each entry that stands.",
     play: async () => {
@@ -35,11 +44,17 @@ const ORDERS = [
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(service.moment().log.last).toBe(3n);
       expect(await program.list(WHOLE)).toEqual(TRY_AGAIN);
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
-      expect(await program.list(WHOLE)).toMatchObject({
+      const before = service.gaps(SESSION);
+      expect(before).toEqual([openLost(0)]);
+      const answer = await program.list(WHOLE);
+      const [gap] = service.gaps(SESSION);
+      expect(answer).toMatchObject({
         status: "changed",
         list: { log_id: "log-1", list_seq: 4n, topics: [A, B] },
+        gap,
       });
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
+      expect(gap?.gap_id).not.toBe(before[0]?.gap_id);
       expect(service.list(SESSION)?.topics).toEqual([A, B]);
     },
   },
@@ -50,23 +65,26 @@ const ORDERS = [
     events:
       "Restore log-1 to list 1 and records-1 to list 2, retaining both identities. Grow the log only to 2 and send list with base log-1/3. Heartbeat with mail 60000 and 61000 milliseconds later, then grow the log to 3 and heartbeat again.",
     wants:
-      "The answer is no_list, and its open_start gap stands at once. The log remains at 2 through both heartbeats; no repair may take number 3. The first of them finds that the log lacks list 2: that loss joins the gap one millisecond earlier, and the second adds nothing. Once the log is at 3, list 2 goes back in as list 4, again without another gap.",
+      "The answer is no_list, and its open_start gap stands at once. The log remains at 2 through both heartbeats; no repair may take number 3. The first of them finds that the log lacks list 2: that loss joins the gap, which keeps its since and gets a new gap_id, and the second changes nothing. Once the log is at 3, list 2 goes back in as list 4, again without another gap.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
     play: async () => {
       const { service, program, pass } = await lostThird();
       service.growLog(2n);
       expect(await program.list({ start: false, base: BASE })).toEqual({ status: "no_list" });
-      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
+      const ids = service.gaps(SESSION).map(({ gap_id }) => gap_id);
       for (const ms of [60_000, 1_000]) {
         await pass(ms);
         expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: false });
-        expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+        expect(service.gaps(SESSION)).toEqual([openLost(0)]);
+        ids.push(...service.gaps(SESSION).map(({ gap_id }) => gap_id));
       }
+      expect(ids[1]).not.toBe(ids[0]);
+      expect(ids[2]).toBe(ids[1]);
       expect(service.snapshot().log.last).toBe(2n);
       service.growLog(3n);
       expect(await program.known()).toMatchObject({ list_seq: 4n, list_read: true });
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+      expect(service.gaps(SESSION).map(({ gap_id }) => gap_id)).toEqual(ids.slice(1, 2));
     },
   },
   {
@@ -76,7 +94,7 @@ const ORDERS = [
     events:
       "Grow log-1 to 2; ask list on base 3. After 1000 milliseconds heartbeat with mail, read mail and send the whole three-topic list on that base. Then grow to 3, heartbeat again, retry base 3, send that whole list twice and read mail.",
     wants:
-      "The first list is no_list with one open_start gap since 72 hours before time 1800000000000. The heartbeat names list 2 with list_read false, mail and the whole list are unavailable/1000, no gap is added, and no write takes number 3. Once the log reaches 3 the heartbeat names list 2 and retry gets no_list. The next whole list is unavailable/1000: it rests on list 2, which the log lacks, so that loss joins the gap one millisecond earlier, and list 2 goes back in as list 4. The last is answered changed with list 4, ACME-1 and ACME-2, and mail comes.",
+      "The first list is no_list with one open_start gap since 72 hours before time 1800000000000. The heartbeat names list 2 with list_read false, mail and the whole list are unavailable/1000, there is still that one gap, and no write takes number 3. Once the log reaches 3 the heartbeat names list 2 and retry gets no_list. The next whole list is unavailable/1000: it rests on list 2, which the log lacks, so that loss joins the gap, and list 2 goes back in as list 4. The last is answered changed with list 4, ACME-1 and ACME-2, and with the gap, and mail comes.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
     play: async () => {
@@ -93,12 +111,13 @@ const ORDERS = [
       expect((await program.known()).list_seq).toBe(2n);
       expect(await program.list({ base: BASE })).toEqual({ status: "no_list" });
       expect(await program.list(WHOLE)).toEqual(TRY_AGAIN);
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(await program.list(WHOLE)).toMatchObject({
         status: "changed",
         list: { list_seq: 4n, topics: [A, B] },
+        gap: openLost(0),
       });
-      expect((await program.page()).gaps).toEqual([openLost(-1)]);
+      expect((await program.page()).gaps).toEqual([openLost(0)]);
     },
   },
   {
@@ -108,7 +127,7 @@ const ORDERS = [
     events:
       "Send list on base log-1/3. Heartbeat with mail 59999 and 60000 milliseconds later, then send list on base log-1/3 again. Restore log-1 to list 1 once more, grow it to 6 and send list on base log-1/6.",
     wants:
-      "The first answer is no_list. The first heartbeat names list 2 with list_read false and the log stays at 3; the second names list 4 with list_read true. Base 3 is then answered changed. Base 6 is lost anew: it is answered no_list, and its minute begins with that answer.",
+      "The first answer is no_list. The first heartbeat names list 2 with list_read false and the log stays at 3; the second names list 4 with list_read true. Base 3 is then answered changed, with the gap for its list. Base 6 is lost anew: it is answered no_list, and its minute begins with that answer.",
     calls:
       "Part 2, How a list goes back: The older list stays in force meanwhile, and is renewed at once if the whole one has not come within a minute, so that fan-out's row names a list that stands.",
     play: async () => {
@@ -121,10 +140,13 @@ const ORDERS = [
       expect(service.moment().log.last).toBe(3n);
       await pass(1);
       expect(await program.known()).toMatchObject({ list_seq: 4n, list_read: true });
-      expect(await program.list({ base: BASE })).toMatchObject({ status: "changed" });
+      const [gap] = service.gaps(SESSION);
+      const changed = await program.list({ base: BASE });
+      expect(changed).toMatchObject({ status: "changed", gap: openLost(0) });
+      expect("gap" in changed && changed.gap?.gap_id).not.toBe(gap?.gap_id);
       service.restore({ log });
       service.growLog(6n);
-      const base = { log_id: "log-1", list_seq: 6n };
+      const base = listAt(6, 0);
       expect(await program.list({ base })).toEqual({ status: "no_list" });
       expect(service.moment().log.last).toBe(6n);
     },

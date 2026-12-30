@@ -1,25 +1,8 @@
-import type { SessionMailGap, SessionMailPageGap } from "@legion/contracts/envoy-native";
-import type { SessionRecord } from "./types";
+import type { SessionCallRefusal, SessionMailPageGap } from "@legion/contracts/envoy-native";
+import type { ServiceState, SessionRecord } from "./types";
 
-export function sameGap(a: SessionMailGap, b: SessionMailGap): boolean {
-  return (
-    a.kind === b.kind &&
-    a.session === b.session &&
-    a.mailbox_id === b.mailbox_id &&
-    a.last_lost === b.last_lost &&
-    a.since === b.since &&
-    a.to === b.to
-  );
-}
-
-function distinct(
-  gap: SessionMailPageGap,
-  others: readonly SessionMailPageGap[],
-  step = 1
-): SessionMailPageGap {
-  while (others.some((other) => sameGap(other, gap))) gap = { ...gap, since: gap.since + step };
-  return gap;
-}
+export const TRY_AGAIN: SessionCallRefusal = { code: "unavailable", retry_after_ms: 1_000 };
+export const RECORD_GAPS = 32;
 
 export interface Loss {
   readonly since: number;
@@ -46,45 +29,37 @@ export function asOne(first: Loss, ...others: readonly Loss[]): Loss {
 function newestLost(
   gaps: readonly SessionMailPageGap[],
   mailbox: string
-): readonly SessionMailPageGap[] {
-  return gaps.filter(({ kind, mailbox_id }) => kind === "lost" && mailbox_id === mailbox).slice(-2);
+): SessionMailPageGap | undefined {
+  return gaps.filter(({ kind, mailbox_id }) => kind === "lost" && mailbox_id === mailbox).at(-1);
 }
 
-function newestPair(
+/** @internal Why a `lost` gap of the session's own mailbox cannot go into its record now. */
+export function noteRefusal(
+  { settings, mailboxes }: ServiceState,
   gaps: readonly SessionMailPageGap[]
-): readonly [SessionMailPageGap, SessionMailPageGap] {
-  for (const { mailbox_id } of [...gaps].reverse()) {
-    const [older, newer] = newestLost(gaps, mailbox_id);
-    if (older !== undefined && newer !== undefined) return [older, newer];
-  }
-  throw new Error("32 gaps without two lost names to join");
+): SessionCallRefusal | undefined {
+  if (!settings.canNoteGaps) return TRY_AGAIN;
+  return gaps.length < RECORD_GAPS || newestLost(gaps, mailboxes.id) !== undefined
+    ? undefined
+    : { ...TRY_AGAIN, gaps_full: true };
 }
 
-function join(
+/** @internal A gap `ofList` joins an open `lost` one of its mailbox, and each other gap does so only in a full record. */
+export function noteGap(
+  state: ServiceState,
   record: SessionRecord,
-  older: SessionMailPageGap,
-  newer: SessionMailPageGap
+  gap: Omit<SessionMailPageGap, "gap_id">,
+  ofList = false
 ): SessionMailPageGap {
-  const { kind, session, mailbox_id } = older;
-  const loss = asOne(older, newer);
-  const others = record.gaps.filter((gap) => gap !== older && gap !== newer);
-  const gap = distinct(
-    { kind, session, mailbox_id, ...loss, since: loss.since - 1 },
-    [...others, older, newer],
-    -1
-  );
-  record.gaps = [...others, gap];
-  return gap;
-}
-
-export function noteGap(record: SessionRecord, gap: SessionMailPageGap): SessionMailPageGap {
-  const named = distinct(gap, record.gaps);
-  record.gaps.push(named);
-  return record.gaps.length <= 32 ? named : join(record, ...newestPair(record.gaps));
-}
-
-/** @internal A lost list joins an open `lost` gap of the same mailbox. */
-export function noteLostList(record: SessionRecord, gap: SessionMailPageGap): SessionMailPageGap {
-  const open = newestLost(record.gaps, gap.mailbox_id).at(-1);
-  return open === undefined ? noteGap(record, gap) : join(record, open, gap);
+  const isFull = record.gaps.length >= RECORD_GAPS;
+  const open =
+    gap.kind === "lost" && (ofList || isFull) ? newestLost(record.gaps, gap.mailbox_id) : undefined;
+  if (isFull && open === undefined) throw new Error("the record has no room for a gap");
+  const noted = {
+    ...gap,
+    ...(open === undefined ? {} : asOne(open, gap)),
+    gap_id: (++state.gapSerial).toString(16).padStart(32, "0"),
+  };
+  record.gaps = [...record.gaps.filter((other) => other !== open), noted];
+  return noted;
 }

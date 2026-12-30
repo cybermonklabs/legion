@@ -7,6 +7,7 @@ import {
   bench,
   digest,
   HOUR,
+  listAt,
   lost,
   openLost,
   SESSION,
@@ -44,29 +45,26 @@ const ORDERS = [
     },
   },
   {
-    name: "open gaps keep distinct names when the newest two are joined",
+    name: "a 33rd gap is joined with the newest one under an id of its own",
     start:
       "At time 1800000000000 the session follows notifications.dispatch.ACME-1.> at log-1 list 1, with no open gaps in records-1 or copies in mailbox-1.",
     events:
-      "At that same time note 33 unnumbered losses for mailbox-1, retaining the names of the 31st and 32nd open gaps and the pre-join 33rd name. Read the page, send a receipt naming the 32nd and pre-join 33rd names, then send one naming the 31st.",
+      "At that same time note 33 unnumbered losses for mailbox-1, retaining the ids of the 31st and 32nd. Read the page, send a receipt naming the 32nd, then send one naming the 31st.",
     wants:
-      "After joining there are 32 distinct open names, and the joined gap steps down below the open names so it takes neither joined name: confirming the 32nd and pre-join 33rd ends nothing and leaves 32 open, while confirming the 31st leaves 31.",
+      "After joining there are 32 open gaps with 32 ids, all since time 1800000000000: confirming the 32nd ends nothing and leaves 32 open, while confirming the 31st leaves 31.",
     calls:
-      "Part 3, gaps: Only where a 33rd comes, the service joins the two `lost` ones of one mailbox that it noted last: the joined one has a `since` one millisecond before the earlier one, the higher `last_lost`, also if only one of the two has one, and `open_start` if one of them has it.",
+      "Part 3, gaps: Only where a 33rd comes, the service joins the two `lost` ones of one mailbox that it noted last, the new one among them: the joined one has a new `gap_id`, the earlier `since`, the higher `last_lost`, also if only one of the two has one, and `open_start` if one of them has it.",
     play: async () => {
       const { service, program } = bench();
       await program.signIn();
       const noted = Array.from({ length: 33 }, () => service.noteGap(SESSION));
-      expect(new Set(service.gaps(SESSION).map(({ since }) => since)).size).toBe(32);
-      const kept = noted[30];
-      const thirtySecond = noted[31];
-      if (kept === undefined || thirtySecond === undefined) throw new Error("missing noted gaps");
-      expect(noted[32]).toEqual(lost(-1));
-      const joined = [thirtySecond, lost(32)];
+      const open = service.gaps(SESSION);
+      expect(open).toEqual(Array.from({ length: 32 }, () => lost(0)));
+      expect(new Set(open.map(({ gap_id }) => gap_id)).size).toBe(32);
       await program.page();
-      await program.receipt({ gaps: joined });
-      expect(service.gaps(SESSION)).toHaveLength(32);
-      await program.receipt({ gaps: [kept] });
+      await program.receipt({ gaps: noted.slice(31, 32) });
+      expect(service.gaps(SESSION)).toEqual(open);
+      await program.receipt({ gaps: noted.slice(30, 31) });
       expect(service.gaps(SESSION)).toHaveLength(31);
     },
   },
@@ -217,29 +215,31 @@ const ORDERS = [
     },
   },
   {
-    name: "a copy found between two losses gets a separate gap for its second loss",
+    name: "a copy found between two losses is told once, and the loss of another copy is a new gap",
     start:
-      "At time 1800000000000 log-1 list 1 follows ACME-1 and message 1 stands at mailbox-1 sequence 1/log-1 sequence 2, with place zero.",
+      "At time 1800000000000 log-1 list 1 follows ACME-1 and messages 1 and 2 stand at mailbox-1 sequences 1 and 2, with place zero.",
     events:
-      "Lose copy 1, read and confirm its gap without moving the place. After 1000 milliseconds find and read copy 1; after 1000 more lose copy 1 again and read.",
+      "Lose copy 1, read and confirm its gap without moving the place. After 1000 milliseconds find and read copy 1; after 1000 more lose copy 1 again and read. Then lose copy 2 and read.",
     wants:
-      "The first gap names sequence 1 with since 72 hours before time 1800000000000 and open_start true; the second names that sequence with since 72 hours before 1800000002000 and open_start true. The old receipt confirms no later loss.",
+      "The first gap names sequence 1 with since 72 hours before time 1800000000000 and open_start true. The second loss of sequence 1 brings no gap. The loss of copy 2 brings one that names sequence 2.",
     calls:
-      "Part 3, gaps: Each loss is a gap of its own, also where an older one of the same mailbox is still open: a receipt ends the one that it names, and none is shown twice.",
+      "Part 2, noted_lost: A range goes in with its gap, in one write, and stays when a receipt ends the gap, until the place has passed it. A loss has been noted already only if each of its numbers is at or below the place or in one of these ranges.",
     play: async () => {
       const { service, program, store, pass } = bench();
       await program.signIn();
-      store(1);
+      for (const n of [1, 2]) store(n);
       service.loseCopy(SESSION, 1n);
       const first = await program.page();
       expect(first.gaps).toEqual([openLost(0, 1)]);
       await program.receipt({ gaps: first.gaps });
       await pass(1_000);
       service.findCopy(SESSION, 1n);
-      expect((await program.page()).copies).toMatchObject([{ seq: 1n }]);
+      expect((await program.page()).copies).toMatchObject([{ seq: 1n }, { seq: 2n }]);
       await pass(1_000);
       service.loseCopy(SESSION, 1n);
-      expect((await program.page()).gaps).toEqual([openLost(2_000, 1)]);
+      expect(await program.page()).toMatchObject({ gaps: [], copies: [{ seq: 2n }] });
+      service.loseCopy(SESSION, 2n);
+      expect((await program.page()).gaps).toEqual([openLost(2_000, 2)]);
     },
   },
   {
@@ -251,11 +251,11 @@ const ORDERS = [
     wants:
       "Each answer is changed with list 1. The repeated start reuses the one open_start loss starting 72 hours before time 1800000000000; after its confirmation the later start creates a new open_start loss starting 72 hours before 1800000000001.",
     calls:
-      "Part 2, calls version 58, base: At a call with `start` and without `whole` a gap is noted then, unless the record holds an open `lost` gap already.",
+      "Part 2, base: At a call with `start` and without `whole` a gap is noted then, unless the record holds an open `lost` gap already.",
     play: async () => {
       const { service, program, pass } = bench();
       await program.signIn();
-      const base = { log_id: "log-1", list_seq: 1_000_002n };
+      const base = listAt(1_000_002, 0);
       expect(await program.list({ base })).toMatchObject({
         status: "changed",
         list: { list_seq: 1n },
@@ -264,7 +264,7 @@ const ORDERS = [
       await program.list({ base });
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       await program.page();
-      await program.receipt({ gaps: [openLost(0)] });
+      await program.receipt({ gaps: service.gaps(SESSION) });
       await pass(1);
       await program.list({ base });
       expect(service.gaps(SESSION)).toEqual([openLost(1)]);
@@ -287,7 +287,7 @@ const ORDERS = [
       service.restore({ records }, { records: "records-2" });
       service.noteGap(SESSION);
       expect(await program.known()).toMatchObject({ gaps: true, replaces_wanted: true });
-      expect(await program.stored({ base: { log_id: "log-1", list_seq: 1n } })).toMatchObject({
+      expect(await program.stored({ base: listAt(1, 1) })).toMatchObject({
         list: { topics: [A] },
       });
       expect((await program.known()).replaces_wanted).toBe(false);

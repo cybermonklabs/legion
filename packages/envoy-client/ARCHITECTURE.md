@@ -318,11 +318,15 @@ It takes encoded requests, gives encoded answers and imports nothing of `src/nat
 It says what the service answers and refuses, and never whether a caller did right: a judge reads each call, its arrivals and its answers in `asked`, and what is stored in `moment()`.
 Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
 `listInForce` (`view.ts`) alone says which stored list counts, for every answer, every write and fan-out, also before a call has repaired the stores.
+A list from an earlier stay on this path counts for nothing there, and a test says with `move` that the session has moved, since the move itself is not modelled.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both only look.
-`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted; what goes into the log waits until the log has reached every number known for the session.
+`baseView` judges the base of a call by its number and its `write`, first against the log and then against the list in force, since after a restore another list can have the number of a lost one.
+`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted or the record has no room for one; what goes into the log waits until the log has reached every number known for the session.
+It judges the base once more where it has just put the list in force back into the log, since that list has another number then.
 A write rests on the list in force: where the log does not hold that list, it goes back in with its gap, and the caller has to try again.
+The counters of `gap_id` and `write` stand beside the stores and not in them, so no restore gives an id a second time.
 
 ## Decisions
 
