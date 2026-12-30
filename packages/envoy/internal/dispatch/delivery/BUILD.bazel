@@ -341,6 +341,7 @@ go_test(
         "takeover_fallback_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
+        "task_pull_read_inputs_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
         "uncredited_identity_test.go",
@@ -416,7 +417,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 16,  # keep
+    shards = 32,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
