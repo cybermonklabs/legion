@@ -218,8 +218,8 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 	r.seed("the issue's booked admission slot", func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: issue, AdmittedAt: time.Now().UTC()})
 	})
-	changed := r.issueUpdated(issue, "in_progress", 2)
-	r.store(changed)
+	r.board.feed(issue, 1)
+	changed := r.storeNext(issue, func(seq int64) busEvent { return r.issueUpdated(issue, "in_progress", seq) })
 
 	var enabled atomic.Bool
 	var mu sync.Mutex
