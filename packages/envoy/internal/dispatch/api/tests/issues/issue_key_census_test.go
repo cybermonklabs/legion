@@ -25,12 +25,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -687,7 +689,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered(patch, "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), only(map[string]any{
 				"status": "done", "folded_into": "$", "fold_reason": "The other issue holds this work.", "expected_sequence": 1,
 			})),
-			refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
+			valid(refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"}))),
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
@@ -950,6 +952,37 @@ func outsideTakeBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFo
 	}
 }
 
+func outsideTakeSourceBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	_, request := outsideTakeBase(t, tour, route)
+	return pathIssueProject(request), request
+}
+
+// byAFullMember is the tour's own request of a task release, sent by a signed-in person who is a full
+// member while no project is private, so nothing hides the path's issue from them.
+func byAFullMember(fields map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+		t.Helper()
+		const login = "alice"
+		project, request := fromStep("", pathIssueProject)(t, tour, route)
+		var private int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from projects where visibility = 'private'`).Scan(&private); err != nil {
+			t.Fatalf("count the private projects: %v", err)
+		}
+		member, err := access.MemberKind(t.Context(), tour.Database.Pool, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if private != 0 || member != model.MemberFull {
+			t.Fatalf("%s is a %q member and %d projects are private, want a full member and none", login, member, private)
+		}
+		body := tourBodyMap(t, request.Body)
+		setting(fields)(body, "")
+		request.As, request.Body = testserver.TourPerson(login), body
+		return project, request
+	}
+}
+
 func inboxBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	return tour.Project(t), testserver.TourRequest{Body: map[string]any{}, As: testserver.TourPerson("alice")}
@@ -1032,9 +1065,9 @@ func issueKeyPathRows() []issueKeyRow {
 		onBase("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "PROJECT_SCOPE", taskImportBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "PROJECT_SCOPE", taskContinuationBase),
 		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", fromStep("", pathIssueProject)),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"), fixed(map[string]any{}))),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"),
-			fixed(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", outsideTakeSourceBase),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(nil)),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "PROJECT_SCOPE", waitAcknowledgementBase),
 		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
