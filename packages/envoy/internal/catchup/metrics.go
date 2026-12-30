@@ -16,7 +16,30 @@ const (
 	outcomeNoRequestID = "no_request_id"
 	outcomeNotSent     = "not_sent"
 	outcomeBadMail     = "bad_mail"
+
+	outcomePage            = "page"
+	outcomePageWaitsForRow = "page_waits_for_row"
+	outcomePageWaitsForOld = "page_waits_for_old"
+	outcomeGapsFull        = "gaps_full"
+	outcomeNoKnownEnd      = "no_known_end"
+	outcomeStored          = "stored"
+	outcomeTooHigh         = "too_high"
 )
+
+var callOutcomes = map[string][]string{
+	native.SessionCallVerbList: {
+		native.SessionListStatusStored, native.SessionListStatusChanged, native.SessionListStatusNoList, native.SessionListStatusEnded,
+		native.SessionCallRefusalListTooLarge,
+	},
+	native.SessionCallVerbMail: {
+		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,
+		native.SessionCallRefusalOtherMailbox, native.SessionCallRefusalNoList,
+	},
+	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, outcomeGapsFull, native.SessionCallRefusalOtherMailbox},
+	native.SessionCallVerbRefuse: {
+		native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere, outcomeTooHigh, outcomeGapsFull, native.SessionCallRefusalOtherMailbox,
+	},
+}
 
 const (
 	recordWritten     = "written"
@@ -29,7 +52,8 @@ type series struct {
 	heartbeats     *metrics.FixedCounter
 	heartbeatMail  *metrics.FixedCounter
 	dropped        *metrics.FixedCounter
-	calls          *metrics.FixedCounter
+	calls          *metrics.Counter
+	copies         *metrics.FixedCounter
 	callsDropped   *metrics.FixedCounter
 	answersRefused *metrics.FixedCounter
 	writes         *metrics.FixedHistogram
@@ -56,10 +80,9 @@ func newSeries(s *Service) series {
 			native.HeartbeatMailStateKnown, native.HeartbeatMailStateUnknown, outcomeBadMail, outcomeNoPlace,
 		}}),
 		dropped: s.registry.NewFixedCounter("envoy_catchup_heartbeats_dropped_total", "Heartbeats that the NATS client dropped, since the replica did not take them fast enough."),
-		calls: s.registry.NewFixedCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, by what became of them.", metrics.Label{Name: "call", Values: []string{native.SessionCallVerbList}}, metrics.Label{Name: "outcome", Values: []string{
-			native.SessionListStatusStored, native.SessionListStatusChanged, native.SessionListStatusNoList, native.SessionListStatusEnded,
-			native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, native.SessionCallRefusalListTooLarge,
-			outcomeNoRequestID, outcomeNotSent,
+		calls:   newCallCounter(s.registry),
+		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again.", metrics.Label{Name: "what", Values: []string{
+			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired),
 		}}),
 		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, that the NATS client dropped, since the replica did not take them fast enough."),
 		answersRefused: s.registry.NewFixedCounter("envoy_catchup_answers_refused_total", "Answers that the NATS server refused after the replica had sent them."),
@@ -70,6 +93,8 @@ func newSeries(s *Service) series {
 		cases: s.registry.NewFixedCounter("envoy_catchup_cases_total", "What the replica has found that an operator has to know, by case.", metrics.Label{Name: "case", Values: []string{
 			string(lists.ListForeign), string(lists.ListPassedOver), string(lists.ListNumberTooHigh), string(lists.NumberWentBack),
 			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(lists.ValueTooLarge),
+			string(calls.CopyBesideChain), string(calls.CopyDamaged), string(calls.CopyTooYoung),
+			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong),
 		}}),
 		lists: s.registry.NewFixedCounter("envoy_catchup_lists_total", "Lists of sessions that the replica wrote or compared by itself.", metrics.Label{Name: "what", Values: []string{
 			string(lists.Renewed), string(lists.Repaired), string(lists.TakenOver), string(lists.Compared),
@@ -79,6 +104,22 @@ func newSeries(s *Service) series {
 		uncompared:  s.registry.NewFixedGauge("envoy_catchup_lists_uncompared", "Sessions whose list the replica could not compare with the log yet, although it has tried all lists. 0 while it does not hold the duty lists."),
 	}
 }
+
+func newCallCounter(registry *metrics.Registry) *metrics.Counter {
+	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, by what became of them.")
+	for call, own := range callOutcomes {
+		for _, outcome := range append(own, native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, outcomeNoRequestID, outcomeNotSent) {
+			counter.Declare(callLabels(call, outcome)...)
+		}
+	}
+	return counter
+}
+
+func callLabels(call, outcome string) [][2]string {
+	return [][2]string{{"call", call}, {"outcome", outcome}}
+}
+
+func (s series) countCall(call, outcome string) { s.calls.Inc(callLabels(call, outcome)...) }
 
 func writeHealth(w http.ResponseWriter, status int, health listenerwire.Health) {
 	w.Header().Set("Content-Type", "application/json")

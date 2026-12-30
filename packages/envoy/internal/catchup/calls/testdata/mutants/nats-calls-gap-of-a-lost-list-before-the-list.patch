@@ -1,0 +1,17 @@
+# nats-calls-gap-of-a-lost-list-before-the-list: a page gives out the gap of a lost list while the list is still being written back.
+# package: ./internal/catchup/calls/
+# must fail: TestAFullRecordGivesItsGapsAlone
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -62,6 +62,11 @@
+ 		if _, full := Wait(err); full {
+ 			return m.gapsAlone(ctx, at)
+ 		}
++		if _, record, unread := m.store.ReadSession(ctx, m.caller.Session); unread == nil && len(record.Gaps) != 0 {
++			at.Session, at.Record = m.caller.Session, record
++			at.Mailboxes.Name, at.Log.Name = record.MailboxID, record.LogID
++			return m.gapsAlone(ctx, at)
++		}
+ 		return native.SessionMailPage{}, err
+ 	}
+ 	m.remembers(at)

@@ -1,0 +1,341 @@
+package copies
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	ownName   = contracts.AgentTopicPrefix + own
+	slackLane = "notifications.slack.T1."
+	teamLane  = "notifications.team.standup"
+)
+
+func whole(private ...string) visible.PrivateList {
+	return visible.PrivateList{State: visible.ListWhole, Projects: private}
+}
+
+func viewer(projects ...string) Viewer {
+	return Viewer{
+		Reader: visible.Reader{
+			Session: own, Replaced: []string{replaced}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true,
+		},
+		Private: whole("PRIV"), Channels: map[string][]string{"PRIV": {}}, MayFollow: []string{"notifications.>"},
+	}
+}
+
+func ofFullMember(v Viewer) Viewer {
+	v.Reader.Member = visible.FullMember
+	return v
+}
+
+func withList(v Viewer, private visible.PrivateList) Viewer {
+	v.Private = private
+	return v
+}
+
+func encoded(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func envelope(t *testing.T, topic, source, payload string) string {
+	t.Helper()
+	return encoded(t, map[string]string{"topic": topic, "source": source, "payload": payload})
+}
+
+func entryOf(kind string, body native.CopyBody) Entry {
+	return Entry{Seq: 41, Session: own, Subject: "mailbox", Header: headerOf(kind), StoredAt: storedAt, Body: &body}
+}
+
+func message(t *testing.T, subject, source string) Entry {
+	t.Helper()
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(subject, envelope(t, subject, source, "a text")))
+}
+
+func issueEvent(t *testing.T, project, kind, payload string) Entry {
+	t.Helper()
+	subject := contracts.DispatchIssueSubject(project, project+"-1", kind)
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(subject, envelope(t, subject, "dispatch",
+		`{"type":"`+kind+`","issue_key":"`+project+`-1","actor":{"kind":"user","id":"alice"},"payload":`+payload+`}`)))
+}
+
+func tooLarge(t *testing.T, subject, project string) Entry {
+	t.Helper()
+	body := bodyOf(subject, envelope(t, subject, "envoy", "a message of 2000000 bytes"))
+	body.OriginProject = project
+	return entryOf(native.SessionMailCopyKindTooLarge, body)
+}
+
+func byName(e Entry) native.SessionMailCopy {
+	return native.SessionMailCopy{
+		Session: e.Session, Seq: e.Seq, Before: e.Header.MailboxBefore, LogID: e.Header.LogID, LogSeq: e.Header.LogSeq,
+		ListSeq: e.Header.ListSeq, MessageID: e.Header.MessageID, Kind: e.Header.Kind,
+	}
+}
+
+func inFull(e Entry) native.SessionMailCopy {
+	out := byName(e)
+	out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
+	out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = e.Body.MentionDedupeKeys, e.Body.OriginSubject, e.Body.OriginProject
+	out.Body = e.Body.Body
+	return out
+}
+
+func TestEachAnswerOfVisibleBecomesOneStep(t *testing.T) {
+	t.Parallel()
+	input, err := native.AgentInputSubject("infra", replaced, native.AgentInputInstruction)
+	require.NoError(t, err)
+	mentioning := issueEvent(t, "INFRA", "issue.updated", `{"blocked_by":["PUB-3","INFRA-2"]}`)
+	shown := inFull(mentioning)
+	shown.Body = strings.Replace(shown.Body, `\"PUB-3\",`, "", 1)
+	require.NotEqual(t, mentioning.Body.Body, shown.Body)
+	quoting := issueEvent(t, "INFRA", "comment.created",
+		`{"id":"c1","author":{"kind":"user","id":"alice"},"body":"a plain reply","reply_block":{"node":"comment/1#b2","block_id":"b2","text":"a quoted secret"}}`)
+	uncuttable := issueEvent(t, "PUB", "issue.updated", `{"blocked_by":["PRIV-2"]}`)
+	uncuttable.Body.Body = strings.TrimSuffix(uncuttable.Body.Body, "}") + `,"x":1,"X":2}`
+
+	damaged := Entry{Seq: 41, Session: own, Header: headerOf(native.SessionMailCopyKindMessage), Fault: errors.New("a damaged body")}
+	unreadable := byName(damaged)
+	unreadable.Fault = "a damaged body"
+	later := damaged
+	later.Header.Kind, later.Fault = "later_kind", errors.New("a later kind")
+	unknown := byName(later)
+	unknown.Fault = "a later kind"
+	removed := Entry{Seq: 41, Session: own, Header: headerOf(native.SessionMailCopyKindProjectRemoved), Removed: &native.RemovalBody{FirstAt: firstAt, OriginProject: "PRIV"}}
+	word := byName(removed)
+	word.FirstAt, word.OriginProject = firstAt, "PRIV"
+	recovered := message(t, ownName, "agent")
+	recovered.Header.MailboxID = "mail-0"
+
+	infra, unlisted, partial := viewer("INFRA"), visible.PrivateList{}, visible.PrivateList{State: visible.ListPartial}
+	closed := viewer("INFRA")
+	closed.Reader.ScopeOpensMail = false
+	for _, row := range []struct {
+		name  string
+		v     Viewer
+		entry Entry
+		want  Judged
+	}{
+		{"whole", infra, issueEvent(t, "INFRA", "issue.updated", `{}`), Judged{"copy", inFull(issueEvent(t, "INFRA", "issue.updated", `{}`))}},
+		{"cut", infra, mentioning, Judged{"copy", shown}},
+		{"withheld", infra, issueEvent(t, "PRIV", "issue.updated", `{}`), Judged{Disposition: "hidden"}},
+		{"no mail in the rights", closed, message(t, ownName, "agent"), Judged{Disposition: "hidden"}},
+		{"instruction to a replaced session", infra, message(t, input, "legion-daemon"), Judged{Disposition: "daemon"}},
+		{"not now", withList(infra, partial), issueEvent(t, "INFRA", "issue.updated", `{}`), Judged{}},
+		{"not now with a text", withList(ofFullMember(infra), unlisted), quoting, Judged{}},
+		{"not now with an error", withList(ofFullMember(viewer("PUB")), unlisted), uncuttable, Judged{}},
+		{"cannot be cut", ofFullMember(viewer("PUB")), uncuttable, Judged{Disposition: "hidden"}},
+		{"damaged", closed, damaged, Judged{"copy", unreadable}},
+		{"later kind", closed, later, Judged{"copy", unknown}},
+		{"project removed", infra, removed, Judged{"copy", word}},
+		{"from before a recovery", infra, recovered, Judged{"copy", inFull(recovered)}},
+		{"gap", infra, Entry{Seq: 41, Session: own, Header: headerOf(native.SessionLiveGap), Gap: &native.FanoutGap{Since: firstAt}}, Judged{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := Judge(row.v, row.entry)
+			require.Equal(t, row.want, got)
+			if got.Disposition != "copy" {
+				return
+			}
+			got.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
+			_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{
+				RequestID: strings.Repeat("d", 32),
+				Result: &native.SessionMailPage{
+					MailboxID: "mail-1", LogID: "log-1", Through: map[string]native.SessionPlace{own: {Seq: 41, LogID: "log-1", LogSeq: 900}},
+					Copies: []native.SessionMailCopy{got.Copy},
+				},
+			})
+			require.NoError(t, err, "a page cannot hold this copy")
+		})
+	}
+}
+
+func TestTheTextGoesOutByteForByte(t *testing.T) {
+	t.Parallel()
+	const odd = `"payload" :	"a\u0062 \/ <&> \ud83d\ude00 é" , "more":{ "github_body":1, "list":[1e2 ,1.0 ] }`
+	for _, row := range []struct{ name, text, want string }{
+		{"nothing to cut", "\n{ " + odd + " }\r\n", "\n{ " + odd + " }\r\n"},
+		{"first", `{ "github_body" : "{\"n\":[1,2]}" , ` + odd + `}`, `{ ` + odd + `}`},
+		{"between", `{"x":1 , "github_body":"a, \"b\"" , ` + odd + ` }`, `{"x":1 , ` + odd + ` }`},
+		{"last", `{` + odd + `, "github_body":{"x":[]}}`, `{` + odd + `}`},
+		{"alone", `{ "github_body":null }`, `{ }`},
+		{"twice in front", `{"github_body":1,"github_body":2,"x":3}`, `{"x":3}`},
+		{"twice behind", `{"x":3,"github_body":1,"github_body":2}`, `{"x":3}`},
+		{"with an escape in its name", `{"x":3,"github\u005fbody":1}`, `{"x":3}`},
+		{"the mark of one that was left out", `{"github_body_omitted":{"repository":"a/b"},"github_body":1}`, `{"github_body_omitted":{"repository":"a/b"}}`},
+		{"no object", `["github_body",1]`, `["github_body",1]`},
+		{"no JSON", `{"github_body":1,"x`, `{"github_body":1,"x`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			text := []byte(row.text)
+			require.Equal(t, row.want, string(without(text, "github_body")))
+			require.Equal(t, row.text, string(text), "the stored text was changed")
+		})
+	}
+
+	sent := entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, `{ "topic" : "`+ownName+`" , `+odd+` ,"github_body":"{}"}`))
+	require.Equal(t, `{ "topic" : "`+ownName+`" , `+odd+`}`, Judge(viewer(), sent).Copy.Body)
+}
+
+func TestAPrivateChannelHoldsItsEventBack(t *testing.T) {
+	t.Parallel()
+	channels := func(v Viewer, named map[string][]string) Viewer {
+		v.Private, v.Channels = whole("OWN", "PRIV"), named
+		return v
+	}
+	event := func(channel string) Entry { return message(t, slackLane+channel+".message", "slack") }
+	named := map[string][]string{"OWN": {"C1"}, "PRIV": {"C2", "C3"}}
+	limited, full := channels(viewer("OWN"), named), channels(ofFullMember(viewer("OWN")), named)
+	unknown := map[string][]string{"OWN": {"C1"}, "PRIV": nil}
+	for _, row := range []struct {
+		name  string
+		v     Viewer
+		entry Entry
+		want  string
+	}{
+		{"an own channel", limited, event("C1"), "copy"},
+		{"a thread in an own channel", limited, message(t, slackLane+"C1.thread.1798387100_000100.reply", "slack"), "copy"},
+		{"another project's channel", limited, event("C3"), "hidden"},
+		{"another project's channel, full member", full, event("C3"), "hidden"},
+		{"a channel that none names", limited, event("C4"), "hidden"},
+		{"a channel that none names, full member", full, event("C4"), "copy"},
+		{"a channel that two name", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}, "PRIV": {"C1"}}), event("C1"), "hidden"},
+		{"a project without channels", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}, "PRIV": {}}), event("C1"), "copy"},
+		{"unknown channels", channels(viewer("OWN"), unknown), event("C1"), ""},
+		{"unknown channels, full member", channels(ofFullMember(viewer("OWN")), unknown), event("C4"), ""},
+		{"a project of the list alone", channels(viewer("OWN"), map[string][]string{"OWN": {"C1"}}), event("C1"), ""},
+		{"list unread", withList(limited, visible.PrivateList{}), event("C1"), ""},
+		{"list partial", withList(limited, visible.PrivateList{State: visible.ListPartial, Projects: []string{"OWN"}}), event("C1"), ""},
+		{"too large, of an own project", limited, tooLarge(t, teamLane, "OWN"), "copy"},
+		{"too large, of another project", limited, tooLarge(t, ownName, "PRIV"), "hidden"},
+		{"too large, of another project, full member", full, tooLarge(t, teamLane, "PRIV"), "hidden"},
+		{"too large, of none", limited, tooLarge(t, ownName, ""), "copy"},
+		{"too large, in another project's channel", limited, tooLarge(t, slackLane+"C3.message", ""), "hidden"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.want, Judge(row.v, row.entry).Disposition)
+		})
+	}
+}
+
+func personalMessage(t *testing.T) Entry {
+	t.Helper()
+	target, person := "session:"+own, model.Actor{Kind: "user", ID: "alice"}
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, envelope(t, ownName, "dispatch", encoded(t, map[string]any{
+		"event": model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
+			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
+			CreatedAt: time.UnixMilli(firstAt).UTC(), Deliveries: []model.MessageDelivery{},
+		}}},
+		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
+	}))))
+}
+
+func directMail(t *testing.T) map[string]Entry {
+	t.Helper()
+	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
+	mail := map[string]Entry{"a person's message": personalMessage(t)}
+	for name, subject := range map[string]string{
+		"own name":                         ownName,
+		"own name under a project":         contracts.AgentSubject("ACME", own),
+		"name of a replaced session":       contracts.LegacyAgentSubject(replaced),
+		"own subagent":                     contracts.LegacyAgentSubject(ofOwn),
+		"own subagent under a project":     contracts.AgentSubject("ACME", ofOwn),
+		"subagent of a replaced session":   contracts.LegacyAgentSubject(ofReplaced),
+		"role":                             contracts.RoleTopicPrefix + "lead-reviewer",
+		"notice of an undelivered message": native.NoticePrefix + "_." + own,
+	} {
+		mail[name] = message(t, subject, "agent")
+	}
+	return mail
+}
+
+func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
+	t.Parallel()
+	unknown := viewer("INFRA")
+	unknown.Channels = nil
+	for state, v := range map[string]Viewer{
+		"list unread":      withList(viewer("INFRA"), visible.PrivateList{}),
+		"list partial":     withList(viewer("INFRA"), visible.PrivateList{State: visible.ListPartial}),
+		"unknown channels": unknown,
+	} {
+		for name, entry := range directMail(t) {
+			t.Run(state+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				require.Equal(t, Judged{"copy", inFull(entry)}, Judge(v, entry))
+			})
+		}
+		t.Run(state+"/subagent of another session", func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, Judged{Disposition: "hidden"}, Judge(v, message(t, contracts.LegacyAgentSubject("subagent~c2VzX3g~child"), "agent")))
+		})
+	}
+}
+
+func TestACopyOfAClosedTopicIsWithheld(t *testing.T) {
+	t.Parallel()
+	event := issueEvent(t, "INFRA", "issue.updated", `{}`)
+	following := func(patterns ...string) Viewer {
+		v := viewer("INFRA")
+		v.MayFollow = patterns
+		return v
+	}
+	for _, row := range []struct {
+		name string
+		v    Viewer
+		want string
+	}{
+		{"every topic", following("notifications.>"), "copy"},
+		{"its family", following("notifications.slack.>", contracts.DispatchIssueTopicPrefix+"INFRA.>"), "copy"},
+		{"another family", following("notifications.slack.>"), "hidden"},
+		{"no topic", following(), "hidden"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.want, Judge(row.v, event).Disposition)
+		})
+	}
+	mail := directMail(t)
+	mail["notice to a controller"] = message(t, contracts.LegionNoticeTopicPrefix+"infra"+contracts.ControllerNoticeSuffix, "legion-daemon")
+	for name, entry := range mail {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, "copy", Judge(following("notifications.slack.>"), entry).Disposition)
+		})
+	}
+}
+
+func TestACopyFromBeforeTheMoveIsPassed(t *testing.T) {
+	t.Parallel()
+	hidden, damaged := issueEvent(t, "PRIV", "issue.updated", `{}`), message(t, ownName, "agent")
+	damaged.Body, damaged.Fault = nil, errors.New("a damaged body")
+	for name, entry := range map[string]Entry{"message": message(t, ownName, "agent"), "hidden": hidden, "damaged": damaged} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := viewer("INFRA")
+			stays := Judge(v, entry).Disposition
+			require.NotEmpty(t, stays)
+			var got []string
+			for _, v.Move = range []uint64{1, 2, 3} {
+				got = append(got, Judge(v, entry).Disposition)
+			}
+			require.Equal(t, append(slices.Repeat([]string{stays}, 2), "before_move"), got)
+		})
+	}
+}

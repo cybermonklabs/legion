@@ -277,6 +277,55 @@ func TestAnOwnEndThatIsTakenOverIsNoEmptyList(t *testing.T) {
 	require.Len(t, r.entries("ses_a"), 2)
 }
 
+func TestAWriteOfTheServiceCountsOnceAtTwoReplicas(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct {
+		did   Did
+		needs func(r *rig)
+	}{
+		{TakenOver, func(r *rig) {
+			open := r.stores("ses_a", "one")
+			at, held := r.copyOf("ses_a")
+			_, err := r.Write(r.ctx(), r.store, open, Next{List: list("two"), Kind: "list", Why: Change})
+			require.NoError(r.t, err)
+			r.rewrites(at, held)
+			r.reads("ses_a")
+		}},
+		{Repaired, func(r *rig) {
+			r.others(1)
+			r.stores("ses_a", "one")
+			r.reads("ses_a")
+			r.loses(1, "log-b", hex32("a2"))
+			r.compared()
+			r.places(1)
+		}},
+	} {
+		t.Run(string(each.did), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			each.needs(r)
+			r.heard.take()
+			network := testnats.StartProxy(t, r.cluster.URLs()[0])
+			late := r.replica(network.URL())
+			held := network.Withhold(recordsSubject+"list.ses_a", "")
+			ctx, settled := r.ctx(), make(chan error, 1)
+			go func() {
+				_, err := late.Settle(ctx, late.store, "ses_a", Ask{AllSlices: true})
+				settled <- err
+			}()
+			testwait.Receive(t, "the first replica to write the copy", held.Held())
+			_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			held.Release()
+			require.NoError(t, testwait.Receive(t, "the first replica to settle", settled))
+			_, first, _ := r.heard.take()
+			_, second, _ := late.heard.take()
+			require.Equal(t, []Did{each.did}, first)
+			require.Empty(t, second)
+		})
+	}
+}
+
 func TestACopyOfAnOlderRecordStoreDoesNotCount(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

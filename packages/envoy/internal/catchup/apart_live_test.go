@@ -351,7 +351,7 @@ func TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue(t *testing.T) {
 			door.leadTo(startRefusingTheList(t))
 			hear := r.service.HoldAttendance()
 			r.clock.Advance(time.Second)
-			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session can change what it follows")
+			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session gets an answer to one")
 			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
 			hear()
 			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "does not answer")
@@ -364,7 +364,7 @@ func TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue(t *testing.T) {
 			door.leadTo(refusing)
 			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
 			door.notice()
-			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session can change what it follows")
+			r.awaitLine(t, "the next login to be refused the calls", "refuses catch-up the calls of list", "no session gets an answer to one")
 			hear()
 			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "refuses the heartbeats")
 		},

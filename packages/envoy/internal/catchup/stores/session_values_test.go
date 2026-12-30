@@ -54,6 +54,17 @@ func TestALateNumberSaysUnderWhichLogItCounts(t *testing.T) {
 	require.Equal(t, `[{"given_at":1798525300000,"log_seq":13,"seq":7},{"log_seq":12,"seq":8}]`, string(body))
 }
 
+func TestARefusedNumberSaysThatItsSenderHasBeenTold(t *testing.T) {
+	refused, err := DecodeNumbered(json.RawMessage(`[{"notice":"0123456789abcdef0123456789abcdef","seq":7,"told":true},{"notice":"0123456789abcdef0123456789abcdef","seq":8}]`))
+	require.NoError(t, err)
+	require.True(t, refused[0].Told)
+	require.False(t, refused[1].Told)
+	refused[0].Told, refused[1].Told = false, true
+	body, err := EncodeNumbered(refused)
+	require.NoError(t, err)
+	require.Equal(t, `[{"notice":"0123456789abcdef0123456789abcdef","seq":7},{"notice":"0123456789abcdef0123456789abcdef","seq":8,"told":true}]`, string(body))
+}
+
 func TestTheGapsOfARecordGoBackIntoIt(t *testing.T) {
 	record, err := DecodeSession([]byte(sessionWithGaps))
 	require.NoError(t, err)

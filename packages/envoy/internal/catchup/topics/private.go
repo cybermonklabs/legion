@@ -33,6 +33,7 @@ type reading struct {
 	began      time.Time
 	ended      chan struct{}
 	list       visible.PrivateList
+	channels   map[string][]string
 }
 
 func NewPrivate(c clock.Clock) *Private { return &Private{clock: c} }
@@ -46,10 +47,17 @@ func NewPrivate(c clock.Clock) *Private { return &Private{clock: c} }
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
 func (p *Private) List(ctx context.Context, conn *nats.Conn, store *stores.Store) visible.PrivateList {
+	list, _ := p.Look(ctx, conn, store)
+	return list
+}
+
+// Look is List with the Slack channels of each private project, from the same reading. A nil value means that they are
+// not known. The map belongs to the reading, so nobody may change it.
+func (p *Private) Look(ctx context.Context, conn *nats.Conn, store *stores.Store) (visible.PrivateList, map[string][]string) {
 	r := p.reading(ctx, conn, store)
 	select {
 	case <-r.ended:
-		return r.list
+		return r.list, r.channels
 	default:
 	}
 	if deadline, limited := ctx.Deadline(); limited {
@@ -59,9 +67,9 @@ func (p *Private) List(ctx context.Context, conn *nats.Conn, store *stores.Store
 	}
 	select {
 	case <-r.ended:
-		return r.list
+		return r.list, r.channels
 	case <-ctx.Done():
-		return visible.PrivateList{State: visible.ListUnread}
+		return visible.PrivateList{State: visible.ListUnread}, nil
 	}
 }
 
@@ -98,7 +106,7 @@ func (r *reading) read(ctx context.Context, store *stores.Store) {
 	got, err := store.ReadPrivateProjects(ctx)
 	switch {
 	case err == nil:
-		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
+		r.list, r.channels = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}, got.Channels
 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
 		r.list.State = visible.ListPartial
 	}

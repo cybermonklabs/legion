@@ -21,6 +21,7 @@ type call struct {
 	now    int64
 	holder bool
 	gap    *mailrules.Gap
+	wrote  bool
 }
 
 type reading struct {
@@ -67,16 +68,23 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 	if r.RecordAt, r.Record, err = c.store.ReadSession(ctx, session); err != nil {
 		return nil, k.failed(session, "the session's record was not read", err)
 	}
-	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
-		return nil, k.failed(session, "the log's identity was not read", err)
-	}
-	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
-		return nil, k.failed(session, "the mailboxes' identity was not read", err)
+	if err := k.identified(ctx, c, r); err != nil {
+		return nil, err
 	}
 	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
 		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
 	return r, k.derive(c, r)
+}
+
+func (k *Keeper) identified(ctx context.Context, c *call, r *reading) (err error) {
+	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
+		return k.failed(r.Session, "the log's identity was not read", err)
+	}
+	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
+		return k.failed(r.Session, "the mailboxes' identity was not read", err)
+	}
+	return nil
 }
 
 func (k *Keeper) derive(c *call, r *reading) error {

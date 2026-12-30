@@ -6,6 +6,7 @@ go_library(
     name = "lists",
     srcs = [
         "compare.go",
+        "finished.go",
         "groups.go",
         "id.go",
         "last.go",
@@ -38,6 +39,7 @@ go_test(
     name = "lists_test",
     size = "small",
     srcs = [
+        "finished_live_test.go",
         "groups_test.go",
         "missing_test.go",
         "names_test.go",

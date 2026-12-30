@@ -225,12 +225,18 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
 		if len(c.names) != 0 {
-			record.Unfinished = unfinished(at.Session, record.Unfinished, c.names, replaced)
+			forms.PutUnfinished(record, c.names)
+			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
+				record.Unfinished, record.Leaving = left, nil
+			}
 		}
 		return nil
 	}
 	if gap := c.owedGap(at, came, decision); gap != nil {
 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
+	}
+	if len(c.names) != 0 {
+		return c.settings.Keeper.NoteAnew(ctx, c.store, at, edit)
 	}
 	next := at.Record
 	if err := edit(&next); err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -177,4 +178,35 @@ func TestAReadingGoesOnWithoutTheCallThatBeganIt(t *testing.T) {
 	close(release)
 	testwait.Receive(t, "the reading to end", private.last.ended)
 	require.Equal(t, whole("AA"), private.last.list)
+}
+
+func TestTheChannelsAreThoseOfTheReadingThatGaveTheList(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	conn, store := h.connect(t, h.cluster.URL())
+	now := clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC))
+	private := NewPrivate(now)
+	look := func(want visible.PrivateList, channels map[string][]string) {
+		t.Helper()
+		list, got := private.Look(testnats.Context(t), conn, store)
+		require.Equal(t, want, list)
+		require.Equal(t, channels, got)
+	}
+	look(unread, nil)
+	h.createPrivateProjects(t)
+	h.hide(t, "AA")
+	look(partial, nil)
+	h.finishList(t)
+	look(whole("AA"), map[string][]string{"AA": nil})
+
+	for project, channels := range map[string][]string{"AA": {"C0123456789"}, "BB": {}} {
+		value := privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: channels})
+		_, err := kvpublish.Put(testnats.Context(t), h.admin, privateSubjects+project, value)
+		require.NoError(t, err)
+	}
+	now.Advance(PrivateFor)
+	look(whole("AA"), map[string][]string{"AA": nil})
+	now.Advance(time.Nanosecond)
+	look(whole("AA", "BB"), map[string][]string{"AA": {"C0123456789"}, "BB": {}})
+	require.Equal(t, whole("AA", "BB"), private.List(testnats.Context(t), conn, store))
 }

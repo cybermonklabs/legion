@@ -1,0 +1,14 @@
+# nats-copies-closed-topic-goes-out: a copy of a topic that the deployment closes to programs goes out.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyOfAClosedTopicIsWithheld
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -57,7 +57,7 @@
+ 	subject := e.Body.OriginSubject
+ 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
+ 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+-		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
++		Projects: projects, ProjectsKnown: known,
+ 	})
+ 	switch verdict.Answer {
+ 	case visible.Whole, visible.Cut:

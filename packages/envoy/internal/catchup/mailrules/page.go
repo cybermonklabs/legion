@@ -152,6 +152,9 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 				out.Gaps = append(out.Gaps, *step.Gap)
 			}
 		}
+		if stretch.stop == StretchCut {
+			return stop()
+		}
 		if stretch.stop != StretchComplete {
 			if stretch.stop != StretchFetching || stretch.session == f.Own || f.OwnBlocked {
 				return wait()

@@ -324,6 +324,7 @@ func (r *rig) changeRecord(session string, change func(*stores.Session)) {
 	if at.Value.Data == nil {
 		record.MailboxID, record.LogID, record.RecordsID, record.FanoutID = mailIdentity, logIdentity, recordsID, fanoutID
 	}
+	record.Leaving = nil
 	change(&record)
 	written, err := r.store.WriteSession(ctx, time.Second, at, record, false)
 	require.NoError(r.t, err)

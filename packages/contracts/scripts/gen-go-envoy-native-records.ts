@@ -78,7 +78,7 @@ type DeadLetter struct {
 	*DeadLetterHolder
 	MailboxStreamID string \`json:"mailbox_stream_id"\`
 	Reason DeadLetterReason \`json:"reason"\`
-	SenderRouting DeadLetterSenderRouting \`json:"sender_routing"\`
+	SenderRouting DeadLetterSenderRouting \`json:"sender_routing,omitzero"\`
 }
 
 // DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
@@ -102,11 +102,15 @@ type DeadLetterRecipient struct {
 	Role string \`json:"role,omitempty"\`
 }
 
+// DeadLetterReason is why a recipient refuses a message for good. Kind, and Case beside
+// AgentInputRefused, can each be a word of a later release (KnownRefusalCase).
 type DeadLetterReason struct {
 	Kind string \`json:"kind"\`
 	Case string \`json:"case,omitempty"\`
 }
 
+// DeadLetterSenderRouting is the session that sent the message and the subject on which it is told.
+// It is empty, and no field, where no session has sent the message.
 type DeadLetterSenderRouting struct {
 	SessionID string \`json:"session_id"\`
 	Subject string \`json:"subject"\`

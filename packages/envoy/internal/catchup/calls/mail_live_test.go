@@ -1,0 +1,642 @@
+//go:build natslive
+
+package calls
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
+	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/forms"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/privacyentry"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const recordsStream = "KV_" + topology.SessionRecordsBucket
+
+type stocked struct {
+	*rig
+	numbers map[string][]uint64
+
+	mu    sync.Mutex
+	fates map[Fate]int
+	old   map[string]chains.OldRun
+}
+
+func stock(r *rig) *stocked {
+	r.t.Helper()
+	log := streamOf(bus.Stream, "", "log-a")
+	log.Subjects = []string{"notifications.agent.>", "notifications.dispatch.>", "notifications.github.>", "notifications.slack.>", native.SessionListPrefix + ">", native.NoticePrefix + ">", native.DeadLetterPrefix + ">"}
+	for _, config := range []nats.StreamConfig{log, streamOf(native.MailboxStream, native.SessionMailboxPrefix+">", "mail-a")} {
+		_, err := r.js.UpdateStream(&config)
+		require.NoError(r.t, err)
+		r.cluster.AwaitStream(r.t, config.Name, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
+	}
+	s := &stocked{rig: r, numbers: map[string][]uint64{}, fates: map[Fate]int{}, old: map[string]chains.OldRun{}}
+	s.equips(r.replica)
+	return s
+}
+
+func (s *stocked) equips(p *replica) *replica {
+	ahead := func() time.Time {
+		s.moving.Lock()
+		defer s.moving.Unlock()
+		return testwait.Now().Add(s.ahead)
+	}
+	p.calls.settings.Walker = &chains.Walker{Clock: clocktest.WithNow(clock.Real(), ahead), Old: s}
+	p.calls.settings.Copies = func(what Fate, n int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.fates[what] += n
+	}
+	return p
+}
+
+func (s *stocked) Run(_ context.Context, q chains.Question) (chains.OldRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run, known := s.old[q.Session]
+	run.Waits = !known
+	return run, nil
+}
+
+func (s *stocked) Entry(context.Context, stores.Identity, string, uint64) (copies.Entry, chains.Found, error) {
+	return copies.Entry{}, chains.NoAnswer, nil
+}
+
+func (s *stocked) oldSays(session string, lost chains.Lost, standing ...uint64) {
+	s.t.Helper()
+	run := chains.OldRun{Lost: lost}
+	at, err := s.store.ReadMailboxIdentity(s.context())
+	require.NoError(s.t, err)
+	for _, seq := range standing {
+		value, err := s.store.OpenMailboxPage(at).Read(s.context(), seq)
+		require.NoError(s.t, err)
+		entry, err := copies.Read(value)
+		require.NoError(s.t, err)
+		run.Entries = append(run.Entries, entry)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.old[session] = run
+}
+
+func (s *stocked) fate(what Fate) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fates[what]
+}
+
+func (s *stocked) holds(session string, change func(*nats.Msg)) native.SessionPlace {
+	s.t.Helper()
+	subject := contracts.LegacyAgentSubject(session)
+	return s.holdsOf(session, subject, "", envelopeOn(subject, sentFrom), change)
+}
+
+func (s *stocked) holdsOf(session, subject, project, envelope string, change func(*nats.Msg)) native.SessionPlace {
+	s.t.Helper()
+	logSeq := s.put(subject, []byte(envelope))
+	body, err := native.CopyBody{
+		FirstAt: uint64(testwait.Now().UnixMilli()), PublicationDigest: strings.Repeat("b", 64), Publisher: native.CopyPublisherAgent,
+		MentionDedupeKeys: map[string]string{}, OriginSubject: subject, OriginProject: project, Body: envelope,
+	}.Encode(native.SessionMailCopyKindMessage)
+	require.NoError(s.t, err)
+	seq := s.appends(session, native.CopyHeader{LogSeq: logSeq, ListSeq: 1, Kind: native.SessionMailCopyKindMessage, LogTime: testwait.Now().UnixNano()}, body, change)
+	return native.SessionPlace{Seq: seq, LogID: logIdentity, LogSeq: logSeq}
+}
+
+func (s *stocked) holdsGap(session string, since uint64) uint64 {
+	s.t.Helper()
+	body, err := native.FanoutGap{Reason: native.FanoutGapStoodStill, Since: since}.Encode()
+	require.NoError(s.t, err)
+	return s.appends(session, native.CopyHeader{Kind: native.SessionLiveGap}, body, nil)
+}
+
+func (s *stocked) appends(session string, header native.CopyHeader, body []byte, change func(*nats.Msg)) uint64 {
+	s.t.Helper()
+	header.MailboxID, header.MailboxBefore, header.LogID, header.MessageID = mailIdentity, s.rowOf(session).Copy, logIdentity, strings.Repeat("a", 64)
+	lines, err := header.Encode()
+	require.NoError(s.t, err)
+	box, err := native.SessionMailboxSubject(session, callerOf(s.t, session, fullScope).ContextID)
+	require.NoError(s.t, err)
+	message := &nats.Msg{Subject: box, Header: lines, Data: body}
+	if change != nil {
+		change(message)
+	}
+	stored, err := s.js.PublishMsg(message)
+	require.NoError(s.t, err)
+	require.Equal(s.t, native.MailboxStream, stored.Stream)
+	s.numbers[session] = append(s.numbers[session], stored.Sequence)
+	s.putRow(session, s.rowOf(session))
+	return stored.Sequence
+}
+
+func (s *stocked) rowOf(session string) native.FanoutRow {
+	numbers := s.numbers[session]
+	if len(numbers) == 0 {
+		return native.FanoutRow{}
+	}
+	last := len(numbers) - 1
+	row := copied(numbers[last], 0)
+	row.Steps = append([]uint64{0}, numbers[:last]...)
+	slices.Reverse(row.Steps)
+	return row
+}
+
+func naming(before uint64) func(*nats.Msg) {
+	return func(message *nats.Msg) { message.Header.Set(native.HeaderMailboxBefore, fmt.Sprint(before)) }
+}
+
+func damaged(message *nats.Msg) { message.Header.Del(native.HeaderMessageID) }
+
+func (s *stocked) replaces(session string, replaced ...string) {
+	s.t.Helper()
+	for _, name := range replaced {
+		s.plant(name, s.handover(name, session, 0))
+	}
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = append(record.Unfinished, replaced...) })
+	s.fanoutPasses(s.lastNumber())
+}
+
+func (s *stocked) notes(session string, gaps ...stores.StoredGap) {
+	s.t.Helper()
+	body, err := stores.EncodeGaps(gaps)
+	require.NoError(s.t, err)
+	s.changeRecord(session, func(record *stores.Session) { record.Gaps = body })
+}
+
+func (s *stocked) gapIDs(session string) (ids []string) {
+	s.t.Helper()
+	for _, gap := range s.gaps(session) {
+		ids = append(ids, gap.ID)
+	}
+	return ids
+}
+
+func (s *stocked) numbersIn(session string) mailrules.MailboxNumbers {
+	s.t.Helper()
+	numbers, err := forms.Numbers(session, s.record(session))
+	require.NoError(s.t, err)
+	return numbers
+}
+
+func (s *stocked) last(stream string) uint64 {
+	s.t.Helper()
+	info, err := s.js.StreamInfo(stream)
+	require.NoError(s.t, err)
+	return info.State.LastSeq
+}
+
+func (s *stocked) losing(subject string) *replica {
+	s.t.Helper()
+	relay := testnats.StartUnansweredRelayOn(s.t, s.cluster.URLs()[0], subject)
+	p := s.equips(s.startReplica(relay.URL()))
+	relay.Arm(1000)
+	return p
+}
+
+func (s *stocked) mailOf(ctx context.Context, p *replica, session string, after map[string]uint64) (native.SessionMailPage, error) {
+	s.t.Helper()
+	request := native.SessionMailRequest{RequestID: gapID, After: after}
+	if len(after) != 0 {
+		request.MailboxID = mailIdentity
+	}
+	return p.calls.Mail(ctx, p.conn, callerOf(s.t, session, fullScope), request)
+}
+
+func (s *stocked) mail(session string, after map[string]uint64) native.SessionMailPage {
+	s.t.Helper()
+	page, err := s.mailOf(s.context(), s.replica, session, after)
+	require.NoError(s.t, err)
+	require.False(s.t, page.More && page.RetryAfterMs != 0)
+	return page
+}
+
+func (s *stocked) givesNone(p *replica, session string, after map[string]uint64) {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(s.context(), 4*time.Second)
+	defer cancel()
+	page, err := s.mailOf(ctx, p, session, after)
+	var again *lists.TryAgain
+	require.ErrorAs(s.t, err, &again)
+	require.Zero(s.t, page)
+}
+
+func seqsOf(page native.SessionMailPage) map[string][]uint64 {
+	seqs := map[string][]uint64{}
+	for _, copied := range page.Copies {
+		seqs[copied.Session] = append(seqs[copied.Session], copied.Seq)
+	}
+	return seqs
+}
+
+func toldIn(page native.SessionMailPage) (ids []string) {
+	for _, gap := range page.Gaps {
+		ids = append(ids, gap.GapID)
+	}
+	return ids
+}
+
+func reached(page native.SessionMailPage) map[string]uint64 {
+	seqs := map[string]uint64{}
+	for session, place := range page.Through {
+		seqs[session] = place.Seq
+	}
+	return seqs
+}
+
+func TestAGapStandsInTheRecordBeforeAPageNamesIt(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, waiting = "ses_a", "ses_b"
+	s.signIn(session, ownTopic)
+	first := s.holds(session, nil).Seq
+	passed := s.holds(session, nil).Seq
+	third := s.holds(session, naming(first)).Seq
+	s.oldSays(session, chains.Lost{First: 1, Beside: []uint64{passed}}, third)
+	after := map[string]uint64{session: first}
+
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], recordsBucket+"session."+session)
+	stops := s.equips(s.startReplica(relay.URL()))
+	release := make(chan struct{})
+	relay.HoldNext(release)
+	s.givesNone(stops, session, after)
+	require.Empty(t, s.gaps(session))
+	close(release)
+	testwait.Until(t, "the write of the call that had no answer", func() (int, bool) { n := len(s.gaps(session)); return n, n != 0 })
+	noted := s.gapIDs(session)
+	require.Len(t, noted, 1)
+
+	page := s.mail(session, after)
+	require.Equal(t, noted, toldIn(page), "the loss is told, and once")
+	require.Equal(t, map[string][]uint64{session: {third}}, seqsOf(page))
+	require.Equal(t, passed, page.Gaps[0].LastLost)
+	require.Contains(t, s.found, CopyBesideChain)
+
+	fourth, fifth := s.holds(session, nil).Seq, s.holds(session, naming(third)).Seq
+	sixth := s.holds(session, naming(third)).Seq
+	s.oldSays(session, chains.Lost{First: 1, Beside: []uint64{fourth, fifth}}, sixth)
+	page = s.mail(session, map[string]uint64{session: third})
+	told := toldIn(page)
+	require.Equal(t, s.gapIDs(session), told)
+	require.Len(t, told, 2, "two losses of one call are one gap, and an older gap stays one of its own")
+	require.Equal(t, noted[0], told[0])
+	require.NotEqual(t, noted[0], told[1])
+	require.Equal(t, fifth, page.Gaps[1].LastLost)
+	require.Equal(t, []mailrules.NumberRange{{From: passed, To: passed}, {From: fourth, To: fifth}}, s.numbersIn(session).NotedLost)
+
+	s.signIn(waiting, ownTopic)
+	lost, behind := s.holds(waiting, damaged).Seq, s.holds(waiting, nil).Seq
+	s.oldSays(waiting, chains.Lost{Gone: lost, First: 1}, behind)
+	s.givesNone(s.losing(recordsBucket+"session."+waiting), waiting, nil)
+	require.Empty(t, s.numbersIn(waiting).MustAsk)
+	page = s.mail(waiting, nil)
+	require.Empty(t, page.Copies, "no copy overtakes one that another server can still have")
+	require.Empty(t, page.Gaps)
+	require.NotZero(t, page.RetryAfterMs)
+	require.Contains(t, s.found, ServerNotAsked)
+	asked := s.numbersIn(waiting).MustAsk
+	require.Len(t, asked, 1)
+	require.Equal(t, lost, asked[0].Seq)
+	s.advance(waitsAtMost)
+	page = s.mail(waiting, nil)
+	require.Equal(t, map[string][]uint64{waiting: {behind}}, seqsOf(page))
+	require.Equal(t, s.gapIDs(waiting), toldIn(page))
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, asked, s.numbersIn(waiting).MustAsk, "a server can still bring it")
+}
+
+func TestALossIsToldAgainOnlyForACauseOfTheCalls(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	first := s.holds(session, nil).Seq
+	second := s.holdsGap(session, 7)
+	third := s.holds(session, nil).Seq
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {first, third}}, seqsOf(page))
+	require.Equal(t, map[string]uint64{session: third}, reached(page))
+	told := toldIn(page)
+	require.Len(t, told, 1)
+	require.Equal(t, native.SessionMailPageGap{
+		GapID: told[0], Kind: native.SessionMailGapKindLost, Session: session, MailboxID: mailIdentity, LastLost: second, Since: 7, OpenStart: true,
+	}, page.Gaps[0])
+	require.Equal(t, native.FanoutGapStoodStill, s.gaps(session)[0].Reason)
+	require.Equal(t, told, toldIn(s.mail(session, nil)), "it is told until a receipt names it")
+
+	confirms := func() { s.changeRecord(session, func(record *stores.Session) { record.Gaps = nil }) }
+	confirms()
+	written := s.last(recordsStream)
+	require.Empty(t, s.mail(session, nil).Gaps, "its number is in a noted range")
+	require.Equal(t, written, s.last(recordsStream))
+
+	for _, seq := range []uint64{first, second} {
+		require.NoError(t, s.js.DeleteMsg(native.MailboxStream, seq))
+	}
+	s.oldSays(session, chains.Lost{Gone: second, First: third}, third)
+	page = s.mail(session, nil)
+	require.Empty(t, page.Gaps)
+	require.NotZero(t, page.RetryAfterMs, "nothing shows yet that it has ended")
+	s.advance(waitsAtMost)
+	page = s.mail(session, nil)
+	require.Len(t, page.Gaps, 1, "a gap entry that ended unread hides nothing: the copy below it ended too")
+	require.NotEqual(t, told, toldIn(page))
+	require.Equal(t, second, page.Gaps[0].LastLost)
+	require.Equal(t, 1, s.fate(Expired), "the copy, and not the number that a gap has told")
+	confirms()
+	require.Empty(t, s.mail(session, nil).Gaps)
+
+	s.loses(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: strings.Repeat("f", 32), Before: lossValue, Through: third, At: 5, StreamID: "mail-a"})
+	page = s.mail(session, nil)
+	require.Len(t, page.Gaps, 1, "a recovery is a loss of its own")
+	require.Equal(t, uint64(5), page.Gaps[0].Since)
+	require.Equal(t, toldIn(page), toldIn(s.mail(session, nil)))
+	_, err := s.mailOf(s.context(), s.replica, session, map[string]uint64{session: first})
+	var refused *Refused
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: page.MailboxID}, refused)
+	confirms()
+	require.Empty(t, s.mail(session, nil).Gaps)
+}
+
+func TestWhatOneCallFindsForOneMailboxIsOneGap(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const reader, cut, settled, own, overtaken = "ses_a", "ses_b", "ses_c", "ses_d", "ses_e"
+	for _, session := range []string{reader, own, overtaken} {
+		s.signIn(session, ownTopic)
+	}
+	s.replaces(reader, cut, settled)
+	mailboxes := []string{cut, settled, own, overtaken}
+	for _, session := range mailboxes {
+		s.holdsGap(session, 7)
+	}
+	for _, session := range []string{reader, own, overtaken} {
+		s.mail(session, nil)
+	}
+	earlier, lost := map[string][]string{}, map[string]uint64{}
+	for _, session := range mailboxes {
+		earlier[session], lost[session] = s.gapIDs(session), s.holdsGap(session, 9)
+		require.Len(t, earlier[session], 1)
+	}
+	s.changeRecord(settled, func(record *stores.Session) { record.RecordsID = "records-before" })
+	s.changeCopy(settled, func(copied *stores.ListCopy) { copied.RecordsID = "records-before" })
+	s.fanoutReads(settled, s.rowOf(settled))
+	now := native.FanoutLoss{Value: strings.Repeat("f", 32), Before: lossValue, Through: s.last(native.MailboxStream), At: 5, StreamID: "mail-a"}
+	s.loses(native.FanoutLossStoreMailboxes, now)
+	findsOne := func(session string, page native.SessionMailPage) {
+		t.Helper()
+		gaps := slices.DeleteFunc(slices.Clone(page.Gaps), func(gap native.SessionMailPageGap) bool { return gap.Session != session })
+		require.Len(t, gaps, 2, "%s: the gap of an earlier call, and one for the new identity and the gap entry", session)
+		require.Equal(t, earlier[session][0], gaps[0].GapID)
+		require.Equal(t, native.SessionMailPageGap{
+			GapID: gaps[1].GapID, Kind: native.SessionMailGapKindLost, Session: session, MailboxID: now.StreamID + "." + now.Value,
+			LastLost: lost[session], Since: 5, OpenStart: true,
+		}, gaps[1])
+		require.Equal(t, []string{gaps[0].GapID, gaps[1].GapID}, s.gapIDs(session))
+	}
+
+	findsOne(own, s.mail(own, nil))
+	page := s.mail(reader, nil)
+	findsOne(cut, page)
+	findsOne(settled, page)
+
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	late := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(recordsBucket+"session."+overtaken, fmt.Sprintf(`"last_lost":%d`, lost[overtaken]))
+	type answer struct {
+		page native.SessionMailPage
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		page, err := s.mailOf(s.context(), late, overtaken, nil)
+		answered <- answer{page, err}
+	}()
+	testwait.Receive(t, "the write of what the page has found", held.Held())
+	require.Len(t, s.gaps(overtaken), 2, "the gap of the new identity stands already")
+	s.changeRecord(overtaken, func(record *stores.Session) { record.StatedRecordsID = recordsID })
+	held.Release()
+	got := testwait.Receive(t, "the page of the call that was overtaken", answered)
+	require.NoError(t, got.err)
+	findsOne(overtaken, got.page)
+}
+
+func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, ended, handedOver, back = "ses_a", "ses_b", "ses_c", "ses_d"
+	full := func(session string) []stores.StoredGap {
+		gaps := make([]stores.StoredGap, native.SessionMailPageMaxGaps)
+		for i := range gaps {
+			gaps[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentBack, Session: session, MailboxID: mailIdentity, Since: 1, Noted: true}
+		}
+		s.notes(session, gaps...)
+		return gaps
+	}
+	alone := func(session string, gaps []stores.StoredGap) {
+		t.Helper()
+		page := s.mail(session, nil)
+		require.True(t, page.GapsFull)
+		require.Empty(t, page.Through)
+		require.Empty(t, page.Copies)
+		require.NotZero(t, page.RetryAfterMs)
+		require.Len(t, page.Gaps, len(gaps))
+		for i, gap := range gaps {
+			require.Equal(t, gap.ID, page.Gaps[i].GapID)
+		}
+	}
+
+	s.signIn(session, ownTopic)
+	first, passed := s.holds(session, nil).Seq, s.holds(session, nil).Seq
+	third := s.holds(session, naming(first)).Seq
+	s.oldSays(session, chains.Lost{First: 1, Beside: []uint64{passed}}, third)
+	s.changeRecord(session, func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: first, LogSeq: 1} })
+	gaps := full(session)
+	alone(session, gaps)
+	require.Empty(t, s.numbersIn(session).NotedLost, "no range goes in without its gap")
+	s.notes(session, gaps[1:]...)
+	page := s.mail(session, nil)
+	require.False(t, page.GapsFull)
+	require.Len(t, page.Gaps, 32)
+	require.Equal(t, map[string][]uint64{session: {third}}, seqsOf(page))
+
+	noList := func(session string) {
+		t.Helper()
+		_, err := s.mailOf(s.context(), s.replica, session, nil)
+		var refused *Refused
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, native.SessionCallRefusalNoList, refused.Code)
+	}
+	noList("ses_never_seen")
+	s.ask(ended, native.SessionListStatusEnded, native.SessionListRequest{End: s.signIn(ended, ownTopic).ListID})
+	s.signIn(handedOver, ownTopic)
+	s.plant(handedOver, s.handover(handedOver, "ses_x", 0))
+	for _, session := range []string{ended, handedOver} {
+		noList(session)
+		gaps := full(session)
+		alone(session, gaps)
+		s.notes(session, gaps[1:]...)
+		noList(session)
+	}
+
+	const reader, slept = "ses_e", "ses_f"
+	s.signIn(reader, ownTopic)
+	s.replaces(reader, slept)
+	waits := s.holds(slept, nil).Seq
+	s.changeRecord(slept, func(record *stores.Session) { record.MailboxID = "mail-before." + lossValue })
+	gaps = full(slept)
+	alone(reader, gaps)
+	gaps[3].Kind, gaps[3].To = native.SessionMailGapKindWentTo, reader
+	s.notes(slept, gaps...)
+	page = s.mail(reader, nil)
+	require.False(t, page.GapsFull)
+	require.Equal(t, map[string][]uint64{slept: {waits}}, seqsOf(page))
+	require.NotContains(t, toldIn(page), gaps[3].ID, "its mail comes in this page")
+	require.Equal(t, s.gapIDs(slept), toldIn(page))
+	require.Len(t, page.Gaps, 32)
+
+	list := s.signIn(back, ownTopic)
+	s.fill(1)
+	gaps = full(back)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, list.ListSeq))
+	s.putRow(back, native.FanoutRow{LogID: logIdentity})
+	s.fanoutPasses(s.lastNumber())
+	alone(back, gaps)
+	require.False(t, s.hasEntry(back), "the gap stands first, or the loss could be hidden")
+	s.notes(back, gaps[1:]...)
+	s.advance(time.Minute)
+	s.givesNone(s.losing(native.SessionListPrefix+back), back, nil)
+	require.Len(t, s.gaps(back), 32, "its gap stands, and yet there is no page before the list stands")
+	require.False(t, s.hasEntry(back))
+}
+
+func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced, topic = "ses_a", "ses_b", "notifications.slack.T1.C0123456789.message"
+	hasTheChannel := func(project string) {
+		t.Helper()
+		s.put("$KV."+bus.PrivateProjectsBucket+"."+project, privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: []string{"C0123456789"}}))
+	}
+	hasTheChannel("ALPHA")
+	s.listsPrivate()
+	s.signIn(session, ownTopic)
+	s.replaces(session, replaced)
+	secret := func(session string) native.SessionPlace {
+		return s.holdsOf(session, topic, "", envelopeOn(topic, sentFrom), nil)
+	}
+	s.holds(session, nil)
+	own, others := secret(session), secret(replaced)
+	require.Equal(t, map[string][]uint64{session: s.numbers[session], replaced: {others.Seq}}, seqsOf(s.mail(session, nil)))
+
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+native.MailboxStream)
+	slow := s.equips(s.startReplica(relay.URL()))
+	type answer struct {
+		page native.SessionMailPage
+		err  error
+	}
+	during := func(change func()) answer {
+		t.Helper()
+		release, answers, ctx := make(chan struct{}), make(chan answer, 1), s.context()
+		relay.HoldNext(release)
+		go func() {
+			page, err := s.mailOf(ctx, slow, session, nil)
+			answers <- answer{page, err}
+		}()
+		testwait.Until(t, "the first get of a copy", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
+		change()
+		close(release)
+		return testwait.Receive(t, "the page", answers)
+	}
+	read := during(func() { hasTheChannel("SECRET") })
+	require.NoError(t, read.err)
+	require.Equal(t, map[string][]uint64{session: s.numbers[session][:1]}, seqsOf(read.page), "it goes by the projects of the answer, not of the reads")
+	require.Equal(t, map[string]uint64{session: own.Seq, replaced: others.Seq}, reached(read.page))
+	require.Empty(t, read.page.Gaps)
+
+	position := mailrules.Position(own)
+	require.Equal(t, &position, s.numbersIn(session).WithheldNewest)
+	position = mailrules.Position(others)
+	require.Equal(t, &position, s.numbersIn(replaced).WithheldNewest)
+	written := s.last(recordsStream)
+	s.advance(topics.PrivateFor + time.Second)
+	require.Equal(t, seqsOf(read.page), seqsOf(s.mail(session, nil)))
+	require.Equal(t, written, s.last(recordsStream))
+
+	s.changeRecord(session, func(record *stores.Session) { record.WithheldNewest = nil })
+	s.givesNone(s.losing(recordsBucket+"session."+session), session, nil)
+	require.Nil(t, s.numbersIn(session).WithheldNewest)
+
+	read = during(func() {
+		s.loses(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: strings.Repeat("f", 32), Before: lossValue, Through: 1, At: 1, StreamID: "mail-a"})
+	})
+	var again *lists.TryAgain
+	require.ErrorAs(t, read.err, &again, "the mailboxes are not those at which the page began")
+	require.Zero(t, read.page)
+	require.Nil(t, s.numbersIn(session).WithheldNewest, "what such a page has found proves nothing")
+}
+
+func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_a", "ses_b"
+	s.signIn(session, ownTopic)
+	s.replaces(session, replaced)
+	want := map[string][]uint64{}
+	for _, name := range []string{session, replaced} {
+		told, open, plain := s.holds(name, nil).Seq, s.holds(name, nil).Seq, s.holds(name, nil).Seq
+		s.changeRecord(name, func(record *stores.Session) {
+			numbers, err := forms.Numbers(name, *record)
+			require.NoError(t, err)
+			numbers.Refused = []mailrules.RefusalReservation{{Seq: told, Notice: newID(), Told: true}, {Seq: open, Notice: newID()}}
+			require.NoError(t, forms.PutNumbers(record, numbers))
+		})
+		want[name] = []uint64{open, plain}
+	}
+	page := s.mail(session, nil)
+	require.Equal(t, want, seqsOf(page))
+	require.Equal(t, map[string]uint64{session: want[session][1], replaced: want[replaced][1]}, reached(page))
+	require.Nil(t, s.numbersIn(session).WithheldNewest, "nothing was held back")
+	require.Equal(t, []string{replaced, session}, slices.Compact(sessionsOf(page)))
+}
+
+func sessionsOf(page native.SessionMailPage) (sessions []string) {
+	for _, copied := range page.Copies {
+		sessions = append(sessions, copied.Session)
+	}
+	return sessions
+}
+
+func (s *stocked) marks(session string, change uint64) {
+	s.t.Helper()
+	key, err := native.FanoutBehindKey(topology.FanoutSliceOf(session), session)
+	s.putFanout(key, err, native.FanoutBehind{
+		LogID: logIdentity, LogSeq: 1, List: []byte("{}"), ListLogSeq: 1, ListLogID: logIdentity, ListWriteID: ownWrite, ListCountFrom: 1,
+		Change: change, Reason: native.FanoutBehindCopiesInLine,
+	}.Encode)
+}
+
+func keysOf(places map[string]native.SessionPlace) []string { return slices.Sorted(maps.Keys(places)) }

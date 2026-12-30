@@ -353,6 +353,40 @@ func TestOneCallsDiscoveriesJoinWithoutChangingTheirTimes(t *testing.T) {
 	}
 }
 
+func TestALossJoinsOnlyTheGapThatItsOwnCallHasNoted(t *testing.T) {
+	earlier := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 3, Since: 50}
+	noted := Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}
+	found := Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 7, Since: 200, OpenStart: true, Reason: "stood_still"}
+	joined, alone := found, found
+	joined.ID, joined.Since, alone.ID = gapThree, 100, gapThree
+	full := fullGapRecord()
+	full[31] = noted
+	for _, tc := range []struct {
+		name  string
+		open  []Gap
+		noted string
+		want  []Gap
+	}{
+		{"the call has noted a gap", []Gap{earlier, noted}, gapTwo, []Gap{earlier, joined}},
+		{"an earlier call has noted both", []Gap{earlier, noted}, "", []Gap{earlier, noted, alone}},
+		{"a receipt has ended the call's gap", []Gap{earlier}, gapTwo, []Gap{earlier, alone}},
+		{"a full record", full, gapTwo, append(full[:31:31], joined)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stood := slices.Clone(tc.open)
+			got := NoteMailboxLoss(MailboxNumbers{MailboxID: "m", Gaps: tc.open}, Position{}, MailboxLossFacts{
+				Losses: []MailboxLoss{{Gap: found, Previous: 6, LostThrough: 7}}, ID: gapThree, JoinedID: gapFour, Noted: tc.noted,
+			})
+			if !got.Write || !reflect.DeepEqual(got.Record.Gaps, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if !reflect.DeepEqual(tc.open, stood) {
+				t.Fatalf("the record that was read has changed: %+v", tc.open)
+			}
+		})
+	}
+}
+
 func TestAFanoutGapIsTheCopyBeforeALoss(t *testing.T) {
 	at := int64(1234)
 	since, open := LostGapStart(900000000, &at)

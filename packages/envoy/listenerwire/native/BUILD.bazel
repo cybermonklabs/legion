@@ -46,7 +46,9 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_mail_size.go",
         "sizes.go",
+        "stored_copy.go",
         "subjects.go",
         "subjects_generated.go",
         "token_generated.go",
@@ -86,16 +88,18 @@ go_test(
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
+        "session_mail_size_test.go",
         "session_mail_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
+        "stored_copy_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep

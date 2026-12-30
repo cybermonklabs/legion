@@ -18,7 +18,8 @@ The four share one module, which pins their dependency versions, and one image; 
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
-  It also takes the call `list`, by which a session says what it follows, and tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
+  It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`) and turns down a copy that its host can never take (`refuse`).
+  It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
@@ -43,12 +44,14 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused, and the topology step does not write one for `envoy_session_records` yet.
 
-- The packages of the read service that keep the sessions' lists are cut by what each may know.
+- The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.
   One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
   `internal/catchup/forms` turns stored values into those of the rules and back.
   `internal/catchup/topics` judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
+  `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
+  `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
   `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
@@ -59,6 +62,22 @@ The four share one module, which pins their dependency versions, and one image; 
   Until then no call decides by that list, unless the entry is a mere renewal.
   A loss is noted in the session's record before the list goes on, so a stop between two writes can tell a loss twice and never hides one.
   A number of a store counts only under the identity of the store under which it was read.
+
+- The service keeps no page of a session's mail and no answer: each call reads the stores anew.
+  What a page has found stands in the session's record before the page goes out, so a stop between the two can tell a loss twice and never hides one.
+  What one call finds at once for one mailbox is one gap, also where it has noted a part of that while it put the list right; a gap of an earlier call stays by itself.
+  A page and a receipt that touch the mail of replaced sessions write the records of those first, and the session's own last.
+  Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
+  The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values, or where 1,000 newer names leave it no room.
+  Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
+  What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
+  The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
+  A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, and a repeat writes the same two messages.
+
+- A replica reads a copy by its number at the leader while fewer than 100,000 newer ones stand in the mailboxes.
+  Older copies, and all that the chain does not prove, belong to a reader of old copies, and `chains.Old` is the one place where it joins.
+  What a replica cannot read it never calls lost; only that reader's answer does.
+  No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
 - Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.

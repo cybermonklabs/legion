@@ -30,11 +30,14 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup/stores
 	internal/catchup
 	internal/catchup/calls
+	internal/catchup/chains
+	internal/catchup/copies
 	internal/catchup/duties
 	internal/catchup/forms
 	internal/catchup/lists
 	internal/catchup/topics
 	internal/visible
+	listenerwire/native
 	infra/core
 	infra/gcp
 	infra/barrierread
@@ -78,8 +81,9 @@ natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sess
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/cipherclient,
 natscred, internal/bus, internal/catchup/mailrules, internal/catchup/stores,
-internal/catchup, internal/catchup/calls, internal/catchup/duties, internal/catchup/forms,
-internal/catchup/lists, internal/catchup/topics, internal/visible, infra/core, infra/gcp, infra/barrierread or infra/census.
+internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties,
+internal/catchup/forms, internal/catchup/lists, internal/catchup/topics, internal/visible, listenerwire/native,
+infra/core, infra/gcp, infra/barrierread or infra/census.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -96,8 +100,9 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
 fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
-infra module; the tests of the packages under ./internal/catchup/ are built with the tag natslive
-beside testhooks; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
+infra module; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
+built with the tag natslive beside testhooks, and the latter read this checkout's
+packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
 the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
@@ -647,8 +652,11 @@ nats_build() {
 	local root="$1" package="$2" bin="$3" log="$4" module="$1/packages/envoy" target="$2" tags=(-tags testhooks)
 	mkdir -p "$(dirname "$bin")"
 	: >"$log"
-	if [[ "$package" == ./internal/catchup/* ]]; then
+	if [[ "$package" == ./internal/catchup/* || "$package" == ./listenerwire/native/ ]]; then
 		tags=(-tags natslive,testhooks)
+	fi
+	if [[ "$package" == ./listenerwire/native/ ]]; then
+		ln -sfn "$REPO_DIR/packages/contracts" "$root/packages/contracts"
 	fi
 	if [[ "$package" == ./infra/core/ ]]; then
 		mkdir -p "$root/.test-bin"

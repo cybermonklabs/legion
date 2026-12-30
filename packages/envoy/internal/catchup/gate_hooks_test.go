@@ -26,13 +26,19 @@ var refusesEachBuild = natsversion.HubRule{
 func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{
+		calls:    givesMail(),
 		prepare:  func(s *catchup.Service) { s.GateBy(refusesEachBuild) },
 		notReady: "LoadLastSeq",
 	})
-	refusal := b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal
-	require.NotNil(t, refusal)
-	require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code)
-	requireWait(t, refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	refusals := []*native.SessionCallRefusal{
+		b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal,
+		b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal,
+	}
+	for _, refusal := range refusals {
+		require.NotNil(t, refusal)
+		require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code)
+		requireWait(t, refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	}
 
 	answer := b.beat(t, "c1", &native.HeartbeatMailRequest{})
 	require.Equal(t, native.HeartbeatPresenceStands, answer.Presence)
@@ -41,7 +47,7 @@ func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 	requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
 	require.Equal(t, "c1", b.presence(t, "c1").ClientInstanceID)
 	require.Zero(t, b.calls.asked.Load())
-	require.EqualValues(t, 2, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`))
+	require.EqualValues(t, len(refusals)+1, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`))
 	status, _ := b.get("/healthz")
 	require.Equal(t, http.StatusOK, status, "a refused build does not end the process")
 }

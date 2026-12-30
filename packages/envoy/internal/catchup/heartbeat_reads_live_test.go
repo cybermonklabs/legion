@@ -43,10 +43,12 @@ const (
 	streamRead = "$JS.API.STREAM.INFO."
 )
 
+var followerScope = native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
+
 func mailStores(t *testing.T, h *hub) {
 	t.Helper()
-	files := func(name, subjects string, perSubject int64) natsgo.StreamConfig {
-		return natsgo.StreamConfig{Name: name, Subjects: []string{subjects}, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
+	files := func(name string, perSubject int64, subjects ...string) natsgo.StreamConfig {
+		return natsgo.StreamConfig{Name: name, Subjects: subjects, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
 	marks, err := topology.SessionMarks("marks-a")
 	require.NoError(t, err)
@@ -54,17 +56,18 @@ func mailStores(t *testing.T, h *hub) {
 		identity string
 		config   natsgo.StreamConfig
 	}{
-		{"log-a", files(bus.Stream, "notifications.>", 0)},
-		{"mail-a", files(native.MailboxStream, "mailbox.>", 0)},
+		{"log-a", files(bus.Stream, 0, append(bus.StreamSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")...)},
+		{"mail-a", files(native.MailboxStream, 0, native.SessionMailboxPrefix+">")},
 		{recordsID, topology.SessionRecords().Config()},
-		{fanoutID, files("KV_"+native.FanoutBucket, fanoutKey+">", 1)},
+		{fanoutID, files("KV_"+native.FanoutBucket, 1, fanoutKey+">")},
 		{"marks-a", marks.Config()},
-		{"private-a", files("KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>", 1)},
-		{"transfers-a", files("KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>", 1)},
+		{"private-a", files("KV_"+bus.PrivateProjectsBucket, 1, "$KV."+bus.PrivateProjectsBucket+".>")},
+		{"transfers-a", files("KV_"+native.TransfersBucket, 1, "$KV."+native.TransfersBucket+".>")},
 	} {
 		made.config.Metadata = map[string]string{bus.StreamIDMetadataKey: made.identity}
-		h.store.CreateStream(t, made.config)
-		h.store.AwaitStream(t, made.config.Name, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
+		testnats.CreateStreamOn(t, h.admin, made.config)
+		h.store.AwaitStreamApplied(t, "$G", made.config.Name)
+		h.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
 	}
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
 		h.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
@@ -130,13 +133,12 @@ func behindKey(t *testing.T, session string) string {
 
 func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 	t.Helper()
-	scope := native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
-	id, err := native.ContextID(session, scope.Authority())
+	id, err := native.ContextID(session, followerScope.Authority())
 	require.NoError(t, err)
-	rights, err := native.EncodeTokenAnswer(scope)
+	rights, err := native.EncodeTokenAnswer(followerScope)
 	require.NoError(t, err)
 	list := listentry.List{
-		ContextID: id, Scope: rights, Owner: scope.Owner, ListID: newRequestID(), Topics: []string{"notifications.dispatch.issue.ALPHA.>"},
+		ContextID: id, Scope: rights, Owner: followerScope.Owner, ListID: newRequestID(), Topics: []string{"notifications.dispatch.issue.ALPHA.>"},
 		TakenOff: map[string][]string{}, SignIn: true,
 	}
 	write := newRequestID()

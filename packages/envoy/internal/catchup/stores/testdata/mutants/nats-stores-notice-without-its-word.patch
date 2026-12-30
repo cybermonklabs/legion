@@ -1,0 +1,14 @@
+# nats-stores-notice-without-its-word: each try of a notice has a message id of its own, so a repeat tells the sender again.
+# package: ./internal/catchup/stores/
+# must fail: TestARepeatedNoticeIsStoredOnce
+--- a/packages/envoy/internal/catchup/stores/refusals.go
++++ b/packages/envoy/internal/catchup/stores/refusals.go
+@@ -34,7 +34,7 @@
+ // WriteNotice tells the sender of the refused message. project is empty for a message of none. word and a repeat are as
+ // for WriteRefusal.
+ func (s *Store) WriteNotice(ctx context.Context, timeout time.Duration, project, sender, word string, envelope []byte, prior bool) (WriteOutcome, error) {
+-	id, err := native.NoticeCatchupMessageID(word)
++	id, err := native.NoticeCatchupMessageID(fmt.Sprintf("%032x", time.Now().UnixNano()))
+ 	if err != nil {
+ 		return WriteOutcome{}, err
+ 	}

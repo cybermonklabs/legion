@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,8 +24,13 @@ func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow
 	return newService(settings, logger, c, mayFollow)
 }
 
-// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as KeepDutiesBy.
+// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as EndsBy and KeepDutiesBy.
 func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
+
+// EndsBy has left tell how long the answering connection has still to live, in place of the NATS server.
+func (s *Service) EndsBy(left func() (time.Duration, error)) {
+	s.askEnd = func(*login) (time.Duration, error) { return left() }
+}
 
 // GateNow has g decide for the standing login from now on. No call may be under way.
 func (s *Service) GateNow(g *bus.HubGate) { s.standing().gate = g }
@@ -43,8 +49,14 @@ func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 // FillMailParts takes each place of a mail part until release.
 func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
 
-// FillCalls takes each place of a call until release.
-func (s *Service) FillCalls() (release func()) { return fill(s.callPlaces) }
+// FillCalls takes each place of the calls of verb until release.
+func (s *Service) FillCalls(verb string) (release func()) {
+	return fill(s.served[s.servedAt(verb)].places)
+}
+
+func (s *Service) servedAt(verb string) int {
+	return slices.IndexFunc(s.served, func(call servedCall) bool { return call.verb == verb })
+}
 
 func fill(places chan struct{}) (release func()) {
 	for range cap(places) {
@@ -60,15 +72,16 @@ func fill(places chan struct{}) (release func()) {
 // LeaveQueues has the replica take no further call and no further heartbeat. What it has taken goes on.
 func (s *Service) LeaveQueues() (err error) {
 	p := s.standing()
-	for _, sub := range append(p.subscriptions(), p.calls) {
+	for _, sub := range slices.Concat(p.subscriptions(), p.calls) {
 		err = errors.Join(err, sub.Unsubscribe())
 	}
 	return errors.Join(err, p.answer.Flush())
 }
 
-// CallsPending limits how many calls the NATS client of the standing login keeps, and tells how many it has dropped.
-func (s *Service) CallsPending(limit int) (dropped func() int, err error) {
-	sub := s.standing().calls
+// CallsPending limits how many calls of verb the NATS client of the standing login keeps, and tells how many it has
+// dropped.
+func (s *Service) CallsPending(verb string, limit int) (dropped func() int, err error) {
+	sub := s.standing().calls[s.servedAt(verb)]
 	return func() int { n, _ := sub.Dropped(); return n }, sub.SetPendingLimits(limit, -1)
 }
 

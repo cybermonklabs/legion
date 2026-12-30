@@ -1,0 +1,15 @@
+# nats-calls-standing-name-is-not-written-again: a sign-in writes nothing where its names stand already, so a look from before it is noted afterwards.
+# package: ./internal/catchup/calls/
+# must fail: TestALookFromBeforeTheNameWasPutInIsNotNoted
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -235,9 +235,6 @@
+ 	if gap := c.owedGap(at, came, decision); gap != nil {
+ 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
+ 	}
+-	if len(c.names) != 0 {
+-		return c.settings.Keeper.NoteAnew(ctx, c.store, at, edit)
+-	}
+ 	next := at.Record
+ 	if err := edit(&next); err != nil {
+ 		return at, err

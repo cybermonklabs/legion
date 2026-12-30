@@ -1,0 +1,20 @@
+# nats-copies-channel-is-not-looked-at: the private project that names the channel of a Slack event is passed over.
+# package: ./internal/catchup/copies/
+# must fail: TestAPrivateChannelHoldsItsEventBack
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -108,14 +108,10 @@
+ 		return projects, false
+ 	}
+ 	_, event, _ = strings.Cut(event, ".")
+-	channel, _, _ := strings.Cut(event, ".")
+ 	known = true
+ 	for _, project := range v.Private.Projects {
+ 		channels := v.Channels[project]
+ 		known = known && channels != nil
+-		if slices.Contains(channels, channel) {
+-			projects = append(projects, project)
+-		}
+ 	}
+ 	return projects, known
+ }

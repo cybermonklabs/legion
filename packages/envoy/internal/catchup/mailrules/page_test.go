@@ -101,6 +101,57 @@ func TestAPageHasMoreOrAWaitButNeverBoth(t *testing.T) {
 	}
 }
 
+func TestAStretchThatGoesOnGivesMore(t *testing.T) {
+	start, end := Position{3, "l", 30}, Position{5, "l", 50}
+	copied := []PageStep{{Position: end, Before: 3, Disposition: "copy", AnswerBytes: 10}}
+	stretch := func(session string, steps []PageStep, stop StretchStop) Stretch {
+		t.Helper()
+		through := start
+		if len(steps) != 0 {
+			through = steps[len(steps)-1].Position
+		}
+		s, err := NewStretch(session, "m", 0, start, through, steps, stop, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	lost := func(session string) []PageStep {
+		return []PageStep{{Position: end, Before: 3, Disposition: "lost", Gap: &Gap{ID: gapOne, Kind: "lost", Session: session, MailboxID: "m", LastLost: 5}}}
+	}
+	for _, tc := range []struct {
+		name      string
+		stretches []Stretch
+		through   []MailboxPlace
+		more      bool
+	}{
+		{"behind_a_copy", []Stretch{stretch("a", copied, StretchCut)}, []MailboxPlace{{"a", end}}, true},
+		{"behind_a_gap", []Stretch{stretch("a", lost("a"), StretchCut)}, []MailboxPlace{{"a", end}}, true},
+		{"with_nothing_before_it", []Stretch{stretch("a", nil, StretchCut)}, []MailboxPlace{{"a", start}}, false},
+		{"in_a_replaced_mailbox", []Stretch{stretch("p", copied, StretchCut), stretch("a", copied, StretchComplete)}, []MailboxPlace{{"p", end}}, true},
+		{"in_a_replaced_mailbox_behind_a_gap", []Stretch{stretch("p", lost("p"), StretchCut)}, []MailboxPlace{{"p", end}}, true},
+		{"in_a_replaced_mailbox_with_nothing_before_it", []Stretch{stretch("p", nil, StretchCut), stretch("a", copied, StretchComplete)}, []MailboxPlace{{"p", start}}, false},
+		{"in_the_own_mailbox_behind_a_copy_of_another", []Stretch{stretch("p", copied, StretchComplete), stretch("a", nil, StretchCut)}, []MailboxPlace{{"p", end}, {"a", start}}, true},
+		{"beside_a_mailbox_that_is_fetched", []Stretch{stretch("p", nil, StretchFetching), stretch("q", copied, StretchCut)}, []MailboxPlace{{"p", start}, {"q", end}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wait := int64(5000)
+			if tc.more {
+				wait = 0
+			}
+			page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m", RetryAfterMS: 5000}, tc.stretches)
+			if err != nil || page.More != tc.more || page.RetryAfterMS != wait || !slices.Equal(page.Through, tc.through) {
+				t.Fatalf("got %+v, %v", page, err)
+			}
+		})
+	}
+	told := PageFacts{Own: "a", MailboxID: "m", RetryAfterMS: 5000, MailboxGaps: map[string][]PageRecordGap{"a": {{Gap: Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m"}, AnswerBytes: 10}}}}
+	page, err := BuildPage(told, []Stretch{stretch("a", nil, StretchCut)})
+	if err != nil || len(page.Gaps) != 1 || page.More || page.RetryAfterMS != 5000 {
+		t.Fatalf("a gap of the record without a risen number: %+v, %v", page, err)
+	}
+}
+
 func TestOwnMailWaitsAtMostOneMinute(t *testing.T) {
 	for _, tc := range []struct {
 		at                    int64

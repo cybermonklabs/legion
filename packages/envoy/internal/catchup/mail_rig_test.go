@@ -162,6 +162,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
+	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if !with.duties {
 		r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	}

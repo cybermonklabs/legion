@@ -1,14 +1,14 @@
 # nats-calls-mailbox-without-its-chain: only the mailboxes of the sessions that this one replaced itself are named.
 # package: ./internal/catchup/calls/
 # must fail: TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere
---- a/packages/envoy/internal/catchup/calls/inherited.go
-+++ b/packages/envoy/internal/catchup/calls/inherited.go
-@@ -59,7 +59,7 @@
- 		if !found.chain.Known {
- 			return out, errors.New("calls: the way of a replaced session is unread")
- 		}
--		if found.chain.End == at.Session {
-+		if links[name].To == at.Session {
- 			here = append(here, name)
- 			ways[name] = found
- 		}
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -161,7 +161,7 @@
+ 	if !r.End.Known || len(logs) > 1 {
+ 		return errors.New("calls: the way of a replaced session is not known")
+ 	}
+-	r.Here = r.End.End == own.Session
++	r.Here = links[r.Session].To == own.Session
+ 	facts := r.arrival()
+ 	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {
+ 		facts.FanoutPassed = place.LogSeq

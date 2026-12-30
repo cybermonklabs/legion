@@ -3,9 +3,9 @@
 # must fail: TestPrivateProjectsWithoutSyncedNeverCountAsWhole
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -143,7 +143,7 @@
- 			}
+@@ -148,7 +148,7 @@
  			facts.value.Projects = append(facts.value.Projects, key)
+ 			facts.value.Channels[key] = entry.SlackChannels
  		}
 -		if facts.value.Synced.Seq == 0 {
 +		if false {

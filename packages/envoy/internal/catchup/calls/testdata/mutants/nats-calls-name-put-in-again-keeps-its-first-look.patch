@@ -1,0 +1,18 @@
+# nats-calls-name-put-in-again-keeps-its-first-look: a sign-in puts a name in again and leaves the first look at it standing, so one look at an old value takes the name out.
+# package: ./internal/catchup/calls/
+# must fail: TestANameThatIsPutInAgainNeedsTwoNewLooks
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -225,7 +225,11 @@
+ 			record.StatedRecordsID = at.RecordAt.StoreID
+ 		}
+ 		if len(c.names) != 0 {
+-			forms.PutUnfinished(record, c.names)
++			for _, name := range c.names {
++				if !slices.Contains(record.Unfinished, name) {
++					record.Unfinished = append(slices.Clone(record.Unfinished), name)
++				}
++			}
+ 			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
+ 				record.Unfinished, record.Leaving = left, nil
+ 			}

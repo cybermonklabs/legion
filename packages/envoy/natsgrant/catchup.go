@@ -19,6 +19,8 @@ const (
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
+	// CatchupAnswerInbox is where the answering login hears when its own connection ends.
+	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
 // CatchupStore grants leader reads without store administration or reply publication.

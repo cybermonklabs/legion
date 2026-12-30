@@ -14,15 +14,16 @@ type PageStep struct {
 	Gap         *Gap
 }
 
-// StretchStop distinguishes a complete read, a pending fetch and an unjudged copy.
-// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged ends the page.
+// StretchStop distinguishes a complete read, a pending fetch, an unjudged copy and a read that the next page goes on with.
+// StretchFetching permits later mailboxes when OwnBlocked is false. StretchUnjudged and StretchCut end the page. For
+// StretchCut BuildPage gives more if a number in through has risen, and else a wait.
 type StretchStop string
 
-// StretchComplete, StretchFetching and StretchUnjudged name why the checked stretch stops.
 const (
 	StretchComplete StretchStop = "complete"
 	StretchFetching StretchStop = "fetching"
 	StretchUnjudged StretchStop = "unjudged"
+	StretchCut      StretchStop = "cut"
 )
 
 // Stretch can be made only by checking every link between its two ends.
@@ -71,7 +72,7 @@ func NewStretch(session, mailboxID string, place uint64, after, through Position
 	if session == "" || mailboxID == "" || !validPosition(after) || !validPosition(through) {
 		return Stretch{}, errors.New("mailrules: stretch identity or ends are invalid")
 	}
-	if stop != StretchComplete && stop != StretchFetching && stop != StretchUnjudged {
+	if stop != StretchComplete && stop != StretchFetching && stop != StretchUnjudged && stop != StretchCut {
 		return Stretch{}, errors.New("mailrules: stretch stop is invalid")
 	}
 	position := after

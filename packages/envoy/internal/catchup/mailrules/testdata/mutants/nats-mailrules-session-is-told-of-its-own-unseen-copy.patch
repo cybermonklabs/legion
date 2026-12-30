@@ -1,0 +1,15 @@
+# nats-mailrules-session-is-told-of-its-own-unseen-copy: a session that passed a copy which it may not see is told that mail is missing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstReaderIsToldWhatTheSessionCouldNotSee
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -43,9 +43,6 @@
+ // UnseenLosses are the losses of which this reader has to be told, the lower one first. known is false while SeesOthers
+ // has to be found out. It names them again for each reading, and only their ranges in NotedLost say that one has been told.
+ func UnseenLosses(f UnseenFacts) (losses []uint64, known bool) {
+-	if f.Own {
+-		return nil, true
+-	}
+ 	if at := f.Record.OthersPassedUnseen; at != nil {
+ 		switch f.SeesOthers {
+ 		case "allow":

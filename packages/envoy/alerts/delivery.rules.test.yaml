@@ -1538,6 +1538,723 @@ tests:
       - {eval_time: 5m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
 
+  - name: 'envoy_catchup_mail_failed: 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+115x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="no_known_end",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1200
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_mail_failed: just above 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+113x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="no_known_end",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05084745762711865
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - eval_time: 30s
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 10m
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_mail_failed: 19 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+0.9x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 19
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_mail_failed: 20 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - eval_time: 5m
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 20m
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_mail_failed: answers that are no failure'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page_waits_for_row",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page_waits_for_old",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="gaps_full",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="no_list",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="other_mailbox",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 610
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_mail_failed: a start at which every session asks'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 15x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="page",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="mail",outcome="unavailable",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="mail",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 25
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="mail"}[5m]) unless envoy_catchup_calls_total{call="mail"} offset 5m or increase(envoy_catchup_calls_total{call="mail"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - eval_time: 5m30s
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 9m30s
+        alertname: envoy_catchup_mail_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the mail calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - {eval_time: 10m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_mail_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_receipts_failed: 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+134x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="too_high",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="gaps_full",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1400
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_receipts_failed: just above 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+132x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="too_high",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="gaps_full",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.050724637681159424
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - eval_time: 30s
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 10m
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_receipts_failed: 19 receipts'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+0.9x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 19
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_receipts_failed: 20 receipts'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - eval_time: 5m
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 20m
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_receipts_failed: answers that are no failure'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="other_mailbox",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 210
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_receipts_failed: a start at which every session asks'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 15x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="stored",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="unavailable",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="receipt",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 25
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="receipt"}[5m]) unless envoy_catchup_calls_total{call="receipt"} offset 5m or increase(envoy_catchup_calls_total{call="receipt"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - eval_time: 5m30s
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 9m30s
+        alertname: envoy_catchup_receipts_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the receipts of 5 minutes were answered unavailable, or no answer reached the session.
+      - {eval_time: 10m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_receipts_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_refusals_failed: 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+134x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="too_high",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="gaps_full",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.05
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1400
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_refusals_failed: just above 5 percent'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+132x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="too_high",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="gaps_full",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="not_sent",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="no_request_id",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0.050724637681159424
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - eval_time: 30s
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 10m
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_refusals_failed: 19 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+0.9x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 19
+    alert_rule_test:
+      - {eval_time: 5m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_refusals_failed: 20 calls'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.5
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - eval_time: 5m
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 20m
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  - name: 'envoy_catchup_refusals_failed: answers that are no failure'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="not_here",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="other_mailbox",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="bad_request",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+10x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 310
+    alert_rule_test:
+      - {eval_time: 30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+
+  - name: 'envoy_catchup_refusals_failed: a start at which every session asks'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 15x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-2",instance="10.0.0.33:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="refused",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+      - series: 'envoy_catchup_calls_total{call="refuse",outcome="unavailable",pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 5x30'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
+        values: '_x10 0x30'
+    promql_expr_test:
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="refuse",outcome=~"unavailable|too_high|gaps_full|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 25
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="refuse"}[5m]) unless envoy_catchup_calls_total{call="refuse"} offset 5m or increase(envoy_catchup_calls_total{call="refuse"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - eval_time: 5m30s
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - eval_time: 9m30s
+        alertname: envoy_catchup_refusals_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the refuse calls of 5 minutes were answered unavailable, or no answer reached the session.
+      - {eval_time: 10m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_refusals_failed, exp_alerts: []}
+
   # A replica counts its first case at 3m, and the alert ends once that is 10 minutes old. A new replica has counted
   # one before its first scrape at 20m. Cases of another kind come all the time.
   - name: 'envoy_catchup_list_foreign: the first case of a replica, and one before the first scrape of another'
@@ -2095,3 +2812,475 @@ tests:
               owner: catchup
               summary: For a minute the bucket envoy_session_records has had other settings than the declared ones, so the read service takes no list and answers for no mail.
       - {eval_time: 12m30s, alertname: envoy_catchup_store_settings, exp_alerts: []}
+
+  - name: 'envoy_catchup_copy_beside_chain: the first case of a replica, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="copy_beside_chain",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x66'
+      - series: 'envoy_catchup_cases_total{case="copy_beside_chain",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]) unless envoy_catchup_cases_total{case="copy_beside_chain"} offset 10m or increase(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]) unless envoy_catchup_cases_total{case="copy_beside_chain"} offset 10m or increase(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]) unless envoy_catchup_cases_total{case="copy_beside_chain"} offset 10m or increase(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]) unless envoy_catchup_cases_total{case="copy_beside_chain"} offset 10m or increase(envoy_catchup_cases_total{case="copy_beside_chain"}[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_catchup_copy_beside_chain
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail stands beside the chain of its mailbox, so the session is told that mail is missing.
+      - eval_time: 12m
+        alertname: envoy_catchup_copy_beside_chain
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail stands beside the chain of its mailbox, so the session is told that mail is missing.
+      - {eval_time: 12m30s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_catchup_copy_beside_chain
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail stands beside the chain of its mailbox, so the session is told that mail is missing.
+      - eval_time: 29m30s
+        alertname: envoy_catchup_copy_beside_chain
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail stands beside the chain of its mailbox, so the session is told that mail is missing.
+      - {eval_time: 30m, alertname: envoy_catchup_copy_beside_chain, exp_alerts: []}
+
+  - name: 'envoy_catchup_copy_damaged: the first case of a replica, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_catchup_cases_total{case="copy_beside_chain",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x66'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_damaged"}[10m]) unless envoy_catchup_cases_total{case="copy_damaged"} offset 10m or increase(envoy_catchup_cases_total{case="copy_damaged"}[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_damaged"}[10m]) unless envoy_catchup_cases_total{case="copy_damaged"} offset 10m or increase(envoy_catchup_cases_total{case="copy_damaged"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_damaged"}[10m]) unless envoy_catchup_cases_total{case="copy_damaged"} offset 10m or increase(envoy_catchup_cases_total{case="copy_damaged"}[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_damaged"}[10m]) unless envoy_catchup_cases_total{case="copy_damaged"} offset 10m or increase(envoy_catchup_cases_total{case="copy_damaged"}[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_catchup_copy_damaged
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: No server could give a copy of a session's mail, so the session is told that mail is missing.
+      - eval_time: 12m
+        alertname: envoy_catchup_copy_damaged
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: No server could give a copy of a session's mail, so the session is told that mail is missing.
+      - {eval_time: 12m30s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_catchup_copy_damaged
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: No server could give a copy of a session's mail, so the session is told that mail is missing.
+      - eval_time: 29m30s
+        alertname: envoy_catchup_copy_damaged
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: No server could give a copy of a session's mail, so the session is told that mail is missing.
+      - {eval_time: 30m, alertname: envoy_catchup_copy_damaged, exp_alerts: []}
+
+  - name: 'envoy_catchup_copy_too_young: the first case of a replica, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="copy_too_young",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x66'
+      - series: 'envoy_catchup_cases_total{case="copy_too_young",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_too_young"}[10m]) unless envoy_catchup_cases_total{case="copy_too_young"} offset 10m or increase(envoy_catchup_cases_total{case="copy_too_young"}[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_too_young"}[10m]) unless envoy_catchup_cases_total{case="copy_too_young"} offset 10m or increase(envoy_catchup_cases_total{case="copy_too_young"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_too_young"}[10m]) unless envoy_catchup_cases_total{case="copy_too_young"} offset 10m or increase(envoy_catchup_cases_total{case="copy_too_young"}[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="copy_too_young"}[10m]) unless envoy_catchup_cases_total{case="copy_too_young"} offset 10m or increase(envoy_catchup_cases_total{case="copy_too_young"}[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_catchup_copy_too_young
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail has left the store, and nothing shows that it is old enough to have ended.
+      - eval_time: 12m
+        alertname: envoy_catchup_copy_too_young
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail has left the store, and nothing shows that it is old enough to have ended.
+      - {eval_time: 12m30s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_catchup_copy_too_young
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail has left the store, and nothing shows that it is old enough to have ended.
+      - eval_time: 29m30s
+        alertname: envoy_catchup_copy_too_young
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: A copy of a session's mail has left the store, and nothing shows that it is old enough to have ended.
+      - {eval_time: 30m, alertname: envoy_catchup_copy_too_young, exp_alerts: []}
+
+  - name: 'envoy_catchup_place_wrong: the first case of a replica, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="place_wrong",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x66'
+      - series: 'envoy_catchup_cases_total{case="place_wrong",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 21m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_catchup_place_wrong
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The place in a session's record lies above every copy of its mail, so new mail would count as handled.
+      - eval_time: 12m
+        alertname: envoy_catchup_place_wrong
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The place in a session's record lies above every copy of its mail, so new mail would count as handled.
+      - {eval_time: 12m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - eval_time: 21m
+        alertname: envoy_catchup_place_wrong
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The place in a session's record lies above every copy of its mail, so new mail would count as handled.
+      - eval_time: 29m30s
+        alertname: envoy_catchup_place_wrong
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: The place in a session's record lies above every copy of its mail, so new mail would count as handled.
+      - {eval_time: 30m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+
+  - name: 'envoy_catchup_place_wrong: receipts that come before their rows'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="place_wrong",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_calls_total{call="receipt",outcome="too_high",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+1x40'
+    promql_expr_test:
+      - expr: 'sum(last_over_time(envoy_catchup_cases_total{case="place_wrong"}[10m]) unless envoy_catchup_cases_total{case="place_wrong"} offset 10m or increase(envoy_catchup_cases_total{case="place_wrong"}[10m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 1m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_catchup_place_wrong, exp_alerts: []}
+
+  - name: 'envoy_catchup_newest_not_there: a single count, one session, and a new replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="newest_not_there",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x8 2 2 3 3 4x30'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x43'
+      - series: 'envoy_catchup_cases_total{case="newest_not_there",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x20 3 5 7 9x20'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s]))'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s]))'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s]))'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1.5
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s]))'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - eval_time: 6m
+        alertname: envoy_catchup_newest_not_there
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For a minute fan-out's row has named a newest copy that the mailboxes do not hold for that session, so its mail waits.
+      - eval_time: 7m30s
+        alertname: envoy_catchup_newest_not_there
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For a minute fan-out's row has named a newest copy that the mailboxes do not hold for that session, so its mail waits.
+      - {eval_time: 8m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+      - eval_time: 11m30s
+        alertname: envoy_catchup_newest_not_there
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For a minute fan-out's row has named a newest copy that the mailboxes do not hold for that session, so its mail waits.
+      - {eval_time: 12m30s, alertname: envoy_catchup_newest_not_there, exp_alerts: []}
+
+  - name: 'envoy_catchup_server_not_asked: a single count, one session, and a new replica'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_cases_total{case="server_not_asked",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x8 2 2 3 3 4x30'
+      - series: 'envoy_catchup_cases_total{case="copy_damaged",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0 1x43'
+      - series: 'envoy_catchup_cases_total{case="server_not_asked",pod="envoy-catchup-1",instance="10.0.0.32:8080"}'
+        values: '_x20 3 5 7 9 11 13x20'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="server_not_asked"}[90s]))'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="server_not_asked"}[90s]))'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="server_not_asked"}[90s]))'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 1.5
+      - expr: 'sum(increase(envoy_catchup_cases_total{case="server_not_asked"}[90s]))'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_catchup_server_not_asked
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - eval_time: 7m30s
+        alertname: envoy_catchup_server_not_asked
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - {eval_time: 8m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_catchup_server_not_asked, exp_alerts: []}
+      - eval_time: 12m30s
+        alertname: envoy_catchup_server_not_asked
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - {eval_time: 13m30s, alertname: envoy_catchup_server_not_asked, exp_alerts: []}

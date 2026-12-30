@@ -186,9 +186,9 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
 	}
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
-		reopen(record, names)
+		forms.PutUnfinished(record, names)
 		return nil
-	}, false); err != nil {
+	}, len(names) != 0); err != nil {
 		return err
 	}
 	r.owes = nil
@@ -356,8 +356,13 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	}
 	stored := r.Copy
 	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
-	k.settings.Done(Repaired)
-	return false, k.copy(ctx, c, r, stored)
+	if err := k.copy(ctx, c, r, stored); err != nil {
+		return false, err
+	}
+	if c.wrote {
+		k.settings.Done(Repaired)
+	}
+	return false, nil
 }
 
 func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {

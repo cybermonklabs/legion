@@ -72,7 +72,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		return fail("refused", err)
 	}
 	for _, refusal := range refused {
-		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice})
+		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice, Told: refusal.Told})
 	}
 	asked, err := stores.DecodeNumbered(record.MustAsk)
 	if err != nil {
@@ -137,7 +137,7 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 		return unwritten("gaps", err)
 	}
 	if out.Refused, err = putNumbered(record.Refused, numbers.Refused, func(stored *stores.Numbered, refusal mailrules.RefusalReservation) {
-		stored.Seq, stored.Notice = refusal.Seq, refusal.Notice
+		stored.Seq, stored.Notice, stored.Told = refusal.Seq, refusal.Notice, refusal.Told
 	}); err != nil {
 		return unwritten("refused", err)
 	}
@@ -158,6 +158,44 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	}
 	*record = out
 	return nil
+}
+
+// PutUnfinished puts names into record.Unfinished by mailrules.PutUnfinished. Its caller writes the record also where
+// that changes nothing.
+func PutUnfinished(record *stores.Session, names []string) {
+	unfinished, group := mailrules.PutUnfinished(record.Unfinished, leaving(record), names)
+	putLeaving(record, unfinished, group)
+}
+
+// LeaveUnfinished takes names out of record.Unfinished by mailrules.LeaveUnfinished, and says whether it has changed
+// record.
+func LeaveUnfinished(record *stores.Session, look map[string]bool, now int64) bool {
+	next := mailrules.LeaveUnfinished(record.Unfinished, leaving(record), look, now)
+	if next.Write {
+		putLeaving(record, next.Names, next.Leaving)
+	}
+	return next.Write
+}
+
+func leaving(record *stores.Session) *mailrules.Leaving {
+	if record.Leaving == nil {
+		return nil
+	}
+	return &mailrules.Leaving{Since: record.Leaving.Since, At: record.Leaving.At}
+}
+
+func putLeaving(record *stores.Session, unfinished []string, group *mailrules.Leaving) {
+	before := record.Leaving
+	record.Unfinished, record.Leaving = unfinished, nil
+	if group == nil {
+		return
+	}
+	var next stores.Leaving
+	if before != nil && before.Since == group.Since {
+		next = *before
+	}
+	next.Since, next.At = group.Since, group.At
+	record.Leaving = &next
 }
 
 func unread(name string, err error) error {

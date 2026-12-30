@@ -1,0 +1,22 @@
+# nats-calls-gap-of-settling-is-forgotten: a page adds a gap to the one that putting a replaced session right has noted
+# package: ./internal/catchup/calls/
+# must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -94,7 +94,7 @@
+ 	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
+ 		return at, false, err
+ 	}
+-	settled, settling := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
++	_, settling := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
+ 	if settling != nil {
+ 		if _, full := Wait(settling); full && err == nil {
+ 			return at, true, nil
+@@ -104,7 +104,6 @@
+ 	if at, err = read(); err == nil && ofAnotherLog(at.State) {
+ 		err = fmt.Errorf("%w: a replaced session's list names another log", lists.ErrChanged)
+ 	}
+-	at.Gap = settled.Gap
+ 	return at, false, err
+ }
+ 

@@ -1,0 +1,14 @@
+# nats-calls-overtaken-call-forgets-its-gap: a call that another writer overtook adds a gap to the one that it has noted
+# package: ./internal/catchup/calls/
+# must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -56,7 +56,7 @@
+ }
+ 
+ func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
+-	m.names = nil
++	m.names, m.noted = nil, map[string]string{}
+ 	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
+ 	if err != nil {
+ 		if _, full := Wait(err); full {

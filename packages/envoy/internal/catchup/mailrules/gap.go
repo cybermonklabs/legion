@@ -205,14 +205,17 @@ type MailboxLoss struct {
 
 // MailboxLossFacts groups one call's discoveries for one mailbox.
 // First is the mailbox's first number, and 0 where it is unknown.
+// Noted is the ID of the gap that this call has noted for the mailbox before, and empty without one.
 type MailboxLossFacts struct {
 	Losses   []MailboxLoss
 	ID       string
 	JoinedID string
 	First    uint64
+	Noted    string
 }
 
-// NoteMailboxLoss writes all newly discovered ranges with one gap. after is where the page begins,
+// NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this
+// call has noted before. A gap of an earlier call stays by itself. after is where the page begins,
 // as NewStretch takes it; a loss at or below it is of that number alone. The same write drops each
 // older range that the place has passed, if the mailbox begins above the place. It keeps one on
 // which a loss of this call rests, since NewStretch needs it to pass that loss. Of more than 256
@@ -243,7 +246,12 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 	if !found {
 		return MailboxRecoveryDecision{Record: record}
 	}
-	decision := AddGap(record.Gaps, discovery, f.JoinedID)
+	open := record.Gaps
+	if at := slices.IndexFunc(open, func(gap Gap) bool { return gap.ID == f.Noted }); at >= 0 {
+		discovery = joinLostGaps(open[at], discovery, f.ID)
+		open = slices.Delete(slices.Clone(open), at, at+1)
+	}
+	decision := AddGap(open, discovery, f.JoinedID)
 	if !decision.Write {
 		return MailboxRecoveryDecision{GapsFull: decision.GapsFull}
 	}

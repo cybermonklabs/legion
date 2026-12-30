@@ -119,6 +119,9 @@ type State struct {
 	BaseLost   bool
 	// Gap is the gap that this call has noted, as the record holds it.
 	Gap *mailrules.Gap
+	// Wrote says that the server has answered yes to the write that made this Record. It is false where nothing had to
+	// be written, and where only the stored bytes show that the write stands: another replica can have written the same.
+	Wrote bool
 
 	ask Ask
 }

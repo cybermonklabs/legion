@@ -1,0 +1,14 @@
+# nats-calls-full-record-hears-no-list: a session without a list hears no_list although its record is full, and nothing makes room.
+# package: ./internal/catchup/calls/
+# must fail: TestAFullRecordGivesItsGapsAlone
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -73,7 +73,7 @@
+ 		return native.SessionMailPage{}, err
+ 	}
+ 	if !hasList(at) {
+-		if len(own.numbers.Gaps) == native.SessionMailPageMaxGaps {
++		if own == nil {
+ 			return m.gapsAlone(ctx, at)
+ 		}
+ 		return native.SessionMailPage{}, &Refused{Code: native.SessionCallRefusalNoList}

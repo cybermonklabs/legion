@@ -8,12 +8,12 @@ import (
 func TestAMailboxRecoveryCutsNumbersWithItsGap(t *testing.T) {
 	open := Gap{Kind: "lost", Session: "a", MailboxID: "old", LastLost: 99, Since: 100}
 	next := Gap{Kind: "lost", Session: "a", MailboxID: "new", LastLost: 8, Since: 200}
-	record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{6, "l", 80}, Gaps: []Gap{open}, Refused: []RefusalReservation{{4, "kept"}, {8, "edge"}, {9, "gone"}}, Late: []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}, {Position: Position{10, "l", 100}, GivenAt: 3}}, GivenAgain: &ReplayStretch{Session: "a", MailboxID: "old", Next: 5, To: 12, Since: 1, GivenAt: 2}}
+	record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{6, "l", 80}, Gaps: []Gap{open}, Refused: []RefusalReservation{{Seq: 4, Notice: "kept", Told: true}, {Seq: 8, Notice: "edge"}, {Seq: 9, Notice: "gone"}}, Late: []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}, {Position: Position{10, "l", 100}, GivenAt: 3}}, GivenAgain: &ReplayStretch{Session: "a", MailboxID: "old", Next: 5, To: 12, Since: 1, GivenAt: 2}}
 	got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 8}}, Gap: next})
 	if !got.Write || got.GapsFull || got.Record.MailboxID != "new" || got.Record.Place != (Position{8, "l", 90}) || got.Record.OthersPlace != (Position{6, "l", 80}) {
 		t.Fatalf("identity and places were not cut together: %+v", got)
 	}
-	if !reflect.DeepEqual(got.Record.Gaps, []Gap{open, next}) || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{4, "kept"}, {8, "edge"}}) || !reflect.DeepEqual(got.Record.Late, []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}}) {
+	if !reflect.DeepEqual(got.Record.Gaps, []Gap{open, next}) || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{Seq: 4, Notice: "kept", Told: true}, {Seq: 8, Notice: "edge"}}) || !reflect.DeepEqual(got.Record.Late, []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}}) {
 		t.Fatalf("cuts lost retained copies or renamed an open gap: %+v", got.Record)
 	}
 	if got.Record.GivenAgain == nil || got.Record.GivenAgain.Next != 5 || got.Record.GivenAgain.To != 8 || got.Record.GivenAgain.MailboxID != "new" || got.Record.GivenAgain.GivenAt != 2 {
@@ -86,7 +86,7 @@ func TestAnUnrelatedMailboxRecoveryOwesEveryRetainedCopy(t *testing.T) {
 	for _, recovery := range []struct{ before, previousPart string }{{"", "store-old"}, {"intermediate", "store-old"}, {"store-old", ""}} {
 		record := MailboxNumbers{
 			MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100},
-			Refused: []RefusalReservation{{4, "old"}}, Late: []LateCopy{{Position: Position{4, "l", 70}, GivenAt: 1}}, GivenAgain: &ReplayStretch{MailboxID: "old", Next: 1, To: 10},
+			Refused: []RefusalReservation{{Seq: 4, Notice: "old"}}, Late: []LateCopy{{Position: Position{4, "l", 70}, GivenAt: 1}}, GivenAgain: &ReplayStretch{MailboxID: "old", Next: 1, To: 10},
 			NotedLost: []NumberRange{{2, 4}}, MustAsk: []CopyQuestion{{4, 10}},
 			WithheldNewest: &Position{4, "l", 40}, PassedUnseen: &Position{3, "l", 30}, OthersPassedUnseen: &Position{2, "l", 20},
 		}
@@ -133,7 +133,7 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 }
 
 func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
-	record := MailboxNumbers{MailboxID: "m", Place: Position{4, "l", 40}, OthersPlace: Position{6, "l", 60}, MaybeUpTo: MailboxSeq{"m", 3}, Refused: []RefusalReservation{{5, "notice"}}, NotedLost: []NumberRange{{7, 8}}, WithheldNewest: &Position{9, "l", 90}}
+	record := MailboxNumbers{MailboxID: "m", Place: Position{4, "l", 40}, OthersPlace: Position{6, "l", 60}, MaybeUpTo: MailboxSeq{"m", 3}, Refused: []RefusalReservation{{Seq: 5, Notice: "notice"}}, NotedLost: []NumberRange{{7, 8}}, WithheldNewest: &Position{9, "l", 90}}
 	facts := MailboxRecoveryFacts{MailboxID: "m", RecordsRestored: true, Gap: Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}, Newest: 11}
 	got := RecoverMailbox(record, facts)
 	want := record
@@ -170,10 +170,10 @@ func TestTwoMailboxRecoveryPartsUseTheirLowestProvenBoundary(t *testing.T) {
 		{{"store-old", "store-old", 8}, {"loss-old", "loss-old", 6}},
 		{{"loss-old", "loss-old", 6}, {"store-old", "store-old", 8}},
 	} {
-		record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100}, Refused: []RefusalReservation{{6, "edge"}, {7, "gone"}}}
+		record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100}, Refused: []RefusalReservation{{Seq: 6, Notice: "edge"}, {Seq: 7, Notice: "gone"}}}
 		facts := MailboxRecoveryFacts{MailboxID: "new", Parts: parts, Gap: Gap{Kind: "lost", MailboxID: "new", Session: "a", Since: 100}}
 		got := RecoverMailbox(record, facts)
-		if !got.Write || got.Record.Place.Seq != 6 || got.Record.OthersPlace.Seq != 6 || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{6, "edge"}}) {
+		if !got.Write || got.Record.Place.Seq != 6 || got.Record.OthersPlace.Seq != 6 || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{Seq: 6, Notice: "edge"}}) {
 			t.Fatalf("did not use both proven boundaries: %+v", got)
 		}
 		facts.Parts[1].Before = "another"
@@ -190,10 +190,10 @@ func TestTwoMailboxRecoveryPartsUseTheirLowestProvenBoundary(t *testing.T) {
 }
 
 func TestAnUnchangedMailboxPartCapsNothing(t *testing.T) {
-	record := MailboxNumbers{MailboxID: "store.same-loss", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100}, Refused: []RefusalReservation{{8, "kept"}, {9, "gone"}}}
+	record := MailboxNumbers{MailboxID: "store.same-loss", Place: Position{12, "l", 90}, OthersPlace: Position{14, "l", 100}, Refused: []RefusalReservation{{Seq: 8, Notice: "kept"}, {Seq: 9, Notice: "gone"}}}
 	facts := MailboxRecoveryFacts{MailboxID: "recovered.same-loss", Parts: []MailboxRecoveryPart{{"store", "store", 8}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "recovered.same-loss", Since: 100}}
 	got := RecoverMailbox(record, facts)
-	if !got.Write || got.Record.Place.Seq != 8 || got.Record.OthersPlace.Seq != 8 || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{8, "kept"}}) {
+	if !got.Write || got.Record.Place.Seq != 8 || got.Record.OthersPlace.Seq != 8 || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{Seq: 8, Notice: "kept"}}) {
 		t.Fatalf("the unchanged loss part capped the store recovery: %+v", got)
 	}
 	facts.MailboxID = "store.new-loss"

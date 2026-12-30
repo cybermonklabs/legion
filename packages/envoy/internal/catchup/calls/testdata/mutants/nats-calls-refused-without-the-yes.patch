@@ -1,0 +1,14 @@
+# nats-calls-refused-without-the-yes: a refusal counts the copy that another replica has refused
+# package: ./internal/catchup/calls/
+# must fail: TestACopyCountsOnceWhereTwoReplicasWriteTheSame
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -119,7 +119,7 @@
+ 		return "", err
+ 	}
+ 	decision.Reservations[len(decision.Reservations)-1].Told = true
+-	if at, err = c.keep(ctx, at, decision.Reservations); err == nil && at.Wrote {
++	if at, err = c.keep(ctx, at, decision.Reservations); err == nil {
+ 		c.settings.Copies(Rejected, 1)
+ 	}
+ 	return native.SessionRefuseStatusRefused, nil

@@ -126,6 +126,27 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.Equal(t, empty, again)
 }
 
+func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
+	const told = `[{"seq":45,"notice":"` + notice + `","future":6},{"seq":60,"notice":"` + notice + `","told":true}]`
+	stored := record(t, with(t, fullRecord, fields{"refused": told}))
+	numbers, err := forms.Numbers("ses_a", stored)
+	require.NoError(t, err)
+	judge := func(seq uint64) string {
+		return mailrules.JudgeRefusal(mailrules.RefusalFacts{
+			MailboxID: numbers.MailboxID, Session: "ses_a", Read: true, Place: numbers.Place.Seq, Newest: 60, CopyState: "unread", Reservations: numbers.Refused,
+		}, "m-1", seq, notice).Status
+	}
+	require.Equal(t, "refused", judge(60))
+	require.Equal(t, "reserved", judge(45))
+
+	numbers.Refused[0].Told = true
+	require.NoError(t, forms.PutNumbers(&stored, numbers))
+	require.JSONEq(t, with(t, fullRecord, fields{"refused": `[{"seq":45,"notice":"` + notice + `","told":true,"future":6},{"seq":60,"notice":"` + notice + `","told":true}]`}), recordText(t, stored))
+	numbers, err = forms.Numbers("ses_a", record(t, recordText(t, stored)))
+	require.NoError(t, err)
+	require.Equal(t, "refused", judge(45))
+}
+
 func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)
@@ -157,6 +178,34 @@ func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
 	numbers.Place = gone(0, 0)
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, body, recordText(t, stored))
+}
+
+func TestANameLeavesTheRecordByTheRuleOfTwoLooks(t *testing.T) {
+	const first = int64(1_798_525_300_010)
+	stored := record(t, with(t, fullRecord, fields{"unfinished": `["ses_c","ses_d","ses_e"]`}))
+	untouched := recordText(t, stored)
+	says := func(unfinished, leaving string) {
+		t.Helper()
+		require.JSONEq(t, with(t, fullRecord, fields{"unfinished": unfinished, "leaving": leaving}), recordText(t, stored))
+	}
+	require.False(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_c": false, "ses_d": false}, first))
+	require.Equal(t, untouched, recordText(t, stored))
+
+	look := map[string]bool{"ses_c": true, "ses_d": false, "ses_e": true}
+	read := stored
+	require.True(t, forms.LeaveUnfinished(&stored, look, first))
+	says(`["ses_c","ses_d","ses_e"]`, `{"since":1798525300010,"at":[0,2]}`)
+	require.Equal(t, untouched, recordText(t, read), "the record that was read stays as it was")
+	require.False(t, forms.LeaveUnfinished(&stored, look, first+59_999))
+
+	stored = record(t, with(t, recordText(t, stored), fields{"leaving": `{"since":1798525300010,"at":[0,2],"future":16}`}))
+	forms.PutUnfinished(&stored, []string{"ses_c", "ses_f"})
+	says(`["ses_c","ses_d","ses_e","ses_f"]`, `{"since":1798525300010,"at":[2],"future":16}`)
+
+	require.True(t, forms.LeaveUnfinished(&stored, look, first+60_000))
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525360010,"at":[0]}`)
+	forms.PutUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_c","ses_d","ses_f"]`, "")
 }
 
 func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {

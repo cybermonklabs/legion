@@ -1,0 +1,14 @@
+# nats-chains-no-answer-counts-as-a-try: a refused get counts as an answer that nothing stands there.
+# package: ./internal/catchup/chains/
+# must fail: TestNoAnswerAsksNobody
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -79,7 +79,7 @@
+ 		if err == nil {
+ 			return readAs(session, value)
+ 		}
+-		if !errors.Is(err, bus.ErrNoMessage) {
++		if !errors.Is(err, bus.ErrNoMessage) && ctx.Err() != nil {
+ 			break
+ 		}
+ 		if try == missTries {

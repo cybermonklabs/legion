@@ -50,14 +50,32 @@ const (
 var benchScope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
 
 type fakeCalls struct {
-	list   func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
-	stands func(session string) (native.HeartbeatMail, error)
-	asked  atomic.Int64
+	list    func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
+	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
+	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
+	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	stands  func(session string) (native.HeartbeatMail, error)
+	asked   atomic.Int64
 }
 
 func (f *fakeCalls) List(ctx context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	f.asked.Add(1)
 	return f.list(caller, request, func() error { return writePresence(ctx) })
+}
+
+func (f *fakeCalls) Mail(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
+	f.asked.Add(1)
+	return f.mail(caller, request)
+}
+
+func (f *fakeCalls) Receipt(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
+	f.asked.Add(1)
+	return f.receipt(caller, request)
+}
+
+func (f *fakeCalls) Refuse(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+	f.asked.Add(1)
+	return f.refuse(caller, request)
 }
 
 func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
@@ -76,6 +94,7 @@ type benchWith struct {
 	grant    *natsgrant.Permissions
 	prepare  func(*catchup.Service)
 	notReady string
+	asksEnd  bool
 }
 
 type bench struct {
@@ -124,6 +143,9 @@ func startBench(t *testing.T, with benchWith) *bench {
 
 	b.service = catchup.New(catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
+	if !with.asksEnd {
+		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
+	}
 	b.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	if with.prepare != nil {
 		with.prepare(b.service)
@@ -408,8 +430,8 @@ func TestCallsThatTheClientDropsAreCounted(t *testing.T) {
 		return listEnded, nil
 	}}})
 	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	release := b.service.FillCalls()
-	dropped, err := b.service.CallsPending(1)
+	release := b.service.FillCalls(native.SessionCallVerbList)
+	dropped, err := b.service.CallsPending(native.SessionCallVerbList, 1)
 	require.NoError(t, err)
 	const sent = 8
 	for range sent {

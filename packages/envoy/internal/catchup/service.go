@@ -1,9 +1,13 @@
 // Package catchup is Envoy's read service. A session of the native path stores nothing itself: it sends
-// a heartbeat for each of its processes, and the service writes the process's presence and answers. With
-// the call list it says what it follows, and a heartbeat with mail hears what mail is new.
+// a heartbeat for each of its processes, and the service writes the process's presence and answers. By
+// the call list a session says what it follows, by mail it gets what it lacks, by receipt it says how far
+// all is handled, and by refuse that its host can never take a copy. A heartbeat with mail hears what is new.
 //
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
 // store. The storage one reads and writes, and can answer nobody.
+//
+// A page of mail goes out only on the two connections on which it was judged, and only while the service
+// knows that the answering one ends when its sign-in says. So no page outlives the login that asked for it.
 //
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
@@ -29,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -74,8 +79,9 @@ type Service struct {
 	wave          chan struct{}
 
 	newGate    func(connections ...func() *nats.Conn) *bus.HubGate
+	askEnd     func(l *login) (left time.Duration, err error)
 	calls      sessionCalls
-	callPlaces chan struct{}
+	served     []servedCall
 	mailPlaces chan struct{}
 	keeper     *lists.Keeper
 	wanted     *duties.Wanted
@@ -123,15 +129,16 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		inside:        make(chan struct{}, requestsAtOnce),
 		places:        make(chan struct{}, writesAtOnce),
 		requestPlaces: stores.NewPlaces(),
-		callPlaces:    make(chan struct{}, callsAtOnce),
 		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,
+		askEnd:        askEnd,
 		said:          map[string]said{},
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
 	s.series = newSeries(s)
+	s.served = s.servedCalls()
 	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
 		return bus.NewHubGate(natsversion.ServiceCatchUp, connections...)
 	}
@@ -141,6 +148,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	})
 	s.calls = calls.New(calls.Settings{
 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c), MayFollow: mayFollow, Found: s.found,
+		Walker: &chains.Walker{Clock: c}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 	})
 	return s
 }

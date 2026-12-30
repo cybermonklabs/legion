@@ -1378,8 +1378,8 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`, `internal/catchup/stores`, `internal/catchup`, `internal/catchup/calls`, `internal/catchup/duties`, `internal/catchup/forms`, `internal/catchup/lists`, `internal/catchup/topics`, `internal/visible`,
-`infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`, `internal/catchup/stores`, `internal/catchup`, `internal/catchup/calls`, `internal/catchup/chains`, `internal/catchup/copies`, `internal/catchup/duties`, `internal/catchup/forms`, `internal/catchup/lists`, `internal/catchup/topics`, `internal/visible`,
+`listenerwire/native`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1425,6 +1425,8 @@ Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the scr
 It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
 No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
 The test binaries of the packages under `./internal/catchup/` are built with the tags `natslive` and `testhooks`, since many of their defects show only on a real server.
+So is that of `./listenerwire/native/`, since the tests that read the examples shared with TypeScript stand behind `natslive`.
+Those examples come from this checkout: the script links its `packages/contracts` into each of the two trees.
 The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.
 They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
 Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the package's other mutants still run.
