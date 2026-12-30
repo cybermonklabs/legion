@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 from io import BytesIO
@@ -91,6 +92,70 @@ def prepare(args):
         **base_input,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
+
+
+def recorded_steps(variable):
+    """The outcome of each step of the job that GitHub named in `variable`, or None when it holds no map.
+
+    GitHub writes the steps context as a map of step id to a record with `outcome` and `conclusion`.
+    A step that did not run is absent from it. Nothing here may raise: a stop record that fails to
+    write leaves a cancelled job with no account of itself.
+    """
+    try:
+        context = json.loads(os.environ.get(variable) or "{}")
+    except ValueError:
+        return None
+    if not isinstance(context, dict):
+        return None
+    return {
+        name: {"outcome": step.get("outcome"), "conclusion": step.get("conclusion")}
+        for name, step in context.items() if isinstance(step, dict)
+    }
+
+
+def stopped(args):
+    """Record why the job stopped, what had run and what evidence it had reached.
+
+    A cancelled job reaches no verdict, and `collect` refuses a request whose `request.json` the job
+    never wrote. This record is what the run leaves instead, and the upload step needs it to find a
+    file at all. The draft is staged outside the uploaded directory and renamed into place, so the
+    upload takes a whole record or none; when the write fails, `stop-reason.txt`, which the workflow
+    writes first, is the record.
+    """
+    args.output.mkdir(parents=True, exist_ok=True)
+    files = []
+    for item in sorted(args.output.iterdir()):
+        try:
+            size = item.stat().st_size if item.is_file() else None
+        except OSError:
+            size = None
+        files.append({"name": item.name, "bytes": size})
+    steps = recorded_steps(args.steps_env)
+    record = {
+        "reason": args.reason,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "job": os.environ.get("GITHUB_JOB", ""),
+        "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
+        **({"base_sha": args.base_sha} if args.base_sha else {}),
+        "request_id": args.request_id, "labels": args.labels.split(), "evidence": args.evidence,
+        "steps": steps, "evidence_files": files,
+    }
+    record_path = args.output / "stop-reason.json"
+    draft = args.output.parent / "stop-reason.json.part"
+    try:
+        write_json(draft, record)
+        os.replace(draft, record_path)
+    except OSError:
+        draft.unlink(missing_ok=True)
+        raise
+    ran = sorted(name for name, step in (steps or {}).items() if step["conclusion"] != "skipped")
+    skipped = sorted(name for name, step in (steps or {}).items() if step["conclusion"] == "skipped")
+    print(f"Stopped: {args.reason}. Steps that ran: {', '.join(ran) if ran else 'none'}.")
+    if skipped:
+        print(f"Steps the job skipped: {', '.join(skipped)}.")
+    print(f"Evidence reached: {', '.join(item['name'] for item in files) if files else 'none'}.")
 
 
 def request_at(output):
@@ -291,18 +356,19 @@ def launch_bazel_test(args, command):
     return status
 
 
-def generated_wrapper(root):
-    suites = list(root)
-    if root.tag != "testsuites" or len(suites) != 1 or suites[0].tag != "testsuite":
-        return False
-    suite = suites[0]
+def wrapper_suite(suite):
     cases = [child for child in suite if child.tag == "testcase"]
     outputs = [child for child in suite if child.tag == "system-out"]
     return (
-        len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
+        suite.tag == "testsuite" and len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
         and cases[0].get("name") == suite.get("name")
         and (outputs[0].text or "").lstrip().startswith(GENERATED_LOG_MARKER)
     )
+
+
+def generated_wrapper(root):
+    suites = list(root)
+    return root.tag == "testsuites" and len(suites) == 1 and wrapper_suite(suites[0])
 
 
 def report_root(path):
@@ -319,27 +385,68 @@ def xml_skip_cases(root):
     ]
 
 
+def suite_cases(root):
+    cases = []
+    suites = [root]
+    while suites:
+        suite = suites.pop()
+        for child in suite:
+            if child.tag in {"testsuite", "testsuites"}:
+                suites.append(child)
+            elif child.tag == "testcase" and suite.tag == "testsuite":
+                cases.append(child)
+    if len(cases) != len(list(root.iter("testcase"))):
+        raise ValueError("test.xml has a test case outside a suite")
+    marked = any(
+        [(child.get("name"), "classname" in child.attrib) for child in suite if child.tag == "testcase"]
+        == [(suite.get("name"), False)]
+        and any(child.tag == "system-out" and GENERATED_LOG_MARKER in (child.text or "") for child in suite)
+        for suite in root.iter("testsuite")
+    )
+    if marked and not (generated_wrapper(root) or wrapper_suite(root)):
+        raise ValueError("test.xml mixes a Bazel-generated wrapper with other suites")
+    return cases
+
+
+def skipped_cases(root):
+    cases = [case for case in root.iter("testcase") if case.find("skipped") is not None]
+    if sum(len(case.findall("skipped")) for case in cases) != len(list(root.iter("skipped"))):
+        raise ValueError("test.xml declares a skip outside a test case")
+    return cases
+
+
 def validate_report(root):
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
-    cases = list(root.iter("testcase"))
+    cases = suite_cases(root)
     if not cases:
         raise ValueError("test.xml has no test cases")
+    skipped = skipped_cases(root)
     for node in root.iter():
-        if node.tag in {"skipped", "failure", "error"}:
+        if node.tag in {"failure", "error"}:
             raise ValueError(f"test.xml contains a {node.tag} case")
         if node.tag in {"testsuite", "testsuites"}:
-            for attribute in ("skipped", "disabled", "failures", "errors"):
+            for attribute in ("disabled", "failures", "errors"):
                 if int(node.get(attribute, "0")) != 0:
                     raise ValueError(f"test.xml reports {attribute} cases")
+            if "skipped" in node.attrib and int(node.attrib["skipped"]) != sum(
+                case.find("skipped") is not None for case in node.iter("testcase")
+            ):
+                raise ValueError("test.xml skip count does not match the skips its cases declare")
             if "tests" in node.attrib and int(node.attrib["tests"]) != len(list(node.iter("testcase"))):
                 raise ValueError("test.xml case count does not match its declared tests")
         if node.tag == "testcase":
             if not node.get("name"):
                 raise ValueError("test.xml contains an unnamed case")
-            if node.get("status", "run") not in {"run", "passed"} or node.get("result", "completed") not in {"completed", "passed"}:
+            declares_skip = node.find("skipped") is not None
+            statuses = {"run", "notrun", "skipped"} if declares_skip else {"run", "passed"}
+            results = {"completed", "skipped"} if declares_skip else {"completed", "passed"}
+            if node.get("status", "run") not in statuses or node.get("result", "completed") not in results:
                 raise ValueError("test.xml contains a case that did not run")
-    return len(cases), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
+    ran = len(cases) - len(skipped)
+    if not ran:
+        raise ValueError("test.xml reports only skipped cases")
+    return ran, len(skipped), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
 
 
 def canonical(label):
@@ -456,6 +563,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     events_path.write_text("".join(json.dumps(event) + "\n" for event in events))
     running = set()
     passed = set()
+    skipped = set()
     terminal = None
     for event in events:
         action = event.get("Action")
@@ -465,7 +573,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         if terminal is not None:
             raise ValueError("Go events follow the package result")
         if action == "run" and test:
-            if test in running or test in passed:
+            if test in running or test in passed or test in skipped:
                 raise ValueError(f"Go case ran more than once: {test}")
             running.add(test)
         if action in {"pass", "fail", "skip"}:
@@ -474,7 +582,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
                     raise ValueError(f"non-passing Go package: {action}")
                 terminal = action
             else:
-                if action != "pass":
+                if action == "fail":
                     raise ValueError(f"non-passing Go case {test}: {action}")
                 elapsed = event.get("Elapsed")
                 if type(elapsed) not in {int, float} or not math.isfinite(elapsed) or elapsed < 0:
@@ -482,14 +590,16 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
                 if test not in running:
                     raise ValueError(f"Go case result has no run: {test}")
                 running.remove(test)
-                passed.add(test)
+                (passed if action == "pass" else skipped).add(test)
     if running:
         raise ValueError("unfinished Go cases: " + ", ".join(sorted(running)))
     if not passed or terminal != "pass":
         raise ValueError("no completed Go cases or package result")
-    if set(names) != passed:
-        raise ValueError("native XML cases do not match passing Go events")
-    return len(passed), events_path
+    if set(names) != passed | skipped:
+        raise ValueError("native XML cases do not match the Go events")
+    if {case.get("name") for case in skipped_cases(root)} != skipped:
+        raise ValueError("native XML skips do not match the Go events")
+    return len(passed), len(skipped), events_path
 
 
 def diagnostic_path(relative):
@@ -857,6 +967,9 @@ def attempt_lines(label, summary, attempts, records):
     def number(value):
         return value if type(value) is int and 1 <= value <= INT32_MAX else "UNKNOWN"
 
+    def count(value):
+        return value if type(value) is int and 0 <= value <= INT32_MAX else "UNKNOWN"
+
     def known(value, words):
         return value if value in words else "UNKNOWN"
 
@@ -866,6 +979,7 @@ def attempt_lines(label, summary, attempts, records):
     runs = number(summary.get("runCount", 1)) if summary else "UNKNOWN"
     shards = max(1, summary.get("shardCount", 0)) if summary else "UNKNOWN"
     cases = {(record["run"], record["shard"], record["attempt"]): record["cases"] for record in records}
+    skips = {(record["run"], record["shard"], record["attempt"]): record.get("skipped") for record in records}
     lines = []
     found = set()
     for identity, result in attempts:
@@ -877,7 +991,8 @@ def attempt_lines(label, summary, attempts, records):
             f"status={known(result.get('status'), TEST_STATUSES)} "
             f"strategy={known((execution or {}).get('strategy'), STRATEGIES)} "
             f"cached_locally={flag(result, 'cachedLocally')} cached_remotely={flag(execution, 'cachedRemotely')} "
-            f"cases={number(cases.get((run, shard, attempt)))}"
+            f"cases={number(cases.get((run, shard, attempt)))} "
+            f"skipped={count(skips.get((run, shard, attempt)))}"
         )
     if "UNKNOWN" in (runs, shards):
         lines.append(f"missing {label} results=UNKNOWN")
@@ -1137,6 +1252,7 @@ def collect(args):
     errors = []
     execution_errors = []
     counts = {}
+    skips = {}
     diagnostic_errors = []
     evidence = {}
     xml_skips = []
@@ -1409,12 +1525,13 @@ def collect(args):
                                 "label": label, "run": run_number, "shard": shard, "attempt": attempt,
                                 "report": report.relative_to(args.output).as_posix(), "cases": skipped,
                             })
-                        cases, provenance = validate_report(root)
+                        cases, declared_skips, provenance = validate_report(root)
                         record = {
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
-                            "cases": None, "nested_case_completeness": "unknown",
+                            "cases": None, "skipped": declared_skips, "nested_case_completeness": "unknown",
                         }
                         evidence.setdefault(label, []).append(record)
+                        skips[label] = skips.get(label, 0) + declared_skips
                         if provenance == "test_xml" and request["evidence"] == "target-exit":
                             candidates.setdefault(label, []).append((record, {
                                 "cases": cases, "nested_case_completeness": "reported",
@@ -1429,10 +1546,12 @@ def collect(args):
                 if reports.keys() != {"test.log", "test.xml"}:
                     continue
                 try:
-                    cases, events_path = bind_go_cases(
+                    cases, go_skips, events_path = bind_go_cases(
                         args.tested_checkout, label, destination, identity, result, producers[label],
                         configured, completed, started,
                     )
+                    if go_skips != record["skipped"]:
+                        raise ValueError("native Go skips do not match the report")
                     candidates.setdefault(label, []).append((record, {
                         "cases": cases, "provenance": "go_test2json_and_xml",
                         "nested_case_completeness": "verified", "native": producers[label]["native"],
@@ -1483,7 +1602,7 @@ def collect(args):
         "bazel_step_outcome": step_outcome,
         "bazel_step_outcome_raw": raw_outcome, "replay": args.replay,
         "execution_status": execution_status, "certification_status": certification_status,
-        "xml_skips": xml_skips,
+        "xml_skips": xml_skips, "skipped_cases": skips,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
         "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
@@ -1499,6 +1618,9 @@ def collect(args):
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
     level = "native Go case" if request["evidence"] == "go-cases" else "target exit"
     print(f"Verified passing {level} evidence for {len(request['labels'])} exact test labels.")
+    declared = [f"{label}={skips[label]}" for label in request["labels"] if skips.get(label)]
+    if declared:
+        print("Cases the tests themselves declared as skipped: " + ", ".join(declared))
     if wrappers:
         print("No nested case evidence (Bazel-generated wrapper reports only): " + ", ".join(wrappers))
 
@@ -1521,11 +1643,23 @@ def main():
     outcome.add_argument("--bazel-step-outcome", help="outcome of the GitHub Actions step that ran Bazel")
     outcome.add_argument("--replay", action="store_true", help="replay saved evidence into replay-proof.json")
     commands.add_parser("cache")
+    stopped_parser = commands.add_parser("stopped")
+    stopped_parser.add_argument("--reason", required=True, help="why the job stopped, such as cancelled")
+    stopped_parser.add_argument("--steps-env", required=True, help="name of the variable holding GitHub's steps context")
+    stopped_parser.add_argument("--workflow-sha", default="")
+    stopped_parser.add_argument("--tested-sha", default="")
+    stopped_parser.add_argument("--base-sha", default="")
+    stopped_parser.add_argument("--labels", default="")
+    stopped_parser.add_argument("--request-id", default="")
+    stopped_parser.add_argument("--evidence", default="")
     for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base, "run": run, "collect": collect}[args.command](args)
+        {
+            "prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base,
+            "run": run, "collect": collect, "stopped": stopped,
+        }[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1
