@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -428,8 +430,29 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 }
 
-func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheSearchUpkeepTables(t *testing.T) {
 	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaInVersionOrder(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+	t.Helper()
+	historyOf := map[string]string{}
 	headColumns := []string{
 		"commit_keys_head",
 		"commit_keys_base",
@@ -456,9 +479,10 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	for _, history := range []struct {
 		name string
+		test func(*testing.T)
 		open func(*testing.T) *Store
 	}{
-		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+		{name: "deployed cutover before the search upkeep tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheSearchUpkeepTables, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > searchUpkeepLastVersion && version <= readerGrantVersion
@@ -470,7 +494,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "fresh version order", open: func(t *testing.T) *Store {
+		{name: "fresh version order", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaInVersionOrder, open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
 			applyAbove(t, st, migratedTemplates.migrations(t), before, migrationBefore(t, readerTaskRunStartsGrantVersion))
@@ -515,7 +539,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "deployed cutover late", open: func(t *testing.T) *Store {
+		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
@@ -580,7 +604,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "deployed cutover before the issue-list tables", open: func(t *testing.T) *Store {
+		{name: "deployed cutover before the issue-list tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, issueListVersions[0]))
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version < readerIssueListGrantVersion && !slices.Contains(issueListVersions, version)
@@ -620,6 +644,21 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			return st
 		}},
 	} {
+		if history.test == nil {
+			t.Fatalf("the history %q names no test of its own", history.name)
+		}
+		test := runtime.FuncForPC(reflect.ValueOf(history.test).Pointer()).Name()
+		test = test[strings.LastIndex(test, ".")+1:]
+		if !strings.HasPrefix(test, "TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema") {
+			t.Fatalf("the history %q names %s, which runs no history of this list", history.name, test)
+		}
+		if other, taken := historyOf[test]; taken {
+			t.Fatalf("the histories %q and %q both name %s", other, history.name, test)
+		}
+		historyOf[test] = history.name
+		if test != t.Name() {
+			continue
+		}
 		t.Run(history.name, func(t *testing.T) {
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
@@ -780,6 +819,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Errorf("control: census found readable credentials %v, want agent_tokens.token_hash alone", got)
 			}
 		})
+	}
+	if historyOf[t.Name()] == "" {
+		t.Fatal("no history names this test")
 	}
 }
 
