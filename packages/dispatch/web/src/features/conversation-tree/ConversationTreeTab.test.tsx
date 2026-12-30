@@ -14,6 +14,7 @@ import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
+  ConversationNode,
   ConversationPage,
   NodeOperation,
   NodeOperationResult,
@@ -693,6 +694,43 @@ test("while a row is open, Contents marks that row, or the nearest entry above a
   });
 });
 
+test("with more than three levels above the open row, the breadcrumb shows the first post, … and the two levels just above the row; … shows every level in its place and hands a key press's focus to the second level", async () => {
+  const words = (level: number) => `Level ${level} of the chain.`;
+  const levels: ConversationNode[] = [];
+  for (const level of [1, 2, 3, 4, 5, 6]) {
+    levels.push(
+      treeNode(
+        { id: `c-level-${level}`, kind: "comment", text: words(level) },
+        levels.at(-1) ?? null
+      )
+    );
+  }
+  const given = server(samplePage({ nodes: levels }));
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row("comment/c-level-6"));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()).toEqual(["comment/c-level-6"]));
+    expect(crumbs()).toEqual([TREE_WORDS.wholeTree, words(1), words(4), words(5)]);
+    expect(crumbHere()).toBe(words(6));
+    const between = document.querySelector<HTMLElement>("[data-tree-crumbs-between]");
+    expect(between?.getAttribute("aria-label")).toBe(TREE_WORDS.crumbsBetween(2));
+    expect(between?.tabIndex).toBe(0);
+
+    act(() => between?.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(crumbs()).toEqual([TREE_WORDS.wholeTree, ...[1, 2, 3, 4, 5].map(words)])
+    );
+    expect(document.querySelector("[data-tree-crumbs-between]")).toBeNull();
+    expect(document.activeElement?.textContent).toBe(words(2));
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(drawnRows()).toEqual([2, 3, 4, 5, 6].map((level) => `comment/c-level-${level}`))
+    );
+    expect(crumbs()).toEqual([TREE_WORDS.wholeTree, words(1)]);
+    expect(document.querySelector("[data-tree-crumbs-between]")).toBeNull();
+  });
+});
 test("n moves to the next proposal that waits, q to the next open question, and each says so when there is none", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {

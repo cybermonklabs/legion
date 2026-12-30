@@ -48,3 +48,19 @@ export function crumbTrail(tree: AssembledTree, zoom: string | null): readonly C
   }
   return [{ id: null, words: TREE_WORDS.wholeTree }, ...above];
 }
+
+/** The steps the breadcrumb draws on its line: those before "…", those "…" stands for, and those
+    after it. */
+export interface CrumbLine {
+  readonly first: readonly Crumb[];
+  readonly between: readonly Crumb[];
+  readonly near: readonly Crumb[];
+}
+
+/** With more than three levels above the open row the line draws the whole tree and the first
+    post, then "…" for the levels between, then the two levels just above the row; once the reader
+    opens "…", every level. */
+export function crumbLine(trail: readonly Crumb[], opened: boolean): CrumbLine {
+  if (opened || trail.length <= 4) return { between: [], first: trail, near: [] };
+  return { between: trail.slice(2, -2), first: trail.slice(0, 2), near: trail.slice(-2) };
+}
