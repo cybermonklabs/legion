@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
@@ -187,7 +191,22 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	w := copyRuntime(t, pool, &copyBoard{workflows: map[string]dispatch.WorkflowSnapshot{root: {Issue: root, Project: "CAPTURE",
+		Revision: 4, Open: true, Status: "in_progress", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(root, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}}}, 1)
+	var readsMu sync.Mutex
+	reads := map[string]int{}
+	w.admission.UseTaskReader(func(key string) {
+		readsMu.Lock()
+		defer readsMu.Unlock()
+		reads[key]++
+	})
+	readsOf := func(key string) int {
+		readsMu.Lock()
+		defer readsMu.Unlock()
+		return reads[key]
+	}
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
@@ -200,23 +219,85 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
+	state := func(when string) {
+		t.Helper()
+		recorded, err := w.recordedIssue(ctx, root)
+		if err != nil || recorded == nil {
+			t.Fatalf("read %s: %#v, %v", root, recorded, err)
+		}
+		reserved, err := store.ReadOnly(ctx, pool, "read the reservations", w.records.SlotReservations)
+		if err != nil {
+			t.Fatalf("read the reservations: %v", err)
+		}
+		t.Logf("%s: %s phase %s released %t seq %d; slots %v; reservations %+v; reads %d", when, root, recorded.Phase,
+			recorded.ReleasedForWaitAt != nil, recorded.LastDispatchSeq, tickSlotted(t, pool), reserved, readsOf(root))
+	}
+	applyReadCopyFact(t, w, root, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	state("after the approval's pass")
+	settleReadCopyFacts(t, w, root)
+	state("after the approval's settle")
 
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
+	applyReadCopyFact(t, w, root, "controller", "tick", intake.ControllerTick{})
+	settleReadCopyFacts(t, w, root)
+	state("after the tick")
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
 		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
 	}
+	if got := readsOf(root); got != 0 {
+		t.Fatalf("reads of %s's tasks before %s moved = %d, want none: %s, open under it in the copy, holds its first phase", root, child, got, child)
+	}
 
-	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
+	applyReadCopyFact(t, w, root, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
 		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, elsewhere)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
+	state("after the move's pass")
 
 	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
 		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
 	}
+	moveReads := readsOf(root)
+	settleReadCopyFacts(t, w, root)
+	state("after the move's settle")
+	if moveReads != 1 {
+		t.Fatalf("reads of %s's tasks that the event moving %s asked = %d, want one: that event's own admission pass reads %s under %s",
+			root, child, moveReads, child, elsewhere)
+	}
+	startFirstPhaseOf(t, pool, w.engine, root)
 	if got := recordedPhase(t, w, root); got != phase.Planning {
-		t.Fatalf("%s after the event that moved %s = %s, want it planning: that event's own admission pass reads %s under %s",
-			root, child, got, child, elsewhere)
+		t.Fatalf("%s after the read of its tasks = %s, want it planning", root, got)
+	}
+}
+
+func applyReadCopyFact(t *testing.T, w *workflowRuntime, read, source, id string, fact intake.Fact) {
+	t.Helper()
+	result, err := intake.ApplyFact(w.admission.ReadTaskAdmission(context.Background(), []string{read}), w.pool, source, id, fact, w.handlers...)
+	if err != nil {
+		t.Fatalf("apply %s: %v", id, err)
+	}
+	if result.Refusal != nil {
+		t.Fatalf("apply %s: refused %#v", id, result.Refusal)
+	}
+}
+
+func settleReadCopyFacts(t *testing.T, w *workflowRuntime, read string) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := payOwedPasses(w.admission.ReadTaskAdmission(ctx, []string{read}), w.pool, w.handlers...); err != nil {
+		t.Fatal(err)
+	}
+	if err := testrank.Answer(w.admission.ReadTaskAdmission(ctx, []string{read}), w.pool, w.admission,
+		func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
+			requestedAt := time.Now()
+			answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
+			if err != nil {
+				return nil, err
+			}
+			if answer.Decision == nil {
+				return nil, fmt.Errorf("no decision in %+v", answer)
+			}
+			return rankDecisionFromDispatch(answer.Decision, requestedAt), nil
+		}, w.handlers...); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -242,8 +323,9 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 type copyBoard struct {
-	listing []map[string]any
-	issues  map[string]map[string]any
+	listing   []map[string]any
+	issues    map[string]map[string]any
+	workflows map[string]dispatch.WorkflowSnapshot
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
@@ -256,6 +338,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
 		}
 		var body any
+		snapshot, read := b.workflows[strings.TrimSuffix(key, "/workflow")]
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
@@ -264,6 +347,8 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && read:
+			body = snapshot
 		case r.Method == http.MethodPatch && !v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
