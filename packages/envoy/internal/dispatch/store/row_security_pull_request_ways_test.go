@@ -150,7 +150,7 @@ func TestTheCheckOfTheItemsFindsAWriteThatNoItemTook(t *testing.T) {
 	seedItemHead(t, database, 1, "first", "KEYCASE-1", "title_body")
 	apart := func(want ...string) {
 		t.Helper()
-		found, err := database.ItemsApartFromTheirSourcesForTest(t.Context())
+		found, err := database.itemsApartFromTheirSources(t.Context())
 		if err != nil || !slices.Equal(found, want) {
 			t.Errorf("the check finds %q (%v), want %q", found, err, want)
 		}

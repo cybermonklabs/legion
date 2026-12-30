@@ -94,7 +94,7 @@ func TestNoWriterGivesARowOtherProtectionThanItsSources(t *testing.T) {
 			if rowSecurityKeyRows(t, database, []string{unguarded})[unguarded] == stamped[unguarded] {
 				t.Errorf("control: forged keys of %s without its stamp left its rows as they were, so the writes above forged nothing", unguarded)
 			}
-			if found, err := database.MisKeyedRowsForTest(t.Context(), unguarded); err != nil || len(found) == 0 {
+			if found, err := database.misKeyedRows(t.Context(), unguarded); err != nil || len(found) == 0 {
 				t.Errorf("control: forged keys of %s without its stamp are found %q (%v), want them found", unguarded, found, err)
 			}
 		})
