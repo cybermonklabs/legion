@@ -2,7 +2,10 @@ kind: Added
 body: >-
   The daemon also reads its own project's private subjects: issue events, project updates,
   access changes and listener wakes published under `private.<KEY>.`, where `<KEY>` is its project's key. It handles
-  them as it handles their public forms.
+  them as it handles their public forms. Do not go back to an earlier build while the project is private. An earlier
+  build sets the daemon's filters back to the public subjects, and its place in the stream then moves past private
+  messages that it never read. A later step forward does not bring them back. If it happened, start the daemon anew:
+  it lists every issue at its start.
 time: 2026-12-30T12:00:00Z
 custom:
     Issue: own-private-subjects
