@@ -1,0 +1,303 @@
+package clikit
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+// Program adds help, completion and exit handling to a single Cobra tree.
+type Program struct {
+	Root        *cobra.Command
+	Version     string
+	Build       any
+	Environment string
+	OutputHelp  string
+	Settings    *Settings
+	Before      func([]string) (*cobra.Command, error)
+	GroupError  func(*cobra.Command, []string) error
+	decls       map[*cobra.Command]Declaration
+	prepared    bool
+}
+
+// Declare registers metadata for a command already in the tree or about to be added to it.
+func (p *Program) Declare(cmd *cobra.Command, decl Declaration) {
+	if p.decls == nil {
+		p.decls = map[*cobra.Command]Declaration{}
+	}
+	p.decls[cmd] = decl
+	for name, detail := range decl.Flags {
+		if len(detail.Values) > 0 {
+			_ = cmd.RegisterFlagCompletionFunc(name, cobra.FixedCompletions(detail.Values, cobra.ShellCompDirectiveNoFileComp))
+		}
+	}
+}
+
+// Prepare adds help and completion and connects the validation hooks. It does not read settings.
+// Call it after registering commands and setting the root's output streams.
+func (p *Program) Prepare() {
+	if p.prepared {
+		return
+	}
+	p.prepared = true
+	root := p.Root
+	root.SilenceErrors, root.SilenceUsage = true, true
+	root.Version = p.Version
+	root.SetVersionTemplate("{{.Name}} {{.Version}}\n")
+	root.InitDefaultVersionFlag()
+	root.SetFlagErrorFunc(p.flagError)
+	root.SetHelpCommand(p.helpCommand())
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	root.SetHelpFunc(p.help)
+	walk(root, func(cmd *cobra.Command) {
+		cmd.InitDefaultHelpFlag()
+		d, declared := p.decls[cmd]
+		if declared {
+			p.installLeaf(cmd, d)
+			return
+		}
+		if cmd == root || cmd.HasSubCommands() {
+			cmd.Args = p.groupArgs
+			cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+			return
+		}
+		if cmd.Parent().Name() == "completion" && cmd.Parent().Parent() == root {
+			cmd.Args = func(_ *cobra.Command, args []string) error {
+				if len(args) != 0 {
+					return Usage("A shell command takes no arguments.")
+				}
+				return nil
+			}
+		}
+	})
+}
+
+func (p *Program) installLeaf(cmd *cobra.Command, d Declaration) {
+	args, run := cmd.Args, cmd.RunE
+	cmd.Args = func(cmd *cobra.Command, words []string) error {
+		var problems []string
+		if err := operandError(cmd, words, d.Arguments); err != nil {
+			problems = append(problems, err.Problem.Problems...)
+		}
+		if flag := cmd.Flag("fields"); flag != nil {
+			if err := ValidateFields(flag.Value.String(), d.Fields); err != nil {
+				problems = append(problems, problemFor(err).Problem.Problems...)
+			}
+		}
+		if args != nil {
+			if err := args(cmd, words); err != nil {
+				var refusal *CommandError
+				if !errors.As(err, &refusal) || refusal.Exit != BadUsage {
+					return err
+				}
+				problems = append(problems, refusal.Problem.Problems...)
+			}
+		}
+		if len(problems) > 0 {
+			return Usage(problems...)
+		}
+		return nil
+	}
+	if run != nil {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			p.Settings.endParsing()
+			return run(cmd, args)
+		}
+	}
+}
+
+func operandError(cmd *cobra.Command, words []string, args []Argument) *CommandError {
+	if len(args) == 0 {
+		if len(words) > 0 {
+			return Usage("This command takes no positional arguments.")
+		}
+		return nil
+	}
+	if len(args) != 1 {
+		return nil
+	}
+	arg := args[0]
+	if arg.Selector != "" {
+		selected := false
+		if f := cmd.Flag(arg.Selector); f != nil {
+			selected = f.Changed && f.Value.String() != "false" && f.Value.String() != ""
+		}
+		if len(words) > 1 || (len(words) == 1) == selected {
+			return Usage("Name exactly one " + arg.Name + " or use --" + arg.Selector + ".")
+		}
+	} else if len(words) > 1 || arg.Required && len(words) != 1 {
+		return Usage("Name one " + arg.Name + ".")
+	}
+	return nil
+}
+
+func (p *Program) groupArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	problem := Usage("Unknown command.")
+	if p.GroupError != nil {
+		if err := p.GroupError(cmd, args); err != nil {
+			var custom *CommandError
+			if !errors.As(err, &custom) || custom.Exit != BadUsage {
+				return err
+			}
+			problem = custom
+		}
+	}
+	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) != 0 && !cmd.DisableSuggestions {
+		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(suggestions, "\n  ")
+	}
+	return problem
+}
+
+func (p *Program) flagError(_ *cobra.Command, err error) error {
+	var missing *pflag.ValueRequiredError
+	var invalid *pflag.InvalidValueError
+	var unknown *pflag.NotExistError
+	switch {
+	case errors.As(err, &missing):
+		return Usage("--" + missing.GetFlag().Name + " needs a value.")
+	case errors.As(err, &invalid):
+		return Usage("--" + invalid.GetFlag().Name + " has an invalid value.")
+	case errors.As(err, &unknown):
+		return Usage("Unknown flag.")
+	default:
+		return Usage("Invalid flag syntax.")
+	}
+}
+
+// Check validates that each product leaf has a command declaration and valid grammar.
+func (p *Program) Check() error {
+	p.Prepare()
+	var problems []error
+	walk(p.Root, func(cmd *cobra.Command) {
+		if cmd.Hidden || cmd == p.Root || cmd.HasSubCommands() || builtin(cmd) {
+			return
+		}
+		d, ok := p.decls[cmd]
+		if !ok || cmd.RunE == nil {
+			problems = append(problems, fmt.Errorf("%s: missing declaration or handler", cmd.CommandPath()))
+			return
+		}
+		problems = append(problems, validatePath(cmd), d.validate(cmd))
+	})
+	return errors.Join(problems...)
+}
+
+// Paths lists registered command paths, split into visible and hidden lists.
+func (p *Program) Paths() (visible, hidden [][]string) {
+	p.Prepare()
+	walk(p.Root, func(cmd *cobra.Command) {
+		if cmd == p.Root {
+			return
+		}
+		if cmd.Hidden {
+			hidden = append(hidden, pathOf(cmd))
+		} else {
+			visible = append(visible, pathOf(cmd))
+		}
+	})
+	return visible, hidden
+}
+
+func walk(cmd *cobra.Command, visit func(*cobra.Command)) {
+	visit(cmd)
+	for _, child := range cmd.Commands() {
+		walk(child, visit)
+	}
+}
+
+func builtin(cmd *cobra.Command) bool {
+	path := pathOf(cmd)
+	return len(path) > 0 && (path[0] == "help" || path[0] == "completion")
+}
+
+// Run executes the tree and writes a single refusal to stderr on failure.
+func (p *Program) Run(ctx context.Context, args []string) int {
+	p.Prepare()
+	if p.Before != nil {
+		cmd, err := p.Before(args)
+		if err != nil {
+			return p.refuse(cmd, args, err)
+		}
+	}
+	p.Root.SetArgs(append([]string{}, args...))
+	cmd, err := p.Root.ExecuteContextC(ctx)
+	if err != nil {
+		if slices.ContainsFunc([]string{"required flag(s)", "if any flags in the group", "none of the flags in the group"}, func(prefix string) bool {
+			return strings.HasPrefix(err.Error(), prefix)
+		}) {
+			err = Usage(err.Error())
+		}
+		return p.refuse(cmd, args, err)
+	}
+	p.Settings.endParsing()
+	return Done
+}
+
+func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
+	if cmd == nil {
+		cmd = p.Root
+	}
+	failure := problemFor(err)
+	if failure.Exit == BadUsage {
+		problem := &failure.Problem
+		problem.Title = "Invalid command usage"
+		problem.Detail = fmt.Sprintf("%s was not called: %d problems", cmd.CommandPath(), len(problem.Problems))
+		var flags []string
+		for _, flag := range flagsOf(cmd, p.decls[cmd]) {
+			flags = append(flags, "--"+flag.Name)
+		}
+		example := cmd.CommandPath() + " --help"
+		if examples := p.decls[cmd].Examples; len(examples) != 0 {
+			example = examples[0].Command
+		}
+		if problem.Hint != "" {
+			problem.Hint += "\n"
+		}
+		problem.Hint += "Allowed flags: " + strings.Join(flags, ", ") + "\nExample: " + example
+	}
+	_ = WriteProblem(cmd.ErrOrStderr(), jsonRequested(cmd, args), failure.Problem)
+	return failure.Exit
+}
+
+func jsonRequested(cmd *cobra.Command, args []string) bool {
+	var json bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			name, value, inline := strings.Cut(arg[2:], "=")
+			if name == "json" {
+				if !inline {
+					json = true
+				} else if parsed, err := strconv.ParseBool(value); err == nil {
+					json = parsed
+				}
+			} else if flag := cmd.Flag(name); !inline && flag != nil && flag.NoOptDefVal == "" {
+				i++
+			}
+		} else if len(arg) > 1 && arg[0] == '-' {
+			for index, shorthand := range arg[1:] {
+				flag := cmd.Flags().ShorthandLookup(string(shorthand))
+				if flag != nil && flag.NoOptDefVal == "" {
+					if index == len(arg)-2 {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return json
+}
