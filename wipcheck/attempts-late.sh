@@ -1,0 +1,1 @@
+D=packages/envoy/cmd/dispatch; cp wipcheck/zz_late_delivery.go.txt $D/zz_late_delivery_test.go; go -C packages/envoy test -count=1 -timeout 90s -v -run '^TestZZLateDelivery$' ./cmd/dispatch 2>&1 | grep -aE '^LATE|^OTHER|^(---|ok|FAIL|PASS)|zz_late|\.go:[0-9]+' | cut -c1-600; rc=${PIPESTATUS[0]}; echo "ATTEMPTS_LATE_EXIT $rc"; exit "$rc"

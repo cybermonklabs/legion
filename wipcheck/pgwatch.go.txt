@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// pgwatch prints twenty times a second what the server's sessions wait for, how long a commit of one row takes, and
+// the counts of checkpoints and written WAL.
+func main() {
+	ctx := context.Background()
+	open := func() *pgx.Conn {
+		c, err := pgx.Connect(ctx, os.Getenv("LEGION_TEST_PG_DSN"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return c
+	}
+	look, write := open(), open()
+	if _, err := write.Exec(ctx, `create table if not exists pgwatch_probe (at timestamptz)`); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	type probe struct {
+		Began time.Time
+		Took  time.Duration
+	}
+	probes := make(chan probe, 100000)
+	go func() {
+		for {
+			p := probe{Began: time.Now()}
+			_, _ = write.Exec(ctx, `insert into pgwatch_probe values (now())`)
+			p.Took = time.Since(p.Began)
+			probes <- p
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	for tick := time.NewTicker(50 * time.Millisecond); ; <-tick.C {
+		row := map[string]any{"at": time.Now().UTC().Format("15:04:05.000")}
+		began := time.Now()
+		var waits, others, counters []byte
+		err := look.QueryRow(ctx, `select
+			(select json_object_agg(w, n) from (select coalesce(wait_event_type || ':' || wait_event, 'running') w, count(*) n from pg_stat_activity
+				where backend_type = 'client backend' and state in ('active') and pid <> pg_backend_pid() group by 1) x),
+			(select json_object_agg(b, w) from (select backend_type || ' ' || pid b, coalesce(wait_event_type || ':' || wait_event, 'running') || ' ' || left(query, 60) w from pg_stat_activity
+				where backend_type in ('checkpointer', 'background writer', 'walwriter', 'autovacuum worker')) y),
+			(select json_build_object('timed', c.num_timed, 'requested', c.num_requested, 'ckpt_buffers', c.buffers_written, 'wal_mb', pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint / 1048576) from pg_stat_checkpointer c)`).Scan(&waits, &others, &counters)
+		row["look_ms"] = time.Since(began).Milliseconds()
+		if err != nil {
+			row["error"] = err.Error()
+		}
+		row["waits"], row["others"], row["counters"] = json.RawMessage(orNull(waits)), json.RawMessage(orNull(others)), json.RawMessage(orNull(counters))
+		var worst time.Duration
+		var n int
+		for more := true; more; {
+			select {
+			case p := <-probes:
+				n++
+				worst = max(worst, p.Took)
+			default:
+				more = false
+			}
+		}
+		row["commits"], row["commit_ms"] = n, worst.Milliseconds()
+		line, _ := json.Marshal(row)
+		fmt.Println(string(line))
+	}
+}
+
+func orNull(b []byte) []byte {
+	if len(b) == 0 {
+		return []byte("null")
+	}
+	return b
+}
