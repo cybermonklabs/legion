@@ -21,14 +21,14 @@ import (
 
 // mainEnrollmentRequestsQuery preserves main's grant expiry test. The pending arm captures the
 // listing contract: this enrollment's unexpired, pending requests only.
-const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), r.reason, g.created_at from grants g
+const mainEnrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), nullif(r.session_id, ''), r.reason, r.created_at as request_created_at, g.created_at from grants g
 		join enrollments e on e.id=g.enrollment_id
 		join requests r on r.id=g.request_id
 		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		and (g.expires_at is null or g.expires_at > clock_timestamp())
 		union all
-		select null, r.id, null, null, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), r.reason, r.created_at
+		select null, r.id, null, null, coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), nullif(r.session_id, ''), r.reason, r.created_at, r.created_at
 		from requests r join enrollments e on e.id=r.enrollment_id
 		where r.enrollment_id=$1 and r.state='pending' and r.pending_expires_at > clock_timestamp()
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
