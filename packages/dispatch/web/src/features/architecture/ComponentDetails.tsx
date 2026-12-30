@@ -1,6 +1,6 @@
 import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEventHandler, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type {
@@ -15,10 +15,13 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
+  borderStrong,
   card,
   dangerText,
   linkHoverText,
   linkText,
+  surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -197,38 +200,103 @@ export function ComponentDetails({
           )}
         </dd>
         <dt className="font-medium">Depends on</dt>
-        <dd>
+        <dd className="min-w-0">
           {dependencies.length === 0 ? (
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
-            <ul
-              aria-label={`${component.title} depends on`}
-              className="flex flex-wrap gap-x-3 gap-y-1"
-            >
-              {dependencies.map((dependency) => (
-                <li key={dependency.id}>
-                  {dependency.title === undefined ? (
-                    <code className="text-xs" title="Not in the current model">
-                      {dependency.id}
-                    </code>
-                  ) : (
-                    <Link
-                      className={`${linkText} ${linkHoverText}`}
-                      {...componentLink(dependency.id)}
-                    >
-                      {dependency.title}
-                    </Link>
-                  )}
-                  {dependency.kind === null ? null : (
-                    <span className={`text-xs ${textMutedOnSurface}`}> {dependency.kind}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <DependencyDiagram
+              componentLink={componentLink}
+              dependencies={dependencies}
+              title={component.title}
+            />
           )}
         </dd>
       </dl>
     </section>
+  );
+}
+
+type DependencyTarget = ArchitectureTreeDependency & { title: string | undefined };
+
+const dependencyDashes = { build: undefined, runtime: "4 3", unspecified: "1 3" };
+
+function DependencyDiagram({
+  componentLink,
+  dependencies,
+  title,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependencies: readonly DependencyTarget[];
+  title: string;
+}): ReactNode {
+  return (
+    <figure aria-label={`${title} depends on`} className="max-w-lg">
+      <div
+        className={`w-fit max-w-full rounded-lg border px-3 py-2 font-medium [overflow-wrap:anywhere] ${borderStrong} ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+      >
+        {title}
+      </div>
+      <ul className="ml-3">
+        {dependencies.map((dependency) => (
+          <DependencyBranch
+            componentLink={componentLink}
+            dependency={dependency}
+            key={dependency.id}
+          />
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
+function DependencyBranch({
+  componentLink,
+  dependency,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependency: DependencyTarget;
+}): ReactNode {
+  const kindId = useId();
+  const { id, kind, title } = dependency;
+  return (
+    <li
+      className={`relative grid grid-cols-[1.75rem_minmax(0,1fr)] items-center before:absolute before:inset-y-0 before:left-0 before:border-l before:border-current last:before:bottom-1/2 ${textSecondaryOnSurface}`}
+    >
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none h-3 w-7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        viewBox="0 0 28 12"
+      >
+        <path d="M0 6h27" strokeDasharray={dependencyDashes[kind ?? "unspecified"]} />
+        <path d="m22 2 5 4-5 4" />
+      </svg>
+      <div className={`my-1 min-w-0 rounded-lg border ${borderDefault} ${surfaceBg}`}>
+        {title === undefined ? (
+          <code
+            className="block px-3 py-2 text-xs [overflow-wrap:anywhere]"
+            title="Not in the current model"
+          >
+            {id}
+          </code>
+        ) : (
+          <Link
+            aria-describedby={kind === null ? undefined : kindId}
+            className={`flex min-h-11 items-center rounded-lg px-3 py-2 font-medium ${linkText} ${linkHoverText}`}
+            {...componentLink(id)}
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+          </Link>
+        )}
+        {kind === null ? null : (
+          <span className="block px-3 pb-2 text-xs" id={kindId}>
+            {kind}
+          </span>
+        )}
+      </div>
+    </li>
   );
 }
 

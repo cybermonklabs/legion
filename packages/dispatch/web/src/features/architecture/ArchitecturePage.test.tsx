@@ -434,17 +434,16 @@ function dependencyFixture(): ArchitectureTree {
   });
 }
 
-function expectDependencyLinks(list: HTMLElement): void {
-  for (const [name, id] of [
-    ["Contracts", "contracts"],
-    ["Docs", "docs"],
-    ["Server", "server"],
-  ]) {
-    expect(within(list).getByRole("link", { name })).toHaveAttribute(
-      "href",
-      `/projects/CORE/architecture?component=${id}`
-    );
-  }
+function expectDependencyLinks(diagram: HTMLElement): void {
+  expect(
+    within(diagram)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")])
+  ).toEqual([
+    ["Contracts", "/projects/CORE/architecture?component=contracts"],
+    ["Docs", "/projects/CORE/architecture?component=docs"],
+    ["Server", "/projects/CORE/architecture?component=server"],
+  ]);
 }
 
 test("a component's details show each dependency with its kind, build or runtime, each a link to its component", async () => {
@@ -452,13 +451,17 @@ test("a component's details show each dependency with its kind, build or runtime
   const pane = renderPane(tree, "?component=web");
   try {
     const details = await screen.findByTestId("component-details");
-    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
-    expect(
-      within(dependsOn)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual(["Contracts build", "Docs", "Server runtime"]);
-    expectDependencyLinks(dependsOn);
+    const diagram = within(details).getByRole("figure", { name: "Web depends on" });
+    expect(within(diagram).getByRole("link", { name: "Contracts" })).toHaveAccessibleDescription(
+      "build"
+    );
+    expect(within(diagram).getByRole("link", { name: "Docs" })).not.toHaveAccessibleDescription();
+    expect(within(diagram).getByRole("link", { name: "Server" })).toHaveAccessibleDescription(
+      "runtime"
+    );
+    expect(within(diagram).getByText("build", { exact: true })).toBeVisible();
+    expect(within(diagram).getByText("runtime", { exact: true })).toBeVisible();
+    expectDependencyLinks(diagram);
   } finally {
     pane.restore();
   }
@@ -473,13 +476,11 @@ test("an answer with no dependencies, from a Dispatch before the kinds, still li
   const pane = renderPane(before, "?component=web");
   try {
     const details = await screen.findByTestId("component-details");
-    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
-    expect(
-      within(dependsOn)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual(["Contracts", "Docs", "Server"]);
-    expectDependencyLinks(dependsOn);
+    const diagram = within(details).getByRole("figure", { name: "Web depends on" });
+    expectDependencyLinks(diagram);
+    for (const link of within(diagram).getAllByRole("link")) {
+      expect(link).not.toHaveAccessibleDescription();
+    }
   } finally {
     pane.restore();
   }
