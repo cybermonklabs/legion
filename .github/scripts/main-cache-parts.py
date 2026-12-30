@@ -34,8 +34,14 @@ PARTS = {
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
     'dispatch': ('packages/envoy/internal/dispatch',),
+    # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
+    # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
+    # left 4 (52703791904). So the listener, the Lean event jobs and telemetry each get a runner.
     'programs': ('packages/envoy/cmd',),
-    'server': ('packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/telemetry'),
+    'listener': ('packages/envoy/cmd/listener',),
+    'events': ('packages/envoy/cmd/event-jobs',),
+    'server': ('packages/envoy/cmd/dispatch',),
+    'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
     'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
