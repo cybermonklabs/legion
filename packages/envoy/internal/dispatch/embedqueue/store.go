@@ -51,15 +51,9 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
+	kinds, ids, _ := itemKeys(rows)
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
 	if err != nil {
-		return nil, err
-	}
-	slots := make([]upkeep.Slot, len(kept))
-	for i, k := range kept {
-		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
 		return nil, err
 	}
 	return keepFreeCoverageRows(ctx, tx, rows, kept)
@@ -117,10 +111,7 @@ func coverageKeys(ctx context.Context, tx pgx.Tx, query string, keys []string) (
 }
 
 func takeItemOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
-	kinds, ids := make([]string, len(rows)), make([]string, len(rows))
-	for i, row := range rows {
-		kinds[i], ids[i] = row.kind, row.id
-	}
+	kinds, ids, _ := itemKeys(rows)
 	return upkeep.TakeItemOwners(ctx, q, kinds, ids)
 }
 
@@ -237,10 +228,18 @@ func vectorHoldsQueuedText(identity string) string {
 	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
 }
 
+var settledQueueRow = `(q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
+	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
+
+var restoreSettledText = `update embeddings e set text_snapshot = q.text_snapshot, content_hash = q.content_hash,
+	covers = q.covers, project_key = q.project_key, pending_since = q.pending_since
+	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embedding_queue q
+	where (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)
+	  and ` + settledQueueRow
+
 var settleStoredQueueRows = `delete from embedding_queue q
 	using unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embeddings e
-	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
-	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
+	where ` + settledQueueRow
 
 func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, int, error) {
 	if !slices.ContainsFunc(rows, func(row pendingRow) bool { return row.stored }) {
@@ -260,7 +259,11 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 		if err != nil || len(kept) == 0 {
 			return err
 		}
-		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, deps.Embedder.Identity())
+		identity := deps.Embedder.Identity()
+		if _, err := tx.Exec(ctx, restoreSettledText, kinds, ids, hashes, identity); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, identity)
 		settled = tag.RowsAffected()
 		return err
 	})

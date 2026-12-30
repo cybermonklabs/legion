@@ -161,6 +161,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -214,6 +215,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
@@ -224,6 +226,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
@@ -480,6 +483,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestASearchIndexStepLetsAnAutomaticVacuumFinish",
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
             "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
         ],
@@ -641,6 +645,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
             "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+            "TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue",
         ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
@@ -697,18 +702,6 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             deadline = 60,
             services = ["postgres_dispatch"],
-            shared = True,
-        ),
-    ),
-    dict(
-        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
-        rule = dict(
-            name = "dispatch_ci_repair_wiring_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
-            deadline = 60,
             shared = True,
         ),
     ),
@@ -864,6 +857,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
+    tags = ["cpu:2"],  # keep
     tools = [
         "git",
         "jq",
@@ -903,7 +897,6 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -935,6 +928,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -1250,6 +1244,7 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
+        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in [
