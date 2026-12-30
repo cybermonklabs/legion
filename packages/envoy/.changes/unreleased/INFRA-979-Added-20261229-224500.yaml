@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `events.ci_write_delay` shows how late the CI lane's rows were written, for each kind of delivery
+  and minute: the newest write, the newest and oldest latest receipt, and the median and largest
+  time from latest receipt to write. A delivery received again has its later receipt, so no time is
+  proved to be a first arrival. `events.bus_freshness`, which shows only when rows were written, is
+  unchanged. Migration `20261229224500_ci_write_delay`, which Dispatch applies at boot, adds the
+  view, and both reader logins read it. It compares no time with now, so a quiet stream does not
+  read as a backlog.
+time: 2026-12-29T22:45:00Z
+custom:
+  Issue: INFRA-979

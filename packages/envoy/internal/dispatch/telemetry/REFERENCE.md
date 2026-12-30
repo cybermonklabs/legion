@@ -49,7 +49,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, `events.bus_freshness` and `events.ci_write_delay`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
@@ -65,6 +65,7 @@ At each boot, once the migrations apply, Dispatch reads every project's visibili
 While it runs, Dispatch keeps the snapshot current: at each commit of one of its events (at most once each 5 seconds) and at least each minute, it reads each project as the store holds it, then every project's visibility, Hp and repositories again, and stores a snapshot row for each project the store holds otherwise or without a snapshot row yet (`telemetry.Snapshot.Update`). Each process with the `worker` role does so, and ClickHouse keeps the later insert, which can be of an earlier read, so a row that is behind stands only until the next pass of any of them. That read takes Hp from the project's `project.created`, by index, and from `project_access_changes`, which holds the id of each `project.access_changed`, and never below the newest `event_id` the store holds of the project. So a repository a project names, and a project made private or public with no event, after the boot reach the store within seconds of the next event, and within a minute when no event follows.
 Two snapshot rows of one project can share an `event_id`: a change of visibility or of repositories made with no visibility event (the SQL statement `internal/dispatch/access/store.go` supports, or a repository named) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later row decides even before ClickHouse merges the two.
 `events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names (a GitHub row that names no repository is not counted). It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
+`events.ci_write_delay` counts the CI rows `events.bus_freshness` counts, by kind, with the same rule in the `PREWHERE` of each table it reads, and carries no repository.
 
 **Since migration `20261227173000_public_views_prewhere`, the public views of the raw lanes apply the private rule in `PREWHERE`**: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public` and `events.ci_markers_public`. With the rule in `WHERE`, ClickHouse 26.8, which keeps column statistics by default, moved the reader's condition into one `PREWHERE` with the view's own and ran it on every row first when it seemed the more selective. So a reader's condition that fails on a value, such as a cast, printed a hidden row's value in its error, and a `throwIf` on a hidden key threw. ClickHouse moves nothing into an explicit `PREWHERE`, so the rule now runs on every row before any condition of the reader's. The columns, the rule and the rows of each view are as before. `TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView` (GitHub's and the CI lane's views) and `TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView` (the views that keep rows by project, on seeds of one Compact and one Wide part) probe each view as `legion_reader`, with a visible control, and check that each view leaks again with its rule back in `WHERE`.
 
@@ -279,7 +280,7 @@ An action is earlier or later by `action_rank`, not by when it arrived: see "The
 | `started_at` | `Nullable(DateTime64(3, 'UTC'))` | When a runner started it. |
 | `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | When it ended; null until it does. |
 | `delivery_id` | `String` | The delivery of the latest action. |
-| `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
+| `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the copy of that delivery the row was written from: the latest receipt, not proof of the first arrival (see `events.ci_write_delay`). |
 | `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 | `runner_group_name` | `String` | The runner group of the runner that took it, such as `GitHub Actions`; empty until one does, and in a row of `steps_read` 0. |
@@ -313,7 +314,7 @@ An action is earlier or later by `action_rank`, not by when it arrived: see "The
 | `run_started_at` | `Nullable(DateTime64(3, 'UTC'))` | When this attempt started. |
 | `updated_at` | `Nullable(DateTime64(3, 'UTC'))` | When GitHub last changed the run; its end once it completes. |
 | `delivery_id` | `String` | The delivery of the latest action. |
-| `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
+| `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the copy of that delivery the row was written from: the latest receipt, not proof of the first arrival (see `events.ci_write_delay`). |
 | `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
@@ -827,7 +828,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.bus_freshness
 
-How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It counts what the views above keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. A copy the bus delivered twice counts twice until ClickHouse merges it.
+How fresh the store is, with no subject and no body: one row for each stream, lane and minute that typed rows were written in, with their count and newest `written_at`. It counts what the views above keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. A copy the bus delivered twice counts twice until ClickHouse merges it. It shows write activity alone: a lane whose reader is hours behind and still writes has a new `newest_written_at`. `events.ci_write_delay` shows how late the CI lane's rows were.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -836,6 +837,33 @@ How fresh the store is, with no subject and no body: one row for each stream, la
 | `minute` | `DateTime('UTC')` | The minute the rows were written in. |
 | `row_count` | `UInt64` | How many typed rows were written in that minute. |
 | `newest_written_at` | `DateTime64(3, 'UTC')` | The newest of their `written_at`. |
+
+### events.ci_write_delay
+
+How late the CI lane's rows were written, apart from when they were: one row for each kind of delivery and minute that rows were written in, with the newest write, the newest and oldest latest receipt, and the median and largest delay (migration `20261229224500_ci_write_delay`). It counts the CI rows that `events.bus_freshness` counts.
+
+A delay is a row's `written_at` less its `received_at`: from the latest receipt to the store's clock at the insert that wrote the row. The latest receipt is when the listener took the copy of the delivery that the row was written from. It can also be the delivery's first arrival, but the store cannot prove that it is. The delay leaves out the time from GitHub to the listener and the time that insert itself took.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `stream` | `String` | `ENVOY_CI_EVENTS`. |
+| `lane` | `String` | `ci`. |
+| `kind` | `String` | `workflow_job` (a row of `events.ci_jobs`), `workflow_run` (of `events.ci_runs`) or `marker` (of `events.ci_markers`, a delivery of either event too large to publish whole). |
+| `minute` | `DateTime('UTC')` | The minute the rows were written in. |
+| `row_count` | `UInt64` | How many rows were written in that minute. |
+| `newest_written_at` | `DateTime64(3, 'UTC')` | The newest of their `written_at`. |
+| `newest_latest_receipt_at` | `DateTime64(3, 'UTC')` | The newest of their `received_at`, each a latest receipt. |
+| `oldest_latest_receipt_at` | `DateTime64(3, 'UTC')` | The oldest of their `received_at`, each a latest receipt, and none proved to be a first arrival. |
+| `p50_latest_receipt_delay_seconds` | `Float64` | The exact median of their delays: the mean of the middle two where their count is even. |
+| `max_latest_receipt_delay_seconds` | `Float64` | The largest of their delays. A delay is less than 0 where the listener's clock is ahead of the store's. |
+
+What it says, and what it does not:
+
+- **A quiet stream is not a backlog.** A minute with no write has no row, and no column compares a time with now. When both newest times are old, either GitHub sent nothing or the reader stopped, and the store cannot tell which: the broker can, by the oldest message of the stream the reader has not acknowledged.
+- **A recent message does not hide an old gap.** Each minute keeps its own largest delay and oldest latest receipt, so read a window by `max(max_latest_receipt_delay_seconds)`, as under "Queries", and not by its newest row. A large median says the lane was behind; a large maximum over a small median says a few messages were late.
+- **A message not yet written has no row,** so a delay shows only once the late message is stored.
+- **A redelivery can make a delay too long or too short.** The bus can deliver one message again: the store writes it again with the same receipt and a new `written_at`, so the delay overstates how late the message was first stored. The listener can also receive one delivery again, and after the CI stream's duplicate window, which `packages/envoy/topology/topology.go` declares as 2 minutes, the stream keeps that second copy. The row then has the later receipt: its delay leaves out the wait since the first arrival, and a lateness counted from GitHub's own times to `received_at` overstates how late the delivery first arrived. In both cases a merge keeps the copy written last, and the view does not say which rows were redelivered.
+- **A merge can remove a delay.** `events.ci_jobs` and `events.ci_runs` keep one row for each job and run attempt, so once ClickHouse merges, the row of a replaced action leaves its minute, and the minute's count and largest delay can fall. A minute with no large delay is no proof that no message was late in it.
 
 ### events.github_rate_malformed
 
@@ -4357,13 +4385,32 @@ ORDER BY stream_seq
 LIMIT 1 BY session_id, stream_id, stream_seq
 ```
 
-How far behind each lane is, by its newest row:
+When each lane was last written, and how much in the last hour. This is write activity, not how far behind the lane is:
 
 ```sql
 SELECT stream, lane, max(newest_written_at) AS newest, sum(row_count) AS typed_rows
 FROM events.bus_freshness
 WHERE minute > now() - INTERVAL 1 HOUR
 GROUP BY stream, lane
+```
+
+How late the CI lane's rows of the last hour were after their latest receipt, by kind, with the newest write and the newest latest receipt side by side. A kind with no row was not written in that hour, which does not say that messages wait:
+
+```sql
+SELECT kind, max(newest_written_at) AS newest_write, max(newest_latest_receipt_at) AS newest_latest_receipt,
+    min(oldest_latest_receipt_at) AS oldest_latest_receipt, max(max_latest_receipt_delay_seconds) AS largest_delay_seconds, sum(row_count) AS typed_rows
+FROM events.ci_write_delay
+WHERE minute > now() - INTERVAL 1 HOUR
+GROUP BY kind
+```
+
+The minutes of the last day in which a CI message was written more than five minutes after its latest receipt, however recent the newest message is:
+
+```sql
+SELECT minute, kind, row_count, p50_latest_receipt_delay_seconds, max_latest_receipt_delay_seconds, oldest_latest_receipt_at
+FROM events.ci_write_delay
+WHERE minute > now() - INTERVAL 1 DAY AND max_latest_receipt_delay_seconds > 300
+ORDER BY minute, kind
 ```
 
 Each caller's calls to GitHub under one installation by hour, rate resource and status class over the last day, as `legion_reader` reads them; a caller listed with no call reads 0, and an hour with missing figures reads `not collected`:

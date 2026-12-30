@@ -449,7 +449,7 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
-	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
+	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "ci_write_delay", "legion_schema_versions", "github_rate_malformed"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
