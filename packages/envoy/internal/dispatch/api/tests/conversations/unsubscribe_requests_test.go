@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -179,7 +179,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 
 	own := core.IssueOwnerForTest(fixture.Issue)
 	user := model.Actor{Kind: "user", ID: "alice"}
-	topics := []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"}
+	topics := []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")}
 	req := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
 		"session_id": apitest.BrokerTestSession, "by": user, "topics": topics,
 	}, time.Time{})
@@ -311,7 +311,7 @@ func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
 	own := core.IssueOwnerForTest(fixture.Issue)
 	docOwn := core.DocumentOwnerForTest(fixture.Document)
 	user := model.Actor{Kind: "user", ID: "alice"}
-	issueTopic := api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"
+	issueTopic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
 	docTopic := "notifications.dispatch.document.BRK.doc.>"
 	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	first := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
@@ -385,13 +385,13 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 	user := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
 	otherReq := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": "ses_someone_else", "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": "ses_someone_else", "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, time.Time{})
 	ownReq := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, time.Time{})
 	ownReport := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", session, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 		"request_event_id": ownReq.ID, "reported": true,
 	}, time.Time{})
 	ownOther := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "thread.follower_added", session, map[string]any{
@@ -476,7 +476,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 	own := core.IssueOwnerForTest(fixture.Issue)
 	user := model.Actor{Kind: "user", ID: "alice"}
 	req := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, time.Time{})
 	listPath := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests"
 	reportPath := listPath + "/" + fmt.Sprintf("dispatch-%d", req.ID) + "/report"
@@ -559,13 +559,13 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 	user := model.Actor{Kind: "user", ID: "alice"}
 	base := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
 	reqOwn := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(ownFixture.Issue), "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(ownFixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(ownFixture.Issue, ">")},
 	}, base)
 	reqOther := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(otherFixture.Issue), "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(otherFixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(otherFixture.Issue, ">")},
 	}, base.Add(time.Minute))
 	reqPrivate := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(privateFixture.Issue), "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(privateFixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(privateFixture.Issue, ">")},
 	}, base.Add(2*time.Minute))
 
 	list := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
@@ -614,13 +614,13 @@ func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
 	user := model.Actor{Kind: "user", ID: "alice"}
 	base := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
 	r1 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, base)
 	r2 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, base.Add(time.Minute))
 	r3 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
 	}, base.Add(time.Minute))
 
 	wantIDs := []string{

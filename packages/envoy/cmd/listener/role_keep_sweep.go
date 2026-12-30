@@ -182,7 +182,7 @@ type keptCopyWalk struct {
 
 func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {
 	var walk keptCopyWalk
-	filter := bus.KeptTopicPrefix + ">"
+	filter := bus.KeptFilter()
 	if end.Sequence == 0 || end.Sequence < from {
 		return walk, nil
 	}
