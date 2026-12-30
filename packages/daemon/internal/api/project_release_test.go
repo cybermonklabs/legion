@@ -334,6 +334,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/handoff/complete":                       rolesOwn,
 		"POST /legion/v1/issues/status":                          removed,
 		"POST /legion/v1/agents/stop":                            stops,
+		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
 		"POST /legion/v1/gates/register":                         rolesOwn,
