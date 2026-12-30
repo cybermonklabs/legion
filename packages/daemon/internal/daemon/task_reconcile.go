@@ -500,9 +500,6 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 	if _, raises := stopNoticeRaisesHold(*current, by); raises {
 		return 0, nil
 	}
-	if done, err := q.stopShowsDone(ctx, *current); err != nil || !done {
-		return 0, err
-	}
 	return moved.Seq, nil
 }
 
