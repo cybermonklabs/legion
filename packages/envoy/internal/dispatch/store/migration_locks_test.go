@@ -220,12 +220,32 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		"20261225163000_request_roles":    {},
+		"20261225163001_viewer_functions": {},
+		"20261225163002_graph_edges_security_invoker": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
+		"20261225163003_delivery_views_security_invoker":                     {},
+		"20261225163004_request_projection_owners":                           {},
+		"20261225163005_role_for_build_function":                             {},
+		"20261225163012_ci_repair_needs_security_invoker":                    {},
+		"20261225163013_ci_lane_serving_security_invoker":                    {},
+		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
+		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
+		"20261225194950_issue_row_security": {
+			"issues": {"AccessExclusiveLock"},
+		},
+		"20261225194952_issue_inheritance_function":         {},
+		"20261225194953_issue_search_function":              {},
+		"20261227193000_priority_members_lock_shared_grant": {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
-		"20261225215433_search_omit_plan_bindings": {},
-		"20261229185600_search_keep_plan_values":   {},
+		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
+		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
+		"20261225215433_search_omit_plan_bindings":                      {},
+		"20261229185600_search_keep_plan_values":                        {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -473,6 +493,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
+			if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+				t.Fatalf("record applied %s: %v", m.Name, err)
+			}
 			continue
 		}
 
@@ -560,6 +583,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
+		if err := pgmigrate.Record(ctx, runnerConn, versionTable, m); err != nil {
+			t.Fatalf("record applied %s: %v", m.Name, err)
+		}
 	}
 }
 

@@ -93,8 +93,7 @@ The outcome says what became of the statement's connection ([Dropped requests](/
 
 | `outcome` | What happened | Connection |
 | --- | --- | --- |
-| `kept` | Postgres took Dispatch's cancel, and the statement ended on a cancel. | Serves the next statement. |
-| `ended_first` | Postgres took the cancel, and the statement had already ended with its result or an error of its own. | Closed. |
+| `kept` | Postgres took Dispatch's cancel, and the statement ended, on a cancel or by itself. | Serves the next statement. |
 | `cancel_undelivered` | The statement ended, and Postgres did not show that it took the cancel: the cancel's connection was reset, or did not close within 3 seconds. | Closed. |
 | `cancel_refused` | The cancel could not be sent: its own connection was refused or failed first. | Closed. |
 | `past_bound` | The statement still ran after 3 seconds. | Closed. |
@@ -105,9 +104,9 @@ Each can make the pool open one connection in its place.
 Connections that a burst opens while a pool grows to its size are not counted here.
 
 `dispatch_db_foreign_cancels_total` counts the statements that failed with SQLSTATE `57014` and the text `canceling statement due to user request` while Dispatch had no cancel of its own under way for their connection.
-A `pg_cancel_backend` of an operator or of a job counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement.
+A `pg_cancel_backend` of an operator or of a job counts, and so does a cancel of Dispatch's own that comes late and ends the connection's next statement ([a cancel that comes late](/legion/dispatch/server/dropped-requests/#a-cancel-that-comes-late)).
 A statement that ends at its `statement_timeout` does not count, although it fails with the same SQLSTATE.
-On a server whose `lc_messages` is not English the text is another one, so nothing counts here and no dropped statement counts as `kept`.
+On a server whose `lc_messages` is not English the text is another one, so nothing counts here.
 
 Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
 Another pool's series start when it opens its first connection.

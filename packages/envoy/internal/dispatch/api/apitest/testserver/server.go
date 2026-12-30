@@ -198,6 +198,7 @@ type TestServerOptions struct {
 	GraphTestOptions
 	apitest.AsksTestOptions
 	projectsTestOptions
+	LegionTestOptions
 }
 
 func NewTestHandler(t *testing.T) http.Handler {
@@ -300,6 +301,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
 		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
 	}))
+	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -392,6 +394,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestServed(options.SearchTestOptions, served)
 	issuesTestClaimWalk(options.IssuesTestOptions, served)
 	checksTestServed(options.checksTestOptions, served)
+	legionTestServed(options.LegionTestOptions, served)
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)

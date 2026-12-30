@@ -9,6 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
+// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
+// on either.
 const OwnerLockNamespace int32 = 0x4F574E52
 
 const OwnerLockProtocol = 1
@@ -148,17 +151,6 @@ func LockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 
 func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
-	if level.skips {
-		rows, err := tx.Query(ctx, level.statement, OwnerLockNamespace, keys)
-		var held []Owner
-		if err == nil {
-			held, err = level.scan(rows, owners, keys)
-		}
-		if err != nil {
-			return nil, level.failed(owners, err)
-		}
-		return held, nil
-	}
 	batch := &LockBatch{}
 	var held []Owner
 	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Query(func(rows pgx.Rows) error {
@@ -283,9 +275,18 @@ func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	return err
 }
 
-func TryLockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) ([]Owner, error) {
+func TryLockOwners(ctx context.Context, q Queryer, owners ...Owner) ([]Owner, error) {
 	if len(owners) == 0 {
 		return nil, nil
 	}
-	return lockOwnersAt(ctx, tx, ownerLockTry, owners, nil)
+	keys := lockKeys(owners)
+	rows, err := q.Query(ctx, ownerLockTry.statement, OwnerLockNamespace, keys)
+	var held []Owner
+	if err == nil {
+		held, err = ownerLockTry.scan(rows, owners, keys)
+	}
+	if err != nil {
+		return nil, ownerLockTry.failed(owners, err)
+	}
+	return held, nil
 }

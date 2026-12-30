@@ -15,12 +15,9 @@ type DroppedStatementOutcome int
 
 // The outcomes of a dropped statement. Every one but DroppedKept closes the connection.
 const (
-	// DroppedKept: the server took this process's cancel, the statement ended on a cancel, and the
-	// connection serves the next statement.
+	// DroppedKept: the server took this process's cancel, the statement ended, on a cancel or by
+	// itself, and the connection serves the next statement.
 	DroppedKept DroppedStatementOutcome = iota
-	// DroppedEndedFirst: the server took this process's cancel, and the statement had already ended
-	// with its result or an error of its own.
-	DroppedEndedFirst
 	// DroppedCancelUndelivered: the statement ended, and the server did not show that it took this
 	// process's cancel: the cancel's connection was reset, or did not close within the bound.
 	DroppedCancelUndelivered
@@ -37,7 +34,6 @@ const (
 func (o DroppedStatementOutcome) String() string {
 	return [droppedStatementOutcomes]string{
 		DroppedKept:              "kept",
-		DroppedEndedFirst:        "ended_first",
 		DroppedCancelUndelivered: "cancel_undelivered",
 		DroppedCancelRefused:     "cancel_refused",
 		DroppedPastBound:         "past_bound",
