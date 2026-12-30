@@ -1,0 +1,15 @@
+# nats-proof-ends-while-a-difference-waits: the refusal of one difference ends the run while a reading alone has shown another.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_one_of_one_moment
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_an_unknown_field
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -132,7 +132,7 @@
+ 	if len(once) > 0 {
+ 		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
+ 	}
+-	final = f.complete() && len(once) == 0
++	final = f.complete() && len(again)+len(f.unknown) > 0
+ 	switch {
+ 	case len(differing)+len(uncompared) == 0:
+ 		return false, nil

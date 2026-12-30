@@ -1,9 +1,9 @@
 # nats-proof-names-no-cause-of-a-silent-server: the refusal of a silent server does not say that the comparison could not be made.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared
+# must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared/one_that_does_not_answer
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -141,7 +141,7 @@
+@@ -143,7 +143,7 @@
  				differed = found.accounts
  			}
  		case ctx.Err() == nil || last == nil:

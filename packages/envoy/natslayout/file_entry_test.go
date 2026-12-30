@@ -54,7 +54,7 @@ func TestFileEntryNamesTheFileAndTheHashOfTheRestOfIt(t *testing.T) {
 			entry, err := natslayout.FileEntryOf([]byte(written))
 			require.NoError(t, err)
 			require.Equal(t, entryFor("example-config", c.text), entry)
-			require.Contains(t, withEntry(t, "other-config", written), entryFor("other-config", c.text), "a write under another name")
+			require.Contains(t, withEntry(t, "other.config-2", written), entryFor("other.config-2", c.text), "a write under another name")
 		})
 	}
 }
@@ -119,6 +119,7 @@ func TestFileEntryIsWrittenOnlyIntoTheFormThatTheRenderWrites(t *testing.T) {
 		"a name with a space":            {"example config", text, "no ConfigMap's name"},
 		"a name with a quote":            {`example"config`, text, "no ConfigMap's name"},
 		"a name with a gap":              {"example..config", text, "no ConfigMap's name"},
+		"a part that begins with a dash": {"example.-config", text, "no ConfigMap's name"},
 		"a name of 254 characters":       {strings.Repeat("a", 254), text, "no ConfigMap's name"},
 		"no name":                        {"", text, "no ConfigMap's name"},
 		"no newline at the end":          {"example-config", strings.TrimSuffix(text, "\n"), "newline"},

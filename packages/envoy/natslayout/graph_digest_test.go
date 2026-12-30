@@ -51,15 +51,15 @@ func parsedGraph(t *testing.T, text string) map[string]any {
 	return parsed
 }
 
-// The graph is what the digest covers: the accounts without who may sign in, in lower case, and of the
-// other options only those that no server needs to start or to let a client in.
+// The graph is what the digest covers, each key in lower case: the accounts without who may sign in,
+// and the other options but for who may sign in, the pings, the tags and the metadata.
 func TestDeclaredGraphHoldsWhatItsDigestCovers(t *testing.T) {
 	t.Parallel()
-	graph, err := natslayout.DeclaredGraphOf([]byte(digestGraph + "PING_MAX: 2\nno_auth_user: \"example\"\nMax_Payload: 1024\n"))
+	graph, err := natslayout.DeclaredGraphOf([]byte(digestGraph + "PING_MAX: 2\nping_interval: \"2m\"\nno_auth_user: \"example\"\nserver_tags: [\"envoy-layout-first-hold\"]\nserver_metadata: {\"region\": \"example\"}\nMax_Payload: 1024\n"))
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"max_payload": int64(1024)}, graph.Options)
 	require.Equal(t, map[string]any{}, graph.Accounts["OTHER"])
-	require.ElementsMatch(t, []string{"jetstream", "exports", "mappings"}, slices.Collect(maps.Keys(graph.Accounts["JETSTREAM"].(map[string]any))))
+	require.ElementsMatch(t, []string{"jetstream", "exports", "mappings"}, slices.Collect(maps.Keys(graph.Accounts["JETSTREAM"])))
 	digest, err := graph.Digest()
 	require.NoError(t, err)
 	require.Equal(t, graphDigest(t, digestGraph+"max_payload: 1024\n"), digest)

@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges/in_the_same_bytes
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -110,7 +110,6 @@
+@@ -112,7 +112,6 @@
  	if err != nil {
  		return "", fmt.Errorf("natsproof: could not compare: read the hub's file: %w", err)
  	}

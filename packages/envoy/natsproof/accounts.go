@@ -91,7 +91,7 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 	return rows, nil
 }
 
-type difference struct{ server, account, kind, text string }
+type difference struct{ server, account, kind, shown, text string }
 
 func (d difference) shownBy(earlier []difference) bool {
 	return slices.ContainsFunc(earlier, func(e difference) bool {
@@ -106,7 +106,7 @@ func byServer(found []difference) []string {
 			texts[len(texts)-1] += ", " + d.text
 			continue
 		}
-		texts = append(texts, d.server+" "+d.text)
+		texts = append(texts, d.shown+" "+d.text)
 	}
 	return texts
 }
@@ -132,7 +132,7 @@ func (f findings) refusal(earlier []difference) (final bool, err error) {
 	if len(once) > 0 {
 		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
 	}
-	final = f.complete() && len(again)+len(f.unknown) > 0
+	final = f.complete() && len(once) == 0
 	switch {
 	case len(differing)+len(uncompared) == 0:
 		return false, nil
@@ -184,7 +184,7 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) f
 			found.unknown = append(found.unknown, versioned(server)+" "+err.Error())
 			continue
 		}
-		found.accounts = append(found.accounts, differences(versioned(server), d.accounts, live)...)
+		found.accounts = append(found.accounts, differences(server, d.accounts, live)...)
 	}
 	return found
 }
@@ -203,9 +203,11 @@ func fileNamed(entry string) string {
 	return strconv.Quote(entry)
 }
 
-func differences(server string, declared, live map[string]account) []difference {
+func differences(server natscensus.ServerAccounts, declared, live map[string]account) []difference {
 	var found []difference
-	add := func(account, kind, text string) { found = append(found, difference{server, account, kind, text}) }
+	add := func(account, kind, text string) {
+		found = append(found, difference{server: server.Name, account: account, kind: kind, shown: versioned(server), text: text})
+	}
 	names := maps.Clone(declared)
 	maps.Copy(names, live)
 	for _, name := range slices.Sorted(maps.Keys(names)) {

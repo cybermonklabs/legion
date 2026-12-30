@@ -88,14 +88,16 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // so Compare reads again until ctx ends where a reading is not complete, and only then refuses. ctx
 // must have a deadline. A difference in the accounts counts once two complete readings, one after the
 // other, show it on the same server, in the same account and of the same kind, since a server that
-// reloads has none of an account's entries for a moment. Where ctx ends before that, the comparison
-// could not be made.
+// reloads has none of an account's entries for a moment. While one reading alone has shown a
+// difference, Compare reads again, so that its refusal names every difference that stays. Where ctx
+// ends before that, the refusal names those apart, and is no ErrDiffers where it names no other.
 //
 // The answers of a server leave some settings of the file out. For response_threshold, leafnodes and
 // everything that says who may sign in, only the name of the file speaks. A file with any other
-// setting that no answer shows is refused, and so are two mappings of one account that overlap, whose
-// order no answer shows. Compare needs a directory for temporary files, and refuses an account whose
-// name would lead out of it.
+// setting that no answer shows is refused. So are three things that nats-server does not read the same
+// way each time, or not the way it later uses them: two mappings of one account that overlap, a mapping
+// of a subject with a placeholder, and an import with a prefix and a to. Compare needs a directory for
+// temporary files, and refuses an account whose name would lead out of it.
 //
 // An error names each server, account and kind of difference, and no subject, since a crossing's can
 // hold a reply address, a project or a machine.

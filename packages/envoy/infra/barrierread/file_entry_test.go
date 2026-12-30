@@ -21,8 +21,10 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 		return string(file)
 	}
 	level := hubAuthorization(t)
-	level.Layout, level.LoginLevel = natslayout.StepFirstHold, new(1)
-	for text, plain := range map[string]string{"accounts": stepRender(t), "accounts and a level": render(t, level)} {
+	level.LoginLevel = new(1)
+	accountsToo := level
+	accountsToo.Layout = natslayout.StepFirstHold
+	for text, plain := range map[string]string{"accounts": stepRender(t), "a level": render(t, level), "accounts and a level": render(t, accountsToo)} {
 		for _, name := range sortedRows(both) {
 			t.Run(name+" of "+text, func(t *testing.T) {
 				for _, live := range []string{plain, named(t, plain)} {

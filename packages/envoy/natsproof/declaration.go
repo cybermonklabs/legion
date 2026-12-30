@@ -33,19 +33,10 @@ func declarationOf(file []byte) (declaration, error) {
 	if err != nil {
 		return declaration{}, fmt.Errorf("natsproof: could not compare: %w", err)
 	}
-	for _, name := range slices.Sorted(maps.Keys(graph.Accounts)) {
-		if name == "." || name == ".." || strings.Contains(name, "/") {
-			return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: nats-server would keep the store of the account %q of the hub's file outside the account's own directory", name)
-		}
-	}
 	if hidden := hiddenSettings(graph); len(hidden) > 0 {
 		return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: no server's answer shows these settings of the hub's file: %s", strings.Join(hidden, "; "))
 	}
-	prepared, err := natslayout.PrepareConf(file, natslayout.ConfAllowance{})
-	if err != nil {
-		return declaration{}, fmt.Errorf("natsproof: could not compare: the hub's file: %w", err)
-	}
-	raw, err := loadedAccounts(string(prepared))
+	raw, err := loadedAccounts(file)
 	if err != nil {
 		return declaration{}, err
 	}
@@ -61,11 +52,16 @@ const (
 	referenceStore = 1 << 20
 )
 
-func loadedAccounts(prepared string) (accounts map[string]json.RawMessage, err error) {
+func loadedAccounts(file []byte) (accounts map[string]json.RawMessage, err error) {
 	refused := errors.New("natsproof: could not compare: nats-server " + natsserver.VERSION + " does not load the accounts of the hub's file")
 	declared := &natsserver.Options{}
-	if err := declared.ProcessConfigString(prepared); err != nil {
+	if err := declared.ProcessConfigString(string(file)); err != nil {
 		return nil, refused
+	}
+	for _, account := range declared.Accounts {
+		if name := account.Name; name == "." || name == ".." || strings.Contains(name, "/") {
+			return nil, fmt.Errorf("natsproof: could not compare, and another run does not help: nats-server would keep the store of the account %q of the hub's file outside the account's own directory", name)
+		}
 	}
 	store, err := os.MkdirTemp("", "envoy-natsproof-")
 	if err != nil {
@@ -115,7 +111,7 @@ func hiddenSettings(graph natslayout.DeclaredGraph) []string {
 	h.mappings("the top level", graph.Options["mappings"])
 	for _, name := range slices.Sorted(maps.Keys(graph.Accounts)) {
 		at := fmt.Sprintf("account %q", name)
-		account, _ := graph.Accounts[name].(map[string]any)
+		account := graph.Accounts[name]
 		h.fields(at, account, "jetstream", "exports", "imports", "mappings")
 		if stream, ok := account["jetstream"]; ok && stream != "enabled" {
 			h.add(at + ": a jetstream that is not enabled alone")
@@ -152,6 +148,9 @@ func (h *hidden) rows(at string, value any, shown map[string][]string) {
 			if crossing, ok := row[kind]; ok {
 				h.fields(at, row, fields...)
 				h.fields(at+"'s "+kind, crossing, "account", "subject")
+				if row["to"] != nil && row["prefix"] != nil {
+					h.add(at + ": to beside prefix")
+				}
 			}
 		}
 	}
@@ -161,6 +160,9 @@ func (h *hidden) mappings(at string, value any) {
 	mappings, _ := value.(map[string]any)
 	sources := slices.Sorted(maps.Keys(mappings))
 	for i, source := range sources {
+		if strings.Contains(source, "{{") {
+			h.add(at + ": a mapping of a subject with a placeholder")
+		}
 		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
 			h.add(at + ": the order of two mappings that overlap")
 		}

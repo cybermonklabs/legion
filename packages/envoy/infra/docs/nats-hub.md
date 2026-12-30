@@ -1973,9 +1973,11 @@ A refusal names each server, each account and the kind of what differs:
 - A server that names the file and runs other accounts met an error while it took them in.
   Restart it.
   nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
-- "No second reading shows again" says that the caller's time ended after one reading that differs.
+- "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
   Run the comparison again with more time.
-- The comparison refuses a file with a setting that no server reports, such as a limit of an account, and one with two mappings of one account that overlap.
+- The comparison refuses a file with a setting that no server reports, such as a limit of an account.
+  It also refuses two mappings of one account that overlap, a mapping of a subject with a placeholder (`{{...}}`), and an import with both a `prefix` and a `to`: nats-server does not treat these as the file reads.
+  Another run does not help: change the file.
   An export's `response_threshold`, the `leafnodes` block and the users are left out of it: for these, only the entry `envoy-file` speaks.
 
 ### The login level

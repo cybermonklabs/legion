@@ -227,11 +227,15 @@ func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 func TestLiveAccountsOfAnotherSetOfServersAreNotCompared(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, openText(t))
-	r.servers = []string{"n1", "n2"}
-	require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
-	r.servers = []string{"n1", "n2", "n3"}
-	r.cluster.Servers[2].Stop(t)
-	require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
+	t.Run("one that nobody named", func(t *testing.T) {
+		r.servers = []string{"n1", "n2"}
+		require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
+	})
+	t.Run("one that does not answer", func(t *testing.T) {
+		r.servers = []string{"n1", "n2", "n3"}
+		r.cluster.Servers[2].Stop(t)
+		require.Contains(t, r.requireRefusedInTime(t, r.hub(), false), `"n3"`)
+	})
 }
 
 // A server that takes the hub's file, leaves it for a moment or starts anew on it while Compare reads

@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/a_prefix_of_a_service_import
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -106,7 +106,7 @@
+@@ -102,7 +102,7 @@
  
  var (
  	shownOfExports = map[string][]string{"service": {"service", "accounts", "response_type", "response_threshold"}, "stream": {"stream", "accounts"}}

@@ -1,0 +1,14 @@
+# nats-proof-counts-by-the-release-too: a difference does not count where the server runs another release in the second reading.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/on_a_server_of_two_releases
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -95,7 +95,7 @@
+ 
+ func (d difference) shownBy(earlier []difference) bool {
+ 	return slices.ContainsFunc(earlier, func(e difference) bool {
+-		return e.server == d.server && e.account == d.account && e.kind == d.kind
++		return e.shown == d.shown && e.account == d.account && e.kind == d.kind
+ 	})
+ }
+ 

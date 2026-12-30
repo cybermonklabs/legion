@@ -1,7 +1,6 @@
 package natscensus
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,8 +78,17 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 }
 
 func refusalOf(errs []error) error {
-	loud := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return errors.Is(err, ErrServerSilent) })
-	return cmp.Or(errors.Join(loud...), errors.Join(errs...))
+	silent := func(err error) bool { return errors.Is(err, ErrServerSilent) }
+	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !silent(err) }) {
+		return errors.Join(errs...)
+	}
+	named := slices.Clone(errs)
+	for i, err := range named {
+		if silent(err) {
+			named[i] = errors.New(err.Error())
+		}
+	}
+	return errors.Join(named...)
 }
 
 func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {

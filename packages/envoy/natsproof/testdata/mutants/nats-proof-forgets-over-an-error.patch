@@ -1,0 +1,13 @@
+# nats-proof-forgets-over-an-error: an error of the reader takes away what the reading before it showed.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_an_error_of_the_reader
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -143,6 +143,7 @@
+ 				differed = found.accounts
+ 			}
+ 		case ctx.Err() == nil || last == nil:
++			differed = nil
+ 			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
+ 		}
+ 		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {

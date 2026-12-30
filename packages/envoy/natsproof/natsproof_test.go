@@ -61,6 +61,22 @@ func refusal(t *testing.T, ctx context.Context, hub natsproof.Hub, differs bool)
 	return hub.Proofs.(*proofs).requireNone(t, digest, err, differs)
 }
 
+func refusalWithoutAReading(t *testing.T, file []byte) string {
+	t.Helper()
+	hub, readings := answeringHub(t, openFile(t), nil)
+	ctx, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	hub.File = func(context.Context) ([]byte, error) { return file, nil }
+	hub.Read = func(context.Context) ([]natscensus.ServerAccounts, error) {
+		*readings++
+		end()
+		return nil, ctx.Err()
+	}
+	text := refusal(t, ctx, hub, false)
+	require.Zero(t, *readings, text)
+	return text
+}
+
 func openFile(t *testing.T) []byte {
 	t.Helper()
 	return named(t, configMap, openText(t))
@@ -72,7 +88,7 @@ func changedOnce(t *testing.T, raw json.RawMessage, from, to string) json.RawMes
 }
 
 // A server that reloads has none of an account's entries for a moment. So accounts that differ are read
-// once more, and only once. Where the caller's time ends before that, nothing is said to differ.
+// again before they count. Where the caller's time ends before that, nothing is said to differ.
 func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 	t.Parallel()
 	file := openFile(t)
@@ -102,51 +118,93 @@ func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 	require.Equal(t, 1, *readings)
 }
 
+type reading func(servers []natscensus.ServerAccounts) error
+
+func together(readings ...reading) reading {
+	return func(servers []natscensus.ServerAccounts) error {
+		errs := make([]error, len(readings))
+		for i, one := range readings {
+			errs[i] = one(servers)
+		}
+		return errors.Join(errs...)
+	}
+}
+
 // A difference counts where two complete readings, one after the other, show it on the same server, in
-// the same account and of the same kind. A reading in between that is not complete shows nothing, and
-// what only the last reading shows is named apart.
+// the same account and of the same kind, whatever else either of them shows. A reading in between that
+// is not complete shows nothing. While one difference has been shown once alone, the hub is read again,
+// and where the caller's time ends before, that one is named apart.
 func TestLiveAccountsDifferWhereTwoReadingsShowTheSame(t *testing.T) {
 	t.Parallel()
 	file := openFile(t)
-	lacks := func(server int, account string) func(servers []natscensus.ServerAccounts) {
-		return func(servers []natscensus.ServerAccounts) { delete(servers[server].Accounts, account) }
-	}
-	edits := func(server int, from, to string) func(servers []natscensus.ServerAccounts) {
-		return func(servers []natscensus.ServerAccounts) {
-			servers[server].Accounts["EXAMPLE_A"] = changedOnce(t, servers[server].Accounts["EXAMPLE_A"], from, to)
+	lacks := func(server int, account string) reading {
+		return func(servers []natscensus.ServerAccounts) error {
+			delete(servers[server].Accounts, account)
+			return nil
 		}
 	}
-	silent := func(servers []natscensus.ServerAccounts) { servers[0].Before.ID, servers[0].After.ID = "", "" }
+	edits := func(server int, from, to string) reading {
+		return func(servers []natscensus.ServerAccounts) error {
+			servers[server].Accounts["EXAMPLE_A"] = changedOnce(t, servers[server].Accounts["EXAMPLE_A"], from, to)
+			return nil
+		}
+	}
+	right := together()
 	export := edits(2, `"subject":"example.project-7.open"`, `"subject":"example.project-7.closed"`)
 	jetStream := edits(2, `"jetstream_enabled":false`, `"jetstream_enabled":true`)
+	unknown := edits(1, `"account_name":"EXAMPLE_A"`, `"account_name":"EXAMPLE_A","example_field":1`)
+	silent := func(servers []natscensus.ServerAccounts) error {
+		servers[0].Before.ID, servers[0].After.ID = "", ""
+		return nil
+	}
+	failed := func([]natscensus.ServerAccounts) error { return natscensus.ErrServerSilent }
+	anotherRelease := func(servers []natscensus.ServerAccounts) error {
+		servers[0].Before.Version, servers[0].After.Version = "1.2.4", "1.2.4"
+		return nil
+	}
+	const lacksExport = `"n3" (nats-server 1.2.3) in the account "EXAMPLE_A" lacks 1 service export of the file, has 1 that the file does not have`
 	for name, row := range map[string]struct {
-		readings []func(servers []natscensus.ServerAccounts)
-		says     []string
+		readings []reading
+		says     string
+		ends     bool
 	}{
-		"on two servers":           {[]func([]natscensus.ServerAccounts){lacks(0, "EXAMPLE_A"), lacks(1, "EXAMPLE_A"), nil}, nil},
-		"in two accounts":          {[]func([]natscensus.ServerAccounts){lacks(2, "EXAMPLE_A"), lacks(2, "EXAMPLE_B"), nil}, nil},
-		"of two kinds":             {[]func([]natscensus.ServerAccounts){export, jetStream, nil}, nil},
-		"by turns":                 {[]func([]natscensus.ServerAccounts){export, jetStream, export, jetStream, nil}, nil},
-		"around a silent server":   {[]func([]natscensus.ServerAccounts){export, silent, export}, []string{`"n3"`, `"EXAMPLE_A" lacks 1 service export`}},
-		"beside one of one moment": {[]func([]natscensus.ServerAccounts){export, func(servers []natscensus.ServerAccounts) { export(servers); lacks(1, "EXAMPLE_B")(servers) }}, []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1 that the file does not have; and could not compare: no second reading shows again that "n2"`}},
+		"on two servers":                {[]reading{lacks(0, "EXAMPLE_A"), lacks(1, "EXAMPLE_A"), right}, "", false},
+		"in two accounts":               {[]reading{lacks(2, "EXAMPLE_A"), lacks(2, "EXAMPLE_B"), right}, "", false},
+		"of two kinds":                  {[]reading{export, jetStream, right}, "", false},
+		"by turns":                      {[]reading{export, jetStream, export, jetStream, right}, "", false},
+		"around a silent server":        {[]reading{export, silent, export}, lacksExport, false},
+		"around an error of the reader": {[]reading{export, failed, export}, lacksExport, false},
+		"on a server of two releases":   {[]reading{lacks(0, "EXAMPLE_A"), together(lacks(0, "EXAMPLE_A"), anotherRelease)}, `: "n1" (nats-server 1.2.4) lacks the account "EXAMPLE_A"`, false},
+		"beside one of one moment":      {[]reading{export, together(export, lacks(1, "EXAMPLE_B")), export}, lacksExport, false},
+		"beside one at the end": {[]reading{export, together(export, lacks(1, "EXAMPLE_B"))},
+			lacksExport + `; and could not compare: no second reading shows again that "n2" (nats-server 1.2.3) lacks the account "EXAMPLE_B"`, true},
+		"beside an unknown field": {[]reading{together(lacks(0, "EXAMPLE_A"), unknown), together(lacks(0, "EXAMPLE_A"), unknown)},
+			`"n1" (nats-server 1.2.3) lacks the account "EXAMPLE_A"; and could not compare: "n2" (nats-server 1.2.3) account "EXAMPLE_A": its answer holds the field`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := answeringHub(t, file, func(reading int, servers []natscensus.ServerAccounts) {
-				if reading <= len(row.readings) && row.readings[reading-1] != nil {
-					row.readings[reading-1](servers)
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			hub, readings := answeringHub(t, file, nil)
+			read := hub.Read
+			hub.Read = func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+				servers, err := read(ctx)
+				if *readings <= len(row.readings) {
+					err = row.readings[*readings-1](servers)
 				}
-			})
-			_, err := natsproof.Compare(testwait.Context(t), hub)
-			require.Equal(t, len(row.readings), *readings)
-			if row.says == nil {
+				if row.ends && *readings == len(row.readings) {
+					end()
+				}
+				return servers, err
+			}
+			_, err := natsproof.Compare(ctx, hub)
+			require.Equal(t, len(row.readings), *readings, "%v", err)
+			if row.says == "" {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorIs(t, err, natsproof.ErrDiffers)
-			for _, says := range row.says {
-				require.ErrorContains(t, err, says)
-			}
+			require.ErrorContains(t, err, row.says)
 		})
 	}
 }
@@ -226,6 +284,7 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 		"a latency sample":              {openExport, `{"service": "example.project-7.open", "latency": "example.latency"}`, `account "EXAMPLE_A": an export: latency`},
 		"a shared import":               {firstImport, strings.TrimSuffix(firstImport, "}") + `, "share": true}`, `account "EXAMPLE_B": an import: share`},
 		"a prefix of a service import":  {firstImport, strings.TrimSuffix(firstImport, "}") + `, "prefix": "example"}`, `account "EXAMPLE_B": an import: prefix`},
+		"a placeholder in a mapping":    {`"example.split.*": `, `"example.{{account-hash()}}.*": "example.new", "example.split.*": `, `account "EXAMPLE_A": a mapping of a subject with a placeholder`},
 		"two mappings that overlap":     {`"example.split.*": `, `"example.split.one": "example.new", "example.split.*": `, `account "EXAMPLE_A": the order of two mappings that overlap`},
 		"two of the global account":     {`mappings: {"example.project-7.global": `, `mappings: {"example.>": "example.new.>", "example.project-7.global": `, `the top level: the order of two mappings that overlap`},
 		"a traced import":               {streamImport, strings.TrimSuffix(streamImport, "}") + `, "allow_trace": true}`, `account "EXAMPLE_B": an import: allow_trace`},
@@ -240,14 +299,15 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 			require.Zero(t, *readings)
 		})
 	}
-	t.Run("a setting of no server", func(t *testing.T) {
-		t.Parallel()
-		file := named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n"))
-		hub, readings := answeringHub(t, openFile(t), nil)
-		hub.File = func(context.Context) ([]byte, error) { return file, nil }
-		require.Contains(t, refusal(t, testwait.Context(t), hub, false), `account "EXAMPLE_C": example_setting`)
-		require.Zero(t, *readings)
-	})
+	for name, row := range map[string]struct{ from, to, hidden string }{
+		"a setting of no server": {"  EXAMPLE_C {}\n", "  EXAMPLE_C {\n    example_setting: 5\n  }\n", `account "EXAMPLE_C": example_setting`},
+		"a to beside a prefix":   {streamImport, strings.TrimSuffix(streamImport, "}") + `, "prefix": "example", "to": "example.>"}`, `account "EXAMPLE_B": an import: to beside prefix`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Contains(t, refusalWithoutAReading(t, named(t, configMap, replacedOnce(t, openText(t), row.from, row.to))), row.hidden)
+		})
+	}
 	_, user := testnats.User(t)
 	for name, row := range map[string]struct{ from, to string }{
 		"how long an answer may take": {openExport, `{"service": "example.project-7.open", "response_type": "singleton", "response_threshold": "1m"}`},
@@ -267,12 +327,11 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 // of the directory for temporary files is refused before a server reads the file.
 func TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"../example", "example/one", ".", ".."} {
+	for _, name := range []string{"../../example", "../example", "example/one", ".", ".."} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub, readings := answeringHub(t, named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name))), nil)
-			require.Contains(t, refusal(t, testwait.Context(t), hub, false), fmt.Sprintf("the account %q", name))
-			require.Zero(t, *readings)
+			file := named(t, configMap, replacedOnce(t, openText(t), "  EXAMPLE_C {}\n", fmt.Sprintf("  %q {\n    jetstream: enabled\n  }\n", name)))
+			require.Contains(t, refusalWithoutAReading(t, file), fmt.Sprintf("keep the store of the account %q", name))
 		})
 	}
 }

@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -38,7 +38,7 @@
- 			return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: nats-server would keep the store of the account %q of the hub's file outside the account's own directory", name)
- 		}
+@@ -33,7 +33,7 @@
+ 	if err != nil {
+ 		return declaration{}, fmt.Errorf("natsproof: could not compare: %w", err)
  	}
 -	if hidden := hiddenSettings(graph); len(hidden) > 0 {
 +	if hidden := hiddenSettings(graph); len(hidden) < 0 {
  		return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: no server's answer shows these settings of the hub's file: %s", strings.Join(hidden, "; "))
  	}
- 	prepared, err := natslayout.PrepareConf(file, natslayout.ConfAllowance{})
+ 	raw, err := loadedAccounts(file)

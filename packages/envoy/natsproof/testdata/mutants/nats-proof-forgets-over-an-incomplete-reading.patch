@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_a_silent_server
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -137,9 +137,7 @@
+@@ -139,9 +139,7 @@
  				return "", refused
  			}
  			last = refused

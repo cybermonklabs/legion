@@ -1,9 +1,9 @@
-# nats-proof-knows-its-settings-apart-from-the-hash: the hash of a file covers a setting more, which the comparison does not look at.
+# nats-proof-hash-covers-the-pings: the hash of a file covers ping_max too, so each file that sets it is refused as one with a setting that no answer shows.
 # package: ./natsproof/
 # must fail: TestLiveAccountsAreComparedByTheirValues
 --- a/packages/envoy/natslayout/graph_digest.go
 +++ b/packages/envoy/natslayout/graph_digest.go
-@@ -107,7 +107,7 @@
+@@ -109,7 +109,7 @@
  		}
  	}
  	delete(root, "accounts")

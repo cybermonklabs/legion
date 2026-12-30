@@ -29,7 +29,8 @@ def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
   | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*(, \"envoy-login-level-(?<level>0|[1-9][0-9]*)\")?)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
   | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
-  | ", \"envoy-file\": \"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])? [0-9a-f]{64}\"\\}$" as $file_entry
+  | "[a-z0-9]([a-z0-9-]*[a-z0-9])?" as $name_part
+  | ", \"envoy-file\": \"(?=[^ ]{1,253} )\($name_part)(\\.\($name_part))* [0-9a-f]{64}\"\\}$" as $file_entry
   | split("\n") as $lines
   | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, level: null, error: null};
       if .error != null then .

@@ -176,8 +176,8 @@ func TestAnErrorAnswerRefusesAsNoSilentServer(t *testing.T) {
 	require.NotErrorIs(t, err, ErrServerSilent)
 }
 
-// Of several servers' refusals, each that is no silence is named and no silent server beside them, so
-// that a caller which asks silent servers again does not ask for these. Silent servers are all named.
+// The refusals of several servers are all named. They count as a silence only where each is one, so that
+// a caller which asks silent servers again does not ask for another refusal's sake.
 func TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent(t *testing.T) {
 	t.Parallel()
 	quiet := func(name string) error { return silent{fmt.Errorf("%w: %q did not answer", ErrPartial, name)} }
@@ -192,5 +192,7 @@ func TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent(t *testin
 	err = refusalOf([]error{quiet("n-1"), loud, quiet("n-3")})
 	require.ErrorIs(t, err, ErrPartial)
 	require.NotErrorIs(t, err, ErrServerSilent)
-	require.ErrorContains(t, err, `"n-2"`)
+	for _, name := range []string{`"n-1"`, `"n-2"`, `"n-3"`} {
+		require.ErrorContains(t, err, name)
+	}
 }

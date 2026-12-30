@@ -4,10 +4,10 @@
 # must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_of_the_global_account
 --- a/packages/envoy/natsproof/declaration.go
 +++ b/packages/envoy/natsproof/declaration.go
-@@ -161,7 +161,7 @@
- 	mappings, _ := value.(map[string]any)
- 	sources := slices.Sorted(maps.Keys(mappings))
- 	for i, source := range sources {
+@@ -163,7 +163,7 @@
+ 		if strings.Contains(source, "{{") {
+ 			h.add(at + ": a mapping of a subject with a placeholder")
+ 		}
 -		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
 +		if slices.ContainsFunc(sources[:i], func(other string) bool { return source == other }) {
  			h.add(at + ": the order of two mappings that overlap")

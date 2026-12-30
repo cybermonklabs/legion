@@ -6,7 +6,7 @@
 @@ -185,6 +185,9 @@
  			continue
  		}
- 		found.accounts = append(found.accounts, differences(versioned(server), d.accounts, live)...)
+ 		found.accounts = append(found.accounts, differences(server, d.accounts, live)...)
 +		if len(found.accounts) > 0 {
 +			break
 +		}

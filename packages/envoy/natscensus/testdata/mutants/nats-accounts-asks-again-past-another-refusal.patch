@@ -3,12 +3,12 @@
 # must fail: TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent
 --- a/packages/envoy/natscensus/accounts.go
 +++ b/packages/envoy/natscensus/accounts.go
-@@ -80,7 +80,7 @@
- 
- func refusalOf(errs []error) error {
- 	loud := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return errors.Is(err, ErrServerSilent) })
--	return cmp.Or(errors.Join(loud...), errors.Join(errs...))
-+	return cmp.Or(errors.Join(errs...), errors.Join(loud...))
- }
- 
- func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
+@@ -85,7 +85,7 @@
+ 	named := slices.Clone(errs)
+ 	for i, err := range named {
+ 		if silent(err) {
+-			named[i] = errors.New(err.Error())
++			named[i] = err
+ 		}
+ 	}
+ 	return errors.Join(named...)

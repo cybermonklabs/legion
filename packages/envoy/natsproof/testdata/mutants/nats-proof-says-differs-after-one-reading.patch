@@ -10,5 +10,5 @@
 -		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
 +		differing = append(differing, byServer(once)...)
  	}
- 	final = f.complete() && len(again)+len(f.unknown) > 0
+ 	final = f.complete() && len(once) == 0
  	switch {

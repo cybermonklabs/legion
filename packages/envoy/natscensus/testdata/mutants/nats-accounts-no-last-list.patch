@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem
 --- a/packages/envoy/natscensus/accounts.go
 +++ b/packages/envoy/natscensus/accounts.go
-@@ -72,7 +72,8 @@
+@@ -71,7 +71,8 @@
  	}
  	for i := range read {
  		if server := &read[i]; server.After.Equal(server.Before) {
