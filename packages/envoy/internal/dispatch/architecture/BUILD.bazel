@@ -47,6 +47,7 @@ go_test(
         "importer_refusers_test.go",
         "importer_supersede_test.go",
         "importer_test.go",
+        "importer_wait_answers_test.go",
         "push_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
