@@ -668,14 +668,27 @@ func (p *admittedParkRig) outsideTeam(t *testing.T, tree admittedParkTree) {
 	p.teams[tree.name] = admittedParkTeam{before: p.launchedPids()}
 }
 
-func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string) {
+func (p *admittedParkRig) currentArchitect(t *testing.T, key string) idleRigRole {
 	t.Helper()
 	var architect idleRigRole
-	idleRigEventually(t, "the current architect session of the outside team "+tree.outside, func() bool {
-		architect = p.agents.role(tree.outside, string(claim.RoleArchitect))
-		return architect.Registered > 0 && architect.Secret != "" && architect.Session != "" && p.architectClaim(tree.outside).Session == architect.Session
+	idleRigEventually(t, "the current architect session of "+key, func() bool {
+		architect = p.agents.role(key, string(claim.RoleArchitect))
+		return architect.Registered > 0 && architect.Secret != "" && architect.Session != "" && p.architectClaim(key).Session == architect.Session
 	})
-	grant := sessionGrants(t, p.api, architect.Session, architect.Secret, tree.outside)
+	return architect
+}
+
+func (p *admittedParkRig) currentGrant(t *testing.T, key string) func() string {
+	return func() string {
+		t.Helper()
+		architect := p.currentArchitect(t, key)
+		return sessionGrants(t, p.api, architect.Session, architect.Secret, key)()
+	}
+}
+
+func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source string) {
+	t.Helper()
+	architect, grant := p.currentArchitect(t, tree.outside), p.currentGrant(t, tree.outside)
 	var status int
 	var body []byte
 	testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
@@ -694,14 +707,10 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 
 func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	var architect idleRigRole
-	idleRigEventually(t, "the architect of "+tree.child+" to register its role process", func() bool {
-		architect = p.agents.role(tree.child, string(claim.RoleArchitect))
-		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
-	})
+	architect := p.currentArchitect(t, tree.child)
 	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask)
 	p.unseen(t, func() {
-		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, sessionGrants(t, p.api, architect.Session, architect.Secret, tree.child), plan)
+		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child), plan)
 		p.takeHeld(t, tree, tree.child)
 	})
 	holds := p.holds[tree.name]
