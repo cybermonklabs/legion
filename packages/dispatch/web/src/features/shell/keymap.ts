@@ -625,7 +625,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
-        if (resolution.exact.binding.suppressRepeat) consumedKeys.add(key);
+        if (resolution.exact.binding.suppressRepeat || presses.length > 1) consumedKeys.add(key);
         resolution.exact.binding.run(event);
         return;
       }
