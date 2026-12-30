@@ -632,6 +632,10 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 				return
 			}
 		}
+		if f.Continues() {
+			s.log.Print("[worker-shim] the agent goes on after this agent_end, so it ends no turn")
+			return
+		}
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {
 			s.ownAnswer(f, size)
