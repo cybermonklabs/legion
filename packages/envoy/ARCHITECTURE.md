@@ -802,12 +802,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The intake's head write, the reconcile's refresh, backfill and partial completion, and a merge's completion read the comparison of the base and the head once and file its commit keys under a version that no parser version equals.
   Those keys then decide the pull request at its merged head and base branch: only a read that shows the pull request merged, in the row's own repository, at that head and base, with its last commit at the head, files keys under that version, and a merged pull request's head and base no longer move.
   Intake completion, partial completion and backfill apply one verified read in a fenced transaction under the existing repository and head locks.
-  It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
+  It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head with absent or mismatched immutable IDs, unless it was read through a fork, leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
   A stored open or closed head that is not newer than the answer becomes merged in that transaction, with the credit of the whole history, because a merge is final on GitHub.
-  A head read through a fork is judged against the fork, not the delivery's repository, so the transaction writes no part of that head.
+  A head read through a fork is judged against the fork, not the delivery's repository, so the transaction changes neither that head's facts nor its credit.
   The delivery row takes the inputs of the fork's judgement and that head's issue, and the stored pass makes it follow the head and never moves the head's credit.
   Such a head is marked due for its own refresh where it is open, or merged with a long history that was never read whole.
-  A pull request whose head repository GitHub answers as deleted is judged complete and credits nobody, whichever read or event answers it.
+  A pull request whose head repository GitHub answers as deleted is judged complete and credits nobody, whichever read or event answers it, but a delivery's answer leaves the credit of a head read through a fork.
   The captured head version and listed delivery versions must still match; proof and the verified payload's repository, pull-request and held-repository IDs attach only to delivery rows the guarded statements returned.
   A read captures the newest unread-mark sequence value before its first GitHub request and carries it through accepted history and permanent refusal; neither a head upsert nor a refusal stamp consumes a later mark.
   A history reused from a pass's memo keeps the value of the read that produced it, while stored commit keys taken after a fresh metadata read use that metadata read's value.

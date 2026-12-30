@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -130,6 +132,143 @@ func TestALongMergedForkHeldHeadIsCreditedAfterItsParentWasRenamed(t *testing.T)
 				if got := reads.Load() - before; got != 0 {
 					t.Errorf("the next pass made %d reads of #%d, want none", got, tc.number)
 				}
+			})
+		}
+	}
+}
+
+func TestADeliveryFollowsAHeadReadThroughAFork(t *testing.T) {
+	t.Parallel()
+	const number = 2405
+	head := fmt.Sprintf("%040x", number)
+	for _, tc := range []struct {
+		name, state       string
+		commits, credited int
+		deleted           bool
+	}{
+		{name: "an open head", state: "open", commits: 1},
+		{name: "a closed head", state: "closed", commits: 1},
+		{name: "a merged head", state: "merged", commits: 1},
+		{name: "a merged head credited past its commit list", state: "merged", commits: 300, credited: 20},
+		{name: "a merged head whose repository was deleted", state: "merged", commits: 1, deleted: true},
+	} {
+		for _, partial := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, partial %t", tc.name, partial), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				issue := seedHeadIssue(t, ctx, pool, 7)
+				listed := issue
+				if tc.commits > 1 {
+					listed = ""
+				}
+				pull := parentPullJSON(number, "the work", "topic", head, "closed")
+				pull["user"], pull["created_at"], pull["commits"] = map[string]any{"login": "octocat"}, "2026-12-10T05:13:17Z", tc.commits
+				pull["base"].(map[string]any)["sha"] = fmt.Sprintf("%040x", 0xba5e)
+				merge := func() {
+					pull["state"], pull["merged"], pull["merged_at"], pull["updated_at"] = "closed", true, "2026-12-11T09:00:00Z", "2026-12-11T09:00:00Z"
+					pull["merge_commit_sha"] = fmt.Sprintf("%040x", number+1)
+				}
+				if tc.state == "merged" {
+					merge()
+				} else {
+					pull["state"] = tc.state
+				}
+				var counted []*atomic.Int32
+				client := func(installed bool) *githubapp.Client {
+					fake := newFakeGitHub(t)
+					if !installed {
+						fake.answerInstallation(parentRepo, http.StatusNotFound)
+					}
+					serveForkOf(t, fake, forkRepo, parentRepo)
+					counted = append(counted, serveParentHistory(t, fake, number, pull, tc.credited, issue))
+					return fake.newTestClient()
+				}
+				throughFork, installed := client(false), client(true)
+				reads := func() (total int32) {
+					for _, count := range counted {
+						total += count.Load()
+					}
+					return total
+				}
+				wantHead := func(step, state, credit string, read bool) {
+					t.Helper()
+					row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+					if row.readViaText() != forkRepo || row.state != state || creditedTo(row.issueKey) != credit || !row.complete || (row.checkedAt != nil) != read {
+						t.Errorf("after %s the head is %s, credited to %q, complete %t, read through %q, read %t; want %s, %q, true, %q, %t",
+							step, row.state, creditedTo(row.issueKey), row.complete, row.readViaText(), row.checkedAt != nil, state, credit, forkRepo, read)
+					}
+					if held := heldRepositoryIDOf(t, ctx, pool, parentRepo, number); held != testRepositoryID(forkRepo) {
+						t.Errorf("after %s the head is held by the repository id %d, want the fork's %d", step, held, testRepositoryID(forkRepo))
+					}
+				}
+				wantDelivery := func(step, credit string) {
+					t.Helper()
+					var stored bool
+					if err := pool.QueryRow(ctx, `select not partial and attribution_title_keys is not null and not attribution_inputs_stale
+						and coalesce(merge_commit_sha, '') = case when $3 then $4 else '' end
+						from delivery_pull_requests where repo = $1 and number = $2`, parentRepo, number, partial, fmt.Sprintf("%040x", number+1)).Scan(&stored); err != nil {
+						t.Fatalf("read the delivery row after %s: %v", step, err)
+					}
+					if credit == "" {
+						credit = "none"
+					}
+					if got := storedIssueKey(t, ctx, pool, parentRepo, number); !stored || got != credit {
+						t.Errorf("after %s the delivery row is stored whole %t and credited to %s, want true and %s", step, stored, got, credit)
+					}
+				}
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, throughFork, events.NewBroker(), forkRepo, head, time.Now()); err != nil {
+					t.Fatalf("read #%d through the fork: %v", number, err)
+				}
+				wantHead("the read-through", tc.state, listed, true)
+				merge()
+				if tc.deleted {
+					pull["head"].(map[string]any)["repo"] = nil
+				}
+				created, merged := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC), time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: parentRepo, Number: number, Title: "the work", URL: parentURL(number), Author: "octocat",
+					CreatedAt: &created, MergedAt: &merged, Partial: partial,
+				}); err != nil {
+					t.Fatalf("store the parent's delivery of #%d: %v", number, err)
+				}
+
+				deliver := func() {
+					t.Helper()
+					reconcile := NewReconcile(pool, installed, events.NewBroker(), NewAttributor())
+					if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+						t.Fatalf("complete the partial rows: %v", err)
+					}
+					if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+						t.Fatalf("read the unread attribution inputs: %v", err)
+					}
+				}
+				pass := func() {
+					t.Helper()
+					if err := NewReconcile(pool, throughFork, events.NewBroker(), NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+						t.Fatalf("refresh the head through the fork: %v", err)
+					}
+					deliver()
+					if _, err := NewAttributor().AttributePullRequests(ctx, pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+						t.Fatalf("the stored pass: %v", err)
+					}
+				}
+				deliver()
+				wantHead("the delivery pass", tc.state, listed, tc.state != "open" && tc.commits == 1)
+				wantDelivery("the delivery pass", listed)
+				settled := "merged"
+				if tc.state == "closed" {
+					settled = "closed"
+				}
+				pass()
+				wantHead("the next pass", settled, issue, true)
+				wantDelivery("the next pass", issue)
+				before := reads()
+				pass()
+				if got := reads() - before; got != 0 {
+					t.Errorf("a settled pass made %d reads of #%d, want none", got, number)
+				}
+				wantHead("a settled pass", settled, issue, true)
+				wantDelivery("a settled pass", issue)
 			})
 		}
 	}

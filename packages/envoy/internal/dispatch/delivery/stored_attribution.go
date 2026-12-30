@@ -582,11 +582,7 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, err
 			}
 		}
-		apply := a.applyHistoryHead
-		if held.readVia != "" {
-			apply = followForkHead
-		}
-		written, credit, inputs, err := apply(ctx, tx, broker, read, held)
+		written, credit, inputs, err := a.applyHistoryHead(ctx, tx, broker, read, held)
 		if err != nil {
 			return written, err
 		}
@@ -608,6 +604,9 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 }
 
 func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, read *verifiedHistory, held headCredit) (headWritten, deliveryCredit, AttributionInputs, error) {
+	if held.readVia != "" {
+		return followForkHead(ctx, tx, read, held)
+	}
 	facts := heldFacts(read.repo, read.repo, *read.payload)
 	facts.commits, facts.CommitMessages = &read.keys, read.messages
 	headRepo := heldHeadRepository(*read.payload, read.repo, read.repo)
@@ -666,7 +665,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 	return written, credit, inputs, nil
 }
 
-func followForkHead(ctx context.Context, tx pgx.Tx, _ *events.Broker, read *verifiedHistory, held headCredit) (headWritten, deliveryCredit, AttributionInputs, error) {
+func followForkHead(ctx context.Context, tx pgx.Tx, read *verifiedHistory, held headCredit) (headWritten, deliveryCredit, AttributionInputs, error) {
 	facts := heldFacts(held.readVia, read.repo, *read.payload)
 	facts.commits, facts.CommitMessages = &read.keys, read.messages
 	inputs := attributionInputsFrom(facts)

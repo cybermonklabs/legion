@@ -148,9 +148,9 @@ const rankTaskBinding = -1
 // HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
 // none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
 // the two writers of a delivery row's inputs set it from their read (completePullRequest,
-// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
-// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
-// AttributePullRequests).
+// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in another
+// repository to nobody by it, as a read of GitHub does (headInOwnRepository,
+// AttributePullRequests), but a row whose head was read through a fork follows that head's issue.
 type AttributionInputs struct {
 	TitleOnlyKeys     []string
 	TitleKeys         []string

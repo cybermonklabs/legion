@@ -391,21 +391,21 @@ func markHeadNotStored(err error) error {
 // answer that contradicts an id of the head, or that shares none with it and is another merge than
 // the delivery's, is refused before, unless the head is a merged one of the delivery's own
 // repository, whose refresh writes the answer's ids (identifiedPullRequest). A head read through a
-// fork is judged against the fork: the transaction writes no part of it, gives the delivery the
-// inputs of that judgement and the head's issue (followForkHead), and marks the head due for its
-// own refresh where the answer shows more than it holds, an open one or a merged one whose long
-// history was never read whole. Unknown legacy credit is recovered only from matching current
-// payload metadata and immutable history, not from an older envelope's text. A body-cut event
-// leaves its head incomplete while delivery stores the history's keys. A complete write of a merged
-// head from a list that may be cut (a results write, the read-through of a recorded result:
-// PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read stored at its
-// head and base after its own read name, where there are such keys, so it does not replace the
-// issue a whole read gave the row. It takes them only after the check of its own read against
-// Dispatch (below) finds the issue that read chose unchanged: a link change since the read leaves
-// the row unread, whatever the keys name. A parent's pull request read under the fork's row is not
-// judged so: keys stored under the fork are the fork's own pull request's of the number. Nor is a
-// pull request GitHub answers under another repository name than the row's, as after a rename: its
-// list can replace that issue.
+// fork is judged against the fork: the transaction changes neither its facts nor its credit, gives
+// the delivery the inputs of that judgement and the head's issue (followForkHead), and marks the
+// head due for its own refresh where the answer shows more than it holds, an open one or a merged
+// one whose long history was never read whole. Unknown legacy credit is recovered only from
+// matching current payload metadata and immutable history, not from an older envelope's text. A
+// body-cut event leaves its head incomplete while delivery stores the history's keys. A complete
+// write of a merged head from a list that may be cut (a results write, the read-through of a
+// recorded result: PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read
+// stored at its head and base after its own read name, where there are such keys, so it does not
+// replace the issue a whole read gave the row. It takes them only after the check of its own read
+// against Dispatch (below) finds the issue that read chose unchanged: a link change since the read
+// leaves the row unread, whatever the keys name. A parent's pull request read under the fork's row
+// is not judged so: keys stored under the fork are the fork's own pull request's of the number. Nor
+// is a pull request GitHub answers under another repository name than the row's, as after a rename:
+// its list can replace that issue.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -439,9 +439,9 @@ func markHeadNotStored(err error) error {
 //     timer reads again an hour on (PullRequestHead.owesRead), a delivery step's write over a row
 //     that the same event's cut body left incomplete (applyVerifiedHistory), and an envelope that
 //     does not say the pull request's state (envelopeHeadState);
-//   - a delivery step that finds a merged head whose ids are missing or differ from the answer's,
-//     whose head commit or base branch differs, or whose long history was never read whole and
-//     whose credit is of unknown origin (applyVerifiedHistory);
+//   - a delivery step that finds a merged head, not read through a fork, whose ids are missing or
+//     differ from the answer's, whose head commit or base branch differs, or whose long history
+//     was never read whole and whose credit is of unknown origin (applyVerifiedHistory);
 //   - a delivery step whose head was read through a fork and is open, or merged with a long history
 //     that was never read whole (followForkHead);
 //   - an event's copy no newer than the row that conflicts on state, head, base branch, or an
@@ -2560,20 +2560,20 @@ const PullRequestHeadBatch = 200
 // larger than that, as the migration that left every open row unread makes, is read over several
 // passes.
 //
-// A merged row is revisited from GitHub by nothing but this pass: a merged row is written once
-// more at most, by an envelope or a read-through, and a recorded result reads through only for a
-// commit no head Dispatch knows. The walk of the stored rows (AttributePullRequests) judges the
-// issue of a merged pull request of the delivery population again from the inputs its delivery
-// row stores, where those name the head repository, and so moves its head row when a link, a
-// reparent or a project's default repository changes what those inputs name; it reads nothing from
-// GitHub. So a merged row whose last write did not decide its issue, and that no stored inputs
-// judge, stays as that write left it: a merge delivered by a `pull_request` envelope naming no head
-// repository, or carrying a body the listener cut from a pull request whose head is this
-// repository's, is one such row (recordPullRequestHead attributes nothing from either), and so is
-// every pull request merged under an older attribution rule. Such a row credited to nobody leaves
-// every `before_merge` result at its head standing at no basis for ever, and one that kept the
-// issue an earlier read credited keeps it for ever, though the pull request was edited to name
-// another before it merged.
+// A merged row is revisited from GitHub by nothing but this pass: a merged row is written once more
+// at most, by an envelope or a read-through, and a recorded result reads through only for a commit
+// no head Dispatch knows. The walk of the stored rows (AttributePullRequests) judges the issue of a
+// merged pull request of the delivery population again from the inputs its delivery row stores,
+// where those name the head repository, and so moves its head row, unless that was read through a
+// fork, when a link, a reparent or a project's default repository changes what those inputs name;
+// it reads nothing from GitHub. So a merged row whose last write did not decide its issue, and that
+// no stored inputs judge, stays as that write left it: a merge delivered by a `pull_request`
+// envelope naming no head repository, or carrying a body the listener cut from a pull request whose
+// head is this repository's, is one such row (recordPullRequestHead attributes nothing from
+// either), and so is every pull request merged under an older attribution rule. Such a row credited
+// to nobody leaves every `before_merge` result at its head standing at no basis for ever, and one
+// that kept the issue an earlier read credited keeps it for ever, though the pull request was
+// edited to name another before it merged.
 //
 // The unread term takes a row whatever its issue: an incomplete write may keep the attribution
 // an earlier read chose. Restricting this term to uncredited rows could leave that attribution
