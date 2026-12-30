@@ -267,7 +267,7 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
-pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-36}"
 
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
@@ -336,7 +336,7 @@ fi
 
 nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
 if [ -n "$nats_urls" ]; then
-  nats_env=(NATS_URLS="$nats_urls")
+  nats_env=(NATS_URLS="$nats_urls" ENVOY_MACHINE_ID=dispatch-local)
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi

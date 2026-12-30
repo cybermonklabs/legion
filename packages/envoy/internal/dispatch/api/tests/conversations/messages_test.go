@@ -657,6 +657,7 @@ func TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/messages/5a660655-04ad-4ce0-8a9b-93dd03c412b7/reply",
+		"/api/v1/messages/not-a-uuid/reply",
 		"/api/v1/messages/" + message.ID + "/reply",
 	} {
 		attempt := 1
@@ -2013,6 +2014,7 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "target": "session:s1", "delivery": "steer",
 	}, "alice")
+	testserver.AwaitIntentsSettled(t, database, message.ID)
 	if replied != 1 {
 		t.Fatalf("the session answered %d times, want exactly one reply from inside the send", replied)
 	}
@@ -2098,6 +2100,7 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Answer this before the send errors.", "target": "session:s1", "delivery": "steer",
 	}, "alice")
+	testserver.AwaitIntentsSettled(t, database, message.ID)
 	if replied != 1 {
 		t.Fatalf("the session answered %d times, want exactly one reply from inside the send", replied)
 	}
@@ -2169,6 +2172,7 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Refuse this while it is still in flight.", "target": "session:s1", "delivery": "steer",
 	}, "alice")
+	testserver.AwaitIntentsSettled(t, database, message.ID)
 	if replied != 1 {
 		t.Fatalf("the session refused %d times, want exactly one refusal from inside the send", replied)
 	}

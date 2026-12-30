@@ -3,14 +3,19 @@
 package asks_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 var outsideApprovalOptions = []apitest.OutsideOption{
@@ -182,6 +187,82 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 	}
 }
 
+func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	session, follower := apitest.OutsideSession("session-asks-again"), apitest.OutsideSession("session-follows-the-request")
+	for _, names := range [][]string{{"spec.md"}, {"spec.md", "verification.md"}} {
+		t.Run(fmt.Sprint(names), func(t *testing.T) {
+			cited := apitest.CreateOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Cited with %d", len(names)), "Cited.\n")
+			issue := apitest.CreateOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Asks about %d", len(names)), "A spec.\n")
+			documents := map[string]string{"spec.md": issue.Spec}
+			body := map[string]any{}
+			if len(names) > 1 {
+				documents["verification.md"] = apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+				body["include_verification"] = true
+			}
+			request := func() string {
+				t.Helper()
+				return apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, session.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec), body, http.StatusCreated)).Ask.ID
+			}
+			ask := request()
+			follower.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+follower.Actor().ID, nil, http.StatusOK)
+			for _, name := range names {
+				apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				rig.Settle(t, documents[name])
+			}
+
+			body["summary"] = "It now follows dispatch://" + cited.Key + "."
+			if again := request(); again != ask {
+				t.Fatalf("the second request opened the ask %s, want the open one, %s, asked again", again, ask)
+			}
+
+			type editedEvent struct {
+				ID      int64  `json:"id"`
+				Type    string `json:"type"`
+				Payload struct {
+					Quiet    bool `json:"quiet"`
+					Approval struct {
+						RequestedVersion int                               `json:"requested_version"`
+						Documents        []apitest.OutsideApprovalDocument `json:"documents"`
+					} `json:"approval"`
+				} `json:"payload"`
+			}
+			events := apitest.OutsideRead[[]editedEvent](t, rig.handler, "/api/v1/issues/"+issue.Key+"/events?limit=200")
+			events = slices.DeleteFunc(events, func(event editedEvent) bool {
+				return event.Type != "ask.edited"
+			})
+			edited := events[len(events)-1]
+			if edited.Payload.Quiet {
+				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
+			}
+			told := destinationsOf(t, outbox.Deps{Store: rig.database}, edited.ID)
+			if !slices.ContainsFunc(told[0].Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == follower.Actor().ID
+			}) {
+				t.Errorf("the ask.edited of the second request goes to %+v, want the follower %s among them", told[0].Items, follower.Actor().ID)
+			}
+			if edited.Payload.Approval.RequestedVersion != 2 || len(edited.Payload.Approval.Documents) != len(names) {
+				t.Errorf("the ask.edited of the second request states %s, want version 2 of %v", apitest.AsJSON(t, edited.Payload.Approval), names)
+			}
+			for _, document := range edited.Payload.Approval.Documents {
+				if document.Version != 2 || document.RequestedVersion != 2 {
+					t.Errorf("the ask.edited of the second request asks about version %d of %s, which is at %d, want 2 and 2", document.RequestedVersion, document.Name, document.Version)
+				}
+			}
+			var mentions []string
+			for _, edge := range apitest.GraphEdges(t, rig.handler, url.Values{"to": {"dispatch://" + cited.Key}}).Edges {
+				if edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, "ask/"+ask+"#") {
+					mentions = append(mentions, fmt.Sprintf("%s at %s", edge.Kind, apitest.AsJSON(t, edge.SourceSeq)))
+				}
+			}
+			if want := []string{fmt.Sprintf("mentions at %d", edited.ID)}; !slices.Equal(mentions, want) {
+				t.Errorf("the issue that the new summary names is linked from the ask by %q, want %q, the ask.edited", mentions, want)
+			}
+		})
+	}
+}
+
 func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
@@ -289,4 +370,134 @@ func requireV2ApprovalRefusal(
 	if appended := len(outsideEventsOf(t, handler, issue)) - events; appended != 0 {
 		t.Fatalf("the refusal appended %d events, want none", appended)
 	}
+}
+
+func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsItRemoved(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	first, second := rig.backends(t)
+	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession("session-behind-a-removal")
+	for _, write := range []struct {
+		name, route string
+		caller      apitest.OutsideCaller
+		body        map[string]any
+	}{
+		{name: "a review", route: "reviews", caller: alice, body: map[string]any{"state": "approved"}},
+		{name: "an approval request", route: "approval-requests", caller: session},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(write.name+" on "+version, func(t *testing.T) {
+				issue := apitest.CreateOutsideIssue(t, rig.handler, "BEHIND", "Behind a removal: "+write.name+" on "+version, "A spec.\n")
+				document := apitest.EmptyDocument(t, rig.handler, issue.Key, "notes.md").ID
+				at := "/api/" + version + "/artifacts/" + document
+
+				answers := rig.queue(t, issue.Key,
+					outsideWriter{backend: first, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return alice.Send(t, handler, http.MethodDelete, at, nil)
+					}},
+					outsideWriter{backend: second, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return write.caller.Send(t, handler, http.MethodPost, at+"/"+write.route, write.body)
+					}})
+
+				if answers[0].Code != http.StatusNoContent {
+					t.Fatalf("the removal: status=%d body=%s, want 204", answers[0].Code, answers[0].Body.String())
+				}
+				requireAgreementRefusal(t, write.name, answers[1], http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+				after := write.caller.Send(t, rig.handler, http.MethodPost, at+"/"+write.route, write.body)
+				requireAgreementRefusal(t, write.name+" sent after the removal", after, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+				if asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
+					t.Errorf("the refusal leaves the asks %s, want none", apitest.AsJSON(t, asks))
+				}
+				if events := outsideEventsOf(t, rig.handler, issue.Key); events[len(events)-1].Type != "artifact.removed" {
+					t.Errorf("the last event of the issue is %s, want the removal's: the refusal writes none", events[len(events)-1].Type)
+				}
+			})
+		}
+	}
+}
+
+func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice := apitest.OutsidePerson("alice")
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "SHOWN", "An answered question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
+	rig.Settle(t, issue.Spec)
+	ask := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "open"), "way").ID
+	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
+	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
+	documents := []struct{ name, id string }{{"the document of the question", issue.Spec}, {"a copy of it", copied}}
+	approved := make([]int, len(documents))
+	for index, document := range documents {
+		rig.Settle(t, document.id)
+		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
+	}
+	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
+
+	for index, document := range documents {
+		t.Run(document.name, func(t *testing.T) {
+			before := approved[index]
+			apitest.ReviseDocument(t, rig.handler, document.id, "A spec.", "Another spec.", before+1)
+			apitest.ReviseDocument(t, rig.handler, document.id, "Another spec.", "A spec.", before+2)
+
+			if text := testserver.VersionMarkdown(t, rig.handler, document.id, before+2); !strings.Contains(text, `answered_by="alice"`) {
+				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
+			}
+			apitest.RequireCarriedTo(t, rig.handler, document.id, before, before+2, "with the approved text back")
+		})
+	}
+}
+
+func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.T) {
+	t.Parallel()
+	const statement = "Dispatch reads UNSEEN-1."
+	rig := newOutsideRig(t, func(options *testserver.TestServerOptions) { options.SpecRoots = "ACME-1" })
+	tree := testserver.SeedSpecFormTree(t, rig.handler, rig.database, rig.deps)
+	testserver.SeedMember(t, rig.database, rig.deps, apitest.AccessRestricted, "restricted", "ACME")
+	alice := apitest.OutsidePerson("alice")
+	alice.Must(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UNSEEN", "name": "Unseen"}, http.StatusCreated)
+	apitest.SeedExec(t, rig.database, "the project only its members see", `update projects set visibility = 'private' where key = 'UNSEEN'`)
+
+	for _, answer := range []struct{ node, row, state string }{
+		{node: apitest.AccessRestricted, row: "alice", state: "approved"},
+		{node: "alice", row: apitest.AccessRestricted, state: "stale"},
+	} {
+		t.Run("answered by "+answer.node, func(t *testing.T) {
+			issue := apitest.CreateFormIssue(t, rig.handler, tree.Outside, "A question for "+answer.node, apitest.CarrySpec("Dispatch keeps each message.")+"\n"+apitest.CarryBlock(statement))
+			rig.Settle(t, issue.PrimaryArtifactID)
+			ask := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "open"), "which").ID
+			copied := testserver.UploadFormDocument(t, rig.handler, issue.Key, "verification.md",
+				"# Verification\n\n:::check{#person}\n"+statement+"\n:::\n\n"+testserver.DocumentMarkdown(t, rig.handler, issue.PrimaryArtifactID)).ID
+			rig.Settle(t, copied)
+			apitest.ReviewDocument(t, rig.handler, copied, "alice", "approved", "")
+			apitest.ReparentFormIssue(t, rig.handler, issue.Key, tree.Root)
+			apitest.OutsidePerson(answer.node).Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
+			apitest.SeedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(answer, '{user}', to_jsonb($2::text)) where id = $1`, ask, answer.row)
+
+			rig.Settle(t, copied)
+
+			if approval := apitest.ReadApproval(t, rig.handler, copied).Approval; approval == nil || approval.State != answer.state {
+				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.node)
+			}
+		})
+	}
+}
+
+func destinationsOf(t *testing.T, deps outbox.Deps, event int64) []model.WriteEventDestinations {
+	t.Helper()
+	var told []model.WriteEventDestinations
+	var err error
+	switch read := any(outbox.SelectWriteDestinations).(type) {
+	case func(context.Context, outbox.Deps, []int64) ([]model.WriteEventDestinations, error):
+		told, err = read(t.Context(), deps, []int64{event})
+	case func(context.Context, func() context.Context, outbox.Deps, []int64) ([]model.WriteEventDestinations, error):
+		told, err = read(t.Context(), t.Context, deps, []int64{event})
+	default:
+		t.Fatalf("outbox.SelectWriteDestinations is a %T, which this test does not know how to call", read)
+	}
+	if err != nil {
+		t.Fatalf("read whom the event %d goes to: %v", event, err)
+	}
+	return told
 }

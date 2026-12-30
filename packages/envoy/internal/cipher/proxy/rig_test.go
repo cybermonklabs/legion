@@ -875,12 +875,12 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
 // once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the next moment of its grid
-// (publishCarried), so an arm one interval from now says the last read has returned; a row that
-// counts the reads of the tick it made still waits on the count, since the move returns before
-// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
-// rather than for any timer: the value cache arms one of its own on the same clock once it holds
-// a grant's values (valueCache), at that grant's end or an hour on.
+// after a read has returned and its calls are checked, at the first moment of its grid after that
+// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
+// row that counts the reads of the tick it made still waits on the count, since the move returns
+// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds a
+// grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
@@ -955,6 +955,19 @@ func (r *rig) clientAs(addr, user, password string) *http.Client {
 func (r *rig) get(client *http.Client, target string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
 	return r.do(client, http.MethodGet, target, "", headers...)
+}
+
+// getWatchEnded waits until the proxy finishes watching a completed request, so moving
+// the fake clock does not wake a watcher and add a read that the test did not request.
+func (r *rig) getWatchEnded(t *testing.T, client *http.Client, target string, headers ...string) {
+	t.Helper()
+	if answer, body := r.get(client, target, headers...); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call to %s answered %d %q; want 200, a call the proxy forwarded and watched", target, answer.StatusCode, body)
+	}
+	testwait.Until(t, "the watches of the call to "+target+" to stop", func() (int, bool) {
+		watches := len(watchedGrantIDs(r.proxy))
+		return watches, watches == 0
+	})
 }
 
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.

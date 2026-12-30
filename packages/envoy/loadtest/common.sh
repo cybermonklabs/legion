@@ -19,9 +19,16 @@ sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
+print_header() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
 usage() {
-  sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
+  print_header >&2
   exit 2
+}
+
+help_text() {
+  print_header
+  exit 0
 }
 
 resolve_paths() {
@@ -56,7 +63,7 @@ pg_bindir() {
 
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Requirements). Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -753,7 +760,7 @@ seed_reuse_check() {
     elif [[ $'\n'$seed$'\n' == *$'\n'"$creator"$'\n'* ]]; then
       continue
     fi
-    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Finishing the seed's one-time fills)"
+    die "cannot reuse $what: the build under test holds migration $creator, which creates the progress table of a one-time fill that Dispatch no longer runs, and the seed lacks it, so nothing would fill the seed's rows. Seed again with this build: on the local stack, stack.sh seed --force, with the seed's own --corpus if it has one; on a cluster copy, seed one that holds no template; on a VM deployment whose databases serve only load tests, drop both cloudsql.template and cloudsql.database, remove seed.json from paths.remote_work on the load machine, then run vm.sh up and vm.sh seed. Never drop a database that anything else uses. An old replay dump needs its fills finished first (README.md, Replay)"
   done
 }
 
@@ -1118,6 +1125,25 @@ replay_fetch_part() {
   fi
   mv -f -- "$tmp" "$dst"
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
+}
+
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_unindexable_ids_sql() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf '%s\n' "${ids%,}"
+}
+replay_block_index_skip() {
+  local ids
+  ids=$(replay_unindexable_ids_sql "$1")
+  [ -z "$ids" ] || printf ' and artifact_id not in (%s)\n' "$ids"
 }
 
 replay_fetch_parts() {

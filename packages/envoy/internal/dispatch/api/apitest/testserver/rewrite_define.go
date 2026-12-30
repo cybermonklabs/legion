@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -137,7 +138,8 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
-		TestHooks: options.TestHooks,
+		TestHooks:       options.TestHooks,
+		DocsTestOptions: options.DocsTestOptions,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -162,13 +164,13 @@ func (rig *RewriteRig) Ask(question string, options ...map[string]string) string
 	}](rig.T, response).ID
 }
 
-func (rig *RewriteRig) Rewrite(id string) api.AskRewriteAnswerForTest {
+func (rig *RewriteRig) Rewrite(id string) askroutes.AskRewriteAnswer {
 	rig.T.Helper()
 	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 	if response.Code != http.StatusAccepted {
 		rig.T.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.AskRewriteAnswerForTest](rig.T, response)
+	return apitest.DecodeBody[askroutes.AskRewriteAnswer](rig.T, response)
 }
 
 func (rig *RewriteRig) WaitRewrite(id, state string) string {
