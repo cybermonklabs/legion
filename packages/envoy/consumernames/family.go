@@ -75,7 +75,6 @@ const (
 	DaemonPrivateProject
 	DaemonPrivateWake
 	DaemonProjectWake
-	DaemonPrivateProjectWake
 	DaemonProjectAccess
 	DaemonDispatch
 	DaemonGitHub
@@ -86,18 +85,17 @@ const (
 )
 
 var daemonKinds = [...]string{
-	DaemonPrivateDispatch:    "private-dispatch",
-	DaemonPrivateProject:     "private-project",
-	DaemonPrivateWake:        "private-wake",
-	DaemonProjectWake:        "wake-project",
-	DaemonPrivateProjectWake: "wake-project%2",
-	DaemonProjectAccess:      "project-access",
-	DaemonDispatch:           "dispatch",
-	DaemonGitHub:             "github",
-	DaemonWake:               "wake",
-	DaemonKept:               "kept",
-	DaemonReady:              "ready",
-	DaemonProject:            "project",
+	DaemonPrivateDispatch: "private-dispatch",
+	DaemonPrivateProject:  "private-project",
+	DaemonPrivateWake:     "private-wake",
+	DaemonProjectWake:     "wake-project",
+	DaemonProjectAccess:   "project-access",
+	DaemonDispatch:        "dispatch",
+	DaemonGitHub:          "github",
+	DaemonWake:            "wake",
+	DaemonKept:            "kept",
+	DaemonReady:           "ready",
+	DaemonProject:         "project",
 }
 
 // DaemonConsumerName spells the fixed and logical name for a daemon intake kind.

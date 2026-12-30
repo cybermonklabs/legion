@@ -236,11 +236,8 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 		pc.addPair(bus.ListenerDurable(machineID), consumerListener, machineID)
 	}
 	for _, project := range projects {
-		second := consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateProjectWake)
 		for _, name := range consumernames.DaemonDurables(project) {
-			if name != second {
-				pc.addPair(name, consumerDaemon, project)
-			}
+			pc.addPair(name, consumerDaemon, project)
 		}
 	}
 	for _, project := range projects {
