@@ -33,7 +33,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
 		return err
 	}
-	w.settleRecoveryAtBoot(ctx)
 	return w.readRankOrder(ctx)
 }
 

@@ -23,12 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -689,20 +691,40 @@ func (w *workflowRuntime) reclaimRecoveryOrOweIt(ctx context.Context) {
 	w.clearRecoveryReclaimOwed()
 }
 
-// settleRecoveryAtBoot ends a repository recovery this daemon's last run left unfinished. The boot
-// listing has recorded everything Dispatch shows, so a generation still preparing carries nothing
-// the record needs: it is discarded. The rows of every generation no longer preparing then leave in
-// bounded batches, a published one into the base tables and a discarded one into nothing.
-func (w *workflowRuntime) settleRecoveryAtBoot(ctx context.Context) {
-	if err := w.recoveryMirrorTransaction(ctx, "discard an interrupted Dispatch recovery", func(ctx context.Context, tx pgx.Tx) error {
+// discardInterruptedRecovery ends a repository recovery this daemon's last run left unfinished. The
+// boot listing has recorded everything Dispatch shows, so a generation still preparing carries
+// nothing the record needs. BeginDispatchRecovery adopts the preparing generation of its project
+// when the listing is the same, so a discard after this boot has started a recovery of its own
+// could end that live staging. The discard therefore runs at boot alone, by project, before the
+// daemon attaches and its refresher starts any recovery (admitAtBoot), and never by a remembered id.
+func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error {
+	return w.recoveryMirrorTransaction(ctx, "discard an interrupted Dispatch recovery", func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject)
-	}); err != nil {
-		w.log.Warn("workflow: the boot could not discard the Dispatch recovery generation its last run left preparing; the next boot discards it",
-			"error", err)
-		w.oweRecoveryReclaim()
-		return
+	})
+}
+
+// admitAtBoot is the admission the daemon's start runs: the boot listing, then the discard of a
+// recovery the last run left preparing, each a boot step that tries again on a transient failure
+// and fails the start on any other. The discard is a step of its own so that a moment's failure of
+// it does not list Dispatch again, and the start does not go on while it stands: a generation left
+// preparing would stay so for the life of the daemon. The rows of every generation no longer
+// preparing then leave in bounded batches, a published one into the base tables and a discarded
+// one into nothing; a failed batch is owed to the refresher (reclaimRecoveryOrOweIt).
+func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
+	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
+		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable)); err != nil {
+		return err
 	}
-	w.reclaimRecoveryOrOweIt(ctx)
+	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,
+		readinessAttempt(w.discardInterruptedRecovery, bound, transientStoreWrite)); err != nil {
+		return err
+	}
+	w.reclaimRecoveryOrOweIt(probing)
+	return nil
+}
+
+func transientStoreWrite(err error) bool {
+	return fault.Postgres(fault.Transact, err).Class == fault.Transient
 }
 
 func (w *workflowRuntime) oweRecoveryReclaim() {

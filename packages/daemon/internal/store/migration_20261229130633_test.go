@@ -1,6 +1,11 @@
 package store
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"testing"
 )
@@ -53,4 +58,127 @@ func TestTheDispatchRecoveryWayBackLetsTheNextUpgradeMakeTheSchemaAgain(t *testi
 	if got, want := rowsAsText(t, st, statuses), []string{"ACME-1 done at 9"}; !slices.Equal(got, want) {
 		t.Fatalf("the base table after the next upgrade = %q; want %q kept across the way back and the upgrade", got, want)
 	}
+}
+
+// TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether: the runbook runs a
+// way back with psql -X -v ON_ERROR_STOP=1, which sends each statement on its own and commits each
+// one it finishes. A way back of separate statements that fails at its last one, the delete of its
+// version row, would leave the drops before it committed: the schema gone and the version still
+// recorded, so the next upgrade would skip the file over a schema it no longer holds. The way back
+// is one DO statement, so that failure takes back the drops with it. A planted trigger fails that
+// delete. The two callers each keep the schema and the version row together: psql as the runbook
+// runs it, and a caller that runs the way back inside a transaction of its own
+// (TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows), whose rollback must
+// still take back a way back that succeeded, which a COMMIT in the block would have made final.
+// The controls: the trigger's count shows both failing runs reached the delete after the drops,
+// psql exits with its error status on the planted failure, and with the trigger gone the same psql
+// run drops the schema and the version row and the next upgrade applies the file again.
+func TestAnInterruptedDispatchRecoveryWayBackKeepsTheSchemaAndItsVersionTogether(t *testing.T) {
+	t.Parallel()
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		t.Fatalf("find psql, which the runbook runs a way back with: %v", err)
+	}
+	st := emptyStore(t)
+	migrateThrough(t, st, dispatchRecoveryGenerationsVersion)
+	wayBack := wayBackOf(t, dispatchRecoveryGenerationsVersion, "the release before the recovery mirror")
+	execAll(t, st, `create sequence way_back_ledger_deletes`,
+		`create function fail_the_way_back_ledger_delete() returns trigger language plpgsql as $$
+		begin
+			perform nextval('way_back_ledger_deletes');
+			raise exception 'the planted failure of the delete of the way back''s version row';
+		end
+		$$`,
+		`create trigger fail_the_way_back_ledger_delete before delete on schema_version
+			for each row when (old.version = 20261229130633) execute function fail_the_way_back_ledger_delete()`)
+	const together = `select coalesce(to_regclass('dispatch_recovery_generations')::text, 'dropped') || ' ' ||
+		(select count(*) from schema_version where version = 20261229130633)::text`
+	const intact, rolledBack = "dispatch_recovery_generations 1", "dropped 0"
+
+	exit, output := runWayBackWithPsql(t, psql, st, wayBack)
+	if exit == 0 {
+		t.Fatalf("psql exited 0 on the planted failure of the delete, so the run proves nothing:\n%s", output)
+	}
+	if got := rowsAsText(t, st, together); !slices.Equal(got, []string{intact}) {
+		t.Fatalf("psql -X -v ON_ERROR_STOP=1 failed at the delete of the version row (exit %d) and left %q; want %q: the schema and its version row stand or go together\n%s",
+			exit, got, intact, output)
+	}
+	t.Logf("psql -X -v ON_ERROR_STOP=1 on the planted failure: exit %d, schema and version row %q\n%s", exit, rowsAsText(t, st, together), output)
+
+	ctx := t.Context()
+	caller := openWayBackConn(t, st).conn
+	tx, err := caller.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, failed := tx.Exec(ctx, wayBack)
+	_ = tx.Rollback(ctx)
+	if failed == nil {
+		t.Fatal("the way back inside a caller's transaction passed the planted failure, so the run proves nothing")
+	}
+	if got := rowsAsText(t, st, together); !slices.Equal(got, []string{intact}) {
+		t.Fatalf("the way back inside a caller's transaction failed at the delete (%v) and left %q; want %q", failed, got, intact)
+	}
+	t.Logf("the way back inside a caller's transaction on the planted failure: %v; schema and version row %q", failed, rowsAsText(t, st, together))
+	if got := rowsAsText(t, st, `select last_value::text from way_back_ledger_deletes`); !slices.Equal(got, []string{"2"}) {
+		t.Fatalf("the planted trigger fired %q times; want 2, once in each failing run, after the drops", got)
+	}
+
+	execAll(t, st, `drop trigger fail_the_way_back_ledger_delete on schema_version`)
+	tx, err = caller.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, wayBack); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("the way back inside a caller's transaction with no planted failure: %v", err)
+	}
+	var inside string
+	if err := tx.QueryRow(ctx, together).Scan(&inside); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("read the schema inside the caller's transaction after the way back: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the caller's transaction after the way back: %v", err)
+	}
+	if inside != rolledBack {
+		t.Fatalf("inside the caller's transaction the way back left %q; want %q", inside, rolledBack)
+	}
+	if got := rowsAsText(t, st, together); !slices.Equal(got, []string{intact}) {
+		t.Fatalf("the caller rolled back its transaction after the way back and the database holds %q; want %q: the way back committed the caller's transaction", got, intact)
+	}
+
+	if exit, output := runWayBackWithPsql(t, psql, st, wayBack); exit != 0 {
+		t.Fatalf("psql ran the way back with no planted failure and exited %d:\n%s", exit, output)
+	}
+	if got := rowsAsText(t, st, together); !slices.Equal(got, []string{rolledBack}) {
+		t.Fatalf("psql ran the way back and left %q; want %q", got, rolledBack)
+	}
+	if applied := migrateThrough(t, st, dispatchRecoveryGenerationsVersion); applied != 1 {
+		t.Fatalf("the next upgrade applied %d migrations; want 1, this file again", applied)
+	}
+	if got := rowsAsText(t, st, together); !slices.Equal(got, []string{intact}) {
+		t.Fatalf("the next upgrade left %q; want %q", got, intact)
+	}
+}
+
+// runWayBackWithPsql runs block through psql on the store's database as the runbook does
+// (docs/kubernetes/the-ways-back-a-rollback-runs.md, step 5), and returns psql's exit status and
+// what it wrote.
+func runWayBackWithPsql(t *testing.T, psql string, st *Store, block string) (int, string) {
+	t.Helper()
+	config := st.Pool().Config().ConnConfig
+	command := exec.CommandContext(t.Context(), psql,
+		fmt.Sprintf("host=%s port=%d dbname=%s user=%s sslmode=disable", config.Host, config.Port, config.Database, config.User),
+		"-X", "-v", "ON_ERROR_STOP=1")
+	command.Env = append(os.Environ(), "PGPASSWORD="+config.Password, "PGCONNECT_TIMEOUT=10")
+	command.Stdin = bytes.NewBufferString(block)
+	output, err := command.CombinedOutput()
+	if exited := (*exec.ExitError)(nil); errors.As(err, &exited) {
+		return exited.ExitCode(), string(output)
+	}
+	if err != nil {
+		t.Fatalf("run psql: %v\n%s", err, output)
+	}
+	return 0, string(output)
 }

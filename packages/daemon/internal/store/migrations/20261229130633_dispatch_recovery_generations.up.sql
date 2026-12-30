@@ -12,17 +12,27 @@
 -- Before pinning a release that reads only the base tables, stop every daemon of the
 -- database, finish folding each published generation, discard unpublished work, and
 -- drop what this migration made, so that the schema is the release before's again.
--- The last line takes this migration's row out of schema_version, so that the next
--- upgrade runs this file again instead of skipping it over a schema it has dropped.
+-- The way back is one DO statement, so it commits or fails whole: psql runs it as one statement
+-- under ON_ERROR_STOP, and a caller that runs it inside a transaction of its own keeps that
+-- transaction, which a BEGIN and COMMIT in the block would end. A failure at any line of it, the
+-- last included, leaves the schema and this migration's row in schema_version as they were. Its
+-- last statement takes that row out, so that the next upgrade runs this file again instead of
+-- skipping it over a schema the way back dropped.
 --
--- select public.fold_dispatch_recovery(id, 2147483647) from public.dispatch_recovery_generations where state = 'published';
--- drop function if exists public.dispatch_mirror_rows(text[]);
--- drop function if exists public.fold_dispatch_recovery(bigint, integer);
--- drop view if exists public.published_dispatch_recovery_rows;
--- drop table if exists public.dispatch_recovery_rows;
--- drop table if exists public.dispatch_recovery_generations;
--- alter table if exists dispatch_issues drop column if exists blockers_cleared_seq;
--- delete from schema_version where version = 20261229130633;
+-- do $way_back$
+-- begin
+--   if to_regclass('public.dispatch_recovery_generations') is not null then
+--     perform public.fold_dispatch_recovery(id, 2147483647) from public.dispatch_recovery_generations where state = 'published';
+--   end if;
+--   drop function if exists public.dispatch_mirror_rows(text[]);
+--   drop function if exists public.fold_dispatch_recovery(bigint, integer);
+--   drop view if exists public.published_dispatch_recovery_rows;
+--   drop table if exists public.dispatch_recovery_rows;
+--   drop table if exists public.dispatch_recovery_generations;
+--   alter table if exists dispatch_issues drop column if exists blockers_cleared_seq;
+--   delete from schema_version where version = 20261229130633;
+-- end
+-- $way_back$;
 alter table dispatch_issues add column blockers_cleared_seq bigint not null default 0 check (blockers_cleared_seq >= 0);
 
 create table dispatch_recovery_generations (
