@@ -999,6 +999,7 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
 });
 
+// SLOW(>=2s): a seed, the Conversation page, a reply that moves a turn to the top, and a quote.
 test("words selected in a message on the Conversation tab stay selected for Quote reply when a reply moves an older turn above it", async ({
   page,
 }) => {
