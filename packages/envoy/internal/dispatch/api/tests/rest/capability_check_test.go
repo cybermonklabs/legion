@@ -451,8 +451,8 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 
 // TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction judges one check of a token that a
 // Legion daemon borrowed. Its one read of that daemon's fence, and its record of the session's
-// person with the fence's step, belong to finding out who the caller is. Under each change they do
-// not.
+// person with the fence's step, belong to finding out who the caller is. Each change makes one of
+// the two, or both, a fault.
 func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})

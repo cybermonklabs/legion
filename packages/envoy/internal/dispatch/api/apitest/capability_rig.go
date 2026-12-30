@@ -139,8 +139,9 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 	}
 }
 
-// CapabilityTransactionFaults is each statement of a capability check that is neither part of
-// finding out who the caller is nor a read of the check's one read-only transaction.
+// CapabilityTransactionFaults says what is wrong with the statements of a capability check. Each
+// statement must be part of finding out who the caller is, or a read of the check's one read-only
+// transaction, and that transaction must begin, read what the caller sees, and end.
 func CapabilityTransactionFaults(statements []RequestTraceStatement) (faults []string) {
 	fault := func(format string, arguments ...any) { faults = append(faults, fmt.Sprintf(format, arguments...)) }
 	begun := CheckBegins(statements)

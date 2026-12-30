@@ -17,10 +17,11 @@ Without those rows, every daemon is unfenced until it raises its fence again.
 
 The database does not refuse a roll back past the later release that repaired the fence, and the rows of `legion_fences` can stay.
 The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
-It brings five faults back.
+It brings these faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
 Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.
-A comment, an ask or a named version that waited behind a refused close can keep the id of a block that Dispatch never stored.
+A comment, an ask or a named version that waited behind a write whose commit failed, such as a refused close, can keep the id of a block that Dispatch never stored.
+The close of an issue can store a version with text that Dispatch never saved.
 A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
 A keyed run report that meets a GitHub rate limit loses its `Idempotency-Key`, with or without a fence.
 So stop every Legion daemon that names an epoch before such a roll back.
