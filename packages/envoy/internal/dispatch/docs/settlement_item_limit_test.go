@@ -229,13 +229,14 @@ func TestARefusedSettlementReadsAnAnchorInWordsStoredAheadOfTheirParagraph(t *te
 	typed := func(client crdt.ClientID, change func(*pmdoc.Node)) (update []byte) {
 		t.Helper()
 		page := copyPageDocument(t, state, client)
+		fragment := page.GetXmlFragment(fragmentName)
 		update = docspeer.Transact(page, func(transaction *crdt.Transaction) {
-			tree, err := pmdoc.ReadInTransaction(transaction, page.GetXmlFragment(fragmentName))
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
 			if err != nil {
 				t.Fatal(err)
 			}
 			change(tree)
-			if err := pmdoc.Update(transaction, page.GetXmlFragment(fragmentName), tree); err != nil {
+			if err := pmdoc.Update(transaction, fragment, tree); err != nil {
 				t.Fatal(err)
 			}
 		})
