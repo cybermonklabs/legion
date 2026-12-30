@@ -93,8 +93,9 @@ OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
 at all. `extensions/envoy.ts` builds the repository's `skills/dispatch-first/SKILL.md` into its
-bundle for the `dispatch-first` context it injects, so it reads no skill file at load. The Legion skills and the task agents Legion's prompts
-dispatch ship in `@sjawhar/pi-legion`.
+bundle for the `dispatch-first` context it injects, so it reads no skill file at load.
+The Legion skills and the task-agent definitions that Legion's prompts reference ship in
+`@sjawhar/pi-legion`.
 Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
@@ -142,10 +143,12 @@ their shell: `dispatch --help` lists its commands, `dispatch <command> --help` e
 an example, and the `using-dispatch` skill teaches when to use each. The command ships in
 `@sjawhar/pi-dispatch`. This package's `bin/dispatch` is a forwarder: it runs the `bin/dispatch` of the
 `@sjawhar/pi-dispatch` beside it, with the same arguments, streams and exit status, and does nothing
-else. It first resolves symlinks to its own file and to the plugin directory, then looks for
-`../pi-dispatch` (an npm install, `omp plugin install <dir>`, the worker image's `/opt/legion`), then
-`../../plugins/pi-dispatch` only when the physical plugin root ends with `packages/pi-envoy` (a
-repository checkout). With neither, it
+else. It first resolves symlinks to its own file and to the plugin directory, then tries three
+locations in order. The physical sibling `../pi-dispatch` is tried first (an npm install,
+`omp plugin install <dir>`, the worker image's `/opt/legion`). The sibling of the installed link
+is tried second: when pi-envoy is a symlink, this finds pi-dispatch beside the link even though
+the physical target is elsewhere. A repository checkout `../../plugins/pi-dispatch` is tried last,
+only when the physical plugin root ends with `packages/pi-envoy`. With none found, the forwarder
 exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. For local
 development in the repository checkout, build the command from the pi-dispatch directory:
 
@@ -153,8 +156,7 @@ development in the repository checkout, build the command from the pi-dispatch d
 cd plugins/pi-dispatch && bun run build
 ```
 
-This writes `dist/dispatch.js`, which `plugins/pi-dispatch/bin/dispatch` runs. A pi-envoy linked
-from one directory with its pi-dispatch in an unrelated one is not found. A later release removes
+This writes `dist/dispatch.js`, which `plugins/pi-dispatch/bin/dispatch` runs. A later release removes
 the forwarder. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a
 symlinked plugins root is re-pointed and its old target removed; under an older Oh My Pi the
