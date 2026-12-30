@@ -109,6 +109,75 @@ test("a row whose hook Claude Code runs before it answers the append is reported
   ])
 })
 
+test.each([
+  ["ends at once without a piece", []],
+  ["brings a piece", ["row-1"]],
+  ["stays open without a piece", ["row-1"]],
+] as const)("a step that %s and is then aborted has read %p", async (step, read) => {
+  let appends = 0
+  const { directory, events, request, run, server } = await startMod({
+    async append({ message }) {
+      appends += 1
+      return { uuid: `row-${appends}`, message: { ...message, isMeta: true, role: "user" } }
+    },
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn")
+  const card = { kind: "card", text: WORDS } as const
+  const content = [{ type: "text", text: WORDS }]
+  const answer = await server.request("session.message", { content, message: card })
+  expect(answer).toEqual({ as: "row", uuid: "row-1", waits: true })
+  await request("turn", async function* () {
+    if (step === "brings a piece") yield { kind: "text", index: 0, text: "ready" }
+    if (step !== "stays open without a piece") return
+    for (let turns = 0; turns < 3; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  })
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: true,
+    reason: "aborted",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual([...read])
+})
+
+test("a card that comes after a refused request is not read by the next one, however long the model is silent", async () => {
+  const { directory, events, request, run, server } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "engine", ref: 1 }
+  })
+  await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "card", text: WORDS },
+  })
+  await request("turn", async function* () {
+    for (let turns = 0; turns < 3; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  })
+  await run("turn.complete", {
+    answer: "",
+    durationMs: 1,
+    isAborted: true,
+    reason: "aborted",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+})
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
   let session = STARTED_SESSION
   let reads = 0

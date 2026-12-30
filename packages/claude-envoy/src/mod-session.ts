@@ -12,6 +12,7 @@ import {
   type ModEffort,
   type ModEvent,
   type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModSessionState,
   type ModStatusMessage,
   type ModUnreadMessage,
@@ -71,13 +72,14 @@ export interface ModSession extends ModStopSession {
   runsCommandRow(row: string): boolean
   runsUnreadPrompt(row: string): boolean
   appendedRow(row: string): boolean
-  attributeRow(row: ModRowAttribution): Promise<string | undefined>
+  attributeRow(row: ModRowAttribution): Promise<ModRowAttributionAnswer>
   recordedRow(eventId: string): Promise<string | undefined>
   show(card: {
     readonly text: string
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly dispatchMessageId?: string
+    readonly mayWrite?: () => Promise<void>
     readonly serverVerifiedAbsent?: true
   }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
@@ -314,8 +316,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   interface RowAttribution {
-    readonly messageId: string
-    readonly message: OpenMessage
+    readonly ended: (error: unknown) => void
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
@@ -323,6 +324,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     saving?: Promise<void>
   }
   const attributions = new Map<string, RowAttribution>()
+  const attributed = (row: RowAttribution): string => {
+    const token = randomUUID()
+    rememberBoundedEntry(attributions, token, row, ATTRIBUTED_ROWS_MAX)
+    return token
+  }
 
   const open = new Set<OpenMessage>()
   const endedRows = new Map<string, "taken" | "let go">()
@@ -472,12 +478,22 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId, dispatchMessageId, serverVerifiedAbsent }) {
+    async show({ text, content, eventId, dispatchMessageId, mayWrite, serverVerifiedAbsent }) {
+      let card: OpenMessage | undefined
+      const token =
+        mayWrite &&
+        attributed({
+          ended: (error) => {
+            if (card !== undefined) fail(card, error)
+          },
+          saveAttempt: mayWrite,
+          save: async () => undefined,
+        })
       const answer = await written(
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
         eventId,
-        undefined,
+        token,
         serverVerifiedAbsent,
         readCardMarks(text)?.[0],
       )
@@ -485,7 +501,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const as =
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
-      const card = opened()
+      card = opened()
       if (answer.as === "row") waitForRow(card, answer.uuid)
       return { ...as, end: card.end.promise }
     },
@@ -497,9 +513,9 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return undefined
+      if (row === undefined) return { saved: false }
       if (arrived.phase === "before-write") {
-        if (row.saveAttempt === undefined) return undefined
+        if (row.saveAttempt === undefined) return { saved: false }
         if (row.uuid !== undefined) {
           delete row.uuid
           delete row.attempting
@@ -509,22 +525,24 @@ export function modSession(options: ModSessionOptions): ModSession {
         try {
           await row.attempting
         } catch (error) {
-          fail(row.message, error)
-          throw error
+          row.ended(error)
+          warn(`a person's message is not written — ${messageFor(error)}`)
+          return { saved: false, ended: true }
         }
-        return row.messageId
+        return { saved: true }
       }
       const { uuid } = arrived
-      if (row.uuid !== undefined && row.uuid !== uuid) return undefined
+      if (row.uuid !== undefined && row.uuid !== uuid) return { saved: false }
       row.uuid = uuid
       row.saving ??= row.save(uuid)
       try {
         await row.saving
       } catch (error) {
         delete row.saving
-        throw error
+        warn(`could not save which message a person's row carries — ${messageFor(error)}`)
+        return { saved: false }
       }
-      return row.messageId
+      return { saved: true }
     },
     async recordedRow(eventId) {
       return (await link.request("session.recorded", { eventId })).uuid
@@ -532,16 +550,14 @@ export function modSession(options: ModSessionOptions): ModSession {
     async deliver(input) {
       const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
         input
-      const token = attribute === undefined ? undefined : randomUUID()
       const message = opened(messageId)
-      if (token !== undefined && attribute !== undefined) {
-        rememberBoundedEntry(
-          attributions,
-          token,
-          { message, messageId, saveAttempt: input.saveAttempt, save: attribute },
-          ATTRIBUTED_ROWS_MAX,
-        )
-      }
+      const token =
+        attribute &&
+        attributed({
+          ended: (error) => fail(message, error),
+          saveAttempt: input.saveAttempt,
+          save: attribute,
+        })
       let answer: ModCallResults["session.message"]
       try {
         answer = await written(

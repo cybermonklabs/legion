@@ -32,7 +32,6 @@ import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import {
-  attributeModRow,
   type ChannelSessionOptions,
   claudeTurnStopParts,
   startChannelSession,
@@ -521,15 +520,12 @@ function terminal(around: Around): Claude {
       waiting = Promise.withResolvers()
       await waiting.promise
     }
-    const answer = await attributeModRow(row, {
-      attribute: (arrived) => session.attributeRow(arrived),
-      warn: () => undefined,
-    })
+    const answer = await session.attributeRow(row)
     if (row.phase === "before-write" && around.harness() === "has not written it") {
       waiting = Promise.withResolvers()
       await waiting.promise
     } else if (row.phase === "after-write" && around.harness() === "took it and lost its row") {
-      writer.stepRequested()
+      writer.stepBegins()()
       isTaken = true
     }
     return answer
@@ -588,7 +584,7 @@ function terminal(around: Around): Claude {
     warn: () => undefined,
   })
   const requests = setInterval(() => {
-    if (turn !== undefined && around.harness() === "writes its row") writer.stepRequested()
+    if (turn !== undefined && around.harness() === "writes its row") writer.stepBegins()()
   }, 10)
   return {
     options: {
@@ -624,7 +620,8 @@ function terminal(around: Around): Claude {
     startTurn() {
       turn = `terminal-turn-${++turns}`
       writer.turnStarted(turn)
-      writer.stepRequested()
+      writer.stepBegins()()
+      writer.modelAnswered()
       session.observe({
         kind: "hello",
         sessionId: identity.id,

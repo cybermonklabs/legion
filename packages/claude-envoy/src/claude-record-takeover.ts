@@ -277,7 +277,10 @@ export async function takeOverClaudeRecords(options: {
       replaySource === undefined
         ? { kind: "retain" }
         : { kind: "replace", topics: rememberedTopics(replay.state?.topics) }
-    if (unfencedWrite !== undefined) {
+    if (
+      unfencedWrite !== undefined &&
+      (replaySource === undefined || view.initialization !== undefined)
+    ) {
       if (options.listenerTopics === undefined)
         return {
           kind: "unavailable",
