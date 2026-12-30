@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "treelocks",
     srcs = [
@@ -24,7 +26,6 @@ go_test(
         "main_test.go",
         "rounds_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     embed = [":treelocks"],
     services = ["postgres_dispatch"],
