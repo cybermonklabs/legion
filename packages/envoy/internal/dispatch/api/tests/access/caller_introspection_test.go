@@ -26,9 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const (
-	introspectionRead = "GET /api/v2/me/invocations/{id}"
-)
+const introspectionRead = "GET /api/v2/me/invocations/{id}"
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()

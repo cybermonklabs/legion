@@ -259,7 +259,7 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 	}
 	requireHeld := func(what string, err error) {
 		t.Helper()
-		var refused *core.ApiError
+		var refused *apicode.Refused
 		if !errors.As(err, &refused) || refused.Code != apicode.MembershipHeld {
 			t.Fatalf("%s: %v, want MEMBERSHIP_HELD", what, err)
 		}

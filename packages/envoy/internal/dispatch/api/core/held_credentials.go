@@ -64,7 +64,7 @@ func (s *Server) recordedHold(ctx context.Context, email string) (identity.Stand
 	return recorded, nil
 }
 
-func HeldRefusal(email string, Standing identity.Standing) *ApiError {
+func HeldRefusal(email string, Standing identity.Standing) *apicode.Refused {
 	switch Standing.Rule {
 	case identity.RuleEarlierAccount:
 		return Errorf(apicode.MembershipHeld,
@@ -76,7 +76,7 @@ func HeldRefusal(email string, Standing identity.Standing) *ApiError {
 		"this token's owner must sign in to Dispatch again: Google no longer confirms their sign-in, so the token is held until they do")
 }
 
-func IdentityUnavailable(err error) *ApiError {
+func IdentityUnavailable(err error) *apicode.Refused {
 	slog.Warn("dispatch: whether a credential's person is held could not be read; the request is refused", "error", err)
 	return Errorf(apicode.IdentityUnavailable, "whether this token's owner is still confirmed by Google cannot be read now; try again in a minute")
 }
