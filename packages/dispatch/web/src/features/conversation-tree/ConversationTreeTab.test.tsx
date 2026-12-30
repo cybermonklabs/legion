@@ -1107,6 +1107,8 @@ function atWidth(width: number): () => void {
   return () => testWindow.happyDOM.setViewport({ width: was });
 }
 
+const ANSWER_ROW = `ask/${IDS.q1}/answer`;
+
 const wordsOf = (row: HTMLElement): HTMLElement => {
   const words = row.querySelector<HTMLElement>("[data-tree-words]");
   if (words === null) throw new Error("the row draws no words");
@@ -1153,6 +1155,100 @@ test("with a mouse, a second press on the words of the reader's own selected row
       expect(row(R1).getAttribute("aria-selected")).toBe("true");
       expect(field(R1), "another author's proposal opens with Edit only").toBeNull();
       expect(document.querySelector("[data-tree-line]")).toBeNull();
+    });
+  } finally {
+    back();
+  }
+});
+
+test("the reader's own answer opens the Inbox's change form in its row with a second press, e or Edit in its menu; Escape leaves the answer as it was, and Save sends the change", async () => {
+  const back = atWidth(1440);
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const earlier = given.page.nodes.find((node) => node.id === IDS.q1)?.answer;
+  const answers: unknown[][] = [];
+  const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
+    answers.push(call);
+    const input = call[1] as { selected: string[]; text?: string };
+    given.asks = (given.asks ?? []).map((ask) =>
+      ask.id === IDS.q1 && ask.answer !== null
+        ? { ...ask, answer: { ...ask.answer, selected: input.selected, text: input.text ?? null } }
+        : ask
+    );
+    return given.asks.find((ask) => ask.id === IDS.q1);
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const form = () => row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
+      const opened = () =>
+        waitFor(() => {
+          const found = form();
+          if (found === null) throw new Error("the answer row opened no change form");
+          return within(found);
+        });
+      const chosen = () => row(ANSWER_ROW).querySelector("[data-tree-answer-line]")?.textContent;
+      await waitFor(() => expect(chosen()).toContain("Under the answer"));
+
+      await user.click(wordsOf(row(ANSWER_ROW)));
+      expect(form(), "the first press only selects").toBeNull();
+      await user.click(wordsOf(row(ANSWER_ROW)));
+      const change = await opened();
+      expect(
+        change.getByRole<HTMLInputElement>("radio", { name: "Under the answer" }).checked
+      ).toBe(true);
+      const words = change.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+      expect(words.value).toBe(earlier?.text ?? "");
+      act(() => words.focus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(form()).toBeNull());
+      expect(chosen()).toContain("Under the answer");
+      expect(answers).toHaveLength(0);
+
+      await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
+      const menu = await screen.findByRole("menu");
+      await user.click(within(menu).getByRole("menuitem", { name: /^Edit/ }));
+      const fromMenu = (await opened()).getByRole("textbox", { name: "Your answer" });
+      act(() => fromMenu.focus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(form()).toBeNull());
+
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const again = await opened();
+      await user.click(again.getByRole("radio", { name: "In a list of its own" }));
+      await user.click(again.getByRole("button", { name: "Save answer" }));
+      await waitFor(() => expect(answers).toHaveLength(1));
+      expect(answers[0]?.[0]).toBe(IDS.q1);
+      expect(answers[0]?.[1]).toMatchObject({ selected: ["In a list of its own"] });
+      await waitFor(() => expect(form()).toBeNull());
+      await waitFor(() => expect(chosen()).toContain("In a list of its own"));
+    });
+  } finally {
+    answer.mockRestore();
+    back();
+  }
+});
+
+test("an answer the reader did not give offers no change: no Edit in its menu, and e and a second press open nothing", async () => {
+  const back = atWidth(1440);
+  const page = samplePage();
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.q1 && node.answer !== undefined
+        ? { ...node, answer: { ...node.answer, by: { id: "bob", kind: "user" as const } } }
+        : node
+    ),
+  });
+  try {
+    await withTree(given, async ({ row, user }) => {
+      await user.click(wordsOf(row(ANSWER_ROW)));
+      await user.click(wordsOf(row(ANSWER_ROW)));
+      await user.keyboard("e");
+      expect(row(ANSWER_ROW).querySelector("[data-tree-answering]")).toBeNull();
+      await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).queryByRole("menuitem", { name: /^Edit/ })).toBeNull();
     });
   } finally {
     back();

@@ -703,3 +703,131 @@ test("tree-beside: a reply to a post saved with no other key stands at the post'
   await expect(rowOf(page, first)).toHaveAttribute("aria-level", level ?? "");
   await expect(rowOf(page, second)).toHaveAttribute("aria-level", String(Number(level) + 1));
 });
+interface ReadAnswer {
+  readonly selected: readonly string[];
+  readonly text: string | null;
+}
+
+async function storedAnswer(key: string, ask: string): Promise<ReadAnswer | undefined> {
+  const node = (await readTree(key)).nodes.find((each) => each.kind === "ask" && each.id === ask);
+  return (node as (ReadNode & { readonly answer?: ReadAnswer }) | undefined)?.answer;
+}
+
+for (const width of [1440, 800] as const) {
+  const mouse = width === 1440;
+  // SLOW(>=2s): a seeded issue, a stored edit of a post and a stored change of an answer, their
+  // reads, and a reload.
+  test(`tree-own-rows-${width}: the reader changes her own post and her own answer in place, and both stand after a reload`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 1400, width });
+    const seeded = await seedTree();
+    await openTree(page, seeded);
+    const postId =
+      (await treeOf(page)
+        .locator('[data-tree-row][data-tree-kind="post"]')
+        .getAttribute("data-tree-row")) ?? "";
+    const post = rowOf(page, postId);
+    const postWords = post.locator("[data-tree-words]");
+    const editor = page.locator(`[data-tree-editor="${postId}"]`);
+
+    await postWords.getByText(WORDS.post).click();
+    await expect(post).toHaveAttribute("aria-selected", "true");
+    await expect(editor, "the first press only selects").toHaveCount(0);
+    if (mouse) {
+      const before = await postWords.boundingBox();
+      await watchRows(page);
+      await postWords.getByText(WORDS.post).click();
+      await expect(editor).toBeFocused();
+      await expectNothingMoved(page, "the second press that opens the post");
+      const after = await postWords.boundingBox();
+      expect(after?.y, "the post's words stay where they stood").toBeCloseTo(before?.y ?? -1, 0);
+      expect(after?.height, "and keep their lines").toBeCloseTo(before?.height ?? -1, 0);
+    } else {
+      await postWords.getByText(WORDS.post).click();
+      await expect(
+        page.locator("[data-tree-line]"),
+        "the second press does what Enter does"
+      ).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+      await post.focus();
+      await page.keyboard.press("e");
+      await expect(editor).toBeFocused();
+    }
+    await expect(editor).toHaveValue(WORDS.post);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Even after a crash.");
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          (await readTree(seeded.key)).nodes.find((n) => `${n.kind}/${n.id}` === postId)?.text
+      )
+      .toBe(`${WORDS.post} Even after a crash.`);
+
+    const accepted = rowOf(page, seeded.first);
+    await act(accepted, "Accept").click();
+    await expect(accepted).toHaveAttribute("data-tree-state", "settled");
+    await expect
+      .poll(async () => storedOf(await readTree(seeded.key), seeded.first)?.state)
+      .toBe("settled");
+
+    const answer = rowOf(page, `ask/${seeded.ask}/answer`);
+    const form = answer.locator("[data-tree-answering]");
+    const line = answer.locator("[data-tree-answer-line]");
+    const fromMenu = async () => {
+      await answer.getByRole("button", { name: "Menu of this row" }).click();
+      await page.getByRole("menuitem", { name: /^Edit/ }).click();
+    };
+    if (mouse) {
+      await answer.locator("[data-tree-words]").getByText(WORDS.answer).click();
+      await expect(form, "the first press only selects").toHaveCount(0);
+      await answer.locator("[data-tree-words]").getByText(WORDS.answer).click();
+    } else {
+      await fromMenu();
+    }
+    await expect(form.getByRole("radio", { name: "Write order" })).toBeChecked();
+    const field = form.getByRole("textbox", { name: "Your answer" });
+    await expect(field).toHaveValue(WORDS.answer);
+    await field.focus();
+    await page.keyboard.press("Escape");
+    await expect(form).toHaveCount(0);
+    await expect(line).toContainText("Write order");
+
+    if (mouse) {
+      await fromMenu();
+    } else {
+      await answer.focus();
+      await page.keyboard.press("e");
+    }
+    await form.getByRole("radio", { name: "Clock order" }).click();
+    await form.getByRole("button", { name: "Save answer" }).click();
+    await expect(form).toHaveCount(0);
+    await expect(line).toContainText("Clock order");
+    await expect
+      .poll(async () => (await storedAnswer(seeded.key, seeded.ask))?.selected)
+      .toEqual(["Clock order"]);
+
+    expect(
+      storedOf(await readTree(seeded.key), seeded.first)?.state,
+      "the change corrects the answer's words only: its requirement stays accepted"
+    ).toBe("settled");
+    await page.goto(`/issues/${seeded.key}/spec?conversation=tree`);
+    const specRule = page.locator(`[data-view-requirement="${rowIdOf(seeded.first.address)}"]`);
+    await expect(specRule).toBeVisible();
+    await expect(
+      specRule.locator("[data-view-waits]"),
+      "the Spec view still shows it accepted"
+    ).toHaveCount(0);
+    await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+    await expect(line).toContainText("Clock order");
+    await expect(postWords).toContainText("Even after a crash.");
+    await expect(accepted).toHaveAttribute("data-tree-state", "settled");
+    expect(await drawnOrder(page), "no row moved through the change and the reload").toEqual(
+      seededOrder(seeded, postId)
+    );
+  });
+}

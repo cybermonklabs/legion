@@ -105,6 +105,39 @@ test("a post made before the answer stays under the question above the answer, a
   expect(tree.order.slice(0, 2)).toEqual([...unanswered.order]);
 });
 
+test("a changed answer keeps the rows written under it after the first answer: they are placed by the first answer's time, else by the answer's own", () => {
+  const question = treeNode({
+    id: IDS.q1,
+    kind: "ask",
+    made_at: "2026-12-20T10:00:00Z",
+    text: "Which order?",
+  });
+  const rule = (asked: ConversationNode) =>
+    treeNode(
+      {
+        id: IDS.r1,
+        kind: "requirement",
+        made_at: "2026-12-20T11:30:00Z",
+        state: "settled",
+        text: "Writes keep their order.",
+      },
+      asked
+    );
+  const changed = answered(question, {
+    at: "2026-12-20T12:00:00Z",
+    first_at: "2026-12-20T11:00:00Z",
+  });
+  const kept = assembleTree([changed, rule(changed)]);
+  expect(kept.order).toEqual([Q1, ANSWER, R1]);
+  expect(kept.rows.get(R1)).toMatchObject({ depth: 2, parent: ANSWER });
+  const withoutFirst = answered(question, { at: "2026-12-20T12:00:00Z" });
+  const old = assembleTree([withoutFirst, rule(withoutFirst)]);
+  expect(old.rows.get(R1), "a read with no first_at places by at").toMatchObject({
+    depth: 1,
+    parent: Q1,
+  });
+});
+
 test("a node whose parent the read does not hold stands at the root", () => {
   const stray = treeNode({ id: "c-stray", kind: "comment", text: "A reply to a thread left out." });
   const tree = assembleTree([
