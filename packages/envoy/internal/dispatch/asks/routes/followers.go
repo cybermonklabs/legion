@@ -158,7 +158,7 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 	if caller.Human {
 		return caller.Actor.Recorded(), true
 	}
-	itself, err := h.Kit.Writer(r, supplied)
+	itself, charged, err := h.Kit.Writer(r, supplied)
 	if caller.Actor.Act == nil {
 		itself.Act = nil
 	}
@@ -180,6 +180,7 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
+	h.Kit.ChargeWriter(r, charged, supplied)
 	return itself, true
 }
 

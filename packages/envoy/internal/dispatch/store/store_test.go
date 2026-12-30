@@ -1504,24 +1504,12 @@ var migratedTemplates = func() *templateLadder {
 	return ladder
 }()
 
-var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
-
-func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
-	t.Helper()
-	template := database.Pool.Config().ConnConfig.Database
-	dropped, owable, err := database.DropOwableIndexesForTest(context.Background())
-	if err != nil {
-		t.Fatalf("the template %s: %v", template, err)
-	}
-	fmt.Fprintf(os.Stderr, "store test: dropped %d of the %d owable indexes from %s\n", dropped, owable, template)
-}
-
 func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
 	t.Helper()
 	if !withoutOwableIndexes {
 		return
 	}
-	if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
+	if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 		t.Fatalf("the copy of %s: %v", template, err)
 	}
 }

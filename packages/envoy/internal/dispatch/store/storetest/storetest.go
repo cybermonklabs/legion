@@ -133,11 +133,10 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
-var withoutOwableIndexes = os.Getenv(store.WithoutOwableIndexesEnv) == "1"
-
 // WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
 // that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
-// so no process builds the dropped indexes again.
+// so no process builds the dropped indexes again. In a build without testhooks it is false, and every
+// index stands.
 func WithoutOwableIndexes() bool { return withoutOwableIndexes }
 
 // DropOwableIndexes restores the index-free fixture state after a test applies more migrations.
@@ -151,7 +150,7 @@ func DropOwableIndexes(t testing.TB, database *store.Store) {
 	if err := dropOwableIndexes(t.Context(), database); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.CheckNoOwableIndexStandsForTest(t.Context()); err != nil {
+	if err := checkNoOwableIndexStands(t.Context(), database); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -221,7 +220,8 @@ func Open(t testing.TB) *store.Store {
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
+// diagnosis.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
@@ -262,21 +262,12 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-func dropOwableIndexes(ctx context.Context, database *store.Store) error {
-	dropped, owable, err := database.DropOwableIndexesForTest(ctx)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "storetest: dropped %d of the %d owable indexes from %s\n", dropped, owable, database.Pool.Config().ConnConfig.Database)
-	return nil
-}
-
 func dropOwableIndexesIn(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := dropOwableIndexes(ctx, database); err != nil {
 			return err
 		}
-		return database.CheckNoOwableIndexStandsForTest(ctx)
+		return checkNoOwableIndexStands(ctx, database)
 	})
 }
 
@@ -352,7 +343,11 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
+	// session's settings on this context alone, so a context with no end would let a stalled restore
+	// hang the binary and name nothing.
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
@@ -684,7 +679,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	if withoutOwableIndexes {
-		if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
+		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
 			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
 		}
