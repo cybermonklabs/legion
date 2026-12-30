@@ -437,10 +437,13 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		MaxGrant:        cmp.Or(profile.MaxGrant, source.MaxGrant),
 		GitHubOwners:    source.GitHubOwners,
 		Requesters:      source.Requesters,
+		RequesterRole:   source.RequesterRole,
 		Scopes:          source.Scopes,
 		Project:         source.Project,
 		ProjectChannels: source.ProjectChannels,
 		Admin:           source.Admin,
+		GoogleAccount:   source.GoogleAccount,
+		OneLiveToken:    source.OneLiveToken,
 		Judge:           source.Judge,
 		Guidance:        source.Guidance,
 		SessionDefault:  source.SessionDefault,
@@ -478,6 +481,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	if reason, detail := p.proxied(i, source, &secret); reason != "" {
 		return refuse(reason, detail)
 	}
+	secret.ProfileDigest = oneLiveTokenDigest(secret)
 	return secret, Refusal{}
 }
 
@@ -496,12 +500,12 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 	}
 	kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy))
 	if kind == nil {
-		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})
+		secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{scopes: scopes}), source.RequesterRole)
 		return "", ""
 	}
 	way, _ := WayOf(*kind, source.Type())
 	secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
-	secret.ProfileDigest = p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes})
+	secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes}), source.RequesterRole)
 	return "", ""
 }
 
@@ -542,6 +546,8 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
 //     has an allow, which narrows only at the proxy (ReasonProfileSourceNotProxied); no fault
 //     follows;
+//   - it is behind a kind, and its source carries one-live-token (ReasonOneLiveTokenProxy), since
+//     a source whose account holds one live token is served behind no proxy; no fault follows;
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
@@ -595,6 +601,10 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		case profile.Allow != nil:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("its allow narrows its source's credential only at Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		}
+		return faults
+	}
+	if source != nil && source.OneLiveToken {
+		fault(ReasonOneLiveTokenProxy, "a source carrying one-live-token cannot be served behind the proxy")
 		return faults
 	}
 	kind := p.fileRules.Kind(name)

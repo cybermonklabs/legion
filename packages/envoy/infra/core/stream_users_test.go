@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// streamConfigurationCalls are the JetStream API calls that make a stream, change its
-// configuration or remove it.
 var streamConfigurationCalls = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>",
 }
 
-// grantedUser is a keyed user named name holding permissions.
 func grantedUser(t *testing.T, name string, permissions core.Permissions) core.User {
 	t.Helper()
 	pair, err := nkeys.CreateUser()
@@ -31,16 +28,11 @@ func grantedUser(t *testing.T, name string, permissions core.Permissions) core.U
 	return core.User{Name: name, NKey: key, Publish: &publish, Subscribe: &subscribe, HasSeed: true}
 }
 
-// sessions is u as the sessions' user, which a client presenting no credential becomes: no seed
-// authenticates it.
 func sessions(u core.User) core.User {
 	u.HasSeed = false
 	return u
 }
 
-// realGrants is a hub's users as the hub renders them from natsgrant's sets (core.KindGrant), each
-// with the denies of the protected consumers its owner does not keep: a listener of its own,
-// Dispatch's user, a host's, the sessions' and a daemon's.
 func realGrants(t *testing.T) []core.User {
 	t.Helper()
 	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"example-hub", "example-dispatch"})
@@ -59,7 +51,6 @@ func realGrants(t *testing.T) []core.User {
 	}
 }
 
-// renderedPublish is each rendered user's publish allow list, by the name its comment line gives.
 func renderedPublish(t *testing.T, text string) map[string][]string {
 	t.Helper()
 	users := map[string][]string{}
@@ -69,7 +60,6 @@ func renderedPublish(t *testing.T, text string) map[string][]string {
 	return users
 }
 
-// renderedPublishRules is each rendered user's publish rules, by the name its comment line gives.
 func renderedPublishRules(t *testing.T, text string) map[string]core.Rules {
 	t.Helper()
 	users := map[string]core.Rules{}
@@ -91,10 +81,6 @@ func renderedPublishRules(t *testing.T, text string) map[string]core.Rules {
 	return users
 }
 
-// streamWriters names each rendered user whose publish rules still allow a stream configuration
-// call, with the allow entry that does: an entry that reaches the call (server.SubjectsCollide)
-// where no deny entry covers the whole call (server.SubjectMatchesFilter), as nats-server applies a
-// deny after the allow list.
 func streamWriters(users map[string]core.Rules) []string {
 	var writers []string
 	for name, rules := range users {
@@ -110,9 +96,6 @@ func streamWriters(users map[string]core.Rules) []string {
 	return writers
 }
 
-// operatorMade is withCallout on a hub whose streamsOperatorMade input is true: every program
-// beside it reads its streams and makes none, so its static users are narrowed
-// (core.Authorization.StreamsOperatorMade).
 func operatorMade() core.Authorization {
 	a := withCallout()
 	a.StreamsOperatorMade = true

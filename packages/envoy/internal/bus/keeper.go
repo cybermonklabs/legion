@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -156,11 +157,14 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		}
 		var info *nats.StreamInfo
 		var from int
-		var readBefore time.Time
+		var readBefore atomic.Pointer[time.Time]
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
+			info, err = readBucketStream(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
+				return probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					before := c.bucketRefusalDeadline(read)
+					readBefore.Store(&before)
+					return send()
+				})
 			})
 			if err != nil {
 				return err
@@ -191,7 +195,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		if refused {
-			before := readBefore
+			var before time.Time
+			if sent := readBefore.Load(); sent != nil {
+				before = *sent
+			}
 			if deniedKey.kind == bucketStreamUpdate {
 				before = updateBefore
 			}

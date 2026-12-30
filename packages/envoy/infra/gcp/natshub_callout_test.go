@@ -133,7 +133,6 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 	}
 }
 
-// renderedKeys are the nkeys of every user conf's authorization block renders, in its order.
 func renderedKeys(conf string) []string {
 	var keys []string
 	for _, line := range strings.Split(conf, "\n") {

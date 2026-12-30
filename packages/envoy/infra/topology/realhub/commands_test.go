@@ -373,9 +373,6 @@ func stepDrift(t *testing.T, h *hub) {
 	h.topology(t, "check", service("topology")).want(t, 0)
 }
 
-// stepOperatorMade is case (10) when operatorMade and its control otherwise: only calloutd's
-// -streams-operator-made differs, so a pass of both shows that the setting is what refuses the
-// listener's update, and that the topology Job's is admitted with it on and off.
 func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	h := appliedHub(t, bin)
 	h.stopCallout(t)

@@ -85,11 +85,7 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 		"measure-token":  {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 	}
 	a := newSession(t, "ses_a", 15*time.Minute)
-	// The service is a broker's whose BROKER_NATS_STREAMS_OPERATOR_MADE is on: it answers every
-	// connection without a stream create, update, delete or restore.
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
-	// unnarrowed answers the measurement job with the grant it held before it configured no
-	// stream, every other connection as the service does: the control row's answer.
 	unnarrowed := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
 		if err == nil && strings.HasPrefix(decision.Name, string(config.NATSMeasure)+"/") {
@@ -99,7 +95,6 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 	}
 	service := func(raw string) func(*testing.T, string, chan<- error) *nats.Conn {
 		return func(t *testing.T, url string, errs chan<- error) *nats.Conn {
-			// The measurement job asks on an inbox of its own, the one its grant subscribes.
 			prefix := nats.InboxPrefix[:len(nats.InboxPrefix)-1]
 			if raw == "measure-token" {
 				prefix = "_INBOX_envoy_measure"
@@ -181,7 +176,6 @@ func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnat
 					awaitPublishViolation(t, errs, subject)
 				}
 				if answers != nil {
-					// One wait after the last request, since a wait after each takes this package near its limit.
 					if answer, err := answers.NextMsg(time.Second); err == nil {
 						t.Fatalf("%s's request was answered on %s: %s", row.name, answer.Subject, answer.Data)
 					}
