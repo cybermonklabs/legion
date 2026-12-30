@@ -3299,6 +3299,7 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @w
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+// SLOW(>=2s): three long comment threads seeded, one opened and scrolled, and two dismissed in turn
 // If this test fails because it is brittle, delete it.
 test("a thread's Dismiss in the Inbox's list leaves another open thread where its reader scrolled it, and the open thread's own opens the next at its top, at 1440 @webkit", async ({
   page,
