@@ -524,3 +524,9 @@ test("an edited call value shows as the person typed it, and an edit to a value 
   expect(view.values[1]?.text).toBe("1");
   expect(view.values[2]?.chosen).toBe('"done"');
 });
+
+test("the plan count names issues only when every call row changes one", () => {
+  expect(planCount([commentCall, { ...issueCall, row: 1 }])).toBe("2 changes on 2 issues");
+  expect(planCount([broadcastCall])).toBe("1 change");
+  expect(planCount([commentCall, { ...broadcastCall, row: 1 }])).toBe("2 changes");
+});

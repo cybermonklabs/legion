@@ -183,13 +183,17 @@ function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
-function targetOf(row: PlanRow): string {
-  return row.class === "create_plain" ? `$${row.row}` : (row.issue ?? row.item);
+function targetOf(row: PlanRow): string | undefined {
+  if (row.class === "create_plain") return `$${row.row}`;
+  return row.class === "call" ? row.issue : (row.issue ?? row.item);
 }
 
 export function planCount(rows: readonly PlanRow[]): string {
-  const issues = new Set(rows.map(targetOf)).size;
-  return `${plural(rows.length, "change")} on ${plural(issues, "issue")}`;
+  const targets = rows.map(targetOf);
+  const changes = plural(rows.length, "change");
+  return targets.includes(undefined)
+    ? changes
+    : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
 class RowReader {
