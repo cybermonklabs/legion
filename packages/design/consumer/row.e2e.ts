@@ -23,6 +23,12 @@ async function box(locator: Locator) {
   return value;
 }
 
+async function placeInPage(locator: Locator) {
+  const { height, width, x, y } = await box(locator);
+  const scrolled = await locator.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+  return { height, width, x: x + scrolled.x, y: y + scrolled.y };
+}
+
 function paintWitness(target: Locator, property: "color" | "stroke") {
   return target.evaluate((node, property) => {
     const canvas = document.createElement("canvas");
@@ -370,8 +376,8 @@ test("the row keeps its words and first action still when its status changes", a
       const action = row.getByRole("button", { name: "Edit requirement" });
       const edits = page.getByTestId("general-action-result");
       await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
-      const titleAt = await box(words);
-      const actionAt = await box(action);
+      const titleAt = await placeInPage(words);
+      const actionAt = await placeInPage(action);
       const changes = [
         ["Pending", "Pending"],
         ["Saving", "Saving…"],
@@ -389,7 +395,7 @@ test("the row keeps its words and first action still when its status changes", a
           [words, titleAt],
           [action, actionAt],
         ] as const) {
-          const after = await box(element);
+          const after = await placeInPage(element);
           for (const axis of ["x", "y", "width", "height"] as const) {
             expect(
               Math.abs(after[axis] - before[axis]),
