@@ -663,7 +663,10 @@ test.describe("coarse pointer", () => {
         .evaluate((line) => {
           const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
             (control) =>
-              control.closest('[data-place="mark"]') === null && control.getClientRects().length > 0
+              !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
+              (matchMedia("(width < 48rem)").matches ||
+                control.closest('[data-place="mark"]') === null) &&
+              control.getClientRects().length > 0
           );
           const probe = (control: HTMLElement) => {
             const missed: string[] = [];
@@ -686,7 +689,9 @@ test.describe("coarse pointer", () => {
             }
             return missed;
           };
-          const mark = line.querySelector('[data-place="mark"] label');
+          const mark = matchMedia("(width < 48rem)").matches
+            ? null
+            : line.querySelector('[data-place="mark"] label');
           const markMisses: string[] = [];
           if (mark !== null) {
             const face = mark.getBoundingClientRect();
@@ -717,7 +722,7 @@ test.describe("coarse pointer", () => {
           style.remove();
           return {
             count: controls.length,
-            marked: mark !== null,
+            marked: line.querySelector('[data-place="mark"] label') !== null,
             misses: missed,
             bare: bareMisses.length,
           };
@@ -883,10 +888,10 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
     (line, probe) => {
       const a = line.querySelector<HTMLElement>(probe.first);
       const b = line.querySelector<HTMLElement>(probe.second);
-      if (a === null || b === null) return { first: 0, second: 0, both: 0 };
+      if (a === null || b === null) return { first: 0, second: 0, both: 0, where: "no parts" };
       const style = document.createElement("style");
       style.textContent =
-        "[data-probe-wide]::before { content: '' !important; position: absolute !important; inset: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; }";
+        "[data-card-head-line] [data-probe-wide][data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; }";
       document.head.append(style);
       if (probe.widen) a.setAttribute("data-probe-wide", "");
       const ra = a.getBoundingClientRect();
@@ -911,8 +916,16 @@ async function pressAreas(card: Locator, first: string, second: string, widen = 
       a.removeAttribute("data-probe-wide");
       style.remove();
       let both = 0;
-      for (const point of ofFirst) if (ofSecond.has(point)) both += 1;
-      return { first: ofFirst.size, second: ofSecond.size, both };
+      const shared: number[][] = [];
+      for (const point of ofFirst)
+        if (ofSecond.has(point)) {
+          both += 1;
+          shared.push(point.split(",").map(Number));
+        }
+      const span = (values: number[]) =>
+        values.length === 0 ? "none" : `${Math.min(...values)}..${Math.max(...values)}`;
+      const where = `shared x ${span(shared.map(([x]) => x ?? 0))} y ${span(shared.map(([, y]) => y ?? 0))}; first ${JSON.stringify(ra)}; second ${JSON.stringify(rb)}`;
+      return { first: ofFirst.size, second: ofSecond.size, both, where };
     },
     { first, second, widen }
   );
@@ -968,7 +981,7 @@ test.describe("the head's press areas with a finger", () => {
         widened.both,
         "the probe sees an overlap once the mark's area is widened"
       ).toBeGreaterThan(0);
-      expect(areas.both, "the points both press areas cover").toBe(0);
+      expect(areas.both, `the points both press areas cover: ${areas.where}`).toBe(0);
     });
   }
 
