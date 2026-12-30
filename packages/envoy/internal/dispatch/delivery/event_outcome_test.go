@@ -50,6 +50,7 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a run that GitHub refuses to show", partDeployRun, ErrRunRefused, keep, keep},
 		{"a deploy repository without the App", partDeployRun, fmt.Errorf("%w: %w", errDeployNotInstalled, githubapp.ErrNoInstallation), keep, keep},
 		{"a merge that carries no label", partPullRequest, errUnclassifiedPullRequest, keep, keep},
+		{"an event that names too little for the merge window", partMergeWindow, errWindowMalformed, keep, keep},
 
 		{"a head row that was not stored", partPullRequest, markHeadNotStored(context.DeadlineExceeded), handBack, keep},
 		{"a row that another writer's row refuses", partChecks, refusal("23505"), handBack, keep},

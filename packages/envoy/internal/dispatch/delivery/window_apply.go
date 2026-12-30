@@ -34,6 +34,15 @@ var errWindowNotRecorded = errors.New("the merge window's write of the event did
 
 var errWindowMalformed = errors.New("the event names too little for the merge window to record")
 
+type windowDeliveryError struct {
+	source windowSource
+	err    error
+}
+
+func (e *windowDeliveryError) Error() string { return e.err.Error() }
+
+func (e *windowDeliveryError) Unwrap() error { return e.err }
+
 const (
 	windowRepairMarker        = "marker"
 	windowRepairMergeConflict = "merge_conflict"
@@ -324,26 +333,27 @@ func windowCount(value string) *int64 {
 	return &count
 }
 
-func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) error {
+func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (err error) {
 	if len(in.windowRepos) == 0 {
 		return nil
 	}
 	source, err := windowSourceOf(in.windowRepos, envelope, payload, fields)
-	if errors.Is(err, errWindowMalformed) {
-		return in.parkMalformed(ctx, envelope.Topic, source, err)
-	}
 	if source.repo == "" {
 		return nil
+	}
+	defer func() {
+		if err != nil {
+			err = &windowDeliveryError{source: source, err: err}
+		}
+	}()
+	if err != nil {
+		return err
 	}
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	err = applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
-	if errors.Is(err, errWindowMalformed) {
-		return in.parkMalformed(ctx, envelope.Topic, source, err)
-	}
-	return err
+	return applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 }
 
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
@@ -535,23 +545,6 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	return err
 }
 
-func (in *Intake) parkMalformed(ctx context.Context, subject string, source windowSource, cause error) error {
-	if source.repo == "" {
-		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
-		return nil
-	}
-	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, windowRepairMalformed, cause, "")
-	switch {
-	case err != nil:
-		return fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
-	case !alreadyRecorded:
-		in.windowLog().Error(windowParkedLine, "delivery_guid", deliveryIDOf(ctx), "part", partMergeWindow, "subject", subject,
-			"repo", source.repo, "number", source.number, "reason", windowRepairMalformed, "error", githubapp.ShownErr(cause))
-		in.outcomes.count(partMergeWindow, outcomeKept)
-	}
-	return nil
-}
-
 func (in *Intake) windowLog() *slog.Logger {
 	if in.tuning == nil || in.tuning.log == nil {
 		return slog.Default()
@@ -594,17 +587,20 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 	return err
 }
 
-func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) (parked bool, err error) {
-	repo, number, ok := windowSubjectOf(in.windowRepos, subject)
-	if !ok {
-		return false, fmt.Errorf("%w: the subject names no repository of the merge window", errMalformedPayload)
+func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windowDeliveryError) (parked bool, err error) {
+	source := window.source
+	reason := windowRepairNotApplied
+	if errors.Is(window.err, errWindowMalformed) {
+		reason = windowRepairMalformed
+	} else {
+		_, source.number, _ = windowSubjectOf(in.windowRepos, subject)
 	}
 	baseRef := ""
 	var owed *windowBaseMoveOwed
-	if errors.As(cause, &owed) {
+	if errors.As(window.err, &owed) {
 		baseRef = owed.ref
 	}
-	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, repo, number, windowRepairNotApplied, cause, baseRef)
+	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, baseRef)
 	return err == nil && !alreadyRecorded, err
 }
 

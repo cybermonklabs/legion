@@ -20,6 +20,15 @@ func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesN
 
 func enterRoleUserNamespace(int) func(*syscall.SysProcAttr) { return func(*syscall.SysProcAttr) {} }
 
+func waitForGroup(cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
+}
+
 func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }

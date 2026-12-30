@@ -80,9 +80,19 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
-	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
+	if recorded == 0 {
+		return in.recordTipCreateGap(ctx)
+	}
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	return recordWindowGap(ctx, in.pool, "", fmt.Sprintf("the delivery durable's saved start at stream sequence %d precedes the stream's retained messages", recorded))
 }
 
 func (in *Intake) recordTipCreateGap(ctx context.Context) error {
@@ -430,10 +440,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	}
 	if len(failures) != 0 {
-		end = in.settle(handling, msg, envelope, failures)
-		return
+		var arrived bool
+		if end, arrived = in.settle(handling, msg, envelope, failures); !arrived {
+			return
+		}
 	}
-	if !handled {
+	if !handled || handling.Err() != nil {
 		return
 	}
 	if err := RecordEventAt(ctx, in.pool); err != nil {

@@ -125,7 +125,7 @@ The intake acknowledges an event only when each part is applied, kept or given u
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
 - **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), GitHub has no such pull request or run, the App is not installed on the repository, or the CI record of a settled merge is gone.
-- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, the App cannot read the repository or the run, the deploy repository has no App, or a merge carries no label.
+- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
 - **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
 Two parts are never kept.
@@ -134,6 +134,8 @@ The worker of the merge-group cancel decides on GitHub's own answers, so a missi
 A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
+It writes that repair row last, so that an event that goes back leaves none behind.
+The acknowledgement of such an event says `give_up` in its `envoy.durable_ack` line, because no later pass applies the event: the repair reads from GitHub what it names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
 Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
@@ -142,8 +144,15 @@ After each take-over, the intake marks the check states of every issue with an o
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
-A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.
-Events published while no durable existed are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
+A take-over that finds no durable begins at that position, so that the intake handles the events published since.
+The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
+While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
+A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+A recorded position beyond the end reported by the take-over's one stream-info read falls back to that read's first retained message, even when the read trails the stream's current state.
+That fallback can replay every event the stream still retains.
+When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.
