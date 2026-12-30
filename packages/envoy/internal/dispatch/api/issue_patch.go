@@ -71,7 +71,7 @@ func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
 		return
 	}
-	reply, _, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply))
+	reply, err := core.ProjectKeptIssueAnswer(ctx, s.Deps.Store.Pool, r.PathValue("key"), http.StatusOK, []byte(point.Reply))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

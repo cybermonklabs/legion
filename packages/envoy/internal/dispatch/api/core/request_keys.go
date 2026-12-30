@@ -368,7 +368,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
-		body, rewritten, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response)
+		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -376,14 +376,14 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		headers := held.Headers
 		if route.NameSteps != nil && *held.Status >= http.StatusBadRequest {
 			if refusal, named := route.NameSteps(r, headers, body); named {
-				body, rewritten = refusal, true
+				body = refusal
 			}
 		}
-		if rewritten && headers.Get("Content-Length") != "" {
-			headers = headers.Clone()
-			headers.Del("Content-Length")
-		}
 		body = s.refreshWriteRecipients(r.Context(), body)
+		if headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Set("Content-Length", strconv.Itoa(len(body)))
+		}
 		recipients := held.Recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)

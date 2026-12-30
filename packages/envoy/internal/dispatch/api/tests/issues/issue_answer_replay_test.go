@@ -3,10 +3,12 @@
 package issues_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
@@ -671,5 +674,76 @@ func TestARepeatedDuplicateRefusalMatchesANewRequest(t *testing.T) {
 				t.Errorf("the repeated refusal = %s, want the new request's refusal %s", replay.Body, fresh.Body)
 			}
 		})
+	}
+}
+
+func TestARepeatedRefusalThatNamesEarlierStepsIsReadWholeOnceACandidateIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.NearCopyVerdictOptions(t))
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	const title = "Astrolabe calibration drifts after a reseat"
+	var host string
+	for range 2 {
+		host = rig.Issue(t, apitest.BrokerTestProject, title, map[string]any{"spec": apitest.DuplicateSpecAstrolabe})
+	}
+	server := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, server.Close)
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	testcleanup.Add(t, client.CloseIdleConnections)
+	invocation, digest := uuid.NewString(), strings.Repeat("a", 64)
+	send := func(path, key string, body map[string]any) (*http.Response, []byte) {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		apitest.WithPerson(request, "bob").Header.Set("Content-Type", "application/json")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+		request.Header.Set(contracts.DispatchInvocationDigestHeader, digest)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the answer of %s under Content-Length %d after %d bytes: %v", path, response.ContentLength, len(answer), err)
+		}
+		return response, answer
+	}
+	if noted, answer := send("/api/v2/issues/"+host+"/comments", "note", map[string]any{"body": "An earlier step."}); noted.StatusCode != http.StatusCreated {
+		t.Fatalf("the earlier step: %d %s", noted.StatusCode, answer)
+	}
+	type refusal struct {
+		apitest.DuplicateRefusal
+		Steps []struct{ Key string } `json:"steps"`
+	}
+	refused := func(what string, candidates int) (*http.Response, refusal) {
+		t.Helper()
+		response, answer := send("/api/v2/issues", "create", map[string]any{
+			"project": apitest.BrokerTestProject, "title": title, "spec": apitest.DuplicateSpecAstrolabe,
+		})
+		var read refusal
+		if err := json.Unmarshal(answer, &read); err != nil {
+			t.Fatalf("%s: %v: %s", what, err, answer)
+		}
+		if response.StatusCode != http.StatusConflict || read.Code != "POSSIBLE_DUPLICATE" ||
+			len(read.Candidates) != candidates || len(read.Steps) != 1 || read.Steps[0].Key != "note" {
+			t.Fatalf("%s: %d %s, want POSSIBLE_DUPLICATE with %d candidates and the earlier step", what, response.StatusCode, answer, candidates)
+		}
+		return response, read
+	}
+	_, first := refused("the first refusal", 2)
+	hidden := first.Candidates[0].Key
+	apitest.ReserveForItsAuthor(t, rig.Database, graphstore.KindIssue, hidden)
+	repeat, second := refused("the repeat", 1)
+	if repeat.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" || second.Candidates[0].Key == hidden {
+		t.Fatalf("the repeat (replayed %q) names %+v, want the stored refusal without %s",
+			repeat.Header.Get(contracts.IdempotencyReplayedHeader), second.Candidates, hidden)
 	}
 }

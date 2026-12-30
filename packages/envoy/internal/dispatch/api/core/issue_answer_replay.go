@@ -43,13 +43,13 @@ func ProjectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) (
 	return links(reply, func(key string) bool { return hidden[key] })
 }
 
-func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, bool, error) {
+func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, error) {
 	kept, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	projected, changed, err := ProjectKeptIssueKeys(ctx, q, named, status, kept)
-	return projected, changed || len(kept) != len(body), err
+	projected, _, err := ProjectKeptIssueKeys(ctx, q, named, status, kept)
+	return projected, err
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, error) {
