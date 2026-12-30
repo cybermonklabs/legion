@@ -100,24 +100,42 @@ export type MenuPopupProps = Omit<BaseMenu.Popup.Props, "className" | "finalFocu
     container?: PortalContainer | null;
   };
 
-function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>) {
-  const { currentTarget, key, target } = event;
-  if (key !== "Enter" && key !== " ") return;
+function triggersOf(menu: HTMLElement, anchor: MenuPopupProps["anchor"]) {
+  const place = typeof anchor === "function" ? anchor() : anchor;
+  const anchored = place && "current" in place ? place.current : place;
+  const own = menu.ownerDocument.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
+  return [own, anchored].filter((control) => control instanceof Element);
+}
+
+function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupProps["anchor"]) {
+  const { currentTarget: menu, key, nativeEvent, target } = event;
+  if ((key !== "Enter" && key !== " ") || isInputMethodKey(nativeEvent)) return;
   if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
-  if (!currentTarget.contains(target)) return;
+  if (!menu.contains(target)) return;
   if (event.repeat) {
     event.preventDefault();
+    event.stopPropagation();
     return;
   }
-  const page = currentTarget.ownerDocument;
-  const takeRepeats = (next: KeyboardEvent) => {
-    if (!next.repeat) page.removeEventListener("keydown", takeRepeats, true);
-    else if (next.key === key) {
-      next.preventDefault();
-      next.stopPropagation();
-    }
-  };
-  page.addEventListener("keydown", takeRepeats, true);
+  const triggers = triggersOf(menu, anchor);
+  const page = menu.ownerDocument;
+  const hold = new AbortController();
+  const heard = { capture: true, signal: hold.signal };
+  const release = () => hold.abort();
+  page.addEventListener(
+    "keydown",
+    (next) => {
+      if (next.key !== key || isInputMethodKey(next)) return;
+      if (!next.repeat) release();
+      else if (triggers.some((trigger) => next.composedPath().includes(trigger))) {
+        next.preventDefault();
+        next.stopPropagation();
+      }
+    },
+    heard
+  );
+  page.addEventListener("keyup", (next) => next.key === key && release(), heard);
+  page.defaultView?.addEventListener("blur", release, { signal: hold.signal });
 }
 
 export function MenuPopup({
@@ -155,7 +173,7 @@ export function MenuPopup({
           }}
           onKeyDownCapture={(event) => {
             onKeyDownCapture?.(event);
-            takeKeyOnce(event);
+            takeKeyOnce(event, anchor);
           }}
           className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />

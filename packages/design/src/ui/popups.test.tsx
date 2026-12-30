@@ -66,43 +66,131 @@ test("a held menu keeps its trigger and refuses to open until released", async (
   expect(await screen.findByRole("menuitem", { name: "Assign" })).toBeDefined();
 });
 
-for (const key of [" ", "Enter"]) {
-  for (const role of ["menuitem", "menuitemcheckbox"]) {
-    test(`a ${role} takes ${key === " " ? "Space" : key} once however long it is held, and what gets the focus next takes none of it`, () => {
+function PinMenu({ onPress }: { onPress: () => void }) {
+  return (
+    <>
+      <Menu open>
+        <MenuTrigger>Actions</MenuTrigger>
+        <MenuPopup aria-label="Actions">
+          <MenuItem closeOnClick={false} onClick={onPress}>
+            Pin
+          </MenuItem>
+          <MenuCheckboxItem onClick={onPress}>Watch</MenuCheckboxItem>
+        </MenuPopup>
+      </Menu>
+      <input aria-label="Title" />
+      <button type="button">Page target</button>
+    </>
+  );
+}
+
+const actionsTrigger = () => screen.getByRole("button", { name: "Actions", hidden: true });
+
+function reaches(control: HTMLElement, init: KeyboardEventInit & { keyCode?: number }) {
+  let arrived = false;
+  const note = () => {
+    arrived = true;
+  };
+  control.addEventListener("keydown", note);
+  fireEvent.keyDown(control, init);
+  control.removeEventListener("keydown", note);
+  return arrived;
+}
+
+for (const [key, name] of [
+  [" ", "Space"],
+  ["Enter", "Enter"],
+] as const) {
+  const repeat = { key, repeat: true };
+
+  for (const [role, item] of [
+    ["menuitem", "Pin"],
+    ["menuitemcheckbox", "Watch"],
+  ] as const) {
+    test(`a ${role} takes ${name} once however long it is held, and none of it reaches the menu's own trigger until the key is released`, () => {
       let presses = 0;
-      const press = () => presses++;
-      render(
-        <>
-          <Menu open>
-            <MenuTrigger>Actions</MenuTrigger>
-            <MenuPopup aria-label="Actions">
-              {role === "menuitem" ? (
-                <MenuItem closeOnClick={false} onClick={press}>
-                  Pin
-                </MenuItem>
-              ) : (
-                <MenuCheckboxItem onClick={press}>Pin</MenuCheckboxItem>
-              )}
-            </MenuPopup>
-          </Menu>
-          <input aria-label="Title" />
-        </>
-      );
-      const item = screen.getByRole(role, { name: "Pin" });
-      const title = screen.getByLabelText("Title");
-      fireEvent.keyDown(item, { key, repeat: true });
+      render(<PinMenu onPress={() => presses++} />);
+      const own = screen.getByRole(role, { name: item });
+      const trigger = actionsTrigger();
+      fireEvent.keyDown(own, repeat);
       expect(presses, "a key held since before the menu opened").toBe(0);
-      fireEvent.keyDown(item, { key });
-      fireEvent.keyDown(item, { key, repeat: true });
+      fireEvent.keyDown(own, { key });
+      fireEvent.keyDown(own, repeat);
       expect(presses).toBe(1);
-      expect(fireEvent.keyDown(title, { key, repeat: true }), "the same hold").toBe(false);
-      fireEvent.keyUp(title, { key });
-      expect(fireEvent.keyDown(title, { key }), "a new press").toBe(true);
-      expect(fireEvent.keyDown(title, { key, repeat: true }), "a new hold").toBe(true);
-      fireEvent.keyDown(item, { key });
-      expect(presses).toBe(2);
+      expect(reaches(trigger, repeat), "the same hold").toBe(false);
+      fireEvent.keyDown(trigger, { key: "Shift" });
+      expect(reaches(trigger, repeat), "the same hold with Shift down").toBe(false);
+      fireEvent.keyUp(trigger, { key: "Shift" });
+      expect(reaches(trigger, repeat), "the same hold with Shift up again").toBe(false);
+      fireEvent.keyUp(trigger, { key });
+      fireEvent.keyDown(own, { key });
+      expect(presses, "a new press").toBe(2);
+      fireEvent.keyUp(own, { key });
+      expect(reaches(trigger, repeat), "after the release").toBe(true);
     });
   }
+
+  test(`${name} held since a press on a menu item reaches every control but the menu's own trigger`, () => {
+    render(<PinMenu onPress={() => undefined} />);
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Pin" }), { key });
+    const title = screen.getByLabelText("Title");
+    expect(reaches(title, repeat)).toBe(true);
+    expect(fireEvent.keyDown(title, repeat), "the box may type it").toBe(true);
+    expect(reaches(screen.getByRole("button", { name: "Page target", hidden: true }), repeat)).toBe(
+      true
+    );
+    expect(reaches(actionsTrigger(), repeat)).toBe(false);
+  });
+
+  test(`${name} pressed anew ends a hold whose release was never seen`, () => {
+    render(<PinMenu onPress={() => undefined} />);
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Pin" }), { key });
+    expect(reaches(actionsTrigger(), { key }), "the new press").toBe(true);
+    expect(reaches(actionsTrigger(), repeat), "its hold").toBe(true);
+  });
+
+  test(`a window that loses the focus ends the hold of ${name}`, () => {
+    render(<PinMenu onPress={() => undefined} />);
+    const own = screen.getByRole("menuitem", { name: "Pin" });
+    fireEvent.keyDown(own, { key });
+    fireEvent.blur(own);
+    expect(reaches(actionsTrigger(), repeat), "after a control's blur").toBe(false);
+    fireEvent.blur(window);
+    expect(reaches(actionsTrigger(), repeat), "after the window's").toBe(true);
+  });
+
+  for (const [mark, marked] of [
+    ["isComposing", { isComposing: true }],
+    ["key code 229", { keyCode: 229 }],
+  ] as const) {
+    test(`${name} of an input method, marked by ${mark}, starts no hold and is never taken`, () => {
+      render(<PinMenu onPress={() => undefined} />);
+      const own = screen.getByRole("menuitem", { name: "Pin" });
+      fireEvent.keyDown(own, { ...marked, key });
+      expect(reaches(actionsTrigger(), repeat), "after an input method's key").toBe(true);
+      fireEvent.keyDown(own, { key });
+      expect(reaches(actionsTrigger(), { ...marked, ...repeat }), "its repeat").toBe(true);
+      expect(reaches(actionsTrigger(), repeat), "the hold goes on").toBe(false);
+    });
+  }
+
+  test(`a menu without a trigger keeps ${name}, held since a press on its item, from the control it is anchored to`, () => {
+    const anchor = { current: null as HTMLButtonElement | null };
+    render(
+      <>
+        <button ref={anchor} type="button">
+          More
+        </button>
+        <Menu open>
+          <MenuPopup anchor={anchor} aria-label="More">
+            <MenuItem>Pin</MenuItem>
+          </MenuPopup>
+        </Menu>
+      </>
+    );
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Pin" }), { key });
+    expect(reaches(screen.getByRole("button", { name: "More", hidden: true }), repeat)).toBe(false);
+  });
 }
 
 test("a tab controls the panel id its caller supplies", () => {
