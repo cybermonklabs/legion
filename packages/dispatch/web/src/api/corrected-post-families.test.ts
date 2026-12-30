@@ -145,9 +145,18 @@ function threadRows(kind: "comment" | "message") {
     replyRow(POST, {
       kind,
       subject: OLD_WORDS,
+      subject_tree: WORDS_TREE,
       ...(kind === "comment" ? { anchor: INSERT_ANCHOR } : {}),
     }),
-    replyRow(OTHER, { kind, reply: { ...replyRow(OTHER).reply, first_line: OLD_WORDS, id: POST } }),
+    replyRow(OTHER, {
+      kind,
+      reply: {
+        ...replyRow(OTHER).reply,
+        first_line: OLD_WORDS,
+        first_line_tree: WORDS_TREE,
+        id: POST,
+      },
+    }),
   ];
 }
 
@@ -781,6 +790,7 @@ const PREFIX_READ = ["references", "to", "dispatch://CORE-1/comment/5e6f7a8b"];
 function prefixRefusal(): ApiError {
   const item = (id: string, first_line: string): IDCandidate => ({
     first_line,
+    first_line_tree: WORDS_TREE,
     id,
     issue_key: "CORE-1",
     kind: "comment",

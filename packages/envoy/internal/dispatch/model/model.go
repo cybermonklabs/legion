@@ -1657,6 +1657,12 @@ type ReplyBlock struct {
 	QuoteWithheld bool `json:"-"`
 }
 
+// WithholdQuote leaves the reply's quote out of b, and says in QuoteWithheld that it stored one.
+func (b *ReplyBlock) WithholdQuote() {
+	b.QuoteWithheld = b.QuoteWithheld || b.Quote != nil
+	b.Quote, b.Occurrence = nil, nil
+}
+
 //carry:part graph_model.go
 
 // Suggestion carries a proposed document replacement and its resolution.

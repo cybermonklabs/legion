@@ -219,21 +219,24 @@ test.each<[string, (read: CommentRead) => CommentRead]>([
       ),
     }),
   ],
-])("a comment reply with %s is read once more by its reply_to, whose thread gives its record", async (_, served) => {
-  jest.useFakeTimers();
-  reads = routes(served(REPLY_TO));
-  view = lookUp(KEY, QUOTE_REPLY_ID);
-  await jump(0);
-  await reads.answer("ask", { error: ASK_404() });
-  await reads.answer("comment", { body: served(QUOTE_REPLY) });
-  await jump(0);
-  const lookup = view.result.current;
-  expect(recordOf(lookup)).toBe(QUOTE_REPLY_ID);
-  expect(
-    lookup.kind === "found" ? lookup.record.replies.map((reply) => reply.id.slice(0, 8)) : []
-  ).toEqual(["fa70efe5"]);
-  expect(reads.asked.comment).toEqual([QUOTE_REPLY_ID, REPLY_TO_ID]);
-});
+])(
+  "a comment reply with %s is read once more by its reply_to, whose thread gives its record",
+  async (_, served) => {
+    jest.useFakeTimers();
+    reads = routes(served(REPLY_TO));
+    view = lookUp(KEY, QUOTE_REPLY_ID);
+    await jump(0);
+    await reads.answer("ask", { error: ASK_404() });
+    await reads.answer("comment", { body: served(QUOTE_REPLY) });
+    await jump(0);
+    const lookup = view.result.current;
+    expect(recordOf(lookup)).toBe(QUOTE_REPLY_ID);
+    expect(
+      lookup.kind === "found" ? lookup.record.replies.map((reply) => reply.id.slice(0, 8)) : []
+    ).toEqual(["fa70efe5"]);
+    expect(reads.asked.comment).toEqual([QUOTE_REPLY_ID, REPLY_TO_ID]);
+  }
+);
 
 test("a quoting reply on an ask is read once more by its ask_id, whose thread gives its record", async () => {
   const askQuoteId = "a5c00000-0000-4000-8000-000000000001";

@@ -288,27 +288,25 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
 func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug string
-	var issueKey, quote, generatedBody *string
-	var occurrence *int
+	var issueKey, generatedBody *string
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &block.Quote, &block.Occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
-	stored := quote != nil
 	var err error
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
 	}
 	if generatedBody != nil && seesStatusProject != nil {
 		if _, changed := contracts.RedactDispatchStatusComment(*generatedBody, seesStatusProject); changed {
-			block.Text, quote, occurrence = "", nil, nil
+			block.Text = ""
+			block.WithholdQuote()
 		}
 	}
-	if block.DeletedAt == nil {
-		block.Quote, block.Occurrence = quote, occurrence
+	if block.DeletedAt != nil {
+		block.WithholdQuote()
 	}
-	block.QuoteWithheld = stored && block.Quote == nil
 	block.EditedAt = marks.editedAt
 	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
 	return replyID, &block, nil
