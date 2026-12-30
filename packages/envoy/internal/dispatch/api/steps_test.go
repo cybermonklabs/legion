@@ -323,6 +323,32 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	}
 }
 
+func TestTheStepsOfAnUnknownIssueAreNotFoundEvenWhereThePlanReadFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		options testServerOptions
+	}{
+		{"plain", testServerOptions{}},
+		{"the plan read fails", testServerOptions{tracer: &failingStatement{marker: "then v.to_id::jsonb end"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, _, _ := newTestServer(t, row.options)
+			for path, code := range map[string]string{
+				"/api/v1/issues/LEG-999/steps":      "NOT_FOUND",
+				"/api/v2/issues/LEG-999/steps":      "ISSUE_NOT_FOUND",
+				"/api/v2/issues/LEG-999/step-tasks": "ISSUE_NOT_FOUND",
+			} {
+				response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+				if refusal := decodeBody[apiErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != code {
+					t.Errorf("GET %s answered %d %s, want 404 %s", path, response.Code, response.Body.String(), code)
+				}
+			}
+		})
+	}
+}
+
 type recordedEvent[P any] struct {
 	ID       int64
 	IssueKey *string

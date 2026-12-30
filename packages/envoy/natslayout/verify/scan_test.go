@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// reviewedTranslators are the functions of internal/contracts that re-form a topic of a covered
-// family and create no family: the one list the scan holds. The + inside each one's body is the
-// reviewed construction, and an identifier assigned from the first result of a call of one may be
-// appended to the kept capture's bare prefix.
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
@@ -45,22 +41,12 @@ func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 		for _, translator := range reviewedTranslators {
 			require.Contains(t, s.translated, translator, "the scan passed no construction inside %s", translator)
 		}
+		require.NotZero(t, s.refused, "the scan passed no pattern inside natsgrant's %s", denyTable)
 	})
 
 	fixture := func(t *testing.T, body string) *scanResult {
 		t.Helper()
-		return m.scanFixture(t, `package scanfixture
-
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-)
-
-var _ = strings.HasPrefix
-
-`+body)
+		return m.scanFixtureIn(t, "scanfixture", scanFixtureHeader+body)
 	}
 	t.Run("translator-result-appended", func(t *testing.T) {
 		s := fixture(t, `func Kept(topic string) string {
@@ -80,10 +66,21 @@ var _ = strings.HasPrefix
 		s := fixture(t, `func KeptZZ(s string) string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz." + s }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
+	t.Run("deny-table", func(t *testing.T) {
+		const table = `func protectedFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		const beside = `func otherFamilies() string { _ = contracts.CanonicalTopic; return bus.KeptTopicPrefix + "zz.>" }`
+		require.Empty(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+table).findings, "natsgrant's deny table")
+		require.Len(t, m.scanFixtureIn(t, "natsgrant", scanFixtureHeader+beside).findings, 1, "natsgrant outside its deny table")
+		require.Len(t, fixture(t, table).findings, 1, "a function of the table's name in another package")
+	})
 	t.Run("uncovered-named-constant", func(t *testing.T) {
 		s := fixture(t, `var _ = contracts.CanonicalTopic
 
 const keptZZ = bus.KeptTopicPrefix + "zz."`)
+		require.Len(t, s.findings, 1, "%v", s.findings)
+	})
+	t.Run("uncovered-subject-of-a-functions-own-parts", func(t *testing.T) {
+		s := fixture(t, `func Fence() string { _ = contracts.CanonicalTopic; return "notifications.en" + "voy.control.fanout.fence.0" }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("uncovered-control-constant", func(t *testing.T) {
@@ -133,7 +130,19 @@ func All() []string { return []string{keptAll} }`)
 	})
 }
 
-// scanModule is the module's production packages, parsed, and those the scan takes.
+const scanFixtureHeader = `package scanfixture
+
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+var _ = strings.HasPrefix
+
+`
+
 type scanModule struct {
 	path     string
 	fset     *token.FileSet
@@ -141,6 +150,9 @@ type scanModule struct {
 	order    []string
 	checked  map[string]*types.Package
 	infos    map[string]*types.Info
+	captures []governedCapture
+	// starts names each package-level constant of the module that can begin a governed subject.
+	starts map[string]bool
 }
 
 type scanPackage struct {
@@ -149,8 +161,6 @@ type scanPackage struct {
 	imports []string
 }
 
-// moduleRoot is the directory of the module's go.mod, above this package's: the module directory
-// under go test, the runfiles' copy of it, which go_tree fills, under Bazel.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -165,17 +175,14 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// loadModule parses every non-test Go file of the module that the default build context builds,
-// leaving out testdata, vendor and every directory of a module of its own, and type-checks, in
-// import order, internal/bus, internal/contracts, every package whose files import either, and the
-// module packages they import, each import outside the module an empty package, so that every
-// constant expression over the module's constants folds. The errors the empty packages cause are
-// left aside.
 func loadModule(t *testing.T, root string) *scanModule {
 	t.Helper()
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	require.NoError(t, err)
-	m := &scanModule{fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{}, infos: map[string]*types.Info{}}
+	m := &scanModule{
+		fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{},
+		infos: map[string]*types.Info{}, captures: governedCaptures(), starts: map[string]bool{},
+	}
 	for line := range strings.Lines(string(mod)) {
 		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
 			m.path = strings.Trim(strings.TrimSpace(path), `"`)
@@ -256,24 +263,75 @@ func loadModule(t *testing.T, root string) *scanModule {
 				check(imported)
 			}
 		}
-		m.checkPackage(p.path, p.files)
+		m.checked[path] = m.declare(p.path, p.files)
 	}
 	for _, path := range m.order {
 		check(path)
 	}
+	for _, path := range m.order {
+		m.infos[path] = m.checkGoverned(path, m.packages[path].files)
+	}
 	return m
 }
 
-// checkPackage type-checks files as the package path, keeping the information the scan reads.
-func (m *scanModule) checkPackage(path string, files []*ast.File) {
+// check type-checks a package into info, or its declarations alone for a nil info.
+func (m *scanModule) check(path string, files []*ast.File, info *types.Info) *types.Package {
+	conf := types.Config{Importer: m, Error: func(error) {}, IgnoreFuncBodies: info == nil}
+	pkg, _ := conf.Check(path, m.fset, files, info)
+	return pkg
+}
+
+// declare type-checks a package's declarations and adds its constants to starts.
+func (m *scanModule) declare(path string, files []*ast.File) *types.Package {
+	declared := m.check(path, files, nil)
+	for _, name := range declared.Scope().Names() {
+		if c, ok := declared.Scope().Lookup(name).(*types.Const); ok && c.Val().Kind() == constant.String && m.startsACapture(constant.StringVal(c.Val())) {
+			m.starts[name] = true
+		}
+	}
+	return declared
+}
+
+// checkGoverned type-checks a package without the functions that can build no governed subject, whose
+// bodies it drops from files: most of the module's source is theirs. A constant subject begins with a
+// string constant, so a function whose body holds no literal and names no constant that can begin one
+// builds none.
+func (m *scanModule) checkGoverned(path string, files []*ast.File) *types.Info {
+	for _, file := range files {
+		for _, d := range file.Decls {
+			if f, ok := d.(*ast.FuncDecl); ok && f.Body != nil && !m.holdsAStart(f.Body) {
+				f.Body = nil
+			}
+		}
+	}
 	info := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{},
 		Defs:  map[*ast.Ident]types.Object{},
 		Uses:  map[*ast.Ident]types.Object{},
 	}
-	conf := types.Config{Importer: m, Error: func(error) {}}
-	pkg, _ := conf.Check(path, m.fset, files, info)
-	m.checked[path], m.infos[path] = pkg, info
+	m.check(path, files, info)
+	return info
+}
+
+func (m *scanModule) holdsAStart(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			found = found || m.starts[n.Name]
+		case *ast.BasicLit:
+			value, err := strconv.Unquote(n.Value)
+			found = found || (n.Kind == token.STRING && err == nil && m.startsACapture(value))
+		}
+		return !found
+	})
+	return found
+}
+
+func (m *scanModule) startsACapture(value string) bool {
+	return value != "" && slices.ContainsFunc(m.captures, func(c governedCapture) bool {
+		return strings.HasPrefix(value, c.prefix) || strings.HasPrefix(c.prefix, value)
+	})
 }
 
 // Import is each module package already checked, and an empty package for any other.
@@ -286,47 +344,40 @@ func (m *scanModule) Import(path string) (*types.Package, error) {
 	return pkg, nil
 }
 
-// scanResult is what one scan finds: each value no row covers, the values it judged in each package,
-// the translators whose bodies held a reviewed construction, and how many values it found under the
-// kept capture.
 type scanResult struct {
 	findings   []string
 	judged     []string
 	translated []string
 	kept       int
+	refused    int
 }
 
 func (m *scanModule) scan(t *testing.T) *scanResult {
 	t.Helper()
 	s := &scanResult{}
 	for _, path := range m.order {
-		m.scanPackage(path, m.packages[path].files, s)
+		m.scanFiles(path, m.infos[path], m.packages[path].files, s)
 	}
 	return s
 }
 
-// scanFixture type-checks source as one more package of the module, beside it, and scans it alone.
-func (m *scanModule) scanFixture(t *testing.T, source string) *scanResult {
+func (m *scanModule) scanFixtureIn(t *testing.T, dir, source string) *scanResult {
 	t.Helper()
 	file, err := parser.ParseFile(m.fset, "scanfixture.go", source, parser.SkipObjectResolution)
 	require.NoError(t, err)
-	path := m.path + "/scanfixture"
-	m.checkPackage(path, []*ast.File{file})
+	files := []*ast.File{file}
+	m.declare(m.path+"/scanfixture", files)
+	info := m.checkGoverned(m.path+"/scanfixture", files)
 	s := &scanResult{}
-	m.scanPackage(path, []*ast.File{file}, s)
+	m.scanFiles(m.path+"/"+dir, info, files, s)
 	return s
 }
 
-// governedCapture is a capture of the notification stream or of the control store in the space the
-// family table governs: its pattern, its bare prefix (the pattern less its last > token) and
-// whether one row covers it whole.
 type governedCapture struct {
 	pattern, prefix string
 	whole           bool
 }
 
-// governedCaptures are the governed wildcard captures of the notification stream's carried subjects
-// and of the control store's subjects, as InputFor gives them (controlCaptures).
 func governedCaptures() []governedCapture {
 	var out []governedCapture
 	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {
@@ -339,15 +390,7 @@ func governedCaptures() []governedCapture {
 	return out
 }
 
-// scanPackage judges every constant string value of path's files that begins with a governed
-// capture's bare prefix: (a) it lies under a covered row; (b) for a capture no one row covers
-// whole, a value equal to its pattern or bare prefix passes only as a filter or a named constant's
-// declaration; (c) for such a capture, a + of its bare prefix and a value that is not constant
-// passes only inside a reviewed translator, or when that value is the first result of a call of
-// one. A bare prefix that is the left operand of a + is judged with that +.
-func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) {
-	info := m.infos[path]
-	captures := governedCaptures()
+func (m *scanModule) scanFiles(path string, info *types.Info, files []*ast.File, s *scanResult) {
 	contracts := m.path + "/internal/contracts"
 	for _, file := range files {
 		var stack []ast.Node
@@ -365,15 +408,21 @@ func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) 
 			if !ok {
 				return true
 			}
+			if path == m.path+"/natsgrant" && insideFunc(stack, denyTable) {
+				if value, ok := stringConstant(info, e); ok && strings.HasPrefix(value, bus.KeptTopicPrefix) {
+					s.refused++
+				}
+				return true
+			}
 			translator := enclosingTranslator(stack, path == contracts)
 			if bin, ok := e.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
-				m.judgeAppend(info, bin, stack, captures, translator, s)
+				m.judgeAppend(info, bin, stack, translator, s)
 			}
 			value, ok := stringConstant(info, e)
 			if !ok {
 				return true
 			}
-			for _, c := range captures {
+			for _, c := range m.captures {
 				if !strings.HasPrefix(value, c.prefix) && value != c.pattern {
 					continue
 				}
@@ -404,9 +453,7 @@ func (m *scanModule) scanPackage(path string, files []*ast.File, s *scanResult) 
 	}
 }
 
-// judgeAppend applies (c) to bin: the bare prefix of a capture no one row covers whole, appended a
-// value that is not constant.
-func (m *scanModule) judgeAppend(info *types.Info, bin *ast.BinaryExpr, stack []ast.Node, captures []governedCapture, translator string, s *scanResult) {
+func (m *scanModule) judgeAppend(info *types.Info, bin *ast.BinaryExpr, stack []ast.Node, translator string, s *scanResult) {
 	left, ok := stringConstant(info, bin.X)
 	if !ok {
 		return
@@ -414,7 +461,7 @@ func (m *scanModule) judgeAppend(info *types.Info, bin *ast.BinaryExpr, stack []
 	if _, constant := stringConstant(info, bin.Y); constant {
 		return
 	}
-	for _, c := range captures {
+	for _, c := range m.captures {
 		if c.whole || left != c.prefix {
 			continue
 		}
@@ -428,8 +475,6 @@ func (m *scanModule) judgeAppend(info *types.Info, bin *ast.BinaryExpr, stack []
 	}
 }
 
-// translatorResult reports whether y is an identifier its enclosing function assigns from the first
-// result of a call of a reviewed translator.
 func (m *scanModule) translatorResult(info *types.Info, y ast.Expr, stack []ast.Node) bool {
 	ident, ok := ast.Unparen(y).(*ast.Ident)
 	if !ok {
@@ -487,17 +532,27 @@ func calledFunc(info *types.Info, call *ast.CallExpr) *types.Func {
 	return fn
 }
 
-// enclosingTranslator is the reviewed translator whose body stack is inside, "" for none.
 func enclosingTranslator(stack []ast.Node, inContracts bool) string {
 	if !inContracts {
 		return ""
 	}
-	for _, n := range stack {
-		if f, ok := n.(*ast.FuncDecl); ok && f.Recv == nil && slices.Contains(reviewedTranslators, f.Name.Name) {
-			return f.Name.Name
+	for _, name := range reviewedTranslators {
+		if insideFunc(stack, name) {
+			return name
 		}
 	}
 	return ""
+}
+
+// denyTable is the function of natsgrant whose patterns grants refuse. A pattern there can name a
+// family no program publishes yet; the publisher's own constant is still judged.
+const denyTable = "protectedFamilies"
+
+func insideFunc(stack []ast.Node, name string) bool {
+	return slices.ContainsFunc(stack, func(n ast.Node) bool {
+		f, ok := n.(*ast.FuncDecl)
+		return ok && f.Recv == nil && f.Name.Name == name
+	})
 }
 
 func stringConstant(info *types.Info, e ast.Expr) (string, bool) {
@@ -513,9 +568,6 @@ func isLeftOperand(parent ast.Node, e ast.Expr) bool {
 	return ok && bin.Op == token.ADD && bin.X == e
 }
 
-// filterUse reports whether e, whose parent is parent, is a reader's filter: P + ">" itself, an
-// argument of strings.HasPrefix, CutPrefix or TrimPrefix, or a family pattern of contracts' reader
-// table.
 func filterUse(info *types.Info, parent ast.Node, e ast.Expr, inContracts bool) bool {
 	if bin, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && bin.Op == token.ADD {
 		right, ok := stringConstant(info, bin.Y)
@@ -537,7 +589,6 @@ func filterUse(info *types.Info, parent ast.Node, e ast.Expr, inContracts bool) 
 	return false
 }
 
-// constDeclaration reports whether stack ends in a value of a named constant's declaration.
 func constDeclaration(stack []ast.Node) bool {
 	for k := len(stack) - 2; k >= 0; k-- {
 		switch n := stack[k].(type) {
@@ -554,8 +605,6 @@ func constDeclaration(stack []ast.Node) bool {
 	return false
 }
 
-// subjectOf is value read as a subject pattern: a trailing dot as .>, and a token that is no
-// subject token, such as a format verb, as *.
 func subjectOf(value string) string {
 	if strings.HasSuffix(value, ".") {
 		value += ">"

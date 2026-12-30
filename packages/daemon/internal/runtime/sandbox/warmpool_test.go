@@ -30,7 +30,7 @@ var warmRepo = ghrepo.MustParse("sjawhar/legion-smoke")
 func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
-			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache,
+			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache,
 			WarmPool: map[string]int{warmRepo.String(): size}, MetadataDenialLabel: goldenMetadataDenialLabel,
 		})
 	})
@@ -87,7 +87,7 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	if len(frames) == 0 || len(frames[len(frames)-1].Roles[string(spec.Role)].GH) == 0 {
 		t.Fatal("the adopted pod received no GitHub files for its tester slot")
 	}
-	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
+	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role, "acme", "sjawhar"), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
 		t.Errorf("adopted pod start names %q, want %q", got, want)
 	}
 }
@@ -407,9 +407,8 @@ func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 }
 
 // Every write the daemon makes to an adopted warm pod's pod and Sandbox during its adoption is one
-// the namespace's admission policy of the issue label (agent-infra's
-// cluster-grants/legionissuelabel.go) admits from the project's daemon: the pod patch changes the
-// issue label alone, to an issue key of the project, on a pod of the project's account; each
+// the namespace's issue-label admission policy admits from the project's daemon: the pod patch
+// changes the issue label alone, to an issue key of the project, on a pod of the project's account; each
 // Sandbox patch that names the issue label adds the issue's key on the Sandbox and its pod
 // template and touches nothing else; and every other Sandbox patch, the tree label's and the
 // gateway-class mark's, names no issue label and replaces no whole labels map, template metadata
@@ -613,7 +612,7 @@ func TestPoolHelloNeedsTheWarmPodsOwnToken(t *testing.T) {
 
 	plain := newRig(t, []k8sruntime.Object{gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})},
 		withOptions(func(o *Options) {
-			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
+			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
 		}))
 	loc := plain.spawn(rootSpec(t))
 	roleToken := string(plain.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)).Data[LauncherTokenFile])

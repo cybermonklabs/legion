@@ -92,20 +92,39 @@ func ProbeRestores(batch *pgx.Batch, seen *[]time.Duration) *pgx.Batch {
 	probed := &pgx.Batch{}
 	for _, queued := range batch.QueuedQueries {
 		if queued.SQL == store.RestoreStatementTimeout {
-			probe := &pgx.QueuedQuery{SQL: statementTimeoutRead}
-			probe.QueryRow(func(row pgx.Row) error {
-				var milliseconds int64
-				if err := row.Scan(&milliseconds); err != nil {
-					return err
-				}
-				*seen = append(*seen, time.Duration(milliseconds)*time.Millisecond)
-				return nil
-			})
-			probed.QueuedQueries = append(probed.QueuedQueries, probe)
+			probed.QueuedQueries = append(probed.QueuedQueries, boundProbe(func(bound time.Duration) { *seen = append(*seen, bound) }))
 		}
 		probed.QueuedQueries = append(probed.QueuedQueries, queued)
 	}
 	return probed
+}
+
+// ProbeAfter answers batch with a read of the statement_timeout in force queued right after each
+// query whose text is statement, each read handing what it reads to record: the bound statement ran
+// under, for a batch that sets none between the two. It suits a wait whose batch gives no earlier
+// bound back, where ProbeRestores finds nothing to read before.
+func ProbeAfter(batch *pgx.Batch, statement string, record func(time.Duration)) *pgx.Batch {
+	probed := &pgx.Batch{}
+	for _, queued := range batch.QueuedQueries {
+		probed.QueuedQueries = append(probed.QueuedQueries, queued)
+		if queued.SQL == statement {
+			probed.QueuedQueries = append(probed.QueuedQueries, boundProbe(record))
+		}
+	}
+	return probed
+}
+
+func boundProbe(record func(time.Duration)) *pgx.QueuedQuery {
+	probe := &pgx.QueuedQuery{SQL: statementTimeoutRead}
+	probe.QueryRow(func(row pgx.Row) error {
+		var milliseconds int64
+		if err := row.Scan(&milliseconds); err != nil {
+			return err
+		}
+		record(time.Duration(milliseconds) * time.Millisecond)
+		return nil
+	})
+	return probe
 }
 
 // WithoutStatementTimeout runs write in a transaction of its own on db with its statement_timeout

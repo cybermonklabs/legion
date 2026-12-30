@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -36,7 +38,7 @@ func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string
 	if err != nil {
 		t.Fatalf("read the interest row of %s: %v", s.id, err)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(s.id, row.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.id), sessionConsumerFilter(s.id, row.Topics))
 	slices.Sort(want)
 	if got := c.a.filters(t, s.id); !slices.Equal(got, want) {
 		t.Errorf("%s: the consumer of %s filters on %v, want the newest row's %v (topics %v)", what, s.id, got, want, row.Topics)
@@ -98,7 +100,7 @@ func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
 	if slices.Contains(topics, causeControllerLane) {
 		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
 	}
-	for _, filter := range bus.SessionConsumerFilters([]string{causeControllerLane}) {
+	for _, filter := range bus.SessionConsumerFilters(nil, []string{causeControllerLane}) {
 		if slices.Contains(c.a.filters(t, s.id), filter) {
 			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
 		}
@@ -156,6 +158,7 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 		r.window.requireCounted(t, "the second listener's rewrites after "+cause, 0)
 	}
 	r.register(t, r.s, "A's heartbeat after "+cause, wantFullPath)
+	r.resumeRelayLoop()
 	requireOnNewestRow(t, r.causeCase, r.s, "after A's full registration that followed "+cause)
 	if settle != nil {
 		settle()
@@ -256,6 +259,8 @@ func anotherTaskAdminRefollow(t *testing.T) {
 		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
 	}
 	answering.Store(true)
+	r.b.rewrites.await(testwait.Context(t))
+	awaitRegistrationMemory(t, r.a, 0, "A's relay, woken by the second listener's rewrite, found no consumer")
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
@@ -279,7 +284,7 @@ func anotherTaskRepairError(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
@@ -315,7 +320,7 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {

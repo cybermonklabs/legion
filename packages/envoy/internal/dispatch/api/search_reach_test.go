@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -78,11 +78,17 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
 				}
-				countQuery := func(statement, source string, types []string) string {
+				countQuery := func(statement, source string) string {
 					before, _, found := strings.Cut(statement, "kinds as (select * from (")
 					if !found {
 						t.Fatal("statement has no kinds CTE")
 					}
+					connection, err := fixture.database.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer connection.Release()
+					types := statementTypes(t, connection, statement)
 					typed := make([]string, len(types))
 					for at, name := range types {
 						typed[at] = "$" + strconv.Itoa(at+1) + "::" + name
@@ -92,20 +98,10 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 )
 select count(*) from ` + source
 				}
-				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
-				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
-				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint")
-				if len(liveTypes) != len(arguments) {
-					t.Fatalf("the live count query declares %d parameter types and the live statement takes %d arguments; a parameter moved, so give the new one its type", len(liveTypes), len(arguments))
-				}
-				if len(mainTypes) != len(mainArguments) {
-					t.Fatalf("the main count query declares %d parameter types and main's statement takes %d arguments", len(mainTypes), len(mainArguments))
-				}
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
 				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
-				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
+				liveCount, mainCount := countQuery(live, candidates), countQuery(main, "meaning_"+kind.kind+"_candidates")
 				indexName := searchMeaningArmIndexes[kind.kind]
 				requireWalk(t, liveCount, liveArguments, indexName)
 				count := func(statement string, countArguments []any, settings []string) int64 {
@@ -133,7 +129,6 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
@@ -179,7 +174,7 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		planStatement := strings.Replace(statement, searchStatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
+		planStatement := strings.Replace(statement, refs.StatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
 		if planStatement == statement {
 			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
 		}

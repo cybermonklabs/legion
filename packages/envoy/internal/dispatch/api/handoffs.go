@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,11 +21,6 @@ var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
 
 const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
 
-const (
-	handoffWritePattern = "/api/v1/issues/{key}/handoffs/{phase}"
-	handoffWriteRoute   = http.MethodPost + " " + handoffWritePattern
-)
-
 var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
@@ -39,13 +33,8 @@ type createHandoffInput struct {
 }
 
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	phase := r.PathValue("phase")
@@ -54,7 +43,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input createHandoffInput
-	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge); err != nil {
+	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, errHandoffTooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -62,7 +51,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+	actor, err := s.bearerSessionActor(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -72,19 +61,9 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Body == nil {
-		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
-		return
-	}
-	text := pmdoc.LineFeeds(*input.Body)
-	body := []byte(text)
-	if length := len(body); length > contracts.DispatchHandoffBodyMax {
-		writeError(w, r, apicode.CapExceededTooLarge,
-			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
-		return
-	}
-	if !json.Valid(body) || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
-		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+	text, err := handoffBodyText(input.Body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
@@ -93,6 +72,21 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
+}
+
+func handoffBodyText(body *string) (string, error) {
+	if body == nil {
+		return "", errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+	}
+	text := pmdoc.LineFeeds(*body)
+	if length := len(text); length > contracts.DispatchHandoffBodyMax {
+		return "", errorf(apicode.CapExceededTooLarge, "body is %d bytes over the %d-byte limit (%d/%d)",
+			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
+	}
+	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
+		return "", errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+	}
+	return text, nil
 }
 
 func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
@@ -114,6 +108,9 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 }
 
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+	if err := s.refuseMissingIssueOnPool(ctx, issueKey); err != nil {
+		return model.HandoffSummary{}, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -156,9 +153,6 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 }
 
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
@@ -180,9 +174,6 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
@@ -198,9 +189,6 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}

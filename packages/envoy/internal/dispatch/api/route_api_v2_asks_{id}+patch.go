@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		Refusals: documentRefusals(
@@ -39,5 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
+		DecisionBlockExempt: askEditExemption,
 	}
 })

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -74,6 +75,49 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 	return subtle.ConstantTimeCompare(presented[:], expected[:]) == 1
 }
 
+type operatorRepositoryRoleKey struct{}
+
+type operatorRepositoryRole struct {
+	issue      string
+	definition plan.PlanRole
+}
+
+func OperatorRepositoryRole(ctx context.Context, issue string, role claim.Role) (plan.PlanRole, bool) {
+	selected, ok := ctx.Value(operatorRepositoryRoleKey{}).(operatorRepositoryRole)
+	return selected.definition, ok && selected.issue == issue && selected.definition.Name == string(role)
+}
+
+func (s *server) readOperatorRepositoryRole(w http.ResponseWriter, r *http.Request, req SpawnRequest) (*http.Request, bool) {
+	if s.repositoryRoles != nil && claim.IsPlanRoleName(req.Role) && !plan.IsLegionName(string(req.Role)) {
+		if !claim.KeyOfProject(s.dispatchProject, req.Issue) || !claim.KeyOfProject(s.dispatchProject, req.Tree) {
+			s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("the issue and tree must belong to project %s", s.dispatchProject))
+			return r, false
+		}
+		definitions, refusals, err := s.repositoryRoles(r.Context(), req.Issue, []string{string(req.Role)})
+		if err != nil {
+			s.operationFailure(w, r, supervise.AskedByOperator, "spawn", "", err)
+			return r, false
+		}
+		if refusal, found := refusals[string(req.Role)]; found {
+			s.refuse(w, r, http.StatusBadRequest, refusal.Reason)
+			return r, false
+		}
+		for _, definition := range definitions {
+			if definition.Name != string(req.Role) {
+				continue
+			}
+			if !s.deployment.Lists(definition.Model) {
+				s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("repository role %q requests model %q, which the deployment does not list", req.Role, definition.Model))
+				return r, false
+			}
+			ctx := context.WithValue(r.Context(), operatorRepositoryRoleKey{}, operatorRepositoryRole{issue: req.Issue, definition: definition})
+			return r.WithContext(ctx), true
+		}
+	}
+	s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
+	return r, false
+}
+
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -88,8 +132,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !claim.IsBuiltin(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
-		return
+		var allowed bool
+		r, allowed = s.readOperatorRepositoryRole(w, r, req)
+		if !allowed {
+			return
+		}
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
@@ -179,7 +226,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("api: a spawn's prompt was not read; the claim launches on the composed role prompt", "claim", token)
 		w.Header().Set(PromptNotReadHeader, promptNotRead)
 	}
-	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
+	s.writeOperatorClaim(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
 func waitsForPodRound(m *supervise.Machine, err error) bool {
@@ -225,7 +272,7 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 			return
 		}
 		s.operatorDone(r, token)
-		s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(r.Context(), m.View().Claim))
+		s.writeOperatorClaim(w, r, status, s.operatorAnswer(r.Context(), m.View().Claim))
 	}
 }
 
@@ -382,7 +429,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	s.operatorDone(r, token)
 	view := s.operatorAnswer(r.Context(), m.View().Claim)
 	view.PhaseNotRestarted = notRestarted
-	s.writeUnparsedAnswer(w, r, status, view)
+	s.writeOperatorClaim(w, r, status, view)
 }
 
 func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +504,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		intake.TellCleanupConfirmed(s.handlers...)
 	}
 	s.operatorDone(r, token)
-	s.writeUnparsedAnswer(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))
+	s.writeOperatorClaim(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))
 }
 
 func (s *server) operatorDone(r *http.Request, token claim.Token) {
@@ -519,7 +566,9 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if s.podUpdateRounds != nil {
 		rounds = s.podUpdateRounds()
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{
+		Claims: views, PodUpdateRounds: &rounds, Next: next, legacy: !operatorClaimWords(r),
+	})
 }
 
 type operatorClaimsRequest struct {

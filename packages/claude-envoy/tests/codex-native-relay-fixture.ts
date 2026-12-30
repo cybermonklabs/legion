@@ -35,6 +35,7 @@ import {
   readPreparedCodexHandoffs,
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { neverEnds } from "./codex-role-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
@@ -247,6 +248,8 @@ const managedCases = {
     "lost add reply does not resubmit the same ordinary handoff",
     "committed Dispatch accept recovers its retained body before handoff journaling",
     "definitely unsent receipt failure retries the same native ID",
+    "a person's Retry of a taken message shows once, as a card",
+    "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once",
   ],
   admissionRestart: [
     "pinned native pre-admission refusal retries the same native ID",
@@ -305,6 +308,14 @@ async function checkManagedLifecycle(
   const refused = variant === "pinned native pre-admission refusal retries the same native ID"
   const capacity = variant === "pinned native queue capacity refusal retries the same managed ID"
   const failedAdd = unsent || refused || capacity
+  const retried = variant === "a person's Retry of a taken message shows once, as a card"
+  const retryRoute = `/api/v1/messages/${fixtureMessage}/deliveries/2/accept`
+  const retryPosts: unknown[] = []
+  const lostAccept = variant === "an accept whose answer a kill lost, and that Dispatch then refuses, shows the message once"
+  const alreadyAccepted = () => Response.json(
+    { code: "ACCEPT_ALREADY_ACCEPTED", error: "attempt 1 of this message was already accepted" },
+    { status: 409 },
+  )
   const staleZero = variant === "zero declaration fence does not reuse a stale observation from another generation"
   const zeroRecovery = staleZero || variant === "zero declaration fence recovers a wait observed by the consuming generation"
   const observePrompt = "Start the native role's wait observation."
@@ -518,12 +529,17 @@ async function checkManagedLifecycle(
             }
             return Response.json(answer, { headers: { "Idempotency-Replayed": "?1" } })
           }
+          if (lostAccept && original !== undefined) return alreadyAccepted()
           accepted.push(body)
-          if (acceptCrash) {
+          if (acceptCrash || lostAccept) {
             acceptCommitted.resolve()
             await releaseAccept.promise
           }
           return Response.json(answer)
+        }
+        case retryRoute: {
+          retryPosts.push(await request.json())
+          return alreadyAccepted()
         }
         default:
           if (request.method === "DELETE") return new Response(null, { status: 204 })
@@ -683,26 +699,42 @@ async function checkManagedLifecycle(
     return envoy
   }
 
-  function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
+  const stillReading = "refused:startup_deferral"
+  const repliesOn = (reply: string, from: number) =>
+    hub.published.slice(from).filter(({ subject }) => subject === reply).map(({ payload }) => payload)
+  let repliesFrom = 0
+  function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary", attempt = 1): void {
+    const since = (repliesFrom = hub.published.length)
+    const event = attempt === 1 ? "fixture-managed-ordinary" : `fixture-managed-retry-${attempt}`
+    const key = `agent.${threadId}.${fixtureMessage}:steer`
     const words = acceptCrash ? "The relay preview has different words from the accepted body." : queuedOrdinary
     const subject = legacyAgentSubject(threadId)
     const actor = { kind: "user", id: "fixture-person" }
     const at = new Date()
-    hub.deliverRelay(threadId, {
-      subject, seq, reply,
+    const frame = {
+      subject, seq, reply, storedAt: at.toISOString(),
       payload: JSON.stringify({
-        event_id: "fixture-managed-ordinary", source: "dispatch", source_event_id: fixtureMessage,
-        topic: subject, dedupe_key: `agent.${threadId}.${fixtureMessage}:steer`,
-        issued_at: at.getTime(), payload_summary: words, trace_id: "fixture-managed-ordinary",
+        event_id: event, source: "dispatch", source_event_id: attempt === 1 ? fixtureMessage : event,
+        topic: subject, dedupe_key: attempt === 1 ? key : `${key}:${attempt}`,
+        issued_at: at.getTime(), payload_summary: words, trace_id: event,
         payload: JSON.stringify({
           event: { type: "message.created", actor, issue_key: null, payload: {
             author: actor, body: words, created_at: at.toISOString(), deliveries: [],
             id: fixtureMessage, in_reply_to: null, issue_key: null, target: `session:${threadId}`,
           } },
-          delivery: { attempt: 1, mode: "steer" },
+          delivery: { attempt, mode: "steer" },
         }),
       }),
-    })
+    }
+    const deliver = (delivered: number): void => {
+      const from = hub.published.length
+      hub.deliverRelay(threadId, { ...frame, delivered })
+      const answered = () => repliesOn(reply, from).some((payload) => payload === "nak" || payload === "done")
+      void hub.until(answered).then(() => {
+        if (repliesFrom === since && repliesOn(reply, from).includes(stillReading)) deliver(delivered + 1)
+      })
+    }
+    deliver(1)
   }
 
   try {
@@ -752,7 +784,7 @@ async function checkManagedLifecycle(
     if (zeroRecovery || observedHook) {
       const stateFile = join(home, `phase-${threadId}.json`)
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds })
       await postWait("the out-of-band CI check", firstWait)
       const observationTurn = await startTurn(observePrompt)
       await role.send({ event: "turn-started", text: observePrompt })
@@ -775,7 +807,7 @@ async function checkManagedLifecycle(
     if (zeroRecovery) {
       const stateFile = join(home, `phase-${threadId}.json`)
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds })
       if (staleZero) {
         await role.stop()
         const originalOwner = { claimToken, sessionId: threadId, secret: activeSecret, waitId: firstWait }
@@ -864,7 +896,7 @@ async function checkManagedLifecycle(
       refusedAfterOrphan || reconcileReplacement || publicationRace || acceptedAfterSettlement || acceptedAfterExpiry
     ) {
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds })
       let historicalClientId: string | undefined
       let historicalSequence: number | undefined
       if (historicalOwed) {
@@ -1323,7 +1355,7 @@ globalThis.fetch = (url, options) => {
         expect(answer.content).toEqual([{ type: "text", text: expect.stringContaining(firstWait) }])
       }
       const confirmed = variant === "confirmed direct wait"
-      const journal = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)
+      const journal = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds }, false)
       expect(journal.wait).toMatchObject({ id: confirmed ? firstWait : null, waitingOn: "CI" })
       expect(waiting?.id).toBe(confirmed ? firstWait : undefined)
       await role.stop()
@@ -1446,12 +1478,12 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
     if (!beforeAdd && !returnedHook && !lostHookMove) {
       await declareWait()
       expect(waiting?.id).toBe(firstWait)
-      const declared = (await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)).wait
+      const declared = (await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds }, false)).wait
       expect(declared).toMatchObject({ id: firstWait })
       expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(String(declared?.sequence))
     }
     const inbox = codexInboxDirectory(state, threadId)
-    const source = () => ({ home, sessionID: threadId, claimToken, generation })
+    const source = () => ({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds })
     if (!unbound) {
       sendOrdinary()
       await until("the real Envoy process to accept the plain Dispatch delivery", () => accepted.length === 1)
@@ -1471,6 +1503,58 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       await until("the resumed owner to request the stored Dispatch acceptance", () => acceptPosts.length === 2)
       expect(acceptPosts[1]).toEqual(acceptPosts[0])
       expect(accepted).toHaveLength(1)
+    }
+    const answers = (reply: string) =>
+      hub.published.flatMap(({ subject, payload }) => (subject === reply ? [payload] : []))
+    const cards = () =>
+      managedUserItems(native.frames).filter(({ item }) =>
+        item.content.some(({ text }) => text !== queuedOrdinary && text.includes(queuedOrdinary)),
+      )
+    const queuedCards = async () => {
+      const names = (await readdir(receipts)).filter((name) => /^(?:handled-)?[0-9a-f-]{36}\.json$/.test(name))
+      const kept = await Promise.all(names.map((name) => Bun.file(join(receipts, name)).json()))
+      return kept.filter(({ deliveryKey }) => deliveryKey !== undefined)
+    }
+    const handledAsCard = async (seq: number, attempt: number) => {
+      let copies = 1
+      const reply = () => `_INBOX.managed-${seq}-${copies}`
+      sendOrdinary(seq, reply(), attempt)
+      await until("the card's answer", () => {
+        native.check()
+        if (answers(reply()).includes("nak")) {
+          copies += 1
+          sendOrdinary(seq, reply(), attempt)
+        }
+        return answers(reply()).includes("done")
+      })
+      expect(await queuedCards()).toHaveLength(1)
+      await until("the actual native thread to show the card", () => {
+        native.check()
+        return cards().length > 0
+      })
+      expect(cards()).toHaveLength(1)
+      expect(JSON.stringify(cards())).not.toContain("message not shown")
+      expect(cards()[0]?.item.content.map(({ text }) => text).join("\n")).toContain(`\n    attempt: ${attempt}\n`)
+    }
+    if (lostAccept) {
+      if (earlierTurn === undefined) throw new Error("the lost accept needs a held turn")
+      await settled("Dispatch to commit the accept and hold its answer", acceptCommitted.promise)
+      await envoy.stop()
+      releaseAccept.resolve()
+      envoy = await startEnvoy()
+      holdPrompt = undefined
+      heldResponse.resolve()
+      await completed(earlierTurn)
+      await handledAsCard(1, 1)
+      expect(acceptPosts).toHaveLength(2)
+      expect(acceptPosts[1]).toEqual(acceptPosts[0])
+      await handledAsCard(2, 1)
+      expect(
+        managedUserItems(native.frames).filter(({ item }) =>
+          item.content.some(({ text }) => text === queuedOrdinary),
+        ),
+      ).toEqual([])
+      return
     }
     let entry: string | undefined
     if (busy && !unbound) {
@@ -1588,7 +1672,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       }
       const hook = Bun.spawn([process.execPath, hookEntry], {
         cwd: workspace, env: environment, stdin: new TextEncoder().encode(JSON.stringify({
-          session_id: threadId, turn_id: earlierTurn, hook_event_name: "PostToolUse", tool_name: "Bash",
+          session_id: threadId, turn_id: earlierTurn, transcript_path: transcript, hook_event_name: "PostToolUse", tool_name: "Bash",
         })), stdout: "pipe", stderr: "pipe",
       })
       const [code, output, errors] = await settled("the real hook to take the unresolved handoff", Promise.all([
@@ -1641,7 +1725,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
           subject === "_INBOX.managed-ordinary" && payload === "done",
         )).toBe(false)
         expect(reports).toEqual([])
-        const recovered = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, true)
+        const recovered = await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds }, true)
         expect(recovered.hooks).toEqual([expect.objectContaining({ inbox, entry, hostConfirmed: 0 })])
         return
       }
@@ -1800,13 +1884,26 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       })}\n`,
       { mode: 0o600, flag: "wx" },
     )
+    if (retried) {
+      await until("the first attempt's answer", () =>
+        answers("_INBOX.managed-ordinary").includes("done"),
+      )
+      expect(cards()).toEqual([])
+      await handledAsCard(2, 2)
+      expect(retryPosts).toHaveLength(1)
+      await handledAsCard(3, 2)
+      expect(accepted).toHaveLength(1)
+      return
+    }
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
-        await until("the replayed managed relay to settle after exact consumption", () =>
-          hub.published.some(({ subject, payload }) =>
-            subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        )
+        await until("the replayed managed relay to settle after exact consumption", () => {
+          const replies = repliesOn("_INBOX.managed-ordinary", repliesFrom)
+          if (replies.some((reply, at) => reply === "nak" && replies[at - 1] !== stillReading)) {
+            throw new Error(`Envoy refused the replayed relay for more than an unread transcript (${replies.join(", ")}): ${envoy.stderr()}`)
+          }
+          return replies.includes("done")
+        })
       }
       if (capacity) {
         sendOrdinary(2, "_INBOX.managed-duplicate")

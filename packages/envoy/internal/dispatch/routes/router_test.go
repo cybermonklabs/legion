@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -207,25 +209,16 @@ func (s *memoryPeopleStore) Membership(_ context.Context, email string) (auth.Pe
 	return membership, found, nil
 }
 
-func (s *memoryPeopleStore) Confirm(_ context.Context, email, refreshToken string) error {
+func (s *memoryPeopleStore) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
-	s.people[email] = person
-	return nil
-}
-
-func (s *memoryPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
 }
 
 func (s *memoryPeopleStore) End(_ context.Context, email string) error {
@@ -299,7 +292,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	rig.people.sessions = rig.sessions
 	rig.people.now = rig.clock.Now
 	rig.membership = &identity.Membership{
-		People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule,
+		People: rig.people, SignIn: flow, Rule: rule,
 		Clock: clocktest.TimeoutsAtGiveUp(t, rig.clock),
 	}
 	rig.options = AppContextOptions{
@@ -324,7 +317,7 @@ func (r *signInRig) build(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	r.ctx, r.handler = ctx, handler
 }
@@ -351,7 +344,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -590,7 +583,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
-	undiscovered, background := New(ctx)
+	undiscovered, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
@@ -642,6 +635,66 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 			if response.Code != c.status || unavailable != (c.status == http.StatusServiceUnavailable) || sessionCookie(response) != nil {
 				t.Fatalf("a callback whose token endpoint answers %s: %d %s, want %d, SIGNIN_UNAVAILABLE %t, and no session",
 					c.name, response.Code, response.Body.String(), c.status, c.status == http.StatusServiceUnavailable)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
+		withheld = "(description not printed: it may hold a credential)"
+	)
+	requireWithheld := func(t *testing.T, what, text, code string) {
+		t.Helper()
+		if !strings.Contains(text, code) || !strings.Contains(text, withheld) {
+			t.Errorf("%s = %s, want the code %s and %q", what, text, code, withheld)
+		}
+		for _, secret := range []string{user, password, token} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s = %s, which holds %q", what, text, secret)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, code string
+		status     int
+		answer     int
+	}{
+		{"a refused code", "invalid_client", http.StatusBadRequest, http.StatusBadGateway},
+		{"an issuer that cannot answer", "temporarily_unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			rig.issuer.RefuseToken(c.status, map[string]string{"error": c.code, "error_description": leaky})
+			response := rig.signIn(t, personClaims(rigGroup))
+			if response.Code != c.answer {
+				t.Fatalf("the callback answered %d %s, want %d", response.Code, response.Body.String(), c.answer)
+			}
+			requireWithheld(t, "the log", logged.String(), c.code)
+			if c.answer == http.StatusBadGateway {
+				requireWithheld(t, "the answer", response.Body.String(), c.code)
+			}
+		})
+	}
+	for _, c := range []struct{ name, code, description, want string }{
+		{"a refusal in the callback's address", "access_denied", leaky, "sign-in callback access_denied: " + withheld},
+		{"a code in the callback's address that is a URL", leaky, "", "sign-in callback: the sign-in server refused, and its error code is not printed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
+				url.Values{"error": {c.code}, "error_description": {c.description}}.Encode(), nil))
+			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, codeAuthParamsInvalid)
+			if !strings.Contains(response.Body.String(), `"error":"`+c.want+`"`) {
+				t.Errorf("the answer = %s, want the error %q", response.Body.String(), c.want)
 			}
 		})
 	}
@@ -1039,7 +1092,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
@@ -2387,6 +2440,70 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	}
 }
 
+// The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
+// connection, under /api/v1 and /api/v2 alike, with its status, code and body as they were, under
+// Connection: close: the client's next request opens a new connection. While a release rolls out,
+// a client that meets a process of the older build sends again on its schedule, and on a new
+// connection, which a load balancer can hand to a process of the newer build. A route the process
+// serves keeps its connection, so the next request reuses it.
+func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	server := httptest.NewServer(handler)
+	defer testwait.Returns(t, "the no-route test server to close", server.Close)
+	client := server.Client()
+	send := func(method, path string) (*http.Response, string, bool) {
+		t.Helper()
+		var connection httptrace.GotConnInfo
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { connection = info }}
+		request, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), method, server.URL+path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read %s %s: %v", method, path, err)
+		}
+		return response, string(body), connection.Reused
+	}
+	type noRoute struct{ method, path, code, hint string }
+	v1Hint, v2Hint := "GET /api/v1 lists every route", "GET /api/v2 lists every route"
+	cases := []noRoute{
+		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
+		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
+		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
+	}
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		cases = append(cases,
+			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},
+			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE", v2Hint})
+	}
+	for _, test := range cases {
+		response, body, _ := send(test.method, test.path)
+		var answer map[string]any
+		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
+		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
+			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
+		}
+		if !response.Close {
+			t.Errorf("%s %s: the answer carried no Connection: close (header %v)", test.method, test.path, response.Header)
+		}
+		if _, _, reused := send(http.MethodGet, "/api/v1"); reused {
+			t.Errorf("the request after %s %s went on the connection that answered it", test.method, test.path)
+		}
+	}
+	send(http.MethodGet, "/api/v1")
+	if response, body, reused := send(http.MethodGet, "/api/v1"); response.StatusCode != http.StatusOK || !reused {
+		t.Errorf("GET /api/v1 after GET /api/v1: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
+	}
+}
+
 func TestStaticHandlerServesFaviconIcoAsSvg(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -2539,7 +2656,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
@@ -2636,7 +2753,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{
@@ -2663,15 +2780,15 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 }
 
-func (s *memoryPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func (s *memoryPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	person := s.people[email]
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken {
 		return false, nil
 	}
 	if s.sessions == nil {
-		return false, errors.New("memoryPeopleStore: EndSubject has no sessions to end")
+		return false, errors.New("memoryPeopleStore: EndJudged has no sessions to end")
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {
 		return false, err

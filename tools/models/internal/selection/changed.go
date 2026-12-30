@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum",
+var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", "go.mod", "go.sum",
 	"MODULE.bazel", "bazel/tools", "bazel/ci_tools.bzl", ".github/ci-tools.yaml", "go.work", "go.work.sum"}
 
 func Git(ctx context.Context, root string, args ...string) (string, error) {

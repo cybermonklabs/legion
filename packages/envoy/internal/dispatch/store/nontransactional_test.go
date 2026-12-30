@@ -393,6 +393,63 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 	}
 }
 
+func TestAFailedIndexBuildIsRepairedByAnEditOfItsFile(t *testing.T) {
+	t.Parallel()
+	const name = "0002_index.up.sql"
+	const marker = "-- pgmigrate:non-transactional\n"
+	for _, tc := range []struct {
+		name, first   string
+		leavesInvalid bool
+	}{
+		{name: "a concurrent build that leaves an invalid index", first: marker + "create unique index concurrently if not exists things_kind on things (kind);\n", leavesInvalid: true},
+		{name: "a build that fails in its transaction", first: "create unique index things_kind on things (kind);\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			edited := marker + "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(tc.first)) + "\ncreate index concurrently if not exists things_kind on things (kind);\n"
+			start := func(text string) error {
+				set := fstest.MapFS{
+					"0001_things.up.sql": {Data: []byte("create table things (kind text); insert into things values ('same'), ('same')")},
+					name:                 {Data: []byte(text)},
+				}
+				_, err := store.MigrateVersions(ctx, set, nil)
+				return err
+			}
+
+			if err := start(tc.first); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+				t.Fatalf("the first text's start = %v, want the unique violation of its build", err)
+			}
+			if _, valid, found := indexValidity(t, store, "things_kind"); found != tc.leavesInvalid || valid {
+				t.Fatalf("the failed build left things_kind found %t and valid %t, want an invalid index %t", found, valid, tc.leavesInvalid)
+			} else {
+				t.Logf("the failed build left things_kind: found %t, indisvalid %t", found, valid)
+			}
+			if got := schemaVersion(t, store); got != 1 {
+				t.Fatalf("schema version after the failed build = %d, want 1", got)
+			}
+
+			if err := start(edited); err != nil {
+				t.Fatalf("the edited text's start = %v, want its index built", err)
+			}
+			var valid, unique bool
+			if err := store.Pool.QueryRow(ctx, `select indisvalid, indisunique from pg_index where indexrelid = 'things_kind'::regclass`).Scan(&valid, &unique); err != nil {
+				t.Fatal(err)
+			}
+			if !valid || unique {
+				t.Errorf("things_kind is valid %t and unique %t, want the edited text's valid index that is not unique", valid, unique)
+			}
+			if got := schemaVersion(t, store); got != 2 {
+				t.Errorf("schema version after the repair = %d, want 2", got)
+			}
+			if err := start(tc.first); err != nil {
+				t.Errorf("the start of a release that holds only the first text = %v, want it accepted", err)
+			}
+		})
+	}
+}
+
 // A runner frees the migration key before it returns, whatever its last step: a set whose last
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
@@ -981,7 +1038,7 @@ const bootRaces = 20
 // blocking pg_advisory_lock on a session - would keep the snapshot its blocked statement took,
 // and a concurrent index build waits for every older snapshot, so the holder would wait for the
 // waiter and the waiter for the holder: PostgreSQL 18.6 answers that cycle with "deadlock
-// detected" (SQLSTATE 40P01) and one of the two boots fails on it. Polling for the key
+// detected" (SQLSTATE 40P01), which ends one of the two attempts. Polling for the key
 // (lockMigrations) leaves nothing open between two tries, so both boots finish.
 //
 // The second runner is a Store of its own on the same database, not a goroutine on the first
@@ -1101,9 +1158,8 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // CONCURRENTLY while the loser is still inside the statement it was waiting in - a statement
 // whose snapshot is older than the build's phase, which the build must therefore see out, while
 // the loser waits for the key the builder holds. PostgreSQL 18.6 ends that cycle with "deadlock
-// detected" (SQLSTATE 40P01), which is no lock timeout and so fails the boot that gets it
-// (RetryLockTimeouts). Polling for the key (lockMigrations) keeps no snapshot between two tries,
-// so both runners finish.
+// detected" (SQLSTATE 40P01), which ends the attempt that gets it. Polling for the key
+// (lockMigrations) keeps no snapshot between two tries, so both runners finish.
 //
 // The two runners call applyMigration rather than migrate because migrate's first wait for the
 // key is prepareVersionTable's: with a third session holding the key both boots would queue

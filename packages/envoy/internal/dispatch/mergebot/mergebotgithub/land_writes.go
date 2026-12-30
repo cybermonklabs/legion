@@ -32,9 +32,12 @@ func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertoke
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	call, err := w.checksWrite(ctx, repo)
 	if err != nil {
-		return 0, err
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
+	if notSent(err) {
+		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
+	}
 	return id, call.failure(err)
 }
 

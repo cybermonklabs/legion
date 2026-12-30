@@ -38,7 +38,8 @@ type State struct {
 	Admission *Admission `json:"admission,omitempty"`
 	// Settings is the settings the daemon reports, which hold no secret, each value kept as the
 	// bytes the daemon sent: the board carries them and Dispatch models none of them, so a key
-	// added to legion.yaml is recorded the day a daemon sends it.
+	// added to legion.yaml is recorded the day a daemon sends it. Any of them can name a project or
+	// an issue, so only a reader who sees every project is given them.
 	Settings map[string]json.RawMessage `json:"settings,omitempty"`
 	// Daemon is the daemon block, which no observation records: a whole read (fetchWhole) checks
 	// the state is the setting's project's and takes the starting point it reflects from it.
@@ -76,8 +77,9 @@ type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
 	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
+	// daemon's own count (dispatch://INFRA-5636), which the board's header copies for a reader who
+	// sees every project. For any other reader Dispatch counts the holders they see, by the
+	// priority it stores. It is absent from the state of a daemon before that change and from the body
 	// a daemon serves a caller below that contract, so none stays none here rather than 0.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as
@@ -126,6 +128,9 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// Withheld says that BlockedBy lacks an issue that the reader may not see. A read sets it; no
+	// daemon sends it and no stored block holds it.
+	Withheld bool `json:"-"`
 }
 
 // HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
@@ -303,7 +308,7 @@ func (s State) Observations() []Observation {
 	// The four fields every issue carries and one claim each, and the project's two.
 	observations := make([]Observation, 0, len(keys)*5+2)
 	observations = append(observations,
-		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
+		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: AdmissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
 	)
 	for _, key := range keys {
@@ -384,9 +389,9 @@ func claimValue(state string) json.RawMessage { return encodeValue(optional(stat
 
 func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
-// admissionValue is the admission block in the members Dispatch records (Admission), `null` for
+// AdmissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage {
+func AdmissionValue(admission *Admission) json.RawMessage {
 	if admission == nil {
 		return encodeValue(nil)
 	}

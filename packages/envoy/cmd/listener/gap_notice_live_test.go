@@ -58,10 +58,13 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 		t: t, ctx: ctx, beats: map[string]pacedRegistration{}, noGap: map[string]bool{},
 		registrations: make(chan pacedRegistrationRequest), done: make(chan struct{}),
 	}
-	b.end = sync.OnceFunc(func() {
-		stop()
-		testwait.Receive(t, "the paced heartbeats to end", b.done)
-	})
+	var endOnce sync.Once
+	b.end = func() {
+		endOnce.Do(func() {
+			stop()
+			testwait.Receive(t, "the paced heartbeats to end", b.done)
+		})
+	}
 	client := newListenerTestHTTPClient(t)
 	go func() {
 		defer close(b.done)

@@ -29,7 +29,12 @@ const AskReplyChains = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + CommentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + CommentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + CommentColumns + `, thread_id::text
 		from replies

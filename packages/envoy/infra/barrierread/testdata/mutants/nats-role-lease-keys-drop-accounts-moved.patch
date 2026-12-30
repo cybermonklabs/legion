@@ -17,4 +17,4 @@
 +	return []string{bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseHoldBarrierKey}
  }
  
- // built is p under the two deny rules every grant this package builds goes through: the
+ func built(p Permissions) Permissions {

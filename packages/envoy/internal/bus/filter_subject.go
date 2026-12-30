@@ -137,6 +137,21 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
+// tokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
+// many others.
+func tokensOverlap(aTokens, bTokens []string) bool {
+	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
+		aToken, bToken := aTokens[index], bTokens[index]
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+	}
+	return len(aTokens) == len(bTokens)
+}
+
 var namedOnlyTokens = func() [][]string {
 	var named [][]string
 	for _, kind := range contracts.GithubTopicKinds {

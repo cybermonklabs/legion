@@ -11,26 +11,32 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func prepareStartup() *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	env := processSettings()
-	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
+func prepareStartup(build buildOptions) *startupState {
+	logs := os.Stderr
+	if build.holdLines {
+		logs = os.Stdout
 	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
+
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
@@ -78,7 +84,7 @@ func prepareStartup() *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -87,20 +93,75 @@ func prepareStartup() *startupState {
 	}
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	ctx, cancel := context.WithCancel(signals)
-	return &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
-		met:         metrics.New(),
+	ctx, cancelCtx := context.WithCancel(signals)
+	state := &startupState{
+		env:             env,
+		boot:            boot,
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		grace:           build.grace,
+		marks:           build.marks,
+		holdLines:       build.holdLines,
+		serveFailure:    build.serveFailure,
+		holdStop:        build.holdStop,
+		ctx:             ctx,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
+		met:             metrics.New(),
 	}
+	state.lines.Watch(signals, state.killAfter)
+	state.cancel = func() {
+		state.lines.Begin()
+		state.holdStopForSignal()
+		cancelCtx()
+	}
+	return state
+}
+
+const stopHeldLine = "dispatch: the stop holds its start for a signal"
+
+func (state *startupState) holdStopForSignal() {
+	if state.holdStop {
+		slog.Info(stopHeldLine)
+		<-state.signals.Done()
+	}
+}
+
+const heldStandardErrorFD = 3
+
+const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
+
+func (state *startupState) startEventLines() {
+	if state.holdLines {
+		holdStandardError()
+	}
+	startLines(state.marks)
+	if state.holdLines {
+		os.Stderr = os.Stdout
+	}
+}
+
+func holdStandardError() {
+	var stat unix.Stat_t
+	if err := unix.Fstat(heldStandardErrorFD, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		slog.Error("dispatch: the held-lines build needs its full standard-error pipe", "fd", heldStandardErrorFD, "error", err)
+		os.Exit(2)
+	}
+	if err := unix.Dup2(heldStandardErrorFD, syscall.Stderr); err != nil {
+		slog.Error("dispatch: install the held standard-error pipe", "error", err)
+		os.Exit(2)
+	}
+	if err := unix.SetNonblock(syscall.Stderr, false); err != nil {
+		slog.Error("dispatch: make the held standard-error pipe blocking", "error", err)
+		os.Exit(2)
+	}
+	_ = unix.Close(heldStandardErrorFD)
 }
 
 func defaultDataDir() (string, error) {

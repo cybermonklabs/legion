@@ -19,9 +19,6 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -57,6 +54,15 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
 	return issueRefKeysOn(ctx, s.deps.Store.Pool, ref)
+}
+
+func validateIssueRef(ref string) error {
+	ref = strings.TrimSpace(ref)
+	if text.IsIssueKey(ref) {
+		return nil
+	}
+	_, _, err := externalRef(ref)
+	return err
 }
 
 func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error) {

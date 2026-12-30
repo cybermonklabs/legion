@@ -40,7 +40,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { isLiveSocket } from "./traffic";
@@ -61,7 +61,7 @@ function watchDismisses(page: Page): Request[] {
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -82,7 +82,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
   const dismissed = await context.newPage();
   try {
     const read = dismissed.waitForResponse((response) => isDismissedPage(response));
-    await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await dismissed.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
@@ -151,7 +151,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
     unread: false,
     unread_count: 0,
   });
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(row(page, rowId)).toHaveAttribute("data-inbox-selected", "true");
     await expect(row(page, rowId).getByRole("img", { exact: true, name: "Unread" })).toHaveCount(0);
   } else {
@@ -162,7 +162,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
 }
 
 async function expectHandedTo(page: Page, id: string) {
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
   } else {
     await expect(readingViewOf(page, id)).toBeVisible();
@@ -189,7 +189,7 @@ async function seedApprovalWithReaderThread(title: string): Promise<string> {
 }
 
 // SLOW(>=2s): an answer, an Approve and two replies sent from the pane or the reading view, then
-for (const width of [READING_PANE_WIDTH, 390] as const) {
+for (const width of [SPLIT_WIDTH, 390] as const) {
   test(`an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at ${width} px`, async ({
     browser,
   }) => {
@@ -288,8 +288,8 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
 
       expect(dismisses).toHaveLength(0);
 
-      if (width === READING_PANE_WIDTH) {
-        await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+      if (width === SPLIT_WIDTH) {
+        await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await frameAndTask(page);
       }
       await backToList(page);

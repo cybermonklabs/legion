@@ -341,10 +341,11 @@ func roleStart(generation uint64, ws string, env []string) shimwire.LauncherStar
 
 func answersNothingFor(t *testing.T, conn *roleConn, d time.Duration) {
 	t.Helper()
+	reader := conn.raw()
 	if err := conn.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
 		t.Fatal(err)
 	}
-	line, err := conn.reader.ReadBytes('\n')
+	line, err := reader.ReadBytes('\n')
 	var timeout net.Error
 	if !errors.As(err, &timeout) || !timeout.Timeout() {
 		t.Fatalf("the launcher answered %q (%v) while the sweep's first pass was held", line, err)
@@ -359,10 +360,10 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(dir, "roles"), Role: "tester", Generation: 1,
 		Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
-		FixedRoot: filepath.Join(dir, "fixed"),
-		Argv:      []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
+		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
-	dirs := []string{cfg.Home, cfg.HomeMounts}
+	dirs := []string{cfg.Home, cfg.HomeMounts, cfg.TempDir, cfg.homeLayersRoot()}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {
 		dirs = append(dirs, filepath.Join(cfg.RolesDir, cfg.Role, name), filepath.Join(cfg.FixedRoot, name))
 	}
@@ -753,11 +754,12 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		}()
 		f.cancel()
 		conn := f.role("tester")
+		reader := conn.raw()
 		if err := conn.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		for {
-			if _, err := conn.reader.ReadBytes('\n'); err != nil {
+			if _, err := reader.ReadBytes('\n'); err != nil {
 				var timeout net.Error
 				if errors.As(err, &timeout) && timeout.Timeout() {
 					t.Fatalf("the tester's connection stayed open after the container's context ended; the launcher's log:\n%s", f.stderr.String())

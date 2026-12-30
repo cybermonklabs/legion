@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -55,11 +57,10 @@ var causeRows = map[registrationCause]causeRow{
 }
 
 const (
-	causeRelayPausedNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
-	causeFilterUnjudged        = "session consumer filter written and left unjudged"
-	causeFormerUnnarrowed      = "listener role takeover left the former holder's consumer filter unnarrowed"
-	causeRecordStands          = "listener known-session record not written; the record that stands names this registration's principal"
-	causeRepairReadFailed      = "listener could not read the record of a session whose consumer it is repairing"
+	causeFilterUnjudged   = "session consumer filter written and left unjudged"
+	causeFormerUnnarrowed = "listener role takeover left the former holder's consumer filter unnarrowed"
+	causeRecordStands     = "listener known-session record not written; the record that stands names this registration's principal"
+	causeRepairReadFailed = "listener could not read the record of a session whose consumer it is repairing"
 )
 
 const causeControllerRole = "legion-causes-controller"
@@ -507,6 +508,7 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
+		awaitKeptHandoversIdle(t, rig.deps.delivery, causeControllerRole)
 		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
 		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)

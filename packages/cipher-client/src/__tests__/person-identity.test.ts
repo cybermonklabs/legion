@@ -3,7 +3,7 @@ import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type IssuerAnswer, signedIn, stubIssuer } from "../../test/sign-ins";
 import { personIdentity } from "../person-identity";
-import type { SignInFlow } from "../signins";
+import { SIGNIN_COMMAND, type SignInFlow } from "../signins";
 import { isFinalRefusal, SignInEndedError } from "../token-errors";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "../wire";
 import { refusalOf } from "./stub";
@@ -82,12 +82,25 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
   const record = await signedIn(PERSON);
   const refusal = await refusalOf(() => personIdentity(record, flowAt(issuer.url)).read());
   expect(refusal).toBeInstanceOf(SignInEndedError);
-  expect(refusal).toMatchObject({ issuer: issuer.url, person: PERSON });
-  expect(refusal?.message).toContain("agent-secrets login");
+  expect(refusal).toMatchObject({ issuer: issuer.url });
+  expect(refusal?.message).toContain(`${PERSON}'s sign-in`);
+  expect(refusal?.message).toContain(SIGNIN_COMMAND);
   expect(isFinalRefusal(refusal)).toBe(true);
   expect(Bun.inspect(refusal)).not.toContain(record.refresh_token);
   expect(Bun.inspect(refusal)).not.toContain(CLIENT_SECRET);
   expect(refusal?.cause).toBeUndefined();
+});
+
+test("an ended sign-in whose person is no address keeps the person nowhere a printer reads", () => {
+  // A record's `person` is any string its file holds, and may be a secret written there. An error
+  // printed whole (`Bun.inspect`, a cause) shows each own property, not only the message.
+  const person = fixtureSecret("person");
+  const ended = new SignInEndedError("https://issuer.test", person);
+  expect(ended.message).toBe(
+    `https://issuer.test no longer honours a sign-in that names no email address on this machine; run: ${SIGNIN_COMMAND}`
+  );
+  expect(Bun.inspect(ended), "the error printed whole quotes the person").not.toContain(person);
+  expect(Object.keys(ended)).not.toContain("person");
 });
 
 test("an issuer's refusal prints its status and code, never the text that echoes what it was sent", async () => {

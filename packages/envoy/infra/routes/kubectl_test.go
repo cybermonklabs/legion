@@ -830,7 +830,20 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 }
 
 func TestOpenKubectlNeedsKubectl(t *testing.T) {
-	_, err := routes.OpenKubectl(routes.Target{Kubectl: filepath.Join(t.TempDir(), "no-kubectl")})
-	require.Error(t, err)
-	require.True(t, errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no-kubectl"), "%v", err)
+	target := routes.Target{Kubectl: filepath.Join(t.TempDir(), "no-kubectl")}
+	notFound := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		require.True(t, errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no-kubectl"), "%v", err)
+	}
+	t.Run("source", func(t *testing.T) {
+		source, err := routes.OpenKubectl(target)
+		notFound(t, err)
+		require.True(t, source == nil, "the Source beside the error is not nil")
+	})
+	t.Run("json", func(t *testing.T) {
+		reader, err := routes.OpenKubectlJSON(target)
+		notFound(t, err)
+		require.True(t, reader == nil, "the JSONReader beside the error is not nil")
+	})
 }

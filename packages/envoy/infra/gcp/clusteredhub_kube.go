@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -67,7 +68,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider)}
 	chartOpts := []pulumi.ResourceOption{
 		pulumi.Parent(comp), pulumi.Providers(provider),
-		pulumi.Transforms([]pulumi.ResourceTransform{protectClusteredHubStatefulSet}),
 	}
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
@@ -115,11 +115,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	return newClusteredHubListener(ctx, s, classRead, child...)
 }
 
-// newClusteredHubChart registers the hub's nats chart, the component's child, from values, once
-// the chart's values pass the JetStream domain rule (core.ChartJetStreamDomainRefusal): the
-// flow-control deny names the domain token a server with no domain writes, so values the bundled
-// chart would give a domain, or that the rule cannot read, are refused, naming the path, and no
-// chart registers. It passes values to the chart unchanged.
 func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
 	plain, err := plainChartValues(values)
 	if err == nil {
@@ -132,6 +127,7 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	if err != nil {
 		return err
 	}
+	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s.name)}))
 	_, err = helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
 		Chart:     pulumi.String(archivePath),
 		Name:      pulumi.String(s.name),
@@ -141,8 +137,6 @@ func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pu
 	return err
 }
 
-// plainChartValues is values, the chart's values the hub builds, as the plain values the chart
-// reads (plainChartValue).
 func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	plain, err := plainChartValue(values, "")
 	if err != nil {
@@ -151,9 +145,6 @@ func plainChartValues(values pulumi.Map) (map[string]any, error) {
 	return plain.(map[string]any), nil
 }
 
-// plainChartValue is value, a chart value at path, as the plain value the chart reads: a map, a
-// list, a string, a bool or a number. Any other input, an unknown or computed one among them, is
-// refused as opaque, since the domain rule cannot read what it holds.
 func plainChartValue(value pulumi.Input, path string) (any, error) {
 	at := func(key string) string {
 		if path == "" {
@@ -242,6 +233,54 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
+func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
+	configMapName := release + "-config"
+	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+		if args.Type != "kubernetes:core/v1:ConfigMap" {
+			return protectClusteredHubStatefulSet(ctx, args)
+		}
+		if meta, ok := args.Props["metadata"].(pulumi.Map); ok {
+			if name, ok := meta["name"].(pulumi.String); ok && string(name) != configMapName {
+				return nil
+			}
+		}
+		metadata := pulumi.ToOutput(args.Props["metadata"])
+		props := maps.Clone(args.Props)
+		props["data"] = pulumi.All(metadata, args.Props["data"]).ApplyT(func(values []any) (any, error) {
+			name, ok := stringMapValue(values[0], "name")
+			if !ok || name != configMapName {
+				return values[1], nil
+			}
+			config, ok := stringMapValue(values[1], "nats.conf")
+			if !ok {
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
+			}
+			auth, ok := stringMapValue(values[1], clusteredHubAuthConf)
+			if !ok {
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
+			}
+			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
+				return nil, err
+			}
+			return values[1], nil
+		})
+		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+	}
+}
+
+func stringMapValue(raw any, key string) (string, bool) {
+	switch m := raw.(type) {
+	case map[string]any:
+		v, ok := m[key].(string)
+		return v, ok
+	case map[string]string:
+		v, ok := m[key]
+		return v, ok
+	default:
+		return "", false
+	}
+}
+
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	jetstreamPVC := pulumi.Map{"size": gibibytes(s.size.diskSizeGb)}
 	if s.storageClassName != "" {
@@ -253,9 +292,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
-	podMerge := pulumi.Map{}
+	podMerge, podSpec := pulumi.Map{}, pulumi.Map{}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
+	}
+	if s.natsComputeClassName != "" {
+		podSpec["nodeSelector"] = pulumi.Map{"cloud.google.com/compute-class": pulumi.String(s.natsComputeClassName)}
+	}
+	if len(podSpec) > 0 {
+		podMerge["spec"] = podSpec
 	}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
 	for key, value := range s.podAnnotations {
@@ -294,6 +339,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"config":           config,
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
+			"startupProbe": pulumi.Map{
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
+			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,

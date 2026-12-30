@@ -1,3 +1,5 @@
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+
 export const project = "RMH";
 export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
@@ -9,6 +11,18 @@ export const installations: Readonly<Record<string, number>> = {
   [linkB]: 803,
   [own]: 801,
 };
+
+const repositoryIds: Readonly<Record<string, number>> = {
+  [linkA]: 802_001,
+  [linkB]: 803_001,
+  [own]: 801_001,
+};
+
+export function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
 
 const ciRun = "proof";
 
@@ -386,6 +400,7 @@ export function githubSeedOf(
       commit_pulls: commitPulls,
       commits: [mainHead, ...withheld],
       contents: "read",
+      database_id: repositoryId(repo),
       default_branch: "main",
       installation_id: installations[repo],
       pull_requests: "read",
@@ -439,6 +454,10 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
   );
 }
 
+export function checkRunLink(run: CIRun): string {
+  return `https://github.com/${run.repo}/runs/${run.id}`;
+}
+
 export function ciDeliveriesOf(
   run: CIRun
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
@@ -450,7 +469,7 @@ export function ciDeliveriesOf(
   const repository = {
     default_branch: "main",
     full_name: run.repo,
-    id: (installations[run.repo] ?? 0) * 1000,
+    id: repositoryId(run.repo),
     name,
     owner: { login: owner },
   };
@@ -471,7 +490,7 @@ export function ciDeliveriesOf(
           completed_at: run.completed_at,
           conclusion: "success",
           head_sha: run.head,
-          html_url: `https://github.com/${run.repo}/runs/${run.id}`,
+          html_url: checkRunLink(run),
           id: run.id,
           name: ciRun,
           output: { summary: null, title: null },
@@ -536,6 +555,7 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
     base_ref: "main",
+    base_sha: sha(`${pull.repo}-main-head`),
     body: pull.body,
     head_ref: pull.head_ref,
     head_repo: pull.repo,
@@ -543,6 +563,8 @@ export function envelopeOf(pull: Pull): Record<string, string> {
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
     number: String(pull.number),
+    pull_repository_id: String(repositoryId(pull.repo)),
+    pull_request_id: String(pullRequestIdOf(repositoryId(pull.repo), pull.number)),
     repo: pull.repo,
     state: pull.state === "open" ? "open" : "closed",
     title: pull.title,

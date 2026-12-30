@@ -13,12 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
@@ -190,7 +190,92 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	}
 }
 
+func seedApprovedThreeAndEleven(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	for _, head := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: 11, HeadSHA: "h11", HeadRef: "branch-11", BaseRef: "main", State: "open"},
+		{Repo: "acme/widgets", Number: 3, HeadSHA: "h3", HeadRef: "branch-3", BaseRef: "main", State: "open"},
+	} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(head.Number),
+			"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "base_ref": head.BaseRef, "draft": "false"})
+		seedWriterApproval(t, ctx, pool, head.Number, "alice", head.HeadSHA)
+	}
+}
+
+func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
+	t.Parallel()
+	for _, serving := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event evidence serves %t", serving), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedWindowRepository(t, ctx, pool)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			seedApprovedThreeAndEleven(t, ctx, pool)
+			seedOlderBuildsView(t, ctx, pool)
+			if serving {
+				cieventstest.ServeForTest(t, pool)
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				select repo, 11, 'h11', settlement, failed_checks from pull_request_window_checks where number = 7`); err != nil {
+				t.Fatal(err)
+			}
+			for number, head := range map[int]string{7: "h1", 11: "h11"} {
+				view := windowViewOf(windowRecord(1, windowRecordRun{"lint", int64(number), "failure"}))
+				view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+				if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", number, head, view, nil); err != nil || !wrote {
+					t.Fatalf("record the event projection of #%d: wrote=%t err=%v", number, wrote, err)
+				}
+			}
+			if err := advanceWindowFixtureEvidence(ctx, pool, "h11"); err != nil {
+				t.Fatal(err)
+			}
+
+			type checks struct {
+				Head   string
+				Failed []string
+				Unread bool
+			}
+			rows, err := pool.Query(ctx, `select number, head_sha, failed_checks, unread from pull_request_serving_window_checks where repo = 'acme/widgets'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[int]checks{3: {Unread: true}, 7: {Unread: true}, 11: {Unread: true}}
+			held := 0
+			var number int
+			var row checks
+			if _, err := pgx.ForEachRow(rows, []any{&number, &row.Head, &row.Failed, &row.Unread}, func() error {
+				want[number] = row
+				held++
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if wantHeld := map[bool]int{false: 2, true: 1}[serving]; held != wantHeld {
+				t.Fatalf("the serving view holds %d rows, want %d: %+v", held, wantHeld, want)
+			}
+
+			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[int]checks{}
+			for _, p := range read.PullRequests {
+				got[p.Head.Number] = checks{p.Facts.ChecksHead, p.Facts.FailedChecks, slices.Contains(p.Facts.Unread, mergewindow.UnreadChecks)}
+			}
+			for number, view := range want {
+				if read := got[number]; read.Head != view.Head || !slices.Equal(read.Failed, view.Failed) || read.Unread != view.Unread {
+					t.Errorf("the window reads the checks of #%d as %+v, the serving view holds %+v", number, read, view)
+				}
+			}
+		})
+	}
+}
+
 func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		legacyMode    bool
@@ -203,6 +288,7 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 		{"unselected legacy", false, true, "acme/widgets", 7, "h1", ""},
 		{"unselected event", true, false, "acme/widgets", 7, "h1", ""},
 		{"closed head", false, false, "acme/widgets", 19, "h19", "closed"},
+		{"closed pull request at an open head's commit", false, false, "acme/widgets", 19, "h1", "closed"},
 		{"old head", false, false, "acme/widgets", 7, "h0", ""},
 		{"other repository", false, false, "acme/gadgets", 7, "h1", "open"},
 	} {
@@ -221,17 +307,7 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 			} else {
 				recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"build", 1, "success"}))
 			}
-			for _, head := range []PullRequestHead{
-				{Repo: "acme/widgets", Number: 11, HeadSHA: "h11", HeadRef: "branch-11", BaseRef: "main", State: "open"},
-				{Repo: "acme/widgets", Number: 3, HeadSHA: "h3", HeadRef: "branch-3", BaseRef: "main", State: "open"},
-			} {
-				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-					t.Fatal(err)
-				}
-				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(head.Number),
-					"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "base_ref": head.BaseRef, "draft": "false"})
-				seedWriterApproval(t, ctx, pool, head.Number, "alice", head.HeadSHA)
-			}
+			seedApprovedThreeAndEleven(t, ctx, pool)
 			if !row.legacyMode {
 				recordWindowView(t, ctx, pool, 11, "h11", windowRecord(1, windowRecordRun{"build", 11, "success"}))
 				if err := advanceWindowFixtureEvidence(ctx, pool, "h11"); err != nil {
@@ -304,6 +380,7 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 }
 
 func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("selected current event", func(t *testing.T) {
 		t.Parallel()
 		w := newEventWindowTest(t)
@@ -432,7 +509,7 @@ func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: bus.Stream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
+	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: testnatsstream.NotificationsStream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
 		StreamSeq: seq, PublishedAt: published})
 }
 

@@ -92,7 +92,7 @@ generators, and `bun run generate` (part of `dev` and `build`) runs them under t
 - **Failure.** A generator that exits non-zero, or exits zero without writing a page, fails the
   build.
 - **Route authentication.** The API generator describes every auth kind that
-  `packages/envoy/internal/dispatch/api/routes_table.go` declares, including routes that need a
+  `packages/envoy/internal/dispatch/api/route_callers.go` declares, including routes that need a
   person's current sign-in and refuse agent tokens. An unknown auth kind fails generation instead
   of getting a default description.
 
@@ -102,7 +102,7 @@ description in its `SKILL.md`, as [Skills](/legion/legion/reference/skills/).
 ## Media
 
 The scripts that make screenshots and narrated walkthroughs live in `docs/site/media/`, and its
-README says how to run and extend them. Screenshots are taken in CI before every site build and
+README says how to run them. Screenshots are taken in CI before every site build and
 are not committed; videos are committed with their sources. Only their output goes in
 `docs/site/public/media/`, which the site publishes as it is. A file at `public/media/<path>` is
 published at `/legion/media/<path>`, so a page embeds a screenshot as

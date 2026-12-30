@@ -1,16 +1,18 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs"
-import { rm } from "node:fs/promises"
+import { type FileHandle, open, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { setImmediate as nextTurn } from "node:timers/promises"
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  type LegacyAgentSubject,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  type TranscriptSources,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -43,20 +45,25 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
   inboundRestoredNoticeText,
-  inboundUnavailable,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
+import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
 import {
+  type RegistrationLane,
   type RegistrationSend,
   registrationLane,
   settledWithin,
@@ -90,6 +97,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -109,17 +117,20 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
+  MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -127,8 +138,9 @@ import {
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
+import { rememberBoundedEntry } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -146,19 +158,19 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
+import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import {
+  type ClaudeSessionEnvironment,
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
+  findClaudeTranscript,
   pluginDataDirectory,
+  transcriptSessionId,
 } from "./claude-session"
-import {
-  bridgeSupportsStop,
-  type ClaudeStop,
-  type ClaudeStopHost,
-  createClaudeStop,
-  type StopQueueMark,
-} from "./claude-stop"
+import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { claudeTimelineRow } from "./claude-transcript-events"
+import { claudeTranscriptSources } from "./claude-transcript-sources"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -192,7 +204,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, modSession } from "./mod-session"
+import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -220,15 +232,18 @@ import {
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
+import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
   type PreparedUserTurn,
   pendingWrites,
   replyWarning,
+  type TellSession,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "./user-turn-router"
@@ -239,6 +254,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -247,6 +263,7 @@ const CHANNEL_INSTRUCTIONS =
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
+const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -270,36 +287,546 @@ export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as con
 
 export const CLAUDE_ENVOY_USER_AGENT = `claude-envoy/${packageVersion}`
 
+function legionPaneCapabilities(session: { readonly mod: boolean }): readonly DeliveryCapability[] {
+  return session.mod ? [...INBOX_CAPABILITIES, "btw"] : INBOX_CAPABILITIES
+}
+
 export function sessionCapabilities(session: {
   readonly pane: boolean
   readonly mod: boolean
 }): readonly DeliveryCapability[] {
   if (!session.pane) return session.mod ? DELIVERY_CAPABILITIES : []
-  return session.mod ? [...INBOX_CAPABILITIES, "btw"] : INBOX_CAPABILITIES
+  return legionPaneCapabilities(session)
 }
 
-export interface ChannelNotification {
+interface ChannelNotificationOf<Take, Block> {
   readonly content: string
   readonly eventId?: string
   readonly messageId?: string
   readonly dispatchMessageId?: string
-  readonly take?: TakenMessage
-  readonly blocks?: readonly ModContentBlock[]
+  readonly take?: Take
+  readonly blocks?: readonly Block[]
+  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
+  readonly status?: true
   readonly carried?: string
 }
 
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
+
+export type DeliveryReceiptAnswer =
+  | { readonly as: "row"; readonly uuid?: string }
+  | { readonly as: "prompt" }
+
+export type DeliveryReceipt = (
+  answer: DeliveryReceiptAnswer,
+  content: string,
+  skipHint?: DurableScanPosition,
+) => Promise<void>
+
+export interface DurableScanPosition {
+  readonly dev: number
+  readonly ino: number
+  readonly scannedBytes: number
+}
+
+export interface DurableScanResult {
+  readonly answer?: DeliveryReceiptAnswer
+  readonly definitive: boolean
+  readonly position?: DurableScanPosition
+}
+
+export type FindDurableEvent = (eventId: string) => Promise<DurableScanResult>
+
+export function terminalNotifier(
+  claude: Pick<ModSession, "show" | "showStatus">,
+  receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
+): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
-      await claude.show({
+    notification: async (
+      { content, blocks, eventId, dispatchMessageId, status },
+      _relayDeliveryKey,
+      checkRecipient,
+    ) => {
+      if (status === true) {
+        await claude.showStatus(content)
+        return "taken"
+      }
+      let verified = false
+      let skipHint: DurableScanPosition | undefined
+      if (eventId !== undefined && findDurable !== undefined) {
+        const scan = await findDurable(eventId)
+        checkRecipient?.()
+        if (scan.answer !== undefined) return "taken"
+        if (!scan.definitive) {
+          throw new Error("durable scan inconclusive (I/O error); retry later")
+        }
+        verified = true
+        skipHint = scan.position
+      }
+      const answer = await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
-      return "taken"
+      const { end } = answer
+      if (receipt === undefined) return end === undefined ? "taken" : { settlement: end }
+      if (end === undefined) return { taken: "taken", receipt: receipt(answer, content, skipHint) }
+      let isLetGo = false
+      return {
+        settlement: end.then((as) => {
+          isLetGo = as === "let go"
+          return as
+        }),
+        receipt: async () => {
+          if (!isLetGo) await receipt({ as: "row" }, content, skipHint)
+        },
+      }
     },
   }
+}
+
+const RECEIPT_POLL_MS = 50
+const RECEIPT_TIMEOUT_MS = 5 * 60 * 1000
+
+function fieldContainsText(field: unknown, text: string): boolean {
+  if (typeof field === "string") return field.includes(text)
+  if (!Array.isArray(field)) return false
+  for (const block of field) {
+    if (typeof block === "string" && block.includes(text)) return true
+    if (typeof block !== "object" || block === null) continue
+    if ("text" in block && typeof block.text === "string" && block.text.includes(text)) return true
+    if ("content" in block && typeof block.content === "string" && block.content.includes(text))
+      return true
+  }
+  return false
+}
+
+function fieldHoldsCard(field: unknown, text: string, head: string): boolean {
+  const blocks: unknown[] = Array.isArray(field) ? field : [field]
+  return blocks.some((block) => {
+    const words =
+      typeof block === "object" && block !== null && "text" in block ? block.text : block
+    return typeof words === "string" && pluginWords(words).startsWith(head) && words.includes(text)
+  })
+}
+
+function receiptEntryMatch(
+  data: Record<string, unknown>,
+  sessionId: string,
+  answer: DeliveryReceiptAnswer,
+  content: string,
+): boolean {
+  const timeline = deliveredRow(data, sessionId)
+  if (timeline === undefined) return false
+  if (answer.as === "row") {
+    return (
+      (answer.uuid === undefined || timeline.uuid === answer.uuid) &&
+      pluginDeliveryContainsText(data, content)
+    )
+  }
+  return timeline.type === "user" && pluginDeliveryContainsText(data, content)
+}
+
+function pluginRowWords(data: Record<string, unknown>): string | undefined {
+  const { origin, message } = data
+  if (typeof origin !== "object" || origin === null) return undefined
+  const { kind, name, asUser } = origin as Record<string, unknown>
+  if (kind !== "plugin" || name !== MOD_PLUGIN_NAME || asUser === true) return undefined
+  if (typeof message !== "object" || message === null || !("content" in message)) return undefined
+  const { content } = message
+  const text = Array.isArray(content) ? content[0]?.text : content
+  return typeof text === "string" ? pluginWords(text) : undefined
+}
+
+function deliveredRow(
+  data: Record<string, unknown>,
+  sessionId: string,
+): ReturnType<typeof claudeTimelineRow> {
+  const { type } = data
+  if (type !== "attachment" && type !== "user") return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
+  const timeline = claudeTimelineRow(data, sessionId)
+  return timeline?.compaction === undefined ? timeline : undefined
+}
+
+function pluginDeliveryContainsText(
+  data: Record<string, unknown>,
+  text: string,
+  head = text,
+): boolean {
+  const words = pluginRowWords(data)
+  if (words?.startsWith(head) && words.includes(text)) return true
+  const attachment = data["attachment"]
+  if (typeof attachment === "object" && attachment !== null) {
+    const { content, heldContent } = attachment as Record<string, unknown>
+    return fieldHoldsCard(content, text, head) || fieldHoldsCard(heldContent, text, head)
+  }
+  const pp = data["pluginPrompt"]
+  if (typeof pp === "object" && pp !== null && "text" in pp) {
+    const t = pp.text
+    if (typeof t === "string" && t.includes(text)) return true
+  }
+  const rendered = data["rendered"]
+  if (Array.isArray(rendered)) {
+    for (const item of rendered) {
+      if (typeof item === "object" && item !== null && "content" in item) {
+        if (fieldContainsText(item.content, text)) return true
+      }
+    }
+  }
+  return false
+}
+
+function parseLine(line: string): Record<string, unknown> | undefined {
+  try {
+    const v: unknown = JSON.parse(line)
+    return typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readChunk(handle: FileHandle, offset: number, size: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(size)
+  let used = 0
+  while (used < size) {
+    const { bytesRead } = await handle.read(buffer, used, size - used, offset + used)
+    if (bytesRead === 0) break
+    used += bytesRead
+  }
+  return buffer.subarray(0, used)
+}
+
+type ScanResult = "found" | "replaced" | "truncated"
+
+async function scanTranscript(
+  path: string,
+  sessionId: string,
+  answer: DeliveryReceiptAnswer,
+  content: string,
+  signal: AbortSignal,
+  skipPosition?: DurableScanPosition,
+): Promise<ScanResult> {
+  const handle = await open(path, "r")
+  try {
+    const baseline = await handle.stat()
+    let offset = 0
+    if (
+      skipPosition !== undefined &&
+      baseline.dev === skipPosition.dev &&
+      baseline.ino === skipPosition.ino &&
+      skipPosition.scannedBytes <= baseline.size
+    ) {
+      offset = skipPosition.scannedBytes
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
+    let partial = ""
+
+    const scanChunk = (raw: Buffer, final: boolean): boolean => {
+      const decoded = decoder.decode(raw, { stream: !final })
+      const text = partial + decoded
+      partial = ""
+      let from = 0
+      for (;;) {
+        const nl = text.indexOf("\n", from)
+        if (nl === -1) {
+          partial = text.slice(from)
+          return false
+        }
+        if (nl > from) {
+          const data = parseLine(text.slice(from, nl))
+          if (data !== undefined && receiptEntryMatch(data, sessionId, answer, content)) return true
+        }
+        from = nl + 1
+      }
+    }
+
+    while (offset < baseline.size) {
+      signal.throwIfAborted()
+      const chunk = await readChunk(handle, offset, Math.min(256 * 1024, baseline.size - offset))
+      if (chunk.length === 0) break
+      if (scanChunk(chunk, offset + chunk.length >= baseline.size)) {
+        signal.throwIfAborted()
+        return "found"
+      }
+      offset += chunk.length
+    }
+
+    for (;;) {
+      signal.throwIfAborted()
+      const current = await handle.stat().catch(() => undefined)
+      if (current === undefined) return "replaced"
+      if (current.dev !== baseline.dev || current.ino !== baseline.ino) return "replaced"
+      const pathStat = await stat(path).catch(() => undefined)
+      if (
+        pathStat === undefined ||
+        pathStat.dev !== baseline.dev ||
+        pathStat.ino !== baseline.ino
+      ) {
+        return "replaced"
+      }
+      if (current.size < offset) {
+        return "truncated"
+      }
+      if (current.size > offset) {
+        const chunk = await readChunk(handle, offset, Math.min(256 * 1024, current.size - offset))
+        if (chunk.length > 0) {
+          if (scanChunk(chunk, false)) {
+            signal.throwIfAborted()
+            return "found"
+          }
+          offset += chunk.length
+          continue
+        }
+      }
+      await delay(RECEIPT_POLL_MS, undefined, { signal })
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+export class ReceiptTimeoutError extends Error {
+  constructor() {
+    super("delivery receipt timed out waiting for transcript row")
+    this.name = "ReceiptTimeoutError"
+  }
+}
+
+export function claudeDeliveryReceipt(
+  configDir: string,
+  sessionId: string,
+  signal: AbortSignal,
+  timeoutMs = RECEIPT_TIMEOUT_MS,
+): DeliveryReceipt {
+  let cachedPath: string | undefined
+  return async (answer, content, skipHint) => {
+    const timeoutCtrl = new AbortController()
+    const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
+    const onParentAbort = (): void => timeoutCtrl.abort()
+    signal.addEventListener("abort", onParentAbort, { once: true })
+    const receiptSignal = timeoutCtrl.signal
+
+    try {
+      let firstPosition = skipHint
+      for (;;) {
+        signal.throwIfAborted()
+        if (receiptSignal.aborted) throw new ReceiptTimeoutError()
+
+        const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+        if (path !== undefined) {
+          cachedPath = path
+          const result = await scanTranscript(
+            path,
+            sessionId,
+            answer,
+            content,
+            receiptSignal,
+            firstPosition,
+          )
+          firstPosition = undefined
+          if (result === "found") return
+        }
+        cachedPath = undefined
+        await delay(RECEIPT_POLL_MS, undefined, { signal: receiptSignal })
+      }
+    } catch (err) {
+      if (
+        !signal.aborted &&
+        receiptSignal.aborted &&
+        err instanceof Error &&
+        err.name === "AbortError"
+      ) {
+        throw new ReceiptTimeoutError()
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onParentAbort)
+    }
+  }
+}
+
+async function findDurableEventInTranscript(
+  path: string,
+  sessionId: string,
+  eventId: string,
+): Promise<DurableScanResult> {
+  const needle = `\n  id: ${eventId}\n`
+  let handle: FileHandle
+  try {
+    handle = await open(path, "r")
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as NodeJS.ErrnoException).code
+        : undefined
+    return { definitive: code === "ENOENT" || code === "ENOTDIR" }
+  }
+  try {
+    const st = await handle.stat()
+    const { size, dev, ino } = st
+    if (size === 0) {
+      return { definitive: true, position: { dev, ino, scannedBytes: 0 } }
+    }
+    let offset = 0
+    let partial = ""
+    let lastLineEnd = 0
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
+    while (offset < size) {
+      const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
+      if (chunk.length === 0) break
+      const lastNl = chunk.lastIndexOf(0x0a)
+      if (lastNl !== -1) lastLineEnd = offset + lastNl + 1
+      const decoded = decoder.decode(chunk, { stream: offset + chunk.length < size })
+      const text = partial + decoded
+      partial = ""
+      let from = 0
+      for (;;) {
+        const nl = text.indexOf("\n", from)
+        if (nl === -1) {
+          partial = text.slice(from)
+          break
+        }
+        if (nl > from) {
+          const line = text.slice(from, nl)
+          if (line.includes(eventId)) {
+            const data = parseLine(line)
+            if (data !== undefined) {
+              const timeline = deliveredRow(data, sessionId)
+              if (
+                timeline !== undefined &&
+                pluginDeliveryContainsText(data, needle, CARD_HEAD) &&
+                (await conversationHolds(path, sessionId, new Set([timeline.uuid])))
+              ) {
+                const answer: DeliveryReceiptAnswer =
+                  timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
+                return {
+                  answer,
+                  definitive: true,
+                  position: { dev, ino, scannedBytes: lastLineEnd },
+                }
+              }
+            }
+          }
+        }
+        from = nl + 1
+      }
+      offset += chunk.length
+    }
+    return {
+      definitive: true,
+      position: { dev, ino, scannedBytes: lastLineEnd > 0 ? lastLineEnd : size },
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+export function claudeFindDurableEvent(configDir: string, sessionId: string): FindDurableEvent {
+  let cachedPath: string | undefined
+  return async (eventId) => {
+    const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+    if (path === undefined) return { definitive: true }
+    cachedPath = path
+    const result = await findDurableEventInTranscript(path, sessionId, eventId)
+    if (result.answer !== undefined) return result
+    if (!result.definitive) return result
+    cachedPath = undefined
+    const fresh = await findClaudeTranscript(configDir, sessionId)
+    if (fresh === undefined || fresh === path) return result
+    cachedPath = fresh
+    return findDurableEventInTranscript(fresh, sessionId, eventId)
+  }
+}
+
+export async function claudeConversationHolds(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+): Promise<boolean> {
+  if (rows.length === 0) return false
+  const path = await findClaudeTranscript(configDir, sessionId, true)
+  return path !== undefined && (await conversationHolds(path, sessionId, new Set(rows)))
+}
+
+const SENT_ROW_MS = 30_000
+
+export async function claudeRowOnDisk(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+  timeoutMs = SENT_ROW_MS,
+): Promise<void> {
+  try {
+    const find = () => findClaudeTranscript(configDir, sessionId)
+    if (rows.length === 0 || (await rowReachesDisk(find, rows, timeoutMs))) return
+    process.stderr.write(
+      `envoy-channel: the transcript of ${sessionId} does not hold a person's message ${timeoutMs / 1000} s after a request carried it; Envoy is answered done\n`,
+    )
+  } catch (error) {
+    process.stderr.write(
+      `envoy-channel: could not read whether the transcript of ${sessionId} holds a message — ${messageFor(error)}\n`,
+    )
+  }
+}
+
+function notifierPerSession(
+  sessionId: () => string,
+  notifierOf: (sessionId: string) => ChannelNotifier,
+): ChannelNotifier {
+  let served = { sessionId: sessionId(), notifier: notifierOf(sessionId()) }
+  return {
+    ...served.notifier,
+    notification(message, relayDeliveryKey, checkRecipient) {
+      const current = sessionId()
+      if (served.sessionId !== current) {
+        served = { sessionId: current, notifier: notifierOf(current) }
+      }
+      return served.notifier.notification(message, relayDeliveryKey, checkRecipient)
+    },
+  }
+}
+
+export function claudeNotifier(
+  claude: Pick<ModSession, "connected" | "show" | "showStatus">,
+  receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
+  pane?: ChannelNotifier,
+): ChannelNotifier {
+  return (
+    pane ?? {
+      ...terminalNotifier(claude, receipt, findDurable),
+      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+    }
+  )
+}
+
+/** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
+export function claudeSessionNotifier(options: {
+  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly configDir: string
+  readonly environment: ClaudeSessionEnvironment
+  readonly pane?: ChannelNotifier | undefined
+  readonly sessionId: () => string
+  readonly signal: AbortSignal
+}): ChannelNotifier {
+  const { claude, configDir, environment, pane, sessionId, signal } = options
+  return notifierPerSession(sessionId, (served) => {
+    const transcript = transcriptSessionId(served, environment)
+    return claudeNotifier(
+      claude,
+      claudeDeliveryReceipt(configDir, transcript, signal),
+      claudeFindDurableEvent(configDir, transcript),
+      pane,
+    )
+  })
 }
 
 export interface ChannelWithdrawal {
@@ -307,15 +834,33 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
-
-export interface ChannelNotifier {
-  notification(
-    notification: ChannelNotification,
-    relayDeliveryKey?: string,
-  ): Promise<ChannelNotificationOutcome> | Promise<void>
-  card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
+export interface TakenWithReceipt {
+  readonly taken: "taken"
+  readonly receipt: Promise<void>
 }
+
+export interface WaitingMessage {
+  readonly settlement: Promise<MessageEnd>
+  readonly receipt?: () => Promise<void>
+}
+
+export type ChannelNotificationOutcome =
+  | "taken"
+  | ChannelWithdrawal
+  | TakenWithReceipt
+  | WaitingMessage
+
+interface ChannelNotifierOf<Notification> {
+  notification(
+    notification: Notification,
+    relayDeliveryKey?: string,
+    checkRecipient?: () => void,
+  ): Promise<ChannelNotificationOutcome> | Promise<void>
+  card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
+  note?(content: string): Promise<void> | undefined
+}
+
+export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
@@ -331,10 +876,16 @@ type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement> }
-type PreparedChannelHandoff =
-  | { readonly handoff: PreparedUserTurn["handoff"] }
+  | {
+      readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome>
+      readonly waits?: true
+      readonly receipt?: () => Promise<void>
+    }
+  | { readonly receipt: Promise<void> }
+type PreparedChannelHandoffOf<Handoff> =
+  | { readonly handoff: Handoff }
   | { readonly settle: ReplyOnClose }
+type PreparedChannelHandoff = PreparedChannelHandoffOf<PreparedUserTurn["handoff"]>
 
 interface UserTurnRouting {
   readonly router: UserTurnRouter
@@ -344,12 +895,13 @@ interface UserTurnRouting {
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
   readonly started: () => void
+  readonly notWritten?: () => void
   readonly replyOnClose: (reply: ReplyOnClose) => void
 }
 
 type ChannelReply = (
   target: DispatchDelivery,
-  result: Parameters<UserTurnRouterOptions["reply"]>[1],
+  result: DeliveryReplyArgs,
   recipient: string,
 ) => Promise<void>
 
@@ -371,9 +923,16 @@ interface ChannelDeliveryFrame {
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
+interface ChannelWaitingMark {
+  ids?(): Promise<readonly string[]>
+  finish(stopped: readonly string[] | undefined): readonly string[]
+}
+
 export interface ChannelDeliveryPath extends ChannelDelivery {
-  markWaitingPersonMessages(): StopQueueMark
+  markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
+  /** Shows a notice that asks nothing of the model and wakes no idle session. */
+  status(content: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -387,9 +946,52 @@ export interface UnfollowResult {
   readonly registrationError?: string
 }
 
-export interface ChannelSession {
+interface ChannelTurnStop {
+  readonly capability:
+    | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
+    | { readonly stoppable: false; readonly reason: string }
+  stopTurn(
+    turn: string,
+  ): Promise<
+    | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+    | { readonly outcome: "nothing" }
+    | { readonly outcome: "cannot_stop"; readonly reason: string }
+  >
+  readonly watchTurns?: (
+    report: (
+      turn:
+        | { readonly running: false }
+        | { readonly running: true; readonly turn: string }
+        | undefined,
+    ) => void,
+  ) => () => void
+}
+
+interface ChannelTurnStopParts<Host extends object, Mod> {
+  readonly terminalMod: (context: {
+    readonly options: { readonly claudeStop?: Host }
+  }) => Mod | undefined
+  readonly stopInput: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly terminalMod: Mod | undefined
+  }) => Pick<
+    ChannelDeliveryInputOf<unknown, unknown, unknown>,
+    "bridgeQueue" | "unreadPersonMessages"
+  >
+  readonly start: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly identity: Pick<SessionIdentity, "id">
+    readonly delivery: { markWaitingPersonMessages(): ChannelWaitingMark }
+    readonly sessionStderr: (line: string) => void
+  }) => {
+    readonly turnStopLifetime: AbortController | undefined
+    readonly turnStop: ChannelTurnStop | undefined
+  }
+}
+
+interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
-  readonly turnStop?: ClaudeStop
+  readonly turnStop?: ChannelTurnStop
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
@@ -397,22 +999,19 @@ export interface ChannelSession {
   stopping(): boolean
   onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
-  observe(event: ModEvent): void
+  observe(event: Event): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
-export interface ChannelSessionOptions {
+export type ChannelSession = ChannelSessionOf<ModEvent>
+
+interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
-  readonly notifier: ChannelNotifier
-  readonly claudeStop?: ClaudeStopHost
+  readonly notifier: ChannelNotifierOf<Notification>
   readonly capabilities: () => readonly DeliveryCapability[]
-  readonly router?: (
-    state: UserTurnState,
-    reply: UserTurnRouterOptions["reply"],
-    taken: UserTurnRouterOptions["taken"],
-  ) => UserTurnRouter
+  readonly router?: Router
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
@@ -434,11 +1033,23 @@ export interface ChannelSessionOptions {
   readonly stateDirectory: string
   readonly clientInstanceID: string
   readonly handoffPid?: number
-  readonly title?: SessionTitle
+  readonly title?: Title
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
+
+type DispatchSessionOptions = ChannelSessionOptionsOf<
+  ChannelNotification,
+  (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+    tell: TellSession,
+  ) => UserTurnRouter,
+  SessionTitle
+>
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -454,7 +1065,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {
@@ -523,7 +1136,7 @@ class ClosedRelayError extends Error {
 }
 
 export async function userTurnDispatchClient(
-  identity: SessionIdentity,
+  identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
   ms: number,
 ): Promise<DispatchClient | undefined> {
@@ -546,62 +1159,80 @@ export async function userTurnDispatchClient(
 interface WaitingPersonDelivery {
   readonly recipient: string
   readonly messageId: string
+  readonly attempt: number
   readonly lifetime: ChannelDeliveryLifetime
   readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  readonly overflow: PromiseWithResolvers<void>
   admission?: Promise<"refused" | undefined>
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
+  full: boolean
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
 }
 
-export function createChannelDelivery(input: {
+interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly identity: SessionIdentity
-  readonly notifier: ChannelNotifier
+  readonly notifier: ChannelNotifierOf<Notification>
   readonly reply: ChannelReply
-  readonly routing?: () => UserTurnRouting | undefined
+  readonly tell?: TellSession
+  readonly routing?: () => Routing | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
-  readonly taken?: (take: TakenMessage) => void
+  readonly taken?: (take: Take) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
-  readonly unreadPersonMessages?: () => Promise<readonly string[]>
+  readonly unreadPersonMessages?: (timeoutMs: number) => Promise<readonly string[]>
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
-}): ChannelDeliveryPath {
-  const inbox: ChannelInboxEntry[] = []
-  let tail = Promise.resolve()
-  let preparing = Promise.resolve()
-  const waiting = new Set<WaitingPersonDelivery>()
-  const reservations = new Set<WaitingPersonDelivery>()
-  const stopHolds = new Set<Promise<void>>()
-  const stopsInFlight = new Set<Promise<void>>()
-  const namedByStops = new Set<string>()
-  let readingUnread:
-    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
-    | undefined
-  const releaseSlot = (entry: WaitingPersonDelivery): void => {
-    reservations.delete(entry)
-  }
+}
 
-  const whileQueued = async <T>(
-    entry: WaitingPersonDelivery,
-    work: () => Promise<T>,
-  ): Promise<T | "withdrawn"> => {
-    while (!entry.withdrawn && ((entry.marks?.size ?? 0) > 0 || stopHolds.size > 0)) {
-      await Promise.race([...(entry.marks ?? []), ...stopHolds])
-    }
-    return entry.withdrawn ? "withdrawn" : work()
+type ChannelDeliveryInput = ChannelDeliveryInputOf<
+  ChannelNotification,
+  UserTurnRouting,
+  TakenMessage
+>
+
+interface ChannelDeliveryState {
+  tail: Promise<void>
+}
+
+function newChannelDeliveryState(): ChannelDeliveryState {
+  return {
+    tail: Promise.resolve(),
   }
+}
+
+interface DispatchCardContext {
+  readonly input: Pick<ChannelDeliveryInput, "identity">
+  readonly rendered: RenderInboundResult
+}
+
+function dispatchCardFields(
+  context: DispatchCardContext,
+): Pick<ChannelNotification, "dispatchMessageId" | "take"> {
+  const { input, rendered } = context
+  const delivered = deliveredDispatchMessage(rendered)
+  return {
+    ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
+    ...(rendered.delivery !== undefined
+      ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
+      : {}),
+  }
+}
+
+function installDeliveryQueue(input: ChannelDeliveryInput) {
+  const inbox: ChannelInboxEntry[] = []
+  const vars = newChannelDeliveryState()
 
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
+    const run = vars.tail.then(work)
+    vars.tail = run.then(
       () => undefined,
       (error: unknown) => {
         if (error instanceof ClosedRelayError) return
@@ -631,29 +1262,132 @@ export function createChannelDelivery(input: {
   }
 
   const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
-    const delivered = deliveredDispatchMessage(rendered)
     return {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
-      ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-      ...(rendered.delivery?.resource === "message"
-        ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
-        : {}),
+      ...dispatchCardFields({ input, rendered }),
     }
   }
 
-  const readWhole = async (
-    rendered: RenderInboundResult,
-    raw: string,
-    subject: string,
-    recipient: string,
-  ): Promise<RenderInboundResult> =>
-    input.dispatch === undefined
-      ? rendered
-      : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-          renderInbound(raw, recipient, subject, whole),
-        )
+  return {
+    vars,
+    inbox,
+    queued,
+    list,
+    notification,
+  }
+}
 
+const UNREAD_READ_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const
+
+const STOP_WITHDRAWN_IDS_MAX = 1_000
+
+function rememberAttempt(
+  remembered: Map<string, number>,
+  id: string,
+  attempt: number,
+  max: number,
+): void {
+  const highest = Math.max(attempt, remembered.get(id) ?? attempt)
+  remembered.delete(id)
+  rememberBoundedEntry(remembered, id, highest, max)
+}
+
+function attemptAtMost(remembered: Map<string, number>, id: string, attempt: number): boolean {
+  return attempt <= (remembered.get(id) ?? 0)
+}
+
+const UNREAD_UNANSWERED_REFUSAL =
+  "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it."
+
+function installPersonQueue() {
+  const waiting = new Set<WaitingPersonDelivery>()
+  const reservations = new Set<WaitingPersonDelivery>()
+  const stopHolds = new Set<Promise<void>>()
+  const stopsInFlight = new Set<Promise<void>>()
+  const namedByStops = new Map<string, number>()
+  const withdrawnByStops = new Map<string, number>()
+  const attempts = new Map<string, number>()
+  const releaseSlot = (entry: WaitingPersonDelivery): void => {
+    reservations.delete(entry)
+  }
+
+  const whileQueued = async <T>(
+    entry: WaitingPersonDelivery,
+    work: () => Promise<T>,
+  ): Promise<T | "withdrawn"> => {
+    while (!entry.withdrawn && ((entry.marks?.size ?? 0) > 0 || stopHolds.size > 0)) {
+      await Promise.race([...(entry.marks ?? []), ...stopHolds])
+    }
+    return entry.withdrawn ? "withdrawn" : work()
+  }
+
+  const turns = { preparing: Promise.resolve() }
+
+  return {
+    waiting,
+    reservations,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+    whileQueued,
+    turns,
+  }
+}
+
+type PersonQueuePart = ReturnType<typeof installPersonQueue>
+
+function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePart) {
+  const { waiting, reservations, stopHolds, stopsInFlight, namedByStops, releaseSlot } = scope
+  let readingUnread:
+    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
+    | undefined
+  const readUnread = (
+    recipient: string,
+    timeoutMs: number,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[]> => {
+    if (readingUnread?.recipient === recipient) return readingUnread.promise
+    const promise = unread(timeoutMs).finally(() => {
+      if (readingUnread?.promise === promise) readingUnread = undefined
+    })
+    readingUnread = { recipient, promise }
+    return promise
+  }
+  const unreadFor = async (
+    entry: WaitingPersonDelivery,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[] | "gone" | "unanswered"> => {
+    const withdrawn = Promise.race([entry.result.promise, entry.overflow.promise]).then(
+      () => "gone" as const,
+      () => "gone" as const,
+    )
+    const gone = (): boolean => entry.withdrawn || entry.full || !entry.lifetime.isOpen()
+    for (const timeoutMs of UNREAD_READ_MS) {
+      const began = Date.now()
+      const read = await Promise.race([
+        readUnread(entry.recipient, timeoutMs, unread).then(
+          (ids) => ({ ids }),
+          () => undefined,
+        ),
+        withdrawn,
+      ])
+      if (read === "gone" || gone()) return "gone"
+      if (read !== undefined) return read.ids
+      const wait = Promise.withResolvers<undefined>()
+      setTimeout(wait.resolve, Math.max(0, began + timeoutMs - Date.now())).unref()
+      if ((await Promise.race([wait.promise, withdrawn])) === "gone" || gone()) return "gone"
+    }
+    return "unanswered"
+  }
+  const afterStops = async (entry: WaitingPersonDelivery): Promise<void> => {
+    while (!entry.withdrawn && (entry.marks?.size ?? 0) > 0) {
+      await Promise.race(entry.marks ?? [])
+    }
+  }
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
     if (rendered.delivery?.mode !== "btw") return false
     input.stderr(
@@ -698,7 +1432,7 @@ export function createChannelDelivery(input: {
     reason: string,
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
-    if (namedByStops.delete(delivery.id)) return "withdrawn"
+    if (attemptAtMost(namedByStops, delivery.id, delivery.attempt)) return "withdrawn"
     return await refuse(
       delivery,
       recipient,
@@ -710,7 +1444,7 @@ export function createChannelDelivery(input: {
   const admitTerminal = async (
     entry: WaitingPersonDelivery,
     delivery: DispatchDelivery,
-    unread: () => Promise<readonly string[]>,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
   ): Promise<"refused" | undefined> => {
     if (stopHolds.size > 0) await Promise.all(stopHolds)
     if (!entry.lifetime.isOpen()) return undefined
@@ -725,14 +1459,35 @@ export function createChannelDelivery(input: {
         held.add(other.messageId)
       }
     }
-    if (readingUnread?.recipient !== entry.recipient) {
-      const promise = unread().finally(() => {
-        if (readingUnread?.promise === promise) readingUnread = undefined
-      })
-      readingUnread = { recipient: entry.recipient, promise }
+    const unreadIds = await unreadFor(entry, unread)
+    if (unreadIds === "gone" && !entry.full) return undefined
+    await afterStops(entry)
+    if (entry.withdrawn || !entry.lifetime.isOpen()) return undefined
+    if (entry.full) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: a Stop withdrew ${WITHDRAWABLE_MESSAGE_LIMIT} messages and can name no more\n`,
+      )
+      return await refuseFull(delivery, entry.recipient)
     }
-    for (const id of await readingUnread.promise) held.add(id)
-    if (!entry.lifetime.isOpen()) return undefined
+    if (unreadIds === "gone") return undefined
+    if (unreadIds === "unanswered") {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: the session did not report its waiting messages in ${UNREAD_READ_MS.length} reads\n`,
+      )
+      return await refuse(
+        delivery,
+        entry.recipient,
+        "state-read refusal",
+        UNREAD_UNANSWERED_REFUSAL,
+      )
+    }
+    for (const id of unreadIds) held.add(id)
     for (const other of reservations) {
       if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
         held.add(other.messageId)
@@ -758,7 +1513,10 @@ export function createChannelDelivery(input: {
       return true
     } catch (error) {
       input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
-      return error instanceof DispatchWriteLandedError
+      if (!(error instanceof DispatchWriteLandedError)) return false
+      const notice = lostAnswerNotice(target, result, error)
+      if (notice !== undefined) input.tell?.(notice, recipient)
+      return true
     }
   }
 
@@ -789,37 +1547,463 @@ export function createChannelDelivery(input: {
   }
 
   return {
+    passOverLateBtw,
+    refuseFull,
+    bridgeWithdrew,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+  }
+}
+
+type PersonRepliesPart = ReturnType<typeof installPersonReplies>
+
+interface MalformedDeliveryContext {
+  readonly input: Pick<ChannelDeliveryInput, "reply" | "stderr">
+  readonly vars: Readonly<ChannelDeliveryState>
+  readonly rendered: RenderInboundResult
+  readonly lifetime: ChannelDeliveryLifetime
+  readonly recipient: string
+}
+
+function refuseMalformedDelivery(context: MalformedDeliveryContext): Promise<boolean> | undefined {
+  const { input, vars, rendered, lifetime, recipient } = context
+  if (rendered.rejectedDelivery !== undefined) {
+    const rejected = rendered.rejectedDelivery
+    input.stderr(`envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`)
+    lifetime.started()
+    return input
+      .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
+      .then(
+        () => false,
+        (error: unknown) => {
+          input.stderr(
+            error instanceof DispatchWriteLandedError
+              ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
+              : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+          )
+          return false
+        },
+      )
+  }
+  if (rendered.malformedDelivery === true) {
+    input.stderr(
+      "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
+    )
+    return vars.tail.then(() => false)
+  }
+  return undefined
+}
+
+type PersonDeliveryContext = Pick<
+  PersonQueuePart,
+  | "waiting"
+  | "reservations"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
+  | "whileQueued"
+  | "turns"
+> &
+  Pick<
+    PersonRepliesPart,
+    "refuseFull" | "admitTerminal" | "movedReply" | "settleReturnedCommand"
+  > & {
+    readonly input: Pick<
+      ChannelDeliveryInput,
+      "routing" | "bridgeQueue" | "unreadPersonMessages" | "stderr"
+    >
+    readonly rendered: RenderInboundResult
+    readonly lifetime: ChannelDeliveryLifetime
+    readonly recipient: string
+    readonly frame: ConsumerFrame | undefined
+    readonly checkRecipient: () => void
+  }
+
+type StartedPersonDelivery =
+  | { readonly early: Promise<"refused" | "withdrawn"> }
+  | {
+      readonly entry: WaitingPersonDelivery | undefined
+      readonly prepared: Promise<PreparedChannelHandoff | undefined> | undefined
+      readonly startHandoff: () => void
+      readonly guardWrite: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
+    }
+
+function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDelivery {
+  const {
+    input,
+    turns,
+    waiting,
+    reservations,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+    whileQueued,
+    refuseFull,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+    rendered,
+    lifetime,
+    recipient,
+    frame,
+    checkRecipient,
+  } = context
+  const routing = rendered.delivery === undefined ? undefined : input.routing?.()
+  const candidate =
+    input.bridgeQueue === true || input.unreadPersonMessages !== undefined
+      ? routing?.router.withdrawalCandidate?.(rendered)
+      : undefined
+  let entry: WaitingPersonDelivery | undefined
+  if (candidate !== undefined) {
+    rememberAttempt(attempts, candidate.id, candidate.attempt, STOP_WITHDRAWN_IDS_MAX)
+    if (attemptAtMost(withdrawnByStops, candidate.id, candidate.attempt)) {
+      lifetime.started()
+      input.stderr(
+        `envoy-channel: passing over attempt ${candidate.attempt} of message ${candidate.id}: a Stop withdrew it\n`,
+      )
+      return { early: Promise.resolve("withdrawn") }
+    }
+    let reserved = 0
+    for (const other of reservations) {
+      if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
+    }
+    if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      lifetime.started()
+      return { early: refuseFull(candidate, recipient) }
+    }
+    entry = {
+      recipient,
+      messageId: candidate.id,
+      attempt: candidate.attempt,
+      lifetime,
+      result: Promise.withResolvers<ChannelDeliveryResult>(),
+      overflow: Promise.withResolvers<void>(),
+      admitted: input.unreadPersonMessages === undefined,
+      withdrawn: false,
+      full: false,
+    }
+    waiting.add(entry)
+    reservations.add(entry)
+    if (input.unreadPersonMessages !== undefined) {
+      entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
+      void entry.admission.catch(() => undefined)
+    }
+  }
+  const startHandoff = (): void => {
+    checkRecipient()
+    if (entry !== undefined) waiting.delete(entry)
+    lifetime.started()
+  }
+  const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
+    entry === undefined ? write() : whileQueued(entry, write)
+  const btw =
+    routing !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
+  if (btw !== undefined) {
+    lifetime.replyOnClose(async () =>
+      (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
+    )
+  }
+  const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
+    routing === undefined
+      ? undefined
+      : turns.preparing.then<PreparedChannelHandoff | undefined>(async () => {
+          checkRecipient()
+          if (entry?.admission !== undefined) {
+            const outcome = await entry.admission
+            if (outcome !== undefined || entry.withdrawn) return undefined
+            checkRecipient()
+          }
+          if (entry?.withdrawn) return undefined
+          if (!isUserTurnCandidate(rendered)) {
+            return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
+          }
+          const target = rendered.delivery
+          const { state } = routing
+          const key = handledAttemptKey(target.id, target.attempt)
+          if (state.command(key) !== undefined) {
+            if (entry !== undefined) {
+              waiting.delete(entry)
+              releaseSlot(entry)
+            }
+            let settlement: Promise<RelaySettlement> | undefined
+            const settle = (): Promise<RelaySettlement> =>
+              (settlement ??= settleReturnedCommand(state, key, target, recipient))
+            lifetime.replyOnClose(settle)
+            return { settle }
+          }
+          const turn = routing.router.prepare(
+            rendered,
+            checkRecipient,
+            startHandoff,
+            frame,
+            guardWrite,
+          )
+          const recorded = turn.then(async (write) => {
+            if (write === undefined && entry !== undefined) {
+              waiting.delete(entry)
+              releaseSlot(entry)
+            }
+            if (write?.acceptedKind !== "command") return write
+            await state.queueCommand(key)
+            return {
+              handoff: async () => {
+                await state.startCommand(
+                  key,
+                  checkRecipient,
+                  () => {
+                    startHandoff()
+                    write.handoff()
+                  },
+                  async (start) => {
+                    await guardWrite(async () => start())
+                  },
+                )
+                return entry?.withdrawn ? ("withdrawn" as const) : undefined
+              },
+            }
+          })
+          lifetime.replyOnClose(async () => {
+            if (entry?.withdrawn) return "done"
+            const write = await turn
+            if (entry?.withdrawn) return "done"
+            if (write?.acceptedKind === "command") {
+              return settleReturnedCommand(state, key, target, recipient)
+            }
+            if (write?.acceptedKind === "plain") {
+              await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+            }
+            return "nak"
+          })
+          return recorded
+        })
+  if (prepared !== undefined) {
+    turns.preparing = prepared.then(
+      () => undefined,
+      () => undefined,
+    )
+  }
+  return { entry, prepared, startHandoff, guardWrite }
+}
+
+interface PersonTurnStepContext {
+  readonly entry: WaitingPersonDelivery | undefined
+  readonly write: PreparedChannelHandoff | undefined
+  readonly refusal: "refused" | undefined
+}
+
+type PersonTurnStep =
+  | { readonly early: ChannelDeliveryResult }
+  | {
+      readonly write: Exclude<PreparedChannelHandoff, { readonly settle: ReplyOnClose }> | undefined
+    }
+
+function personTurnStep(context: PersonTurnStepContext): PersonTurnStep {
+  const { entry, write, refusal } = context
+  if (refusal !== undefined) return { early: refusal }
+  if (entry?.withdrawn) return { early: "withdrawn" }
+  if (write !== undefined && "settle" in write) return { early: { settlement: write.settle() } }
+  return { write }
+}
+
+interface WholeBodyContext {
+  readonly input: Pick<ChannelDeliveryInput, "dispatch">
+  readonly rendered: RenderInboundResult
+  readonly raw: string
+  readonly subject: string
+  readonly recipient: string
+}
+
+async function readWholeBody(context: WholeBodyContext): Promise<RenderInboundResult> {
+  const { input, rendered, raw, subject, recipient } = context
+  return input.dispatch === undefined
+    ? rendered
+    : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
+        renderInbound(raw, recipient, subject, whole),
+      )
+}
+
+interface LegionWithdrawalContext {
+  readonly rendered: RenderInboundResult
+  readonly write: PreparedChannelHandoffOf<unknown> | undefined
+  readonly outcome: ChannelWithdrawal
+}
+
+function withdrawnPersonMessage(context: LegionWithdrawalContext): DispatchDelivery {
+  const { rendered, write, outcome } = context
+  if (write === undefined || rendered.delivery === undefined) {
+    throw new Error(
+      `the Legion inbox withdrew ${rendered.envelope?.event_id ?? "a line"}, which carries no person's message: ${outcome.reason}`,
+    )
+  }
+  return rendered.delivery
+}
+
+interface ShownTakeContext {
+  readonly input: Pick<ChannelDeliveryInput, "taken">
+  readonly rendered: RenderInboundResult
+  readonly recipient: string
+  readonly write: PreparedChannelHandoff | undefined
+  readonly outcome: Exclude<
+    Awaited<ReturnType<PreparedUserTurn["handoff"]>>,
+    ChannelWithdrawal | "withdrawn" | "refused" | { readonly settlement: Promise<MessageEnd> }
+  >
+}
+
+function recordShownTake(context: ShownTakeContext): void {
+  const { input, rendered, recipient, write, outcome } = context
+  if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
+    input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+  }
+}
+
+type ReservedDeliveryContext = Pick<PersonQueuePart, "waiting" | "releaseSlot"> & {
+  readonly entry: WaitingPersonDelivery | undefined
+  readonly run: Promise<ChannelDeliveryResult>
+}
+
+function reservedDeliveryResult(context: ReservedDeliveryContext): Promise<ChannelDeliveryResult> {
+  const { waiting, releaseSlot, entry, run } = context
+  if (entry === undefined) return run
+  const reservedEntry = entry
+  void run.then(
+    (outcome) => {
+      waiting.delete(reservedEntry)
+      releaseSlot(reservedEntry)
+      reservedEntry.result.resolve(outcome)
+    },
+    (error: unknown) => {
+      waiting.delete(reservedEntry)
+      releaseSlot(reservedEntry)
+      reservedEntry.result.reject(error)
+    },
+  )
+  return reservedEntry.result.promise
+}
+
+type WaitingMarkContext = Pick<
+  PersonQueuePart,
+  | "waiting"
+  | "stopHolds"
+  | "stopsInFlight"
+  | "namedByStops"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
+> & {
+  readonly input: Pick<ChannelDeliveryInput, "identity" | "unreadPersonMessages">
+}
+
+function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
+  const {
+    input,
+    waiting,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+  } = context
+  const captured: WaitingPersonDelivery[] = []
+  const attemptsAtPress = new Map(attempts)
+  const hold = Promise.withResolvers<void>()
+  for (const entry of waiting) {
+    if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
+    entry.marks ??= new Set()
+    entry.marks.add(hold.promise)
+    captured.push(entry)
+  }
+  if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
+  stopsInFlight.add(hold.promise)
+  return {
+    ids() {
+      return Promise.resolve(
+        captured
+          .filter(
+            (entry) =>
+              entry.admitted && waiting.has(entry) && !entry.withdrawn && entry.lifetime.isOpen(),
+          )
+          .map((entry) => entry.messageId),
+      )
+    },
+    finish(stopped) {
+      const open: WaitingPersonDelivery[] = []
+      for (const entry of captured) {
+        if (
+          !entry.marks?.delete(hold.promise) ||
+          stopped === undefined ||
+          entry.withdrawn ||
+          entry.full ||
+          !waiting.has(entry) ||
+          !entry.lifetime.isOpen()
+        ) {
+          continue
+        }
+        open.push(entry)
+      }
+      const named = new Set(stopped)
+      const taken: WaitingPersonDelivery[] = []
+      for (const entry of [
+        ...open.filter(({ admitted }) => admitted),
+        ...open.filter(({ admitted }) => !admitted),
+      ]) {
+        if (
+          !entry.admitted &&
+          !named.has(entry.messageId) &&
+          named.size >= WITHDRAWABLE_MESSAGE_LIMIT
+        ) {
+          entry.full = true
+          entry.overflow.resolve()
+          continue
+        }
+        named.add(entry.messageId)
+        entry.withdrawn = true
+        waiting.delete(entry)
+        releaseSlot(entry)
+        entry.lifetime.started()
+        entry.result.resolve("withdrawn")
+        taken.push(entry)
+      }
+      const stoppedAttempts: [string, number][] = (stopped ?? []).flatMap((id) => {
+        const attempt = attemptsAtPress.get(id)
+        return attempt === undefined ? [] : [[id, attempt]]
+      })
+      for (const [id, attempt] of stoppedAttempts) {
+        rememberAttempt(namedByStops, id, attempt, WITHDRAWABLE_MESSAGE_LIMIT)
+      }
+      for (const [id, attempt] of [
+        ...stoppedAttempts,
+        ...taken.map(({ messageId, attempt }): [string, number] => [messageId, attempt]),
+      ]) {
+        rememberAttempt(withdrawnByStops, id, attempt, STOP_WITHDRAWN_IDS_MAX)
+      }
+      stopHolds.delete(hold.promise)
+      stopsInFlight.delete(hold.promise)
+      hold.resolve()
+      return taken.map(({ messageId }) => messageId)
+    },
+  }
+}
+
+export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliveryPath {
+  const deliveryQueuePart = installDeliveryQueue(input)
+  const { vars } = deliveryQueuePart
+  const personQueuePart = installPersonQueue()
+  const personRepliesPart = installPersonReplies(input, personQueuePart)
+  const { inbox, queued, list, notification, passOverLateBtw, bridgeWithdrew } = {
+    ...deliveryQueuePart,
+    ...personRepliesPart,
+  }
+  return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
-      if (rendered.skip) return tail.then(() => false)
-      if (rendered.rejectedDelivery !== undefined) {
-        const rejected = rendered.rejectedDelivery
-        input.stderr(
-          `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
-        )
-        lifetime.started()
-        return input
-          .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
-          .then(
-            () => false,
-            (error: unknown) => {
-              input.stderr(
-                error instanceof DispatchWriteLandedError
-                  ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
-                  : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
-              )
-              return false
-            },
-          )
-      }
-      if (rendered.malformedDelivery === true) {
-        input.stderr(
-          "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
-        )
-        return tail.then(() => false)
-      }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
+      if (rendered.skip) return vars.tail.then(() => false)
+      const malformed = refuseMalformedDelivery({ input, vars, rendered, lifetime, recipient })
+      if (malformed !== undefined) return malformed
+      if (late === true && passOverLateBtw(rendered))
+        return vars.tail.then(() => "passed over" as const)
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -831,139 +2015,29 @@ export function createChannelDelivery(input: {
         if (!lifetime.isOpen()) throw new ClosedRelayError()
         checkSession()
       }
-      const routing = rendered.delivery === undefined ? undefined : input.routing?.()
-      const candidate =
-        input.bridgeQueue === true || input.unreadPersonMessages !== undefined
-          ? routing?.router.withdrawalCandidate?.(rendered)
-          : undefined
-      let entry: WaitingPersonDelivery | undefined
-      if (candidate !== undefined) {
-        let reserved = 0
-        for (const other of reservations) {
-          if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
-        }
-        if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
-          lifetime.started()
-          return refuseFull(candidate, recipient)
-        }
-        entry = {
-          recipient,
-          messageId: candidate.id,
-          lifetime,
-          result: Promise.withResolvers<ChannelDeliveryResult>(),
-          admitted: input.unreadPersonMessages === undefined,
-          withdrawn: false,
-        }
-        waiting.add(entry)
-        reservations.add(entry)
-        if (input.unreadPersonMessages !== undefined) {
-          entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
-          void entry.admission.catch(() => undefined)
-        }
-      }
-      const startHandoff = (): void => {
-        checkRecipient()
-        if (entry !== undefined) waiting.delete(entry)
-        lifetime.started()
-      }
-      const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
-        entry === undefined ? write() : whileQueued(entry, write)
-      const btw =
-        routing !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
-      if (btw !== undefined) {
-        lifetime.replyOnClose(async () =>
-          (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
-        )
-      }
-      const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
-        routing === undefined
-          ? undefined
-          : preparing.then<PreparedChannelHandoff | undefined>(async () => {
-              checkRecipient()
-              if (entry?.admission !== undefined) {
-                const outcome = await entry.admission
-                if (outcome !== undefined) return undefined
-              }
-              if (entry?.withdrawn) return undefined
-              if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
-              }
-              const target = rendered.delivery
-              const { state } = routing
-              const key = handledAttemptKey(target.id, target.attempt)
-              if (state.command(key) !== undefined) {
-                if (entry !== undefined) {
-                  waiting.delete(entry)
-                  releaseSlot(entry)
-                }
-                let settlement: Promise<RelaySettlement> | undefined
-                const settle = (): Promise<RelaySettlement> =>
-                  (settlement ??= settleReturnedCommand(state, key, target, recipient))
-                lifetime.replyOnClose(settle)
-                return { settle }
-              }
-              const turn = routing.router.prepare(
-                rendered,
-                checkRecipient,
-                startHandoff,
-                frame,
-                guardWrite,
-              )
-              const recorded = turn.then(async (write) => {
-                if (write === undefined && entry !== undefined) {
-                  waiting.delete(entry)
-                  releaseSlot(entry)
-                }
-                if (write?.acceptedKind !== "command") return write
-                await state.queueCommand(key)
-                return {
-                  handoff: async () => {
-                    await state.startCommand(
-                      key,
-                      checkRecipient,
-                      () => {
-                        startHandoff()
-                        write.handoff()
-                      },
-                      async (start) => {
-                        await guardWrite(async () => start())
-                      },
-                    )
-                    return entry?.withdrawn ? ("withdrawn" as const) : undefined
-                  },
-                }
-              })
-              lifetime.replyOnClose(async () => {
-                if (entry?.withdrawn) return "done"
-                const write = await turn
-                if (entry?.withdrawn) return "done"
-                if (write?.acceptedKind === "command") {
-                  return settleReturnedCommand(state, key, target, recipient)
-                }
-                if (write?.acceptedKind === "plain") {
-                  await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
-                }
-                return "nak"
-              })
-              return recorded
-            })
-      if (prepared !== undefined) {
-        preparing = prepared.then(
-          () => undefined,
-          () => undefined,
-        )
-      }
+      const person = startPersonDelivery({
+        ...personQueuePart,
+        ...personRepliesPart,
+        input,
+        rendered,
+        lifetime,
+        recipient,
+        frame,
+        checkRecipient,
+      })
+      if ("early" in person) return person.early
+      const { entry, prepared, startHandoff, guardWrite } = person
       const run = queued<ChannelDeliveryResult>(async () => {
-        const write = prepared === undefined ? undefined : await prepared
-        if (entry?.admission !== undefined) {
-          const outcome = await entry.admission
-          if (outcome !== undefined) return outcome
-        }
-        if (entry?.withdrawn) return "withdrawn"
-        if (write !== undefined && "settle" in write) return { settlement: write.settle() }
+        const turn = prepared === undefined ? undefined : await prepared
+        const refusal = entry?.admission === undefined ? undefined : await entry.admission
+        const step = personTurnStep({ entry, write: turn, refusal })
+        if ("early" in step) return step.early
+        const { write } = step
         checkRecipient()
         const shown =
-          write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
+          write === undefined
+            ? await readWholeBody({ input, rendered, raw, subject, recipient })
+            : rendered
         const outcome =
           write === undefined
             ? await guardWrite(async () => {
@@ -972,92 +2046,48 @@ export function createChannelDelivery(input: {
                 const card = notification(shown, shown.content)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
-                  : input.notifier.notification(card, deliveryKey)
+                  : input.notifier.notification(card, deliveryKey, () => {
+                      try {
+                        checkRecipient()
+                      } catch (error) {
+                        lifetime.notWritten?.()
+                        throw error
+                      }
+                    })
               })
             : await write.handoff()
-        if (typeof outcome === "object") {
-          if (write === undefined || rendered.delivery === undefined) {
-            throw new Error(
-              `the Legion inbox withdrew ${rendered.envelope?.event_id ?? "a line"}, which carries no person's message: ${outcome.reason}`,
-            )
+        if (typeof outcome === "object" && "settlement" in outcome) {
+          return {
+            waits: true,
+            ...("receipt" in outcome && outcome.receipt !== undefined
+              ? { receipt: outcome.receipt }
+              : {}),
+            settlement: outcome.settlement.then((end) => {
+              if (end === "withdrawn") return end
+              recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
+              list(rendered)
+              return true
+            }),
           }
-          return await bridgeWithdrew(rendered.delivery, recipient, outcome.reason)
+        }
+        if (typeof outcome === "object" && "outcome" in outcome) {
+          const withdrawn = withdrawnPersonMessage({ rendered, write, outcome })
+          return await bridgeWithdrew(withdrawn, recipient, outcome.reason)
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
+        const pending =
+          typeof outcome === "object" && "receipt" in outcome ? outcome.receipt : undefined
+        const takenOutcome = outcome === "taken" || pending !== undefined ? "taken" : outcome
         checkSession()
-        if (
-          write === undefined &&
-          outcome === "taken" &&
-          rendered.delivery?.resource === "message"
-        ) {
-          input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
-        }
+        recordShownTake({ input, rendered, recipient, write, outcome: takenOutcome })
         list(rendered)
+        if (pending !== undefined) return { receipt: pending }
         return true
       })
-      if (entry === undefined) return run
-      const reservedEntry = entry
-      void run.then(
-        (outcome) => {
-          waiting.delete(reservedEntry)
-          releaseSlot(reservedEntry)
-          reservedEntry.result.resolve(outcome)
-        },
-        (error: unknown) => {
-          waiting.delete(reservedEntry)
-          releaseSlot(reservedEntry)
-          reservedEntry.result.reject(error)
-        },
-      )
-      return reservedEntry.result.promise
+      return reservedDeliveryResult({ ...personQueuePart, entry, run })
     },
     markWaitingPersonMessages() {
-      const captured: WaitingPersonDelivery[] = []
-      const hold = Promise.withResolvers<void>()
-      for (const entry of waiting) {
-        if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
-        entry.marks ??= new Set()
-        entry.marks.add(hold.promise)
-        captured.push(entry)
-      }
-      if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
-      stopsInFlight.add(hold.promise)
-      return {
-        async ids() {
-          await Promise.allSettled(captured.map((entry) => entry.admission))
-          return captured
-            .filter((entry) => entry.admitted && !entry.withdrawn && entry.lifetime.isOpen())
-            .map((entry) => entry.messageId)
-        },
-        finish(stopped) {
-          const withdrawn: string[] = []
-          for (const entry of captured) {
-            if (
-              !entry.marks?.delete(hold.promise) ||
-              stopped === undefined ||
-              !entry.admitted ||
-              entry.withdrawn ||
-              !waiting.has(entry) ||
-              !entry.lifetime.isOpen()
-            ) {
-              continue
-            }
-            entry.withdrawn = true
-            waiting.delete(entry)
-            releaseSlot(entry)
-            entry.lifetime.started()
-            entry.result.resolve("withdrawn")
-            withdrawn.push(entry.messageId)
-          }
-          for (const id of stopped ?? []) {
-            rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
-          }
-          stopHolds.delete(hold.promise)
-          stopsInFlight.delete(hold.promise)
-          hold.resolve()
-          return withdrawn
-        },
-      }
+      return markWaitingMessages({ ...personQueuePart, input })
     },
     notice(content, addressed) {
       return queued(async () => {
@@ -1074,6 +2104,16 @@ export function createChannelDelivery(input: {
         }
       })
     },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
+        }
+      })
+    },
     inbox() {
       return [...inbox]
     },
@@ -1081,6 +2121,7 @@ export function createChannelDelivery(input: {
 }
 
 const REDIAL_FLUSH_RETRY_MS = 250
+const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
@@ -1163,33 +2204,112 @@ async function flushThroughRedials(
   }
 }
 
-export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
-  const { identity } = options
-  let directSubject = legacyAgentSubject(identity.id)
-  let connection = options.connection
-  let followSession = options.followSession
-  let connectionLost: LostConnection | undefined
-  let reopening = false
-  const lostConnections = new WeakSet<ChannelConnection>()
-  const watchedConnections = new WeakSet<ChannelConnection>()
-  let routing: UserTurnRouting | undefined
+interface ChannelSessionStateOf<Routing> {
+  directSubject: LegacyAgentSubject
+  connection: ChannelConnection
+  followSession: (() => Promise<void>) | undefined
+  connectionLost: LostConnection | undefined
+  routing: Routing | undefined
+  heldRole: string | undefined
+  shuttingDown: boolean
+  registryWrites: Promise<unknown>
+  stateWriter: ReplayStateWriter | undefined
+  handoffDeliveryPending: boolean
+  relay: Relay | undefined
+  shortRegistryKeys: Map<string, string> | undefined
+  roleTransferFrom: string | undefined
+  regained: RoleRegainHook | undefined
+  roleTransferFailureReported: boolean
+  registrationFailed: boolean
+}
+
+type ChannelSessionState = ChannelSessionStateOf<UserTurnRouting>
+
+function newChannelSessionState(
+  initial: Pick<
+    ChannelSessionState,
+    "directSubject" | "connection" | "followSession" | "shuttingDown"
+  >,
+): ChannelSessionState {
+  return {
+    directSubject: initial.directSubject,
+    connection: initial.connection,
+    followSession: initial.followSession,
+    connectionLost: undefined,
+    routing: undefined,
+    heldRole: undefined,
+    shuttingDown: initial.shuttingDown,
+    registryWrites: Promise.resolve(),
+    stateWriter: undefined,
+    handoffDeliveryPending: false,
+    relay: undefined,
+    shortRegistryKeys: undefined,
+    roleTransferFrom: undefined,
+    regained: undefined,
+    roleTransferFailureReported: false,
+    registrationFailed: false,
+  }
+}
+
+interface ChannelSessionLaterOf<Turns> {
+  closingRelays: Map<string, { readonly closed: Promise<void>; readonly turns: Turns | undefined }>
+  openRelay: (
+    sessionID: string,
+    state: ReplayStateWriter,
+    restored: ConsumerDeliverySnapshot | undefined,
+  ) => void
+  registrations: RegistrationLane<SubscribeResult | undefined>
+  heartbeat: (fromRetry?: boolean) => Promise<void>
+}
+
+type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
+
+interface DispatchRepliesContext {
+  readonly identity: Pick<SessionIdentity, "id" | "directory">
+  readonly options: Pick<DispatchSessionOptions, "userAgent" | "configFile">
+}
+
+function dispatchReplies(context: DispatchRepliesContext) {
+  const { identity, options } = context
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
     postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
-  const userTopics = new Set<string>()
-  let heldRole: string | undefined
-  let shuttingDown = options.startSignal?.aborted === true
-  options.startSignal?.addEventListener(
-    "abort",
-    () => {
-      shuttingDown = true
-    },
-    { once: true },
-  )
-  let shutdownStarted = false
-  const sessionStderr = gatedStderr(() => shuttingDown)
+  const deliveryReply: ChannelReply = (target, result, recipient) =>
+    postDispatchReply(
+      { id: recipient, directory: identity.directory },
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      recipient,
+    )
+  return { reply, deliveryReply }
+}
+
+interface ClaudeStopOption {
+  readonly claudeStop?: ClaudeStopHost
+}
+
+export type ChannelSessionOptions = DispatchSessionOptions & ClaudeStopOption
+
+interface TerminalModContext {
+  readonly options: ClaudeStopOption
+}
+
+function terminalModOf(context: TerminalModContext): ModStopSession | undefined {
+  const { options } = context
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  return terminalMod
+}
+
+interface PersonTurnSetupContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+  readonly sessionStderr: (line: string) => void
+}
+
+function personTurnSetup(context: PersonTurnSetupContext) {
+  const { options, sessionStderr } = context
   const landing = pendingWrites()
   const routers = new Set<UserTurnRouting["router"]>()
   const taken = (take: TakenMessage): Promise<void> =>
@@ -1198,29 +2318,40 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  const delivery = createChannelDelivery({
-    identity,
-    notifier: options.notifier,
-    taken,
-    reply: (target, result, recipient) =>
-      postDispatchReply(
-        { id: recipient, directory: identity.directory },
-        options.configFile,
-        target,
-        result,
-        userAgent,
-        recipient,
-      ),
-    routing: () => routing,
-    deliveryWritten: options.deliveryWritten,
-    dispatch: options.dispatch,
+  return { landing, routers, taken }
+}
+
+type PersonTurnSetup = ReturnType<typeof personTurnSetup>
+
+interface PersonStopInputContext {
+  readonly options: ClaudeStopOption
+  readonly terminalMod: ModStopSession | undefined
+}
+
+function personStopInput(
+  context: PersonStopInputContext,
+): Pick<ChannelDeliveryInput, "bridgeQueue" | "unreadPersonMessages"> {
+  const { options, terminalMod } = context
+  return {
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
-      : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
-    stderr: sessionStderr,
-    stopping: () => shuttingDown,
-  })
+      : {
+          unreadPersonMessages: async (timeoutMs) =>
+            (await terminalMod.stopState(timeoutMs)).unread,
+        }),
+  }
+}
+
+interface TurnStopContext {
+  readonly options: ClaudeStopOption
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly delivery: Pick<ChannelDeliveryPath, "markWaitingPersonMessages">
+  readonly sessionStderr: (line: string) => void
+}
+
+function startTurnStop(context: TurnStopContext) {
+  const { options, identity, delivery, sessionStderr } = context
   const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
   const turnStop =
     options.claudeStop === undefined
@@ -1232,17 +2363,105 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           log: sessionStderr,
           signal: turnStopLifetime?.signal,
         })
-  const showNotice = (content: string, addressed?: string): Promise<void> =>
-    shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
-  const handoffFile =
-    options.handoffPid === undefined
-      ? undefined
-      : sessionHandoffFile(options.stateDirectory, options.handoffPid)
+  return { turnStopLifetime, turnStop }
+}
 
-  let registryWrites: Promise<unknown> = Promise.resolve()
+export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSession> = {
+  terminalMod: terminalModOf,
+  stopInput: personStopInput,
+  start: startTurnStop,
+}
+
+interface HandoffFileContext {
+  readonly options: Pick<DispatchSessionOptions, "handoffPid" | "stateDirectory">
+}
+
+function handoffFileOf(context: HandoffFileContext): string | undefined {
+  const { options } = context
+  return options.handoffPid === undefined
+    ? undefined
+    : sessionHandoffFile(options.stateDirectory, options.handoffPid)
+}
+
+function installChannelSetup<Host extends object, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  later: ChannelSessionLater,
+  turnStopParts: ChannelTurnStopParts<Host, Mod> | undefined,
+) {
+  const openRelay: ChannelSessionLater["openRelay"] = (...args) => later.openRelay(...args)
+  const { identity } = options
+  const directSubject = legacyAgentSubject(identity.id)
+  const connection = options.connection
+  const followSession = options.followSession
+  const lostConnections = new WeakSet<ChannelConnection>()
+  const watchedConnections = new WeakSet<ChannelConnection>()
+  const { reply, deliveryReply } = dispatchReplies({ identity, options })
+  const userTopics = new Set<string>()
+  const vars = newChannelSessionState({
+    directSubject,
+    connection,
+    followSession,
+    shuttingDown: options.startSignal?.aborted === true,
+  })
+  options.startSignal?.addEventListener(
+    "abort",
+    () => {
+      vars.shuttingDown = true
+    },
+    { once: true },
+  )
+  const sessionStderr = gatedStderr(() => vars.shuttingDown)
+  const terminalMod = turnStopParts?.terminalMod({ options })
+  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
+  const delivery = createChannelDelivery({
+    identity,
+    notifier: options.notifier,
+    taken,
+    reply: deliveryReply,
+    tell: (notice, addressed) => tell(notice, addressed),
+    routing: () => vars.routing,
+    deliveryWritten: options.deliveryWritten,
+    dispatch: options.dispatch,
+    ...(turnStopParts === undefined
+      ? { bridgeQueue: false }
+      : turnStopParts.stopInput({ options, terminalMod })),
+    stderr: sessionStderr,
+    stopping: () => vars.shuttingDown,
+  })
+  const { turnStopLifetime, turnStop } = turnStopParts?.start({
+    options,
+    identity,
+    delivery,
+    sessionStderr,
+  }) ?? { turnStopLifetime: undefined, turnStop: undefined }
+  const showNotice = (content: string, addressed?: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const noticeOnceRead = async (notice: string, addressed: string): Promise<void> => {
+    for (;;) {
+      try {
+        return await delivery.notice(notice, addressed)
+      } catch (error) {
+        if (!(error instanceof StartupDeferral)) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
+    }
+  }
+  const tell: TellSession = (notice, addressed) => {
+    if (vars.shuttingDown || addressed !== identity.id) return
+    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
+    telling.catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
+      )
+    })
+  }
+  const showStatus = (content: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
+  const handoffFile = handoffFileOf({ options })
+
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
-    const result = registryWrites.then(() => write())
-    registryWrites = result.catch(() => undefined)
+    const result = vars.registryWrites.then(() => write())
+    vars.registryWrites = result.catch(() => undefined)
     return result
   }
 
@@ -1255,7 +2474,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     settleFor = settleMs,
     timeoutMs?: number,
   ): Promise<void> => {
-    await registrations.deregister(
+    await later.registrations.deregister(
       sessionID,
       () =>
         options.client.unregisterSession({
@@ -1278,14 +2497,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  let stateWriter: ReplayStateWriter | undefined
-
-  let handoffDeliveryPending = false
-
   const ledger: DeliveryLedger = createDeliveryLedger({
     host: {
-      sessionID: () => (shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
-      followedSubjects: () => replayFollowedSubjects(directSubject, userTopics),
+      sessionID: () => (vars.shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
+      followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
       showFailureNotice: (addressed, notice) =>
         showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
       failureNoticeFailed: (notice, error) => {
@@ -1298,7 +2513,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
         )
       },
-      write: (change) => stateWriter?.ledger(change.snapshot()),
+      write: (change) => vars.stateWriter?.ledger(change.snapshot()),
     },
   })
 
@@ -1312,24 +2527,68 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return { ledger: [] }
     })
     ledger.restore(snapshot)
-    stateWriter = replayStateWriter(file, snapshot)
-    openRelay(sessionId, stateWriter, snapshot.consumer)
+    vars.stateWriter = replayStateWriter(file, snapshot)
+    openRelay(sessionId, vars.stateWriter, snapshot.consumer)
     ledgerBound = sessionId
     return rememberedTopics(snapshot.state?.topics)
   }
 
+  return {
+    vars,
+    identity,
+    lostConnections,
+    watchedConnections,
+    reply,
+    userTopics,
+    sessionStderr,
+    landing,
+    routers,
+    taken,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    showNotice,
+    tell,
+    showStatus,
+    handoffFile,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    dedupe,
+    tellGapNotice,
+    ledger,
+    restoreDelivery,
+  }
+}
+
+type ChannelSetupPart = ReturnType<typeof installChannelSetup>
+
+type TurnRestoreScope = Pick<PersonTurnSetup, "routers" | "taken"> & {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly reply: UserTurnRouterOptions["reply"]
+  readonly tell: TellSession
+  readonly sessionStderr: (line: string) => void
+}
+
+function installTurnRestore(
+  options: DispatchSessionOptions,
+  scope: TurnRestoreScope,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const { identity, reply, tell, sessionStderr, routers, taken } = scope
   const restoreTurns = async (): Promise<void> => {
-    routing = undefined
+    vars.routing = undefined
     const build = options.router
     if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
-      const router = build(state, reply, taken)
+      const router = build(state, reply, taken, tell)
       routers.add(router)
       return { router, state }
     }
-    const closing = closingRelays.get(identity.id)?.turns
+    const closing = later.closingRelays.get(identity.id)?.turns
     if (closing !== undefined) {
-      routing = route(closing)
+      vars.routing = route(closing)
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1343,38 +2602,126 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    routing = route(userTurnState(file, restored))
+    vars.routing = route(userTurnState(file, restored))
   }
 
-  interface RelayHandoff {
-    readonly frame: ConsumerFrame
-    readonly claim: DeliveryClaim
-    handed: boolean
-    replyOnClose: ReplyOnClose | undefined
-    closing?: Promise<void>
-  }
+  return { restoreTurns }
+}
 
-  interface Relay {
-    readonly sessionID: string
-    readonly delivery: ConsumerDelivery
-    readonly handoffs: Set<RelayHandoff>
-    readonly state: ReplayStateWriter
-    subscription: ChannelTopicSubscription | undefined
-    stopped: { readonly error: unknown } | undefined
+type TurnRestorePart = ReturnType<typeof installTurnRestore>
+
+interface RelayHandoff {
+  readonly frame: ConsumerFrame
+  readonly claim: DeliveryClaim
+  handed: boolean
+  waits: boolean
+  replyOnClose: ReplyOnClose | undefined
+  closing?: Promise<void>
+}
+
+interface Relay {
+  readonly sessionID: string
+  readonly delivery: ConsumerDelivery
+  readonly handoffs: Set<RelayHandoff>
+  readonly state: ReplayStateWriter
+  subscription: ChannelTopicSubscription | undefined
+  stopped: { readonly error: unknown } | undefined
+}
+
+interface TurnRoutingContext {
+  readonly vars: Pick<ChannelSessionState, "routing">
+}
+
+function routedTurnState(context: TurnRoutingContext): UserTurnState | undefined {
+  const { vars } = context
+  return vars.routing?.state
+}
+
+interface HeldRolesContext {
+  readonly vars: Pick<ChannelSessionState, "heldRole">
+}
+
+function heldRoles(context: HeldRolesContext): readonly string[] {
+  const { vars } = context
+  return vars.heldRole === undefined ? [] : [vars.heldRole]
+}
+
+interface TitleStampContext {
+  readonly options: Pick<DispatchSessionOptions, "stampTitle">
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly sessionStderr: (line: string) => void
+}
+
+function sessionTitleStamp(context: TitleStampContext): (title: string) => void {
+  const { options, identity, sessionStderr } = context
+  let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
+  let stampFailureReported = false
+  return (title) => {
+    if (
+      options.stampTitle !== undefined &&
+      title !== "" &&
+      (stampedTitle?.sessionID !== identity.id || stampedTitle.title !== title)
+    ) {
+      try {
+        options.stampTitle(identity.id, title)
+        stampedTitle = { sessionID: identity.id, title }
+        stampFailureReported = false
+      } catch (error) {
+        if (!stampFailureReported) {
+          stampFailureReported = true
+          sessionStderr(
+            `envoy-channel: could not write the session title for the dispatch command (${messageFor(error)}); retrying every heartbeat, and the command names this session by its id\n`,
+          )
+        }
+      }
+    }
   }
-  let relay: Relay | undefined
+}
+
+interface TitleReadContext {
+  readonly options: Pick<DispatchSessionOptions, "title">
+  readonly identity: Pick<SessionIdentity, "id">
+}
+
+function sessionTitleOf(context: TitleReadContext): string {
+  const { options, identity } = context
+  return options.title?.(identity.id) ?? ""
+}
+
+function installRelay(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const {
+    identity,
+    userTopics,
+    sessionStderr,
+    delivery,
+    showNotice,
+    showStatus,
+    serialized,
+    dedupe,
+    tellGapNotice,
+    ledger,
+    restoreDelivery,
+  } = scope
+  const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
+
   const closingRelays = new Map<
     string,
     { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
   >()
+  later.closingRelays = closingRelays
   const relayOpen = (owner: Relay): boolean =>
-    !shuttingDown && relay === owner && owner.sessionID === identity.id
-  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch")
+    !vars.shuttingDown && vars.relay === owner && owner.sessionID === identity.id
+  const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
-      relay: relay?.sessionID === identity.id ? relay.delivery : undefined,
+      relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
       followedChanged: (closed) => ledger.followedChanged(closed),
@@ -1385,14 +2732,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     handoff: RelayHandoff,
     refusal: CloseRefusal,
   ): Promise<void> | undefined => {
-    if (!handoff.handed) handoff.claim.release()
-    if (handoff.replyOnClose === undefined) {
+    const giveBack = (): void => {
+      handoff.claim.release()
       handoff.frame.nak(refusal)
+    }
+    if (handoff.replyOnClose === undefined) {
+      giveBack()
       return undefined
     }
+    if (!handoff.handed || handoff.waits) handoff.claim.release()
     handoff.closing ??= handoff
       .replyOnClose()
-      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
+      .then((answer) => (answer === "nak" ? giveBack() : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -1412,9 +2763,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       frame.done()
       return
     }
-    const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
+    const handoff: RelayHandoff = {
+      frame,
+      claim,
+      handed: false,
+      waits: false,
+      replyOnClose: undefined,
+    }
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
+    let receiptPromise: Promise<void> | undefined
     try {
       const queued = delivery.enqueue(
         {
@@ -1430,6 +2788,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             handoff.handed = true
             handoff.replyOnClose = undefined
           },
+          notWritten: () => {
+            handoff.handed = false
+          },
           replyOnClose: (reply) => {
             handoff.replyOnClose = reply
           },
@@ -1437,13 +2798,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       )
       frame.release()
       const result = await queued
-      outcome = typeof result === "object" ? await result.settlement : result
+      if (typeof result !== "object") outcome = result
+      else if ("settlement" in result) {
+        handoff.waits = result.waits === true
+        if (handoff.waits && !relayOpen(owner)) {
+          await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        outcome = await result.settlement
+        receiptPromise = outcome === true ? result.receipt?.() : undefined
+      } else {
+        receiptPromise = result.receipt
+        outcome = true
+      }
     } catch (error) {
       if (error instanceof ClosedRelayError) {
         await finishClosedHandoff(handoff, closedRelayRefusal())
         return
       }
       claim.release()
+      if (error instanceof StartupDeferral) {
+        frame.nak("startup_deferral")
+        return
+      }
       throw error
     } finally {
       owner.handoffs.delete(handoff)
@@ -1461,6 +2838,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         frame.nak(closedRelayRefusal())
       else frame.done()
       return
+    }
+    if (receiptPromise !== undefined) {
+      try {
+        await receiptPromise
+      } catch {
+        claim.release()
+        frame.nak("other")
+        return
+      }
     }
     if (identityOf !== undefined) await ledger.recordDeliveredFor(owner.sessionID, identityOf)
     claim.settle()
@@ -1486,9 +2872,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           )
         },
       },
-      publish: (reply, body) => connection.publish(reply, encoder.encode(body)),
+      publish: (reply, body) => vars.connection.publish(reply, encoder.encode(body)),
       persist: (snapshot) => {
-        if (relay !== owner) return false
+        if (vars.relay !== owner) return false
         state.consumer(snapshot).catch((error: unknown) => {
           sessionStderr(
             `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
@@ -1506,16 +2892,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       subscription: undefined,
       stopped: undefined,
     }
-    relay = owner
+    vars.relay = owner
     subscribeRelay(owner)
   }
+  later.openRelay = openRelay
 
   const subscribeRelay = (owner: Relay): void => {
-    if (connection.isClosed()) {
+    if (vars.connection.isClosed()) {
       owner.subscription = undefined
       return
     }
-    const subscription = connection.subscribe(owner.delivery.subject)
+    const subscription = vars.connection.subscribe(owner.delivery.subject)
     owner.subscription = subscription
     owner.stopped = undefined
     void pumpRelay(owner, subscription)
@@ -1533,18 +2920,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (owner.subscription !== subscription) return
       owner.subscription = undefined
       owner.stopped = { error }
-      if (shuttingDown || relay !== owner) return
+      if (vars.shuttingDown || vars.relay !== owner) return
       registrations.register().catch(() => {
-        registrationFailed = true
+        vars.registrationFailed = true
       })
     }
   }
 
   const resubscribeRelay = async (): Promise<void> => {
-    const owner = relay
+    const owner = vars.relay
     const previous = owner?.stopped
     if (owner === undefined || previous === undefined || owner.sessionID !== identity.id) return
-    if (connectionLost !== undefined || connection.isClosed()) return
+    if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
     try {
       subscribeRelay(owner)
     } catch (error) {
@@ -1553,7 +2940,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     const taken = owner.subscription
     const confirmed = await withTimeout(
-      connection.flush(),
+      vars.connection.flush(),
       options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
       "flushing NATS",
     ).then(
@@ -1561,7 +2948,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       () => false,
     )
     await nextTurn()
-    if (relay !== owner || owner.subscription !== taken) return
+    if (vars.relay !== owner || owner.subscription !== taken) return
     if (!confirmed) {
       taken?.unsubscribe()
       owner.subscription = undefined
@@ -1572,10 +2959,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   function closeRelay(): void {
-    const owner = relay
+    const owner = vars.relay
     if (owner === undefined) return
     const refusal = closedRelayRefusal()
-    relay = undefined
+    vars.relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
@@ -1592,7 +2979,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       owner.delivery.close(refusal)
       return previous?.closed
     })
-    closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
+    closingRelays.set(owner.sessionID, { closed, turns: routedTurnState({ vars }) })
     void closed.then(() => {
       if (closingRelays.get(owner.sessionID)?.closed !== closed) return
       closingRelays.delete(owner.sessionID)
@@ -1601,10 +2988,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const renewRelayEpoch = (): void => {
-    if (shuttingDown || relay === undefined) return
-    relay.delivery.beginEpoch()
+    if (vars.shuttingDown || vars.relay === undefined) return
+    vars.relay.delivery.beginEpoch()
     registrations.register().catch((error: unknown) => {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       sessionStderr(
         `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
@@ -1612,12 +2999,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
-    if (sessionID !== identity.id || relay !== asked) return
+    if (sessionID !== identity.id || vars.relay !== asked) return
     asked.delivery.answered(result.delivery)
   }
 
-  const followedTopics: ChannelTopics = createChannelTopics(() => connection)
-  let shortRegistryKeys: Map<string, string> | undefined
+  const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
@@ -1635,13 +3021,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
     if (topics.length > 0) followedTopics.unfollow(topics)
-    if (topics.length > 0 && relay?.sessionID === identity.id) {
-      relay.delivery.setFollowed(
-        registrationTopics(
-          directSubject,
-          followedTopics.topics(),
-          heldRole === undefined ? [] : [heldRole],
-        ),
+    if (topics.length > 0 && vars.relay?.sessionID === identity.id) {
+      vars.relay.delivery.setFollowed(
+        registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
       )
     }
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
@@ -1663,7 +3045,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
       return
     }
-    const observed = shortRegistryKeys
+    const observed = vars.shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
@@ -1678,12 +3060,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     await ledger.released(topics, settledShortKeys)
   }
 
-  const inboundOutage = inboundUnavailable(
+  const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
+      const text = inboundUnavailableNoticeText(outage, retrying)
+      const shown = wakes ? showNotice(text) : showStatus(text)
+      shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -1691,15 +3075,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     {
       restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+        const text = inboundRestoredNoticeText(kind)
+        const shown = wakes ? showNotice(text) : showStatus(text)
+        shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
           )
         })
       },
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown,
     },
   )
   options.reportOutagesTo?.(inboundOutage)
@@ -1720,19 +3106,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       void heartbeat(true)
     },
   })
+  later.registrations = registrations
 
-  let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
-  let stampFailureReported = false
+  const stampSessionTitle = sessionTitleStamp({ options, identity, sessionStderr })
 
   const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
-    if (shuttingDown) return
-    if (handoffDeliveryPending && connectionLost === undefined) {
-      await followSession?.()
-      if (shuttingDown) return
+    if (vars.shuttingDown) return
+    if (vars.handoffDeliveryPending && vars.connectionLost === undefined) {
+      await vars.followSession?.()
+      if (vars.shuttingDown) return
       await restoreDelivery()
-      handoffDeliveryPending = false
+      vars.handoffDeliveryPending = false
       await withTimeout(
-        connection.flush(),
+        vars.connection.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       ).catch((error: unknown) => {
@@ -1740,43 +3126,27 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription of ${identity.id} — ${natsFailureReason(error)}\n`,
         )
       })
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
     }
-    const title = options.title?.(identity.id) ?? ""
-    if (
-      options.stampTitle !== undefined &&
-      title !== "" &&
-      (stampedTitle?.sessionID !== identity.id || stampedTitle.title !== title)
-    ) {
-      try {
-        options.stampTitle(identity.id, title)
-        stampedTitle = { sessionID: identity.id, title }
-        stampFailureReported = false
-      } catch (error) {
-        if (!stampFailureReported) {
-          stampFailureReported = true
-          sessionStderr(
-            `envoy-channel: could not write the session title for the dispatch command (${messageFor(error)}); retrying every heartbeat, and the command names this session by its id\n`,
-          )
-        }
-      }
-    }
+    const title = sessionTitleOf({ options, identity })
+    stampSessionTitle(title)
     const sessionID = identity.id
-    const lost = connectionLost
-    const stopped = relay?.stopped
+    const lost = vars.connectionLost
+    const stopped = vars.relay?.stopped
     const relayMissing =
       lost !== undefined
         ? lostConnectionReason(lost)
         : stopped === undefined
           ? undefined
           : natsFailureReason(stopped.error)
-    const asking = relayMissing === undefined && relay?.sessionID === sessionID ? relay : undefined
+    const asking =
+      relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
     return registerWithRelay({
       relay: asking?.delivery,
       ...(relayMissing === undefined ? {} : { relayMissing }),
-      ownAgentSubject: directSubject,
+      ownAgentSubject: vars.directSubject,
       followed: () => followedTopics.topics(),
-      roles: heldRole === undefined ? [] : [heldRole],
+      roles: heldRoles({ vars }),
       outage: inboundOutage,
       counts: sent.counts,
       send: (topics, deliveryRequest) =>
@@ -1791,6 +3161,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
+          transcriptSources: options.transcriptSources(sessionID),
           delivery: deliveryRequest,
           fenced: sent.fenced,
         }),
@@ -1813,12 +3184,34 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => shuttingDown || sent.fenced(),
+      stopping: () => vars.shuttingDown || sent.fenced(),
     })
   }
 
+  return {
+    closingRelays,
+    subscribeRelay,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    inboundOutage,
+    registrations,
+  }
+}
+
+type RelayPart = ReturnType<typeof installRelay>
+
+function installRoleRecord(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart,
+  vars: ChannelSessionState,
+) {
+  const { identity, sessionStderr } = scope
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
@@ -1827,22 +3220,20 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const removeRoleRecord = async (file: string): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     await rm(file, { force: true })
   }
-
-  let roleTransferFrom: string | undefined
 
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
     const previousFile = roleStateFile(options.stateDirectory, previousSessionID)
     const persisted = await readPersistedRole(previousFile)
-    if (shuttingDown) return "pending"
+    if (vars.shuttingDown) return "pending"
     if (persisted === undefined) return "settled"
     if (
       !mayActOnRoleRecord(
         persisted.client_instance_id,
         options.clientInstanceID,
-        heldRole !== undefined,
+        vars.heldRole !== undefined,
       )
     ) {
       return "settled"
@@ -1855,23 +3246,22 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       previousSessionID: persisted.session_id,
       clientInstanceID: options.clientInstanceID,
     })
-    if (shuttingDown) return "pending"
+    if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
       if (claim.holder === identity.id) return "pending"
       if (claim.holder !== persisted.session_id) await removeRoleRecord(previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
-    heldRole = persisted.role
+    vars.heldRole = persisted.role
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
     if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, persisted.role)
     return "settled"
   }
 
-  let regained: RoleRegainHook | undefined
   const fireRegained = (role: string, reason: RoleRegainReason): void => {
-    const hook = regained
+    const hook = vars.regained
     if (hook === undefined) return
     void Promise.resolve()
       .then(() => hook(role, reason))
@@ -1884,7 +3274,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   let roleRefreshFailureReported = false
   const refreshRoleRecord = async (): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const roleFile = roleStateFile(options.stateDirectory, identity.id)
     try {
       await touchStateFile(roleFile)
@@ -1900,13 +3290,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const reassertRole = async (afterOutage: boolean): Promise<void> => {
-    if (heldRole === undefined) return
-    const role = heldRole
+    if (vars.heldRole === undefined) return
+    const role = vars.heldRole
     const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     if (roleHeldBy(holding, identity.id, options.clientInstanceID)) {
       await refreshRoleRecord()
-      if (afterOutage && !shuttingDown) fireRegained(role, "reregistered")
+      if (afterOutage && !vars.shuttingDown) fireRegained(role, "reregistered")
       return
     }
     const sessionID = identity.id
@@ -1916,10 +3306,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       soft: true,
       clientInstanceID: options.clientInstanceID,
     })
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     if (!result.claimed) {
       if (result.holder !== identity.id) {
-        heldRole = undefined
+        vars.heldRole = undefined
         await removeRoleRecord(roleStateFile(options.stateDirectory, identity.id))
         return
       }
@@ -1930,16 +3320,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     fireRegained(role, "reclaimed")
   }
 
-  let roleTransferFailureReported = false
   const transferRole = async (): Promise<void> => {
-    const from = roleTransferFrom
+    const from = vars.roleTransferFrom
     if (from === undefined) return
     try {
-      roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
-      roleTransferFailureReported = false
+      vars.roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
+      vars.roleTransferFailureReported = false
     } catch (error) {
-      if (!roleTransferFailureReported) {
-        roleTransferFailureReported = true
+      if (!vars.roleTransferFailureReported) {
+        vars.roleTransferFailureReported = true
         sessionStderr(
           `envoy-channel: could not take back the role held by ${from} (${messageFor(error)}); retrying every heartbeat\n`,
         )
@@ -1947,22 +3336,62 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
   }
 
+  return { writeRoleRecord, restoreRole, reassertRole, transferRole }
+}
+
+type RoleRecordPart = ReturnType<typeof installRoleRecord>
+
+interface HandoffReadContext {
+  readonly handoffFile: string | undefined
+}
+
+function readHandoff(context: HandoffReadContext): Promise<string | undefined> | undefined {
+  const { handoffFile } = context
+  if (handoffFile === undefined) return undefined
+  return readSessionHandoff(handoffFile)
+}
+
+interface RoleTransferContext {
+  readonly vars: Pick<ChannelSessionState, "roleTransferFrom">
+  readonly previous: string
+}
+
+function noteRoleTransfer(context: RoleTransferContext): void {
+  const { vars, previous } = context
+  vars.roleTransferFrom ??= previous
+}
+
+function installSessionAdoption(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart & TurnRestorePart & RelayPart,
+  vars: ChannelSessionState,
+) {
+  const {
+    identity,
+    handoffFile,
+    deregister,
+    restoreTurns,
+    closingRelays,
+    closeRelay,
+    followedTopics,
+  } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
-    if (handoffFile === undefined) return undefined
-    const next = await readSessionHandoff(handoffFile)
+    const reading = readHandoff({ handoffFile })
+    if (reading === undefined) return undefined
+    const next = await reading
     if (next === undefined || next === identity.id) return undefined
-    if (connectionLost !== undefined) return undefined
+    if (vars.connectionLost !== undefined) return undefined
     const previous = identity.id
-    const previousSubject = directSubject
+    const previousSubject = vars.directSubject
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
     try {
       await withTimeout(
-        connection.flush(),
+        vars.connection.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       )
-      if (shuttingDown) {
+      if (vars.shuttingDown) {
         followedTopics.unfollow([nextSubject])
         return undefined
       }
@@ -1971,31 +3400,224 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       followedTopics.unfollow([nextSubject])
       throw error
     }
-    if (shuttingDown) {
+    if (vars.shuttingDown) {
       followedTopics.unfollow([nextSubject])
       return undefined
     }
     identity.set(next)
-    shortRegistryKeys = undefined
+    vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
-    directSubject = nextSubject
+    vars.directSubject = nextSubject
     closeRelay()
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
-    handoffDeliveryPending = true
+    vars.handoffDeliveryPending = true
     followedTopics.unfollow([previousSubject])
     await restoreTurns()
-    roleTransferFrom ??= previous
+    noteRoleTransfer({ vars, previous })
     return previous
   }
 
+  return { adoptHandoff }
+}
+
+interface StartRoleContext {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "roleTransferFrom" | "roleTransferFailureReported">
+  readonly restoreRole: RoleRecordPart["restoreRole"]
+  readonly sessionStderr: (line: string) => void
+}
+
+async function restoreStartRole(context: StartRoleContext): Promise<void> {
+  const { identity, vars, restoreRole, sessionStderr } = context
+  try {
+    vars.roleTransferFrom = (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
+  } catch (error) {
+    if (error instanceof UnparseableRoleRecordError) {
+      sessionStderr(`envoy-channel: ${messageFor(error)}; the session starts without a role\n`)
+    } else {
+      vars.roleTransferFrom = identity.id
+      vars.roleTransferFailureReported = true
+      sessionStderr(
+        `envoy-channel: could not restore the role (${messageFor(error)}); the next heartbeat retries\n`,
+      )
+    }
+  }
+}
+
+interface HandoffPruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+}
+
+function staleHandoffPrune(context: HandoffPruneContext): () => Promise<void> {
+  const { options } = context
+  return () => pruneStaleSessionHandoffs(options.stateDirectory)
+}
+
+interface DispatchPruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+}
+
+function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Promise<void>)[] {
+  const { options } = context
+  return [
+    () => pruneStaleSessionTitles(options.stateDirectory),
+    () => pruneStaleSessionTurns(options.stateDirectory),
+  ]
+}
+
+interface RolePruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+  readonly identity: Pick<SessionIdentity, "id">
+}
+
+function staleRolePrune(context: RolePruneContext): () => Promise<void> {
+  const { options, identity } = context
+  return () => pruneStaleSessionRoles(options.stateDirectory, identity.id)
+}
+
+interface HandoffWatchContext {
+  readonly handoffFile: string | undefined
+  readonly requestHeartbeat: () => void
+}
+
+function watchHandoffFile(context: HandoffWatchContext): () => void {
+  const { handoffFile, requestHeartbeat } = context
+  const handoffFileChanged = (current: Stats): void => {
+    if (current.ino !== 0) requestHeartbeat()
+  }
+  if (handoffFile !== undefined) {
+    watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
+    requestHeartbeat()
+  }
+  return () => {
+    if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
+  }
+}
+
+interface RoleRegainContext {
+  readonly vars: Pick<ChannelSessionState, "regained">
+  readonly hook: RoleRegainHook
+}
+
+function rememberRegainHook(context: RoleRegainContext): void {
+  const { vars, hook } = context
+  vars.regained = hook
+}
+
+interface TurnEventContext extends TurnRoutingContext {
+  readonly event: ModEvent
+}
+
+function observeTurnEvent(context: TurnEventContext): void {
+  const { vars, event } = context
+  vars.routing?.router.observe(event)
+}
+
+interface TurnRowContext extends TurnRoutingContext {
+  readonly row: string
+}
+
+function turnMessageOf(context: TurnRowContext): string | undefined {
+  const { vars, row } = context
+  return vars.routing?.state.messageOf(row)
+}
+
+interface HeldRoleContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "shuttingDown" | "heldRole">
+  readonly writeRoleRecord: RoleRecordPart["writeRoleRecord"]
+  readonly role: string
+}
+
+async function rememberHeldRole(context: HeldRoleContext): Promise<void> {
+  const { options, identity, vars, writeRoleRecord, role } = context
+  if (vars.shuttingDown) return
+  vars.heldRole = role
+  await writeRoleRecord(roleStateFile(options.stateDirectory, identity.id), role)
+}
+
+interface DispatchIdleContext {
+  readonly routers: PersonTurnSetup["routers"]
+  readonly landing: PersonTurnSetup["landing"]
+}
+
+function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> {
+  const { routers, landing } = context
+  for (const router of routers) yield router.idle()
+  yield landing.idle()
+}
+
+export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
+export async function startChannelSession<Host extends object, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession>
+export async function startChannelSession<Host extends object = never, Mod = never>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts?: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession> {
+  const later = {} as ChannelSessionLater
+  const channelSetupPart = installChannelSetup(options, later, turnStopParts)
+  const { vars } = channelSetupPart
+  const turnRestorePart = installTurnRestore(options, channelSetupPart, vars, later)
+  const relayPart = installRelay(options, channelSetupPart, vars, later)
+  const roleRecordPart = installRoleRecord(options, channelSetupPart, vars)
+  const sessionAdoptionPart = installSessionAdoption(
+    options,
+    { ...channelSetupPart, ...turnRestorePart, ...relayPart },
+    vars,
+  )
+  const {
+    identity,
+    lostConnections,
+    watchedConnections,
+    userTopics,
+    sessionStderr,
+    landing,
+    routers,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    handoffFile,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    ledger,
+    restoreDelivery,
+    restoreTurns,
+    closingRelays,
+    subscribeRelay,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    inboundOutage,
+    registrations,
+    writeRoleRecord,
+    restoreRole,
+    reassertRole,
+    transferRole,
+    adoptHandoff,
+  } = {
+    ...channelSetupPart,
+    ...turnRestorePart,
+    ...relayPart,
+    ...roleRecordPart,
+    ...sessionAdoptionPart,
+  }
+  let reopening = false
+  let shutdownStarted = false
   let interestsRead = false
 
   const syncRegisteredInterests = async (): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
-    shortRegistryKeys = shortKeys
+    vars.shortRegistryKeys = shortKeys
     const state = ledger.state()
     const pendingShortKeys = state.unreleasedShortKeys
     const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys)
@@ -2006,7 +3628,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       const released = releasedOnResume([...entry, ...shortReleases], state, userTopics)
       for (const topic of entry) {
         if (
-          topic === directSubject ||
+          topic === vars.directSubject ||
           topic.startsWith(ROLE_TOPIC_PREFIX) ||
           released.includes(topic)
         ) {
@@ -2028,7 +3650,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const followed = new Set(followedTopics.topics())
     const drifted = topics.filter(
       (topic) =>
-        topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
+        topic !== vars.directSubject &&
+        !topic.startsWith(ROLE_TOPIC_PREFIX) &&
+        !followed.has(topic),
     )
     const released = releasedOnResume(shortReleases, state, userTopics)
     await releaseAtListener([...drifted, ...released], exactShortKeys, pendingShortKeys)
@@ -2037,9 +3661,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let heartbeatInFlight = false
   let heartbeatRequested = false
   let outageReported = false
-  let registrationFailed = false
   const heartbeat = async (fromRetry = false): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
@@ -2047,7 +3670,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let registrationReachedNothing = false
     try {
       const handedOffFrom = await serialized(async () => {
-        if (shuttingDown) return undefined
+        if (vars.shuttingDown) return undefined
         const previous = await adoptHandoff()
         await resubscribeRelay()
         return previous
@@ -2055,29 +3678,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       try {
         await registrations.register()
       } catch (error) {
-        registrationFailed = true
+        vars.registrationFailed = true
         registrationReachedNothing = error instanceof EnvoyUnreachedError
         throw error
       }
       await serialized(async () => {
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
         if (handedOffFrom !== undefined) {
           await transferRole()
           sessionStderr(
             `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
           )
         }
-        if (shuttingDown) return
-        await reassertRole(registrationFailed)
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
+        await reassertRole(vars.registrationFailed)
+        if (vars.shuttingDown) return
         await transferRole()
         await syncRegisteredInterests()
       })
-      registrationFailed = false
+      vars.registrationFailed = false
       outageReported = false
       settleHeartbeat()
     } catch (error) {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing)
       if (outageReported) return
       outageReported = true
@@ -2092,6 +3715,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
   }
+  later.heartbeat = heartbeat
   const requestHeartbeat = (): void => {
     if (heartbeatInFlight) heartbeatRequested = true
     else void heartbeat()
@@ -2099,7 +3723,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   await restoreTurns()
   const remembered = await restoreDelivery()
-  followedTopics.follow(directSubject)
+  followedTopics.follow(vars.directSubject)
   for (const topic of expandSubscriptionTopics(remembered)) {
     userTopics.add(topic)
     followedTopics.follow(topic)
@@ -2109,41 +3733,26 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       `envoy-channel: could not read the registered interests (${messageFor(error)}); the next heartbeat retries\n`,
     )
   })
-  const closedBeforeFlush = await flushThroughRedials(connection, options.startSignal)
+  const closedBeforeFlush = await flushThroughRedials(vars.connection, options.startSignal)
   if (closedBeforeFlush !== undefined) {
     if (options.reopen === undefined) throw closedStart(closedBeforeFlush)
-    const closeError = await closeErrorOf(connection)
+    const closeError = await closeErrorOf(vars.connection)
     if (options.startSignal?.aborted === true) throw new Error(START_STOPPING)
-    connectionClosed(connection, closeError ?? closedBeforeFlush.error)
+    connectionClosed(vars.connection, closeError ?? closedBeforeFlush.error)
   }
   await registrations.register().catch((error: unknown) => {
-    registrationFailed = true
+    vars.registrationFailed = true
     sessionStderr(
       `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
     )
   })
-  await serialized(async () => {
-    try {
-      roleTransferFrom = (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
-    } catch (error) {
-      if (error instanceof UnparseableRoleRecordError) {
-        sessionStderr(`envoy-channel: ${messageFor(error)}; the session starts without a role\n`)
-      } else {
-        roleTransferFrom = identity.id
-        roleTransferFailureReported = true
-        sessionStderr(
-          `envoy-channel: could not restore the role (${messageFor(error)}); the next heartbeat retries\n`,
-        )
-      }
-    }
-  })
+  await serialized(() => restoreStartRole({ identity, vars, restoreRole, sessionStderr }))
   for (const prune of [
-    () => pruneStaleSessionHandoffs(options.stateDirectory),
-    () => pruneStaleSessionTitles(options.stateDirectory),
-    () => pruneStaleSessionTurns(options.stateDirectory),
-    () => pruneStaleSessionRoles(options.stateDirectory, identity.id),
+    staleHandoffPrune({ options }),
+    ...staleDispatchPrunes({ options }),
+    staleRolePrune({ options, identity }),
   ]) {
-    if (shuttingDown) break
+    if (vars.shuttingDown) break
     await prune().catch((error: unknown) => {
       sessionStderr(`envoy-channel: could not prune stale session state (${messageFor(error)})\n`)
     })
@@ -2151,35 +3760,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const heartbeatTimer = setInterval(() => {
     void heartbeat()
   }, options.heartbeatMs)
-  const handoffFileChanged = (current: Stats): void => {
-    if (current.ino !== 0) requestHeartbeat()
-  }
-  if (handoffFile !== undefined) {
-    watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
-    requestHeartbeat()
-  }
+  const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
   function connectionClosed(closed: ChannelConnection, closeError: unknown): void {
-    if (shuttingDown || closed !== connection || lostConnections.has(closed)) return
+    if (vars.shuttingDown || closed !== vars.connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
-    connectionLost = { closeError, dialError: undefined }
-    if (relay !== undefined) relay.subscription = undefined
+    vars.connectionLost = { closeError, dialError: undefined }
+    if (vars.relay !== undefined) vars.relay.subscription = undefined
     sessionStderr(
-      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
+      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(vars.connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
     )
     registrations.register().catch(() => {
-      registrationFailed = true
+      vars.registrationFailed = true
     })
     reopenConnection()
   }
 
   function reopenConnection(): void {
-    const lost = connectionLost
+    const lost = vars.connectionLost
     const reopen = options.reopen
-    if (lost === undefined || reopen === undefined || reopening || shuttingDown) return
+    if (lost === undefined || reopen === undefined || reopening || vars.shuttingDown) return
     reopening = true
     void reopenFor(lost, reopen).finally(() => {
       reopening = false
-      if (connectionLost !== undefined && connectionLost !== lost) reopenConnection()
+      if (vars.connectionLost !== undefined && vars.connectionLost !== lost) reopenConnection()
     })
   }
 
@@ -2190,7 +3793,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         lost.dialError = dialError
       })
     } catch (error) {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       lost.dialError = error
       sessionStderr(
         `envoy-channel: gave up opening a new NATS connection (${natsFailureReason(error)}); dialing again at the next heartbeat\n`,
@@ -2198,14 +3801,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     const live = reopened.connection
-    if (shuttingDown) {
+    if (vars.shuttingDown) {
       void live.close().catch(() => undefined)
       return
     }
-    connection = live
-    followSession = reopened.followSession
+    vars.connection = live
+    vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    if (relay !== undefined && !handoffDeliveryPending) subscribeRelay(relay)
+    if (vars.relay !== undefined && !vars.handoffDeliveryPending) subscribeRelay(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
       await withTimeout(
@@ -2217,14 +3820,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${natsFailureReason(error)}\n`,
         )
       })
-      if (shuttingDown || live !== connection || live.isClosed()) return false
-      connectionLost = undefined
-      relay?.delivery.beginEpoch()
+      if (vars.shuttingDown || live !== vars.connection || live.isClosed()) return false
+      vars.connectionLost = undefined
+      vars.relay?.delivery.beginEpoch()
       return true
     })
     if (!reconnected) return
     await registrations.register().catch((error: unknown) => {
-      registrationFailed = true
+      vars.registrationFailed = true
       sessionStderr(
         `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
@@ -2251,17 +3854,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       (closeError: unknown) => connectionClosed(watched, closeError),
     )
   }
-  watchConnection(connection)
+  watchConnection(vars.connection)
 
   return {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
     async follow(topics) {
-      if (shuttingDown) return { added: [], warnings: [] }
+      if (vars.shuttingDown) return { added: [], warnings: [] }
       const fresh: string[] = []
       for (const topic of expandSubscriptionTopics(topics)) {
-        if (topic === directSubject || userTopics.has(topic)) continue
+        if (topic === vars.directSubject || userTopics.has(topic)) continue
         userTopics.add(topic)
         followedTopics.follow(topic)
         fresh.push(topic)
@@ -2269,7 +3872,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       let warnings: readonly string[] = []
       let registrationError: string | undefined
       try {
-        if (!connection.isClosed()) await connection.flush()
+        if (!vars.connection.isClosed()) await vars.connection.flush()
         const answer = await registrations.register()
         if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
       } catch (error) {
@@ -2283,13 +3886,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         : { added: fresh, warnings, registrationError }
     },
     async unfollow(topics) {
-      if (shuttingDown) return { removed: [] }
+      if (vars.shuttingDown) return { removed: [] }
       const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
       const removed = requested.filter((topic) => userTopics.delete(topic))
       const registryOnly = namedShortRegistryRemovals(
         topics === undefined ? undefined : requested,
         removed,
-        shortRegistryKeys,
+        vars.shortRegistryKeys,
       )
       if (removed.length === 0 && registryOnly === undefined) return { removed }
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
@@ -2306,44 +3909,41 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     },
     onRoleRegained(hook) {
-      regained = hook
+      rememberRegainHook({ vars, hook })
     },
     capabilitiesChanged() {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       registrations.register().catch((error: unknown) => {
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
         sessionStderr(
           `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
         )
       })
     },
     observe(event) {
-      routing?.router.observe(event)
+      observeTurnEvent({ vars, event })
     },
     messageOf(row) {
-      return routing?.state.messageOf(row)
+      return turnMessageOf({ vars, row })
     },
     async rememberRole(role) {
-      await serialized(async () => {
-        if (shuttingDown) return
-        heldRole = role
-        await writeRoleRecord(roleStateFile(options.stateDirectory, identity.id), role)
-      })
+      await serialized(() => rememberHeldRole({ options, identity, vars, writeRoleRecord, role }))
     },
     stopping() {
-      return shuttingDown
+      return vars.shuttingDown
     },
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
-      shuttingDown = true
+      vars.shuttingDown = true
       turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       registrations.stop()
-      if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
+      unwatchHandoffFile()
       closeRelay()
+      const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
-      const deregistered = settledWithin(registryWrites, shutdownSettleMs)
+      const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
             process.stderr.write(
@@ -2374,9 +3974,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
       }
-      await stateWriter?.idle()
-      for (const router of routers) await router.idle()
-      await landing.idle()
+      await settledWithin(
+        Promise.all(Array.from(routers, (router) => router.answersPosted())),
+        Math.max(0, answersBy - Date.now()),
+      )
+      await vars.stateWriter?.idle()
+      for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
 }
@@ -2628,6 +4231,18 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claimBooted = Promise.withResolvers<void>()
   let reportFirstTurn: (() => void) | undefined
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
+  const activeClaim = () => {
+    const active = claim?.capability()
+    return active?.sessionID === identity.id ? active : undefined
+  }
+  const claimDispatch = async (sessionID: string): Promise<DispatchClient | undefined> => {
+    if (sessionID !== identity.id || stopping) return undefined
+    return userTurnDispatchClient(
+      { id: sessionID, directory: identity.directory },
+      configFile,
+      DISPATCH_IN_PROCESS_DEADLINE_MS,
+    )
+  }
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -2666,10 +4281,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
         daemon,
-        claim: () => claim?.capability(),
+        claim: activeClaim,
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+        dispatch: claimDispatch,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -2703,6 +4319,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
       : undefined
   const claude: ModSession = modSession({
+    sessionId: () => identity.id,
     ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
@@ -2716,10 +4333,32 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
-  const notifier: ChannelNotifier = paneCards ?? terminalNotifier(claude)
+  const booting = new AbortController()
+  const receiptConfigDir =
+    configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
+  const environment = {
+    ENVOY_SESSION_ID: overrideSessionId,
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  }
+  const notifier = claudeSessionNotifier({
+    claude,
+    configDir: receiptConfigDir,
+    environment,
+    pane: paneCards,
+    sessionId: () => identity.id,
+    signal: booting.signal,
+  })
+  const servedSources = claudeTranscriptSources(receiptConfigDir)
+  const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
+    servedSources(
+      runtimeSession ??
+        (configuredValue(overrideSessionId) === undefined
+          ? session
+          : (modLink?.sessionId() ?? claudeRuntimeId)),
+      session,
+    )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
-  const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined
@@ -2772,17 +4411,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    tell: TellSession,
   ): UserTurnRouter => {
-    const options: UserTurnRouterOptions = {
+    const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
+      holdsRow: (sessionId, rows) =>
+        claudeConversationHolds(
+          receiptConfigDir,
+          transcriptSessionId(sessionId, environment),
+          rows,
+        ),
+      rowOnDisk: (sessionId, rows) =>
+        claudeRowOnDisk(receiptConfigDir, transcriptSessionId(sessionId, environment), rows),
       refreshSettings: () => agentStream?.refresh(),
       reply,
       session: claude,
       sessionId: () => identity.id,
       state,
       taken,
+      tell,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       ...(inbox === undefined
         ? {}
@@ -2867,45 +4516,49 @@ export async function runEnvoyChannelServer(): Promise<void> {
           agentStream?.useConnection(next)
         },
       })
-      const started = await startChannelSession({
-        identity,
-        connection,
-        notifier,
-        claudeStop: {
-          inboxSocket,
-          stopSocket,
-          ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
-          ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+      const started = await startChannelSession(
+        {
+          identity,
+          connection,
+          notifier,
+          claudeStop: {
+            inboxSocket,
+            stopSocket,
+            ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
+            ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+          },
+          capabilities,
+          router,
+          ...(phaseHook === undefined
+            ? {}
+            : {
+                deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+              }),
+          client,
+          heartbeatMs: envoy.heartbeatMs,
+          configFile,
+          dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+          stateDirectory,
+          clientInstanceID,
+          title,
+          pluginVersion: installedPluginVersion(bundlePath) ?? "source",
+          pluginName: packageName,
+          transcriptSources,
+          ...(stamping ? { stampTitle } : {}),
+          ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
+          ...(followSession === undefined ? {} : { followSession }),
+          ...(dialled.reportOutagesTo === undefined
+            ? {}
+            : { reportOutagesTo: dialled.reportOutagesTo }),
+          adopted: (previous, next) => {
+            if (agentStream === undefined) paneCards?.move(next)
+            else agentStream.sessionAdopted(previous, next)
+          },
+          reopen,
+          startSignal: booting.signal,
         },
-        capabilities,
-        router,
-        ...(phaseHook === undefined
-          ? {}
-          : {
-              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
-            }),
-        client,
-        heartbeatMs: envoy.heartbeatMs,
-        configFile,
-        dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
-        stateDirectory,
-        clientInstanceID,
-        title,
-        pluginVersion: installedPluginVersion(bundlePath) ?? "source",
-        pluginName: packageName,
-        ...(stamping ? { stampTitle } : {}),
-        ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
-        ...(followSession === undefined ? {} : { followSession }),
-        ...(dialled.reportOutagesTo === undefined
-          ? {}
-          : { reportOutagesTo: dialled.reportOutagesTo }),
-        adopted: (previous, next) => {
-          if (agentStream === undefined) paneCards?.move(next)
-          else agentStream.sessionAdopted(previous, next)
-        },
-        reopen,
-        startSignal: booting.signal,
-      }).catch((error: unknown) => {
+        claudeTurnStopParts,
+      ).catch((error: unknown) => {
         if (stopping) return undefined
         throw error
       })
@@ -2927,8 +4580,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           sessionId: identity.id,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
-            configDir:
-              configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            configDir: receiptConfigDir,
             sessionId: claudeRuntimeId,
           },
           observe: (event, paneCard) => {
@@ -2941,6 +4593,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
           tagFor: (row) => live.messageOf(row),
+          transcriptSources,
         })
         link.onSessionId(() => live.capabilitiesChanged())
         link.onConnected(() => {
@@ -2967,6 +4620,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
         stop: endPane,
         onFirstTurn: (started) => {
           reportFirstTurn = started
+        },
+        replayTaskReports: (sessionID, signal) => {
+          if (sessionID === identity.id) {
+            void replayPendingTaskReports({
+              session: sessionID,
+              dispatch: () => claimDispatch(sessionID),
+              signal,
+              warn: logLegionLine,
+            })
+          }
         },
       })
       void claim.booted.then(claimBooted.resolve)

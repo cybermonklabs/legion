@@ -14,7 +14,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
@@ -43,8 +43,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
 			"route answers its router's 404 NO_ROUTE." + issueCloseChecksText,
-		Handler:  s.createIssueStatusWrite,
-		Resource: "status-writes", Kind: kindCollection,
+		Handler:     s.createIssueStatusWrite,
+		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
+		Resource:    "status-writes", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
@@ -114,7 +115,7 @@ func writeIDTaken(err error, writeID string) error {
 }
 
 func (s *server) createIssueStatusWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueStatusWriteInput](r)

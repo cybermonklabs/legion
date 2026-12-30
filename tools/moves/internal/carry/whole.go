@@ -154,17 +154,7 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 }
 
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
-	var globs []string
-	for _, d := range destinations {
-		if manifest.IsGlob(d) {
-			globs = append(globs, d)
-			continue
-		}
-		if slices.ContainsFunc(later.Writes, func(w string) bool { return manifest.Under(w, d) }) {
-			return true, nil
-		}
-	}
-	selected, err := manifest.Select(ctx, r, globs, later.Writes)
+	selected, err := manifest.Select(ctx, r, destinations, later.Writes)
 	if err != nil || len(selected) > 0 {
 		return len(selected) > 0, err
 	}

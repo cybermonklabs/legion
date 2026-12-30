@@ -31,15 +31,17 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
-	Auth:    authBearer,
+	Caller:  callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden},
 	Sight:   sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
-	Handler:    (*server).replyComment,
-	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),
-	WriteClass: scopeProject,
-	Delegation: delegationCommentReply,
-	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	Handler:     (*server).replyComment,
+	GoingExempt: goingWriteNoToolYet,
+	Reread:      (*server).rereadCommentReply,
+	Successor:   successorIs(http.MethodPost, "/comments/{id}/replies"),
+	WriteClass:  scopeProject,
+	Delegation:  delegationCommentReply,
+	ID:          &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
 		Also: []routeAnswer{

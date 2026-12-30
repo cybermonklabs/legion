@@ -90,7 +90,8 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
-A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+Only `old-constraint` has a build-graph test: a pull request that changes its patch, this driver or the code it applies to applies and builds that patch, with no run ([control patches](control-patches.md)).
+This driver alone applies the other patches.
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
@@ -109,7 +110,8 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
-Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
+Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `code`/`pre` elements and any `dsp_` prefix cell.
+The screenshot of the consent also masks the field labelled "Code shown on the machine", and the run fails when the page has no such field.
 Both the TypeScript driver and the Go proxy capture every known and newly minted token, prefix, cookie, OAuth code/state and key into private `secrets.json`, including unexpected mints under a mutant control.
 Failure diagnostics are screened in full against known credentials and token/key shapes before any text is removed or truncated; a match withholds the whole message.
 Otherwise, diagnostics omit Chromium's `<launching>` command lines and URL queries before the existing 800-character display bound.

@@ -16,7 +16,6 @@ go_library(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
         "//packages/envoy/natsgrant",
-        "@com_github_nats_io_nats_server_v2//conf",
     ],
 )
 
@@ -34,6 +33,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",
         "@com_github_stretchr_testify//require",
     ],

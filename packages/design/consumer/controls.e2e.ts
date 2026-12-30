@@ -15,6 +15,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
+const WRAPPED_NAME = "observatory/telescope-dome-controller";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -137,6 +138,8 @@ const FOCUSABLE = [
   "Edit",
   "Reject",
   "More",
+  "Approve",
+  "Decline",
   "Title",
   "Key",
   "Summary",
@@ -207,8 +210,48 @@ for (const width of [1440, 390]) {
   });
 }
 
+const radioRows = (page: Page) =>
+  page
+    .getByTestId("radio-list")
+    .locator("label")
+    .evaluateAll((rows) => {
+      const list = rows[0]?.parentElement?.getBoundingClientRect();
+      return rows.map((row, index) => {
+        const box = row.getBoundingClientRect();
+        const above = rows[index - 1]?.getBoundingClientRect().bottom ?? list?.top;
+        return {
+          fills: box.width === list?.width,
+          gap: box.top - (above ?? 0),
+          height: box.height,
+        };
+      });
+    });
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a list of radios has rows of ${height} px over its whole width at ${width}`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const row = { fills: true, gap: 0, height };
+    expect(await radioRows(page)).toEqual([row, row]);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const width of [390, 1440]) {
+    test(`a list of radios has rows of 44 px and no gap at ${width}`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const row = { fills: true, gap: 0, height: 44 };
+      expect(await radioRows(page)).toEqual([row, row]);
+    });
+  }
 
   test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
     await open(page, 1440);
@@ -251,6 +294,46 @@ test.describe("with a touch screen", () => {
       expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
     }
   });
+
+  for (const width of [390, 1440]) {
+    test(`a touch on a checkbox, switch or radio at ${width} px lands on it, and its label takes one in 44 px`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      for (const [role, name] of [
+        ["checkbox", "Notify"],
+        ["switch", "Live"],
+        ["radio", "High"],
+      ] as const) {
+        const control = page.getByRole(role, { name });
+        const hits = await control.evaluate((button) => {
+          button.scrollIntoView({ block: "center" });
+          const label = button.closest("label") as HTMLLabelElement;
+          const face = button.getBoundingClientRect();
+          const line = label.getBoundingClientRect();
+          const x = face.left + face.width / 2;
+          const middle = line.top + line.height / 2;
+          const at = (y: number) => {
+            const hit = document.elementFromPoint(x, y);
+            if (hit === null) return "nothing";
+            if (button.contains(hit)) return "the control";
+            return hit === label ? "its label" : hit.tagName;
+          };
+          return [at(middle - 21), at(face.top + face.height / 2), at(middle + 21)];
+        });
+        expect(hits, `${role} at ${width} px: 21 px above, on and 21 px below its middle`).toEqual([
+          "its label",
+          "the control",
+          "its label",
+        ]);
+        await expect(control).toHaveAttribute("aria-checked", "false");
+        await control.tap();
+        await expect(control).toHaveAttribute("aria-checked", "true");
+      }
+    });
+  }
 });
 
 test("a checkbox, radio and switch change by keyboard and pointer", async ({ page }) => {
@@ -288,6 +371,103 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await expect(high).toBeFocused();
 });
 
+async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
+  if (browserName !== "chromium") {
+    await page.keyboard.press(`${held}+Enter`);
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  const enter = {
+    code: "Enter",
+    key: "Enter",
+    modifiers: held === "Control" ? 2 : 4,
+    windowsVirtualKeyCode: 13,
+  };
+  await session.send("Input.dispatchKeyEvent", { ...enter, text: "\r", type: "keyDown" });
+  await session.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+  await session.detach();
+}
+
+for (const [role, name] of [
+  ["checkbox", "Notify"],
+  ["switch", "Live"],
+  ["radio", "High"],
+] as const) {
+  test(`Ctrl+Enter and Cmd+Enter on a ${role} leave it as it is and reach the page`, async ({
+    browserName,
+    page,
+  }) => {
+    await open(page, 1440);
+    await page.evaluate(() => {
+      const heard = document.documentElement.dataset;
+      document.addEventListener("keydown", ({ ctrlKey, defaultPrevented, key, metaKey }) => {
+        if (key !== "Enter" || defaultPrevented) return;
+        heard["sendKeys"] =
+          `${heard["sendKeys"] ?? ""}${ctrlKey ? "Ctrl " : ""}${metaKey ? "Cmd " : ""}`;
+      });
+    });
+    const control = page.getByRole(role, { name });
+    await control.focus();
+    await pressSendKey(page, browserName, "Control");
+    await expect(control).toHaveAttribute("aria-checked", "false");
+    await pressSendKey(page, browserName, "Meta");
+    await expect(control).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator("html")).toHaveAttribute("data-send-keys", "Ctrl Cmd ");
+    await page.keyboard.press("Space");
+    await expect(control).toHaveAttribute("aria-checked", "true");
+  });
+}
+
+test("a checkbox, radio and switch wrap a label wider than their line at 390 px", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const choices = page.getByRole("region", { name: "Long choices" });
+  for (const role of ["checkbox", "switch", "radio"] as const) {
+    const drawn = await choices
+      .locator("label")
+      .filter({ has: page.getByRole(role) })
+      .evaluate((label) => {
+        const text = document.createRange();
+        text.selectNodeContents(label.lastChild as Text);
+        const lines = [...text.getClientRects()];
+        const face = label.getBoundingClientRect();
+        const frame = (label.closest("section") as HTMLElement).getBoundingClientRect();
+        return {
+          lines: lines.length,
+          pastFrame: Math.max(0, face.right - frame.right),
+          textBelow: Math.max(0, ...lines.map((line) => line.bottom - face.bottom)),
+          textPast: Math.max(0, ...lines.map((line) => line.right - face.right)),
+        };
+      });
+    expect(drawn.lines, `${role}: the lines of its label`).toBeGreaterThan(1);
+    expect(drawn.pastFrame, `${role}: px of the choice past its section`).toBeLessThanOrEqual(0.5);
+    expect(drawn.textPast, `${role}: px of the label past the choice`).toBeLessThanOrEqual(0.5);
+    expect(drawn.textBelow, `${role}: px of the label below the choice`).toBeLessThanOrEqual(0.5);
+  }
+});
+
+for (const scheme of SCHEMES) {
+  test(`a success-outline and a danger-outline button draw a line and words in their colour in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Approve", "success"],
+      ["Decline", "danger"],
+    ] as const) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS(
+        "border-top-color",
+        roles[`callout-${role}-line`] ?? "no such role"
+      );
+      await expect(button).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+}
+
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
@@ -310,6 +490,45 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
+  await open(page, 1440);
+  const presses = page.getByRole("status");
+  await page.getByRole("button", { name: "Accept" }).focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(presses).toHaveText("Presses: 1");
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(presses).toHaveText("Presses: 2");
+  await page.keyboard.press("Enter");
+  await expect(presses).toHaveText("Presses: 3");
+});
+
+test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const line = await textButtons(page)
+    .getByRole("button", { name: WRAPPED_NAME, exact: true })
+    .evaluate((button) => {
+      const label = button.firstElementChild;
+      const sibling = button.nextElementSibling;
+      if (label === null || sibling === null) {
+        throw new Error("A wrapped text button needs its label and a sibling");
+      }
+      return {
+        cut: label.scrollWidth > label.clientWidth || label.scrollHeight > label.clientHeight,
+        height: button.getBoundingClientRect().height,
+        lineHeight: Number.parseFloat(getComputedStyle(label).lineHeight),
+        right: button.getBoundingClientRect().right,
+        siblingLeft: sibling.getBoundingClientRect().left,
+      };
+    });
+  expect(line.cut).toBe(false);
+  expect(line.height).toBeGreaterThanOrEqual(2 * line.lineHeight - 0.5);
+  expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({

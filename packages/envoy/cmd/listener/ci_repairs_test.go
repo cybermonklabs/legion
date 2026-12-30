@@ -45,7 +45,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
 	head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit}
-	if err := store.Record(testwait.Context(t), contracts.CIObservation{
+	if _, err := store.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
 		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z",

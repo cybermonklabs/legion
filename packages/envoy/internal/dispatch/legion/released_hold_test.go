@@ -23,8 +23,8 @@ func (r *intakeRig) windowed(readWindow time.Duration) {
 
 func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	return func() bool {
-		info := r.consumerInfo()
-		return info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
+		info, err := r.durableInfoOn(r.reading)
+		return err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
 	}
 }
 

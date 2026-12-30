@@ -20,9 +20,30 @@ const under = (prefix: string, members: string) =>
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
+const ATTEMPT_REFERENCES =
+  "id inputs.[].attempt launches.[].binding_id legacy_task previous_attempt report.failed_tasks.[] report.handoff_id report.id report.issue report.run task team_run";
+const ATTEMPT_CODE =
+  "launches.[].placement.place_key launches.[].placement.repository launches.[].placement.revision prepared_placement.place_key prepared_placement.repository prepared_placement.revision report.commit report.pull_request.merge_commit report.pull_request.repository";
+const ATTEMPT_TAGS =
+  "decision launches.[].placement.workspace launches.[].result prepared_placement.workspace report.status report.verdict";
+const RECIPIENT_MEMBERS =
+  "attempts.[].delivery attempts.[].item_id attempts.[].session_id attempts.[].state attempts.[].target id kind session_id state";
+
+function importedAttempt(attempt: string): (readonly [fields: string, reason: string])[] {
+  return [
+    [under(attempt, ATTEMPT_REFERENCES), "references to other records"],
+    [under(attempt, ATTEMPT_CODE), "references to code, deployments or attachments"],
+    [under(attempt, ATTEMPT_TAGS), "state or routing tags"],
+    [under(attempt, "launches.[].agent_key model role type"), "agent, model and role selectors"],
+    [under(attempt, "launches.[].session report.session"), "attribution or recipients"],
+    [under(`${attempt}.report.write_recipients.items.[]`, RECIPIENT_MEMBERS), "write recipients"],
+    [under(attempt, "started_at"), "timestamps and cursors"],
+  ];
+}
+
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
+    "actor agent architect_session assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -31,7 +52,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] team_run",
     "references to other records",
   ],
   [
@@ -39,11 +60,11 @@ const BODY = exclusions(
     "existing text and positions used to address a passage",
   ],
   [
-    "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] screenshots.[] start_commit url",
+    "branch commit default_repository end_commit external external_links.[].kind external_links.[].url program repo repos.[] run_branch screenshots.[] start_commit url",
     "references to code, deployments or attachments",
   ],
   [
-    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn turn_id",
+    "code idempotency_key options.[].id request_id selected.[] scopes.[] text_sha256 turn turn_id",
     "keys, selectors or scope codes",
   ],
   [
@@ -116,6 +137,42 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/reports"],
+    ]),
+    fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(
+      ["agent_key role_type", "agent and role selectors"],
+      ["repository revision", "references to code, deployments or attachments"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution"]]),
+    fields: exclusions(
+      ["execution_model", "model, check, task and experiment identifiers or settings"],
+      ["scope_end.at", "timestamps and cursors"],
+      ["scope_end.kind", "state or routing tags (stopped or not_started)"],
+      ["scope_end.session", "attribution or recipients"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/reports"]]),
+    fields: exclusions(
+      ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
+      ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      [
+        "pull_request.merge_commit pull_request.repository",
+        "references to code, deployments or attachments",
+      ],
+      ["verdict", "state or routing tags (pass or fail)"]
+    ),
+  },
+  {
+    match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       [
@@ -141,10 +198,126 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
+    fields: exclusions(
+      [
+        under("archives.[]", "commit repository tag task"),
+        "the archived task and the repository, tag and commit that identify its work",
+      ],
+      [
+        "cancellations.[].task plan_attempt tasks.[].attests.[] tasks.[].child_issue tasks.[].fixes_defect transfers.[].binding transfers.[].task",
+        "references to other records",
+      ],
+      [
+        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "agent, model and role selectors",
+      ],
+      ["plan_group tasks.[].workspace", "state or routing tags"],
+      ["tasks.[].repository", "references to code, deployments or attachments"],
+      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/workflow/import"]]),
+    fields: exclusions(
+      [
+        "completed_without_commit.[] import_id notices.[].id notices.[].source_id person_wait.ask_id person_wait.id plan.artifact_id plan.attempts.[].attempt plan.attempts.[].task plan.attempts.[].task_key plan.id plan.issue stopped_tasks.[] waits.[].attempt waits.[].id",
+        "references to other records",
+      ],
+      [
+        "notices.[].original_session notices.[].recipient notices.[].session waits.[].session",
+        "attribution or recipients",
+      ],
+      [
+        "notices.[].kind notices.[].state plan.attempts.[].state plan.plan_group plan.source",
+        "state or routing tags",
+      ],
+      ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
+      ["plan.production_check_role", "agent, model and role selectors"],
+      [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
+      [
+        under(
+          "plan.tasks.[]",
+          "attesters.[].task attests.[] child_issue dependency_inputs.[].attempt dependency_inputs.[].evidence dependency_inputs.[].issue dependency_inputs.[].task_key fixes_defect id needs.[] qualified_needs.[].issue qualified_needs.[].reference qualified_needs.[].task_key"
+        ),
+        "references to other records",
+      ],
+      [
+        under(
+          "plan.tasks.[]",
+          "dependency_inputs.[].repository dependency_inputs.[].revision repository"
+        ),
+        "references to code, deployments or attachments",
+      ],
+      [under("plan.tasks.[]", "steps.[] workspace"), "enum choices for steps and workspaces"],
+      ...importedAttempt("attempts.[]")
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/workflow/import/continuation"]]),
+    fields: exclusions(
+      ["import_id plan_id", "references to other records"],
+      ...importedAttempt("attempt")
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}"],
+      ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"],
     ]),
+    fields: exclusions(
+      [under("task_wait", "attempt binding_id task_key team_run"), "references to other records"],
+      ["task_wait.session", "attribution or recipients"],
+      ["deadline task_wait.wake_at", "timestamps and cursors"],
+      ["disposition", "state or routing tags (received or superseded)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/tasks/{task}/take"]]),
+    fields: exclusions(
+      [
+        "dependency_inputs.[].attempt dependency_inputs.[].evidence dependency_inputs.[].issue dependency_inputs.[].task_key held_attempt team_issue",
+        "references to other records",
+      ],
+      [
+        "capability.repository dependency_inputs.[].repository dependency_inputs.[].revision",
+        "references to code, deployments or attachments",
+      ],
+      ["capability.role", "agent, model and role selectors"]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/issues/{key}/tasks/{task}/release/open"],
+      ["POST", "/api/v2/issues/{key}/tasks/{task}/release/close"],
+    ]),
+    fields: exclusions(
+      ["attempt ended.[].attempt ended.[].binding_id release_id", "references to other records"],
+      ["ended.[].result", "state or routing tags (checkout_mismatch)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/workflow/prepared-pull-check"]]),
+    fields: exclusions([
+      "head inputs.* repository",
+      "references to code, deployments or attachments",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
+    fields: exclusions([
+      "carries.* divides.*",
+      "references to other records (the parent block that each child block divides or carries)",
+    ]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/results/{id}/supersession"]]),
+    fields: exclusions(
+      [
+        "earlier_context.branch later_context.branch",
+        "references to code, deployments or attachments",
+      ],
+      ["supersedes", "references to other records (the earlier result)"]
+    ),
   },
   {
     match: routes([
@@ -486,6 +659,18 @@ const SCOPED_QUERY = [
       ["before", "test-only history cursor the hook answers"]
     ),
   },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
+  },
+  {
+    match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(
+      ["cancel downgrade", "launch retirement flags (true or false)"],
+      ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"],
+      ["result", "the launch retirement result (checkout_mismatch)"]
+    ),
+  },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;
 const V2_UPLOAD_QUERY = exclusions([
@@ -524,8 +709,9 @@ export function dispatchTextExclusion(
       if (operation !== undefined) return operation;
     }
   }
+  const mapValue = field.replace(/\.[^.]+$/, ".*");
   for (const { match, fields } of SCOPED_BODY) {
-    const reason = fields.get(field);
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

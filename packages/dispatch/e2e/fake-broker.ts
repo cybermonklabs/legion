@@ -15,6 +15,7 @@ import type {
 import {
   type ExchangeState,
   emptyExchangeState,
+  exchangePerson,
   podTrade,
   readExchangeConfig,
   registerPodSession,
@@ -374,7 +375,11 @@ const server = Bun.serve({
       return tradeAnswer(request);
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions") {
-      return registerPaneSession(state.pane, request);
+      return registerPaneSession(
+        state.pane,
+        request,
+        (bearer) => exchangePerson(exchangeConfig, bearer) ?? fakeBrokerOperator
+      );
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions/release") {
       return releasePaneSession(state.pane, request);

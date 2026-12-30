@@ -11,7 +11,14 @@ export type WorkerTask =
   | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "asked-wait"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
-  | { readonly kind: "direct-address" | "direct-received" | "direct-written" | "direct-close" }
+  | {
+      readonly kind:
+        | "direct-address"
+        | "direct-received"
+        | "direct-written"
+        | "direct-written-close"
+        | "direct-close";
+    }
   | {
       readonly kind: "record";
       readonly sessionFile: string | undefined;
@@ -78,6 +85,9 @@ async function answer(request: WorkerRequest): Promise<string> {
     case "direct-written":
       written.resolve();
       return "";
+    case "direct-written-close":
+      written.resolve();
+      return answer({ ...request, kind: "direct-close" });
     case "direct-close": {
       const link = directLink;
       directLink = undefined;

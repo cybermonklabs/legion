@@ -94,7 +94,7 @@ cleanup() {
 		echo "judge-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "judge-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -186,7 +186,7 @@ stop_stack() {
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "judge-check: stopping the stack..." >&2
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	STACK_PID=""
 }
 
@@ -592,7 +592,7 @@ k10_pair_calls() {
 k10_control_tree() {
 	local dir="$1" load="$1/internal/cipher/policy/load.go"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
 	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
@@ -1438,7 +1438,7 @@ check_k10f() {
 k10g_control_tree() {
 	local dir="$1"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
 		s/\n\t\tif admin && adminOK \{\n\t\t\tadminOK, adminDetail = false, decidedByAPerson\(name\)\n\t\t\}\n/\n/' \
 		"$dir/internal/cipher/judge/judge.go"
@@ -1571,7 +1571,7 @@ k43_case() {
 k43_control_tree() {
 	local dir="$1"
 	mkdir -p "$dir"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
 	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
 		"$dir/internal/cipher/judge/judge.go"

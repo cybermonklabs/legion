@@ -2,18 +2,41 @@
 
 
 set -Eeuo pipefail
+set +x
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
 hosts=plugins
+packed=false
+wss=false
 stack_args=()
 if [ -n "${LEGION_CALLOUT_BIN:-}" ]; then
   stack_args+=(--binaries "${TEST_SRCDIR:?}/$LEGION_CALLOUT_BIN")
 fi
 for argument in "$@"; do
-  if [ "$argument" = --real-hosts ]; then hosts=real; else stack_args+=("$argument"); fi
+  case $argument in
+    --real-hosts) hosts=real ;;
+    --packed) packed=true ;;
+    --wss) wss=true ;;
+    *) stack_args+=("$argument") ;;
+  esac
 done
+database_url_option=''
+for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
+  case ${stack_args[argument_index]} in
+    --database-url)
+      if ((argument_index + 1 < ${#stack_args[@]})); then
+        database_url_option=${stack_args[argument_index + 1]}
+      fi
+      argument_index=$((argument_index + 1))
+      ;;
+    --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
+    --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+  esac
+done
+pg_dsn=${database_url_option:-$pg_dsn}
 for variable in $(compgen -e); do
   case $variable in
     AGENT_SECRETS_* | DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | ANTHROPIC_* | CLAUDE_* | CODEX_* | OPENAI_* | DATABASE_URL | LEGION_TEST_PG_DSN) unset "$variable" ;;
@@ -41,19 +64,38 @@ omp_install_refusal() {
 }
 codex_labels=(codex-env codex-file)
 declare -A told_by=([omp]=env [claude]=file [codex-env]=env [codex-file]=file)
+declare -A dials=([omp]=tcp [claude]=wss [codex-env]=tcp [codex-file]=tcp)
 told_nothing=false
+trusted=true
 withheld=()
 manifest_drops=()
 case $control in
   "") ;;
   seedless) told_nothing=true ;;
+  untrusted-hub) trusted=false ;;
   withhold-ack) withheld=(claude) ;;
   withhold-ack-codex) withheld=("${codex_labels[@]}") ;;
   manifest-drops-nats-auth) manifest_drops=(NATS_AUTH) ;;
-  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, withhold-ack, withhold-ack-codex and manifest-drops-nats-auth" ;;
+  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, untrusted-hub, withhold-ack, withhold-ack-codex and manifest-drops-nats-auth" ;;
 esac
 [ "${#withheld[@]}" = 0 ] || [ "$hosts" = plugins ] ||
   refuse "the $control control runs in the default mode alone: a real host answers what it is handed"
+[ "$packed" = false ] || [ "$hosts" = plugins ] ||
+  refuse "--packed is for the default mode: --real-hosts runs every plugin as packed already"
+[ "$hosts" = plugins ] || { [ "$wss" = false ] && [ "$trusted" = true ]; } ||
+  refuse "--wss and the untrusted-hub control are for the default mode: a real host dials the hub over TCP"
+if [ "$hosts" = real ]; then
+  dials[claude]=tcp
+elif [ "$wss" = true ]; then
+  for label in "${!dials[@]}"; do dials[$label]=wss; done
+fi
+dialled() {
+  dial_url=$NATS_URLS
+  dial_env=()
+  [ "${dials[$1]}" = wss ] || return 0
+  dial_url=$DEV_STACK_NATS_WSS_URL
+  [ "$trusted" = false ] || dial_env=(NODE_EXTRA_CA_CERTS="$DEV_STACK_NATS_WSS_CA")
+}
 told() {
   told_env=()
   told_file=false
@@ -70,17 +112,26 @@ withholds() {
   done
   return 1
 }
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+source "$root/scripts/e2e/lib/process-tree.sh"
 # shellcheck source=scripts/e2e/lib/codex-host.sh
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
-[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+# shellcheck source=scripts/e2e/lib/loopback-dsn.sh
+source "$root/scripts/e2e/lib/loopback-dsn.sh"
+db_host=''
+require_loopback_env db_host pg_dsn "this run creates and drops databases there" --reject-sslpassword ||
+  refuse "effective --database-url, LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
+[ -f "$root/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ] ||
+  refuse "$root/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install"
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
 if [ "$hosts" = real ]; then
@@ -148,8 +199,17 @@ fi
 mkdir -p "$evidence/answers"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
-mkdir -p "$work/logs"
-echo "nats-callout-sessions: evidence in $evidence (hosts: $hosts${control:+, control: $control})"
+private_logs=$work/private-logs
+if [ -n "$outputs" ]; then
+  mkdir -p "$outputs/client-logs"
+  ln -s "$outputs/client-logs" "$work/logs"
+  for label in omp claude "${codex_labels[@]}"; do
+    ln -s "logs/$label.out" "$work/$label.out"
+  done
+else
+  mkdir -p "$work/logs"
+fi
+echo "nats-callout-sessions: evidence in $evidence${outputs:+, logs in $outputs} (hosts: $hosts${control:+, control: $control})"
 
 stack_pid=""
 scenario_pids=()
@@ -164,6 +224,7 @@ teardown() {
   trap - EXIT
   trap '' INT TERM
   set +e
+  ! declare -F signal_clients >/dev/null || signal_clients CONT
   codex_stop
   for fd in "${scenario_fds[@]}"; do
     exec {fd}>&-
@@ -180,9 +241,16 @@ teardown() {
     kill -TERM "$stack_pid"
     wait "$stack_pid" 2>/dev/null
   fi
-  cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
-  for out in "$work"/*.out; do
-    [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+  if [ -z "$outputs" ]; then
+    cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
+    for out in "$work"/*.out; do
+      [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
+    done
+  else
+    mkdir -p "$evidence/client-logs"
+  fi
+  for log in "$private_logs"/*.log; do
+    [ -f "$log" ] && cp "$log" "$evidence/client-logs/"
   done
   if [ -n "${claude_home:-}" ] && declare -F claude_transcript >/dev/null; then
     file=$(claude_transcript) && transcripts+=("$file")
@@ -197,7 +265,7 @@ teardown() {
     done
   fi
   codex_clean
-  [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
+  [ -n "$outputs" ] || [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
   case $scratch in
     "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
   esac
@@ -223,8 +291,37 @@ host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
   refuse "a program the sessions start has no path of its own; host_tool said why above"
 PATH=$host_bin:$PATH
 
+pack_pi_envoy() {
+  local tarball
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$work/logs/pack-pi-envoy.log") ||
+    refuse "pi-envoy did not pack; see $work/logs/pack-pi-envoy.log"
+  mkdir -p "$work/pi-envoy"
+  tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
+  pi_plugin=$work/pi-envoy/dist/envoy.js
+  [ -r "$pi_plugin" ] || refuse "the packed pi-envoy holds no dist/envoy.js"
+}
+build_claude_envoy() {
+  claude_plugin=$work/claude-envoy
+  (cd "$root" && bun packages/claude-envoy/scripts/build.ts --out "$claude_plugin") >"$work/logs/build-claude-envoy.log" 2>&1 ||
+    refuse "claude-envoy did not build; see $work/logs/build-claude-envoy.log"
+  [ -r "$claude_plugin/dist/envoy-channel.js" ] || refuse "$claude_plugin has no dist/envoy-channel.js"
+}
+
+omp_plugin_env=()
+if [ "$packed" = true ]; then
+  pack_pi_envoy
+  mkdir -p "$work/pi-envoy/node_modules"
+  ln -s "$root/packages/pi-envoy/node_modules/@oh-my-pi" "$work/pi-envoy/node_modules/@oh-my-pi"
+  omp_plugin_env=(ROLE_TAKEOVER_PLUGIN="$pi_plugin")
+  build_claude_envoy
+  channel_server=$claude_plugin/dist/envoy-channel.js
+  token_seconds=60
+  export BROKER_ACCESS_TOKEN_SECONDS=$token_seconds
+  note "pi-envoy packed, claude-envoy built; each session token lives $token_seconds s"
+fi
+
 if [ "$hosts" = real ]; then
-  mkdir -p "$work/bin" "$work/real" "$work/bun-cache"
+  mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
   (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
   [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
   model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
@@ -233,24 +330,16 @@ if [ "$hosts" = real ]; then
   [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
   responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
-  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-legion.log" 2>&1 ||
-    refuse "legion did not build; see $work/logs/build-legion.log"
-  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$work/logs/pack-pi-envoy.log") ||
-    refuse "pi-envoy did not pack; see $work/logs/pack-pi-envoy.log"
-  mkdir -p "$work/pi-envoy"
-  tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
-  pi_plugin=$work/pi-envoy/dist/envoy.js
-  [ -r "$pi_plugin" ] || refuse "the packed pi-envoy holds no dist/envoy.js"
-  claude_plugin=$work/claude-envoy
-  (cd "$root" && bun packages/claude-envoy/scripts/build.ts --out "$claude_plugin") >"$work/logs/build-claude-envoy.log" 2>&1 ||
-    refuse "claude-envoy did not build; see $work/logs/build-claude-envoy.log"
-  [ -r "$claude_plugin/dist/envoy-channel.js" ] || refuse "$claude_plugin has no dist/envoy-channel.js"
+  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
+    refuse "legion did not build; see $evidence/client-logs/build-legion.log"
+  pack_pi_envoy
+  build_claude_envoy
   mkdir -p "$work/claude-code" "$work/npm-cache"
   cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$work/claude-code/" ||
     refuse "could not copy the Claude Code pin out of $claude_pin"
   (cd "$work/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") \
-    >"$work/logs/npm-claude-code.log" 2>&1 ||
-    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $work/logs/npm-claude-code.log"
+    >"$private_logs/npm-claude-code.log" 2>&1 ||
+    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $evidence/client-logs/npm-claude-code.log"
   claude_bin=$work/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
   [ -x "$claude_bin" ] || refuse "the install left no executable at $claude_bin"
   claude_reported=$("$claude_bin" --version) || refuse "the installed Claude Code does not run"
@@ -273,8 +362,9 @@ wait_for() {
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
-LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" \
-  >"$stack_log" 2>&1 &
+stack_logs=${outputs:+$outputs/stack-logs}
+LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp DEV_STACK_LOG_DIR=$stack_logs \
+  bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" >"$stack_log" 2>&1 &
 stack_pid=$!
 stack_ready() {
   rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
@@ -288,9 +378,10 @@ wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minute
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
-  DEV_STACK_NATS_MONITOR_URL; do
+  DEV_STACK_NATS_MONITOR_URL DEV_STACK_NATS_WSS_URL DEV_STACK_NATS_WSS_CA; do
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
+stack_logs=${stack_logs:-$DEV_STACK_DIR/logs}
 command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
@@ -336,6 +427,11 @@ broker_env=(
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$DEV_STACK_EXCHANGE_TOKEN_FILE"
 )
+over_wss=()
+for label in omp claude "${codex_labels[@]}"; do
+  [ "${dials[$label]}" = tcp ] || over_wss+=("$label")
+done
+[ "${#over_wss[@]}" = 0 ] || note "over $DEV_STACK_NATS_WSS_URL: ${over_wss[*]}"
 heartbeat_ms=5000
 client_reply_timeout=60
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
@@ -365,14 +461,15 @@ isolated() {
 if [ "$hosts" = plugins ]; then
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
-jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
+dialled omp
+jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
   '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 (close_held_fifos && cd -- "$root/packages/pi-envoy" &&
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
-    ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${broker_env[@]}" "${omp_auth[@]}" \
+    ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${omp_plugin_env[@]}" "${broker_env[@]}" "${dial_env[@]}" "${omp_auth[@]}" \
     bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
@@ -383,16 +480,17 @@ claude_config=$work/claude-config
 claude_state=$work/claude-state
 mkdir -p "$claude_config" "$claude_state"
 told claude
-jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" --argjson named "$told_file" \
+dialled claude
+jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
   '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
-printf '%s\n' "${broker_env[@]}" >"$work/claude.env"
+printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
 claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
 claude_startup=client_ready
-if [ "$told_nothing" = true ]; then
+if [ "$told_nothing" = true ] || [ "$trusted" = false ]; then
   claude_flags+=(--startup-stage transport-initialized)
   claude_transport_initialized() {
     grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
@@ -412,7 +510,8 @@ wait_for 120 "$claude_startup" claude ||
 else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
-  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
+  dialled omp
+  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
     '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
@@ -444,7 +543,8 @@ else
   mkdir -p "$claude_home/home" "$claude_home/config" "$claude_home/cwd"
   claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
   told claude
-  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" --argjson named "$told_file" \
+  dialled claude
+  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
     '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
   jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
@@ -492,9 +592,27 @@ failed() {
   echo "FAIL $1: $2"
 }
 
+hub_connections() {
+  local listed
+  listed=$(curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024") || return 1
+  jq -ce --arg u "session/$1" '
+    if (.connections | type) == "array" then [.connections[] | select(.authorized_user == $u)]
+    else error("no list of connections") end' <<<"$listed" 2>/dev/null
+}
 admitted_as() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -e --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)] | length > 0' >/dev/null
+  local listed
+  listed=$(hub_connections "$1") && [ "$listed" != '[]' ]
+}
+declare -A wss_looks=() wss_missed=()
+dials_wss() {
+  local listed
+  listed=$(hub_connections "$1") &&
+    jq -e 'length > 0 and all(.type == "websocket" and .tls_version != null)' <<<"$listed" >/dev/null
+}
+look_at_dial() {
+  [ "${dials[$1]}" = wss ] || return 0
+  wss_looks[$1]=$((${wss_looks[$1]:-0} + 1))
+  wait_for 10 dials_wss "$2" || wss_missed[$1]+=" $3"
 }
 
 # shellcheck disable=SC2016 # jq's variables, not the shell's
@@ -529,11 +647,12 @@ omp_entries() {
   rm -f -- "$omp_entries_error"
   jq -r ".data.entries[]? | $omp_entry_text" <<<"$answer"
 }
+readonly client_messages='(.deliveries // []) + (.turns // [])'
 received() {
   local file texts
   if [ "$hosts" = plugins ]; then
     send "$1" '{"op":"deliveries"}'
-    jq -e --arg m "$2" '(.deliveries // []) + (.turns // []) | any(contains($m))' <<<"$reply" >/dev/null
+    jq -e --arg m "$2" "$client_messages | any(contains(\$m))" <<<"$reply" >/dev/null
   elif [ "$1" = omp ]; then
     omp_requests=$((omp_requests + 1))
     texts=$(omp_entries "ncs-entries-$omp_requests") && grep -qF -- "$2" <<<"$texts"
@@ -569,6 +688,15 @@ acked_past() {
     <<<"$state"
 }
 
+send_to() {
+  curl -sS --max-time 20 -o "$evidence/answers/$3.json" -w '%{http_code}' \
+    -X POST "$ENVOY_URL/v1/messages/send" -H 'Content-Type: application/json' \
+    -H @<(printf 'Authorization: Bearer %s' "$ENVOY_TOKEN") \
+    -d "$(jq -cn --arg t "$1" --arg m "$2" \
+      '{source: "agent", source_session: "nats-callout-sessions", target_session: $t, message: $m}')" ||
+    printf unreachable
+}
+
 message_each() {
   local step=$1 label session marker code floor sequence acked
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
@@ -576,14 +704,10 @@ message_each() {
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
-    code=$(curl -sS --max-time 20 -o "$evidence/answers/$step-$label-send.json" -w '%{http_code}' \
-      -X POST "$ENVOY_URL/v1/messages/send" -H 'Content-Type: application/json' \
-      -H @<(printf 'Authorization: Bearer %s' "$ENVOY_TOKEN") \
-      -d "$(jq -cn --arg t "$session" --arg m "$marker" \
-        '{source: "agent", source_session: "nats-callout-sessions", target_session: $t, message: $m}')") ||
-      code="unreachable"
+    code=$(send_to "$session" "$marker" "$step-$label-send")
     acked=false
     wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
+    look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
       sequence=$(acked_past "$session" "$floor")
@@ -607,16 +731,83 @@ message_each() {
 restart() {
   local what=$1 signal=$2 before reconnects
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
-  reconnects=$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)
+  reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
   kill "-$signal" "$DEV_STACK_PID"
   restarted() { [ "$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)" -gt "$before" ]; }
   wait_for 60 restarted || refuse "dev-stack.sh did not restart $what on SIG$signal; see $stack_log"
   echo "   $(grep "^dev-stack: $what restarted " "$stack_log" | tail -n 1)"
   if [ "$what" = natsd ]; then
-    reconnected() { [ "$(grep -c 'nats reconnected' "$DEV_STACK_DIR/logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
-    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $DEV_STACK_DIR/logs/listener.log"
+    reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
+    wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
   fi
+}
+
+signal_clients() {
+  local signal=$1 pid children unread=0
+  local -a pids=("${scenario_pids[@]}")
+  while [ "${#pids[@]}" -gt 0 ]; do
+    pid=${pids[0]}
+    pids=("${pids[@]:1}")
+    kill "-$signal" "$pid" 2>/dev/null || continue
+    children=$(proc_children "$pid") || unread=1
+    [ -z "$children" ] || mapfile -t -O "${#pids[@]}" pids <<<"$children"
+  done
+  return "$unread"
+}
+times_received() {
+  send "$1" '{"op":"deliveries"}'
+  times=$(jq --arg m "$2" "$client_messages | map(select(contains(\$m))) | length" <<<"$reply")
+}
+message_each_while_away() {
+  local step=sent-while-away label session marker code times
+  local -A away=() floors=() codes=()
+  for label in omp claude "${codex_labels[@]}"; do
+    floors[$label]=$(delivered_through "$(session_of "$label")")
+  done
+  signal_clients STOP || refuse "the children of a client's process could not be read, so a plugin may still run"
+  restart natsd USR1
+  for label in omp claude "${codex_labels[@]}"; do
+    session=$(session_of "$label")
+    codes[$label]=$(send_to "$session" "nats-callout-sessions $step $label $run" "$step-$label-send")
+    away[$label]=$(hub_connections "$session") || away[$label]=unread
+  done
+  signal_clients CONT || refuse "the children of a client's process could not be read, so a plugin may still stand"
+  for label in omp claude "${codex_labels[@]}"; do
+    session=$(session_of "$label")
+    marker="nats-callout-sessions $step $label $run"
+    code=${codes[$label]}
+    if [ "${away[$label]}" = unread ]; then
+      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent"
+    elif [ "${away[$label]}" != '[]' ]; then
+      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent"
+    elif [[ $code != 2* ]]; then
+      failed "$step ($label)" "the send answered $code while the session was away"
+    elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
+      failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
+    else
+      look_at_dial "$label" "$session" "$step"
+      times_received "$label" "$marker"
+      if [ "$times" = 1 ]; then
+        pass "$step ($label): sent with no connection admitted as session/$session, received once after the reconnect"
+      else
+        failed "$step ($label)" "the host shows the message $times times"
+      fi
+    fi
+  done
+}
+cids() { jq -r '[.[].cid] | sort | join(",")' <<<"$1"; }
+token_ends_at() {
+  jq -r --argjson life "$token_seconds" \
+    '[.[].start | sub("\\.[0-9]+"; "") | fromdate] | if length == 0 then empty else min + $life | floor end' <<<"$1"
+}
+outlived() {
+  [ "$(date +%s)" -gt "$(($2 + 2))" ] && admitted_as "$1"
+}
+renewed_since() {
+  local now
+  now=$(hub_connections "$1") &&
+    jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
 for label in omp claude "${codex_labels[@]}"; do
@@ -624,11 +815,35 @@ for label in omp claude "${codex_labels[@]}"; do
 done
 message_each receives
 
+if [ "$packed" = true ]; then
+  declare -A connected=() token_ends=()
+  for label in omp claude "${codex_labels[@]}"; do
+    connected[$label]=$(hub_connections "$(session_of "$label")") || connected[$label]=unread
+    [ "${connected[$label]}" = unread ] || token_ends[$label]=$(token_ends_at "${connected[$label]}")
+  done
+  for label in omp claude "${codex_labels[@]}"; do
+    session=$(session_of "$label")
+    if [ "${connected[$label]}" = unread ]; then
+      failed "token-renewed ($label)" "the hub's list of connections could not be read before the renewal"
+    elif [ -z "${token_ends[$label]}" ]; then
+      failed "token-renewed ($label)" "the hub listed no connection of session/$session to renew"
+    elif ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
+      failed "token-renewed ($label)" "the hub lists no connection of session/$session but $(cids "${connected[$label]}") after 75 s"
+    elif ! wait_for 75 outlived "$session" "${token_ends[$label]}"; then
+      failed "token-renewed ($label)" "the hub lists no connection admitted as session/$session once the token of connection $(cids "${connected[$label]}") had ended"
+    else
+      pass "token-renewed ($label): the hub's connection of session/$session went from $(cids "${connected[$label]}") to $(cids "$(hub_connections "$session")"), and is admitted after the first one's token ended"
+    fi
+  done
+  message_each receives-after-renewal
+fi
+
 restart listener USR2
 message_each receives-after-listener-restart
 
 restart natsd USR1
 message_each receives-after-hub-restart
+[ "$hosts" = real ] || message_each_while_away
 
 if [ "$hosts" = plugins ]; then
   omp_session=ses_ncs_omp_next_$run
@@ -646,6 +861,13 @@ if [ "$hosts" = plugins ]; then
     wait_for 60 admitted_as "$(session_of "$label")" || true
   done
   message_each receives-after-switch
+  for label in "${over_wss[@]}"; do
+    if [ -z "${wss_missed[$label]:-}" ]; then
+      pass "dials-wss ($label): at each of ${wss_looks[$label]} receives the hub listed the session's connection as a WebSocket over TLS"
+    else
+      failed "dials-wss ($label)" "the hub listed no connection of the session, or one that is no WebSocket over TLS, at${wss_missed[$label]}"
+    fi
+  done
 fi
 
 probe_in=""

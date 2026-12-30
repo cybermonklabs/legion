@@ -15,6 +15,11 @@ type mergeBotJournalReads interface {
 	DayMergeJournal(context.Context, string, time.Time) ([]mergebot.MergeAction, error)
 }
 
+type mergeBotJournalQuery struct {
+	mergeBotDayQuery
+	DrainIDs bool `query:"drain_ids"`
+}
+
 type mergeBotJournalV2 struct {
 	Entries []mergeBotJournalEntryV2 `json:"entries" nullable:"false"`
 }
@@ -32,6 +37,7 @@ type mergeBotJournalEntryV2 struct {
 	ConfirmedAt     *time.Time               `json:"confirmed_at"`
 	RefusedAt       *time.Time               `json:"refused_at"`
 	FailurePostedAt *time.Time               `json:"failure_posted_at"`
+	DrainID         string                   `json:"drain_id,omitempty"`
 }
 
 type mergeBotJournalLayerV2 struct {
@@ -54,15 +60,12 @@ func mergeBotRefusedKindSentence() string {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	repo, day, ok := parseMergeBotDay(w, r)
+	query := v2Query[mergeBotJournalQuery](r)
+	repo, day, ok := parseMergeBotDayQuery(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
 	}
@@ -84,6 +87,9 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
 			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
+		if query.DrainIDs && a.Action == mergebot.MergeDrained {
+			answer.Entries[i].DrainID = a.DrainID
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

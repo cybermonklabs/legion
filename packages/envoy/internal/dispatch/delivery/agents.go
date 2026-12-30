@@ -27,8 +27,7 @@ const ResolveSessionTitlesQuery = `select session_id, title from session_titles 
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
 // 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the release fill (store.FillSessionTitles) covering the events stored before
-// it; this reads that table by primary key. The name is the newest title the session stamped,
+// transaction; this reads that table by primary key. The name is the newest title the session stamped,
 // not the title on its newest event: a later write carrying none -- a delivery reply stamps no
 // origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
 // it survives the session ending, unlike Envoy's live, TTL-expiring session registry -- for any
@@ -49,10 +48,12 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 }
 
 // QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
-// The returned map is populated when the batch runs and can be read after the batch closes.
+// The returned map is populated when the batch runs and can be read after the batch closes. It
+// queues the statement for an empty list too, so a page's batch holds the same statements
+// whatever the number of sessions it names.
 func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
-	if len(sessionIDs) == 0 {
-		return nil
+	if sessionIDs == nil {
+		sessionIDs = []string{}
 	}
 	titles := make(map[string]string, len(sessionIDs))
 	batch.Queue(ResolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {

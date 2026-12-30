@@ -12,9 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -22,62 +24,16 @@ import (
 // destinations it was. subject is also what published_destinations records once it is reached. A
 // role route's subject is its role topic and role its role; forward is how the batch reaches the
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself. dedupeKey is the dedupe key this copy carries in place of the event's own
-// (envelope), "" for every destination that carries the event's: the copy of a new comment sent
-// to a session whose mention failed sets it, to that mention's send's key
-// (destinations.addSession), and so does a role route's copy of a comment the holder it reaches
-// is mentioned in, to that holder's own settled mention, once the holder is known
-// (resolveRoleHolders, roleFallbackKey). mentionKeys is what that choice was
-// made from before a delivered mention counted in it: the dedupe keys of the failed mentions of
-// the comment the event is of, by session (mentionDeliveries.fallbackKeys), carried by a role
-// route alone and nil for every other destination and every other event. settledKeys is carried
-// beside it, by a role route alone as well: the dedupe key of every mentioned session's own
-// settled mention, a delivered one included (mentionDeliveries.settledKeys), which is what the
-// holder's own key is chosen from and what a copy kept for a role no live holder can take
-// carries for whoever forwards it on (roleForward.keep). liveMention is read beside them, by a
-// role route alone again: an attempt of one of the comment's mentions was still live when the
-// batch read them (mentionDeliveries.anyLive), so the settled ones are not all of them yet and a
-// keep of this copy waits for the attempt's lease to end one way or the other
-// (resolveRoleHolders). mentionStates is read beside those two, by a role route alone as well:
-// what each session's copies of the comment wait on (mentionDeliveries.holds) - the states of
-// that session's own attempts, the attempts that name no session yet whose role it holds, and
-// the sessions a mention of the comment delivered to - which is asked of the holder a forward
-// names: a forward to a holder a mention of the comment is still being sent to waits for that
-// one holder's mentions, as the keep waits for any of them, and one whose holder a mention of
-// the comment delivered to carries that mention's key and waits for no unnamed mention at all
-// (mentionHolds.live, mentionHolds.keyedByADeliveredMention, roleCopyWaitsForAMention).
-//
-// waiting is that wait, written once the role's holder is known (resolveRoleHolders), and the
-// same mark a copy bound for a session the owner's own work names carries while an attempt of
-// the comment that names no session yet, and whose role the batch could name no holder for, may
-// yet be pinned to that session (destinations.addWorkingSession): the destination makes no send
-// this read and holds its key against the owner's later events instead, the way an event that is
-// not due holds a key it has not reached, and against no copy of its own event (planChains), and
-// the event is marked mentionPending so that it is read again.
-//
-// heldAsARow is the end of that wait for the one copy whose wait has no bound of its own: a
-// role route's forward held for an attempt of the comment that names no session yet and that
-// no one key stands for, once that attempt is unnamedForwardBound old
-// (holdsTheForwardAsARow). The copy is a comment_fallback_copies row of the role's topic from
-// then on, so this destination sends nothing, is recorded reached by nothing, and holds no
-// later event of the owner back: the row is the fallback pass's to publish, after the owner's
-// earlier events and in that pass's own time, so the owner's later events can reach the holder
-// before it (planChains, publishFallbackCopies, copyHolder).
+// subject itself.
 type destination struct {
-	subject       string
-	label         string
-	id            string
-	role          string
-	dedupeKey     string
-	mentionKeys   map[string]string
-	settledKeys   map[string]string
-	mentionStates mentionHolds
-	liveMention   bool
-	waiting       bool
-	heldAsARow    bool
-	forward       *roleForward
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	subject  string
+	label    string
+	id       string
+	role     string
+	forward  *roleForward
+	envelope *contracts.Envelope
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -98,19 +54,27 @@ type destination struct {
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
-// Each notifications.agent.<session> subject is one family, whichever
-// route reaches it: the issue's session route, an author or follower route, a previous claimant's
-// notice. A role route's key is its holder's (destination.key). The topic family is the one key
-// that reaches sessions the outbox does not name, every session that follows the owner, so a send
-// to it that has not gone holds back the owner's later events on every key, where a send to any
-// other key holds back that key alone (planChains, chainSend.after).
+// events in order within each family. Each notifications.agent.<session> subject is one family,
+// whichever route reaches it: the issue's session route, an author or follower route, a previous
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
+// notifications.dispatch. belongs to that owner's topic family, including both forms of an
+// issue's subject, except a task dependency wake, which goes to an issue that does not own the
+// event and so is a family of its own. A role route's key is its holder's (destination.key). The
+// topic family is the one key that reaches sessions the outbox does not name, every session that
+// follows the owner, so a send to it that has not gone holds back the owner's later events on
+// every key, where a send to any other key holds back that key alone (planChains,
+// chainSend.after).
 func destinationKey(subject string) string {
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
-	return subject
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -135,33 +99,16 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
-	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations: every subject the event sends nothing to again.
+	// delivered is the set of the event's published_destinations and of its refused_destinations
+	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
-	// it off; mentionPending is a copy of the event a mention still being sent holds back, which
-	// blocks the event (eventDestinations, settleEvent): a mentioned session's own copy, left out
-	// of the list by the mention rule (destinations.leftTo), or a copy that stays in the list
-	// marked waiting - a role route's (destination.waiting, resolveRoleHolders), and the copy of
-	// a session the owner's own work names while an attempt that names no session yet may yet be
-	// pinned to it (destinations.addWorkingSession).
-	//
-	// The two differ because what else delivers the comment differs. A mentioned session's copy
-	// is left out and holds none of the owner's later events back: the mention is on its way to
-	// that very session - its own attempt names it, or an unpinned attempt this read resolved to
-	// it does - so the session has the comment before the owner's later events reach it,
-	// whichever way the send ends. A role copy is nobody else's to deliver - a keep waits up to
-	// its hour for the role's next live holder, and a forward is the holder's one copy - and a
-	// copy waiting on an attempt whose holder could not be named is nobody else's either, that
-	// mention being as likely to be pinned elsewhere, so leaving either out would let the
-	// owner's next event overtake it at that session, and it stays in the list holding its key
-	// instead (planChains).
-	delivered      map[string]struct{}
+	// it off.
+	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
-	mentionPending bool
 	directRefusals map[string]struct{}
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
@@ -170,9 +117,7 @@ type batchEvent struct {
 	incomplete bool
 	sends      []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
-	// send of this batch: one that is not due, one whose list is incomplete, or one whose own
-	// copy for that destination waits on a mention. A waiting copy of this event is none of them:
-	// the copies of one event have no order among themselves (planChains).
+	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
 	held    []blocker
 	outcome outcome
 }
@@ -180,8 +125,7 @@ type batchEvent struct {
 // skippedSubject reports whether the batch made no send at all to subject for this event
 // (sendState skipped): the copy of a comment whose mention's own intent delivered it to that
 // session (decidePostIntentCopy, D4). Nothing went there, so the event owes it nothing, as a role
-// route reached with nothing to send and a copy a comment_fallback_copies row owns owe nothing
-// (owedKeys).
+// route reached with nothing to send owes nothing (owedKeys).
 func (e *batchEvent) skippedSubject(subject string) bool {
 	for _, send := range e.sends {
 		if send.state == skipped && send.dest.subject == subject {
@@ -195,9 +139,9 @@ func (e *batchEvent) skippedSubject(subject string) bool {
 // had that destination unreached, or, on any key, the owner's topic family neither reached nor
 // refused for good; or whose list is incomplete and neither names nor reached it. It is either an
 // event of the batch, whose outcome then says when the held one is tried again - its send to the
-// destination failed, or its topic send that this one waited for (chainSend.after), its recipient
-// read failed, or its copy for that destination waits on a mention - or one that is not due, until
-// its nextAttempt. It is never the held event itself: the copies of one event have no order among
+// destination failed or waits on a mention, or its topic send that this one waited for
+// (chainSend.after) failed, or its recipient read failed - or one that is not due, until its
+// nextAttempt. It is never the held event itself: the copies of one event have no order among
 // themselves, so the batch reads a blocker only for the owner's later events, and the outcome read
 // of one is always an outcome the batch has settled already (planChains, holdBack).
 type blocker struct {
@@ -235,13 +179,15 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the batch made no send to this destination because a mention of this comment is
+	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
+	// made no send to this destination because a mention of this comment is
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
-	// NATS and nothing failed, so the event settles blocked rather than backed off, as it does
-	// for a mention the base is still sending (settleEvent, batchEvent.mentionPending): no
-	// attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
+	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -257,8 +203,9 @@ type chainSend struct {
 	state              sendState
 	err                error
 	fenced, connection bool
-	// heldBy is the event whose failed send held this one back: an earlier send of this chain, or
-	// the topic send this one waited for (after), or the send that held that one back.
+	// heldBy is the event whose failed or waiting send held this one back: an earlier send of this
+	// chain, of an earlier event or of this very one (settleEvent), or the topic send this one
+	// waited for (after), or the send that held that one back.
 	heldBy *batchEvent
 	// after is, on a send to any key but the owner's topic family, the last send to that family
 	// the batch makes for an earlier event of the owner, nil when there is none: this send is made
@@ -283,6 +230,14 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	published     string
+}
+
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.dest.envelope != nil {
+		return *s.dest.envelope
+	}
+	return s.event.item
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -327,6 +282,11 @@ func (s *chainSend) heldByHolder() *roleForward {
 	return nil
 }
 
+func (s *chainSend) awaitsRoleService() bool {
+	var wait roleServiceWait
+	return errors.As(s.err, &wait)
+}
+
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
 // made only once the one before it reached its destination or was refused for good, and once the
 // earlier event's topic send it waits for (chainSend.after) reached the topic family or was
@@ -344,16 +304,15 @@ type chain struct {
 // planChains orders each owner's sends. An owner's events are walked in id order, and each
 // destination an event has not reached yet goes on its owner's chain for that destination's key -
 // unless an earlier event of the owner that is not due has that key unreached or the owner's topic
-// family neither reached nor refused for good (below), an earlier event whose list is incomplete
-// may still owe that key (below), or an earlier event's own copy for that key waits on a mention
-// (below), in which case the event is held back from it (batchEvent.held). Every destination key of
-// every owner is a chain of its own, and a chain's sends reach their destination one at a time
-// (sendChains) - the listener sends of its intents too, while up to chainRelayWindow of those
-// intents relay side by side, each one's work before and after its send overlapping the sends
-// beside it - so the order holds per (owner, destination key): event N+1 of an owner reaches a
-// destination only after every earlier unpublished event of that owner bound for it has. A
-// destination that stalls - its send failed, its event is waiting out a back-off with that
-// destination unreached, or its copy waits on a mention - holds back that destination's later
+// family neither reached nor refused for good (below), or an earlier event whose list is incomplete
+// may still owe that key (below), in which case the event is held back from it (batchEvent.held).
+// Every destination key of every owner is a chain of its own, and a chain's sends reach their
+// destination one at a time (sendChains) - the listener sends of its intents too, while up to
+// chainRelayWindow of those intents relay side by side, each one's work before and after its send
+// overlapping the sends beside it - so the order holds per (owner, destination key): event N+1 of
+// an owner reaches a destination only after every earlier unpublished event of that owner bound for
+// it has. A destination that stalls - its send failed, its event is waiting out a back-off with
+// that destination unreached, or its copy waits on a mention - holds back that destination's later
 // events of that owner, and nothing else unless it is the owner's topic family.
 //
 // The owner's topic family holds back every key. Each session that follows the owner receives on
@@ -374,10 +333,9 @@ type chain struct {
 // topic family goes on (TestABackedOffEventHoldsBackOnlyItsDestination,
 // TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish,
 // TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch,
-// TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch). A mention's copies are outside the
-// hold: the API's own mention send is no send of the outbox's, and a comment_fallback_copies row is
-// the fallback pass's to publish (below), so either can reach a session before an earlier event of
-// the owner whose topic send has not gone.
+// TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch). A delivery intent the intent pass
+// relays runs on none of these chains, and waits behind the same earlier events by the copy rule
+// (relayIntentLane).
 //
 // The other hold wider than a destination is an event whose recipient read failed
 // (batchEvent.incomplete): its list ends at the read, so it may be bound for any session the read
@@ -397,47 +355,10 @@ type chain struct {
 // owe; and every event, its reads answered or not, holds back the destinations it has neither
 // reached nor had refused, and every key while one of them is the owner's topic family.
 //
-// A copy that waits on a mention (destination.waiting) goes on no chain and sends nothing, but
-// it holds its key: the owner's later events bound for that key are held behind it, behind the
-// waiting event itself when it is due - which settles blocked for mentionPendingDelay, so the
-// held event is read again beside it - and behind its nextAttempt when it is not. Two copies
-// wait that way, and both for the same reason: nothing else delivers them to that session.
-// A role route's copy waits for the mention that decides its key (resolveRoleHolders): a keep
-// waits up to its hour for the role's next live holder and a forward is the holder's one copy, so
-// a later event let past it would reach the role's holder first - the kept lane is drained in
-// stream order (walkKeptRole in cmd/listener/role_keep.go) and a forward goes straight to the
-// holder's agent subject. The copy of a session the owner's own work names waits for an attempt of
-// the comment that names no session yet and whose role this read could name no holder for
-// (destinations.addWorkingSession): that mention may be pinned to another session, and then
-// nothing but this copy delivers the comment here, so a later event let past it would overtake
-// the comment at that session.
-//
-// A copy a comment_fallback_copies row has taken over (destination.heldAsARow) is the other
-// side of that: it goes on no chain, sends nothing and holds nothing, the row being another
-// pass's to publish. One copy is left that way, a role route's forward past the bound it waits
-// an unnamed mention out for, and the owner's later events reaching that holder before it is
-// what it costs; the row still comes after the owner's earlier events (holdsTheForwardAsARow,
-// unnamedForwardBound, copyHolder).
-//
-// A mentioned session's own copy, which the mention rule leaves out of the list entirely, is the
-// other case and holds nothing back: the mention itself delivers that comment to that very
-// session, which is what an attempt naming the session says and what an unpinned attempt the
-// outbox resolved to it says (batchEvent.mentionPending, destinations.leftTo).
-//
-// A waiting copy holds no copy of its own event. The order the outbox keeps is the one between
-// an owner's successive events, and the copies of one event have no order among themselves, so
-// the hold is read for the owner's later events alone (by.event != event). A role forward
-// waiting for an unpinned attempt's live mention is keyed by its holder's agent subject, and
-// that same event's claimant or route copy of that very session can be in the list beside it,
-// waiting on the same attempt or going under the event's own key; both reach a session nothing
-// of this event has reached yet, so neither overtakes the other. An event held by a blocker
-// carrying itself would settle on an outcome settleEvent has not written, whose zero state
-// holdBack reads as released - no delay, and no mentionPendingDelay clamp, which applies to a
-// blocked outcome alone - so the batch would stop with that event released and read it again at
-// once, until that wait ended - the attempt settling or being abandoned, its lease running out,
-// or, for an attempt that names no session yet and that no one key stands for, reaching the
-// bound past which the forward is a row instead (unnamedForwardBound) - and the copy the wait
-// exists to stop was published after all (TestAWaitingCopyHoldsNoCopyOfItsOwnEvent).
+// A copy that waits on a mention still being sent (sendState waiting) is on its session's chain
+// and holds the rest of it back, as a failed send does: nothing else may deliver the comment to
+// that session, so a later event let past it would overtake the comment there. Its event settles
+// blocked for mentionPendingDelay, so the held events are read again beside it.
 //
 // A role route that counts as reached with nothing to send (roleForward.skip) goes on no chain: a
 // due event's is reached at once, and a not-due event's holds nothing back, since nothing of it is
@@ -471,13 +392,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
-				continue
-			}
-			if dest.heldAsARow {
-				// A comment_fallback_copies row owns this copy now: nothing of this event is
-				// owed to that key, so it sends nothing here and holds nothing back
-				// (holdsTheForwardAsARow).
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.forward != nil && dest.forward.skip != "" {
@@ -487,22 +402,18 @@ func planChains(events []*batchEvent) []*chain {
 				continue
 			}
 			key := dest.key()
-			if !event.due || dest.waiting {
+			if !event.due {
 				if _, ok := blocked[event.owner][key]; !ok {
-					by := blocker{until: event.nextAttempt}
-					if event.due {
-						by = blocker{event: event}
-					}
-					blocked[event.owner][key] = by
+					blocked[event.owner][key] = blocker{until: event.nextAttempt}
 				}
 				continue
 			}
 			held := len(event.held)
-			if by, ok := blocked[event.owner][key]; ok && by.event != event {
+			if by, ok := blocked[event.owner][key]; ok {
 				event.held = append(event.held, by)
 			}
 			if key != ownerTopicKey {
-				if by, ok := blocked[event.owner][ownerTopicKey]; ok && by.event != event {
+				if by, ok := blocked[event.owner][ownerTopicKey]; ok {
 					event.held = append(event.held, by)
 				}
 			}
@@ -533,13 +444,13 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if _, ok := event.delivered[dest.subject]; ok {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}
 			}
-			for subject := range event.delivered {
-				hold.named[destinationKey(subject)] = struct{}{}
+			for key := range event.delivered {
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -600,6 +511,9 @@ func planChains(events []*batchEvent) []*chain {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if hold != nil {
+		deps.holdDeadline = hold.Deadline
+	}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -671,14 +585,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
 		routed.Topic = send.dest.subject
-		if send.dest.dedupeKey != "" {
-			routed.DedupeKey = send.dest.dedupeKey
-		}
 		if send.dest.followsThread {
 			routed.Payload = followerFrame(routed.Payload)
 		}
@@ -710,7 +621,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -762,6 +673,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the attempt changed hands after the batch
+			// read it. The next read decides who sends the attempt and a copy behind it.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -785,6 +700,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			deps.countPublishFailure("refused")
+			if _, final := endedForGood(err); final {
+				send.state = refused
+				break
+			}
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
@@ -795,7 +714,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return
@@ -811,6 +730,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errNoRunningController):
+			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS
@@ -827,6 +748,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case send.awaitsRoleService():
+				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
 			default:
@@ -852,7 +775,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// if it was launched ahead.
 	received := func(index int, err error) {
 		c := inflight[index]
-		c.sends[c.next].launchedAhead = false
+		send := c.sends[c.next]
+		send.launchedAhead = false
+		if err == nil && send.published != "" {
+			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+		}
 		settle(index, err)
 	}
 	for _, c := range chains {
@@ -912,8 +839,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 // that carries bus.ErrPublishUnconfirmed beside that one says the publish itself was never
 // confirmed, so nothing is known to stand and it counts a failure, as every send that is no
 // forward does. One rule for the two switches that count a send that did not reach a session,
-// the batch's (sendChains) and the fallback copies' (publishFallbackCopies), so the two cannot
-// drift apart.
+// the batch's (sendChains) and the expiry pass's (judgeSend), so the two cannot drift apart.
 func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
@@ -999,4 +925,12 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 // follows_thread, from which the recipient's card says why it got the comment.
 func followerFrame(frame string) string {
 	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }

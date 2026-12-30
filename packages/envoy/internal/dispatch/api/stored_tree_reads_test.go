@@ -131,29 +131,6 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest) and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
-func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	commentBody := unshownText("A body whose stored tree another **parser** version read.")
-	key := commentingIssue(t, handler, "OLDVR", commentBody)
-	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
-		t.Fatalf("the write stored no display tree of %q", commentBody)
-	}
-
-	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
-	defer restore()
-	builds := pmdoc.DisplayTreeBuilds()
-	response := treesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
-	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
-		t.Errorf("the comment list built %d display trees at a version the table does not hold, want 1", built)
-	}
-	awaitBackgroundWrites(t, served)
-	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
-		t.Errorf("the read at version %d stored no tree of its own", pmdoc.DisplayTreeVersionNow())
-	}
-	requireAnsweredTree(t, response, "0.body_tree", commentBody)
-}
-
 func countedTreesRead(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
@@ -195,10 +172,19 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		}
 	}
 	awaitQuietDatabase(t, database, false)
+	if err := texttrees.For(database).Store(context.Background(), pmdoc.DisplayBody, bodies...); err != nil {
+		t.Fatalf("store the comment bodies' display trees: %v", err)
+	}
+	for _, body := range bodies {
+		if _, held := storedBodyTreeOf(t, database, body); !held {
+			t.Fatalf("the stored-tree fixture holds no display tree of %q", body)
+		}
+	}
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	trips, batched := counter.takeBatched()
+	counted := append(trips, batched...)
 	var reads, writes int
 	for _, statement := range counted {
 		switch {
@@ -284,6 +270,10 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update broadcasts set created_at = now() - interval '31 days' where id = $1`, unstored); err != nil {
+		t.Fatalf("age the broadcast past the display tree fill's 30 days: %v", err)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	answered := treesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)

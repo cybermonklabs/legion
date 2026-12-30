@@ -83,6 +83,8 @@ func dated(when time.Time) []string {
 	return []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
 }
 
+const linkTo = "\x00link:"
+
 func (r *survivalRemote) commit(when time.Time, message string, files map[string]string) string {
 	r.t.Helper()
 	for name, text := range files {
@@ -91,7 +93,11 @@ func (r *survivalRemote) commit(when time.Time, message string, files map[string
 		if text == "" {
 			err = os.Remove(file)
 		} else if err = os.MkdirAll(filepath.Dir(file), 0o755); err == nil {
-			err = os.WriteFile(file, []byte(text), 0o644)
+			if target, link := strings.CutPrefix(text, linkTo); link {
+				err = os.Symlink(target, file)
+			} else {
+				err = os.WriteFile(file, []byte(text), 0o644)
+			}
 		}
 		if err != nil {
 			r.t.Fatal(err)
@@ -205,9 +211,13 @@ type fakeGitHub struct {
 	bodies    map[string]string
 	server    *httptest.Server
 
-	mu          sync.Mutex
-	commits     map[string][]map[string]any
-	refused     string
+	mu       sync.Mutex
+	commits  map[string][]map[string]any
+	refused  string
+	recorded fakeGitHubReads
+}
+
+type fakeGitHubReads struct {
 	requests    int
 	listReads   int
 	listPasses  int
@@ -235,9 +245,18 @@ func (g *fakeGitHub) refuse(sha string) {
 	g.refused = sha
 }
 
+func (g *fakeGitHub) reads() fakeGitHubReads {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reads := g.recorded
+	reads.bodyReads = slices.Clip(reads.bodyReads)
+	reads.commitReads = slices.Clip(reads.commitReads)
+	return reads
+}
+
 func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	g.requests++
+	g.recorded.requests++
 	g.mu.Unlock()
 	want := ""
 	if g.token != "" {
@@ -262,12 +281,12 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			page, _ = strconv.Atoi(query.Get("page"))
 		}
 		g.mu.Lock()
-		g.listReads++
+		g.recorded.listReads++
 		if page == 1 {
-			g.listPasses++
+			g.recorded.listPasses++
 		}
 		pages := g.pages
-		if passPages, ok := g.passPages[g.listPasses]; ok {
+		if passPages, ok := g.passPages[g.recorded.listPasses]; ok {
 			pages = passPages
 		}
 		g.mu.Unlock()
@@ -290,14 +309,14 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.mu.Lock()
-		g.bodyReads = append(g.bodyReads, number)
+		g.recorded.bodyReads = append(g.recorded.bodyReads, number)
 		g.mu.Unlock()
 		n, _ := strconv.Atoi(number)
 		_ = json.NewEncoder(w).Encode(map[string]any{"number": n, "state": "closed", "body": body})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+survivalRepo+"/commits/") && path.Base(r.URL.Path) == "pulls":
 		sha := path.Base(path.Dir(r.URL.Path))
 		g.mu.Lock()
-		g.commitReads = append(g.commitReads, sha)
+		g.recorded.commitReads = append(g.recorded.commitReads, sha)
 		pulls, refused := append([]map[string]any{}, g.commits[sha]...), sha == g.refused
 		g.mu.Unlock()
 		if refused {
