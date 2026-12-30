@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -335,7 +334,7 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return true
 		}
-		if config.PlanGroup(group.Plan) == config.PlanGroupDefault {
+		if experiment.TakesNoPlan(group) {
 			s.writeRefusal(w, r, intake.TaskNotStopped(req.Issue, group))
 			return true
 		}
