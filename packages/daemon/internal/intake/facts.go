@@ -669,6 +669,10 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
+// DispatchConsumerPosition is how far the Dispatch consumer has read. AckFloorStream stays true
+// after the read. Idle is true only of the moment of the read, and a CoveredThrough past the ack
+// floor only of the hold it was read for, so HoldVersion is that hold's version from before the
+// read: neither says anything of a hold that began later.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	CoveredThrough int64
@@ -1151,6 +1155,8 @@ func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 //
 // BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
 // sequence: the two run in different projects, and this issue's is routinely the higher.
+//
+// Where Dispatch does not show the stopped issue, By is record.HiddenAncestor and BySeq is Seq.
 //
 // Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
 // against the issue's own events. Zero means unknown, and such a notice applies unconditionally.

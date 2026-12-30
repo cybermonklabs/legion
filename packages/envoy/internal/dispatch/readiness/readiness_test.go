@@ -127,7 +127,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 	t.Parallel()
 	database, build := readyBuild(t)
 	exec(t, database, unmarkedAsk)
-	owed, err := graphcensus.AsksOwed(t.Context(), database)
+	owed, err := graphcensus.ObjectsOwed(t.Context(), database)
 	if err != nil || !owed {
 		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
 	}

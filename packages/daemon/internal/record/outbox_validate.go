@@ -46,6 +46,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case SelectedClaimRefresh:
+		if value.DueAt.IsZero() {
+			return fmt.Errorf("a selected-claim refresh requires its due time")
+		}
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:

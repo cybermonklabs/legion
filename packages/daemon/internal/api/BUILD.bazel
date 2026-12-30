@@ -6,6 +6,22 @@ SETTINGS_TLS_TESTS = [
     "TestSettingsOfLeavesOutTheTLSFiles",
 ]
 
+# keep
+REVIEW_PUBLIC_WRITE_TESTS = [
+    "TestReviewPublicWritePrivateNames",
+    "TestReviewPublicWriteKeepsDestinationAndReplay",
+    "TestReviewPublicWriteSetupFailure",
+    "TestReviewPublicWriteUsesServingRepository",
+    "TestReviewPublicWriteRecoversWithoutWriting",
+    "TestReviewPublicWriteResolvedSettings",
+    "TestReviewPublicWriteResolvedSettingsUnavailable",
+    "TestReviewPublicWriteTextNamesNoDaemonFile",
+    "TestReviewPublicWriteCheckerHasNoDaemonCredentials",
+    "TestReviewPublicWriteLogsOnlySetupFailures",
+    "TestReviewPublicWriteAttemptStartsAfterChecks",
+    "TestReviewPublicWritePrivateAnswerEndsAtItsBound",
+]
+
 go_library(
     name = "api",
     srcs = glob(
@@ -33,6 +49,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
@@ -59,6 +76,7 @@ go_library(
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 
@@ -68,7 +86,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(SETTINGS_TLS_TESTS),
+        anchored(SETTINGS_TLS_TESTS + REVIEW_PUBLIC_WRITE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -89,6 +107,8 @@ go_test(
     services = ["postgres"],
     shards = 12,  # keep
     tags = [
+        "cpu:8",
+        "resources:memory:1280",
         "x86_64",
     ],  # keep
     tools = ["jj"],  # keep
@@ -112,6 +132,7 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -152,7 +173,26 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_review_public_write_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(REVIEW_PUBLIC_WRITE_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = ["jj"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/leakguard.roleStateBase": "review-role-state"},
 )
 
 # keep

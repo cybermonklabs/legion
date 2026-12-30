@@ -8,6 +8,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the released child stands at admitted, want planning": the test
+// expects the released child to enter its planning phase at once.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

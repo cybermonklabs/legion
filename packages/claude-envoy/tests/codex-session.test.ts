@@ -32,7 +32,7 @@ import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
-import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { callingThread } from "../src/codex/codex-server"
@@ -375,7 +375,7 @@ describe("the Codex live view", () => {
       })
       const rollout = new CodexRollout(
         "rollout.jsonl",
-        "inbox",
+        NO_DELIVERIES,
         () => {},
         async () => undefined,
       )
@@ -458,10 +458,12 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
         title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })

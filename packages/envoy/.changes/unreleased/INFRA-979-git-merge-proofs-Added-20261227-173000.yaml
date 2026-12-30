@@ -1,21 +1,9 @@
 kind: Added
 body: |-
-  The git-facts job records the proof files that each new default-branch commit changed, in the
-  repositories whose name starts `linux-exp-`. `events.git_merge_proofs` holds one row per commit:
-  each changed `Proof.lean` outside `LinuxProof/` with its old and new path, its status, and its
-  count of `sorry` and `admit` tokens at the commit's first parent and at the commit. A file that
-  does not exist on one side has a null count there. A commit that changes no proof file is recorded
-  apart from one whose difference or files git cannot read, or whose placeholders the job cannot
-  count with certainty. The job counts a file only when neither it nor a module it imports, directly
-  or through others, declares a grammar that could read a placeholder as a name or as text, or holds
-  code that can rewrite a placeholder.
-  `event-jobs audit-lean-packages` lists what the Lake packages of a checkout declare. The row names
-  the merged pull request and its `merged_at` when exactly one pull request of the repository's ID
-  was closed as merged on the commit, and on no other; otherwise both are null. `pr_state` is then
-  `none`, which a later close can correct, or `conflict`, which stays. The job refuses a store that
-  lacks the table, or whose `events.github_pull_items` lacks the columns `repository_id`,
-  `merged_at` and `merge_commit_sha`, so the store's schema change comes before this release. No
-  other table's rows change.
+  `events.git_merge_proofs` records the comparison of each collected commit to its first parent.
+  The row identifies a pull request when a merged close matches the exact repository ID and
+  commit. A later close can fill missing attribution. Conflicting closes leave the pull request
+  and merge time unknown.
 time: 2026-12-27T17:30:00Z
 custom:
   Issue: INFRA-979
