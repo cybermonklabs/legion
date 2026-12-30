@@ -818,6 +818,9 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   await expectCopiedLink(page, sheetLink, AWAY);
 });
 
+// PROBE (planted fault, never for merge): the race is planted once per test.
+let reachPlanted = false;
+
 async function expectDocumentControlsReachable(page: Page): Promise<void> {
   const groupSelector = '[role="tablist"], [role="radiogroup"]';
   const memberSelector = '[role="tab"], [role="radio"], input[type="radio"]';
@@ -852,6 +855,15 @@ async function expectDocumentControlsReachable(page: Page): Promise<void> {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   const stops = await walkTabStops(page, { bound: shown.length * 2 + 32 });
+    if (!reachPlanted) {
+      reachPlanted = true;
+      await page.evaluate(() => {
+        const planted = document.createElement("input");
+        planted.hidden = true;
+        document.body.prepend(planted);
+      });
+      console.log("PROBE reach: drew a hidden input before every control after the Tab walk");
+    }
   expect(stops.length).toBeGreaterThan(0);
   const groups = page.locator(groupSelector);
   const visitedGroups = new Set<number>();
