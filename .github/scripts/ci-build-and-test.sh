@@ -79,10 +79,11 @@ ci_bazel_run() {
       # When this marker cannot be written, the step still exits 124, and .exit gets 124 (in place of timeout's 137
       # after its KILL, or of a status write that failed) so that record_phase still reads an expiry. The file is read,
       # and one that holds 124 already is not written again, since a write that fails after the truncation would empty
-      # it. When every write fails, as on a full disk, the record says interrupted, and the step still exits 124.
+      # it. Only a regular file is read, since a read of a device such as /dev/full would not end. When every write
+      # fails, as on a full disk, the record says interrupted, and the step still exits 124.
       if ! : > "$state/$command.expired"; then
         local recorded=''
-        read -r recorded 2> /dev/null < "$state/$command.exit" || :
+        if [[ -f "$state/$command.exit" ]]; then read -r recorded 2> /dev/null < "$state/$command.exit" || :; fi
         [[ $recorded == 124 ]] || printf '124\n' > "$state/$command.exit" || :
       fi
     fi
@@ -145,11 +146,12 @@ record_phase() {
     test) events=bep ;;
     guard) events=go-work-sum-bep command=test ;;
   esac
-  # The status counts only as an integer read from a regular file. One that could not be written or read leaves the
-  # command interrupted, or timed out when its marker says so.
+  # The status counts only in the form that printf writes for an exit status, 0 to 255 with no leading zero, read from a
+  # regular file. Any other content, or one that could not be written or read, leaves the command interrupted, or timed
+  # out when its marker says so: ci-failed-targets.py refuses an exit code that its termination does not allow.
   local recorded=''
   if [[ -f "$state/$phase.exit" ]]; then recorded=$(cat -- "$state/$phase.exit" 2> /dev/null) || recorded=''; fi
-  if [[ $recorded =~ ^[0-9]+$ ]]; then
+  if [[ $recorded =~ ^(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$ ]]; then
     status=$recorded
     args+=(--exit-code "$status")
     case $status in

@@ -876,6 +876,38 @@ class RecorderTest(LocalBuildStep):
         self.assertTrue((runner / "ci-build-and-test/test.expired").exists())
         self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", None))
 
+    def test_a_full_disk_with_a_marker_that_cannot_be_made_still_ends_with_124(self):
+        # Review round 22: with test.exit a link to /dev/full, the guard for an unmade marker read it, and a read of
+        # /dev/full does not end, so the step hung. Only a regular file is read now; the write of 124 fails, so the
+        # record says interrupted.
+        dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        runner, ran = self.build_and_test("full disk, unmade marker", before=dangling, BAZEL_EXIT_test="124",
+                                          BAZEL_FULL_DISK="test")
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+        self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+        self.assertEqual((runner / "ci-build-and-test/test.exit").read_text(), "")
+        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "interrupted", None))
+
+    def test_a_status_in_a_form_that_printf_does_not_write_leaves_the_command_interrupted(self):
+        # Review round 22: digits that printf does not write for an exit status, such as 0124 or 1000, passed the check
+        # as an integer, and ci-failed-targets.py refused the exit code, so the tests had no record.
+        tested, ran = self.build_and_test("odd status", BAZEL_EXIT_test="3")
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+        interrupted = ("test", "interrupted", None)
+        for name, content, want in (("124", "124\n", ("test", "timed_out", 124)), ("0124", "0124\n", interrupted),
+                                    ("1000", "1000\n", interrupted), ("124 junk", "124 junk\n", interrupted)):
+            with self.subTest(name):
+                runner = self.temp / f"odd status {name}"
+                shutil.copytree(tested, runner, symlinks=True)
+                (runner / "ci-build-and-test/test.exit").write_text(content)
+                for path in (runner / "bazel-bep").glob("ci-failed-targets*.json"):
+                    path.unlink()
+                records = self.record(runner)
+                self.assertIn("ci-failed-targets", records, "the tests have no record")
+                self.assertEqual(records["ci-failed-targets"][:3], want)
+
     def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
         for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
             with self.subTest(client):
@@ -1105,6 +1137,18 @@ class ExitTest(LocalBuildStep):
                                      BAZEL_EXIT_build="124")
         self.assertEqual(ran.returncode, 3, ran.stderr)
         self.assertIn("ci_bazel_exit: command not found", ran.stderr)
+
+    def test_a_failed_removal_of_the_disk_reserve_keeps_the_step_s_exit(self):
+        # Review round 22: the step's EXIT trap runs under errexit, so a removal of the disk reserve that failed ended the
+        # step with 1 in place of its own exit. A directory in the reserve's place cannot be removed by rm -f.
+        reserve = 'mkdir -p "$RUNNER_TEMP/ci-report-disk-reserve"; '
+        cases = {"expired, reserve not removed": 124, "failed tests, reserve not removed": 3}
+        ran = self.builds((("expired, reserve not removed", 3590, dict(before=reserve, BAZEL_EXIT_test="124")),
+                           ("failed tests, reserve not removed", 3590, dict(before=reserve, BAZEL_EXIT_test="3"))))
+        for name, code in cases.items():
+            with self.subTest(name):
+                self.assertEqual(ran[name].returncode, code, ran[name].stderr)
+                self.assertIn("ci-report-disk-reserve': Is a directory", ran[name].stderr)
 
 
 if __name__ == "__main__":
