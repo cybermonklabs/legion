@@ -400,7 +400,7 @@ type trialColumn struct {
 type trialReading struct {
 	complete bool
 	keys     string
-	found    []bool
+	found    []int64
 }
 
 func (r trialReading) finished() bool {
@@ -510,20 +510,25 @@ func (s *sourceTrial) store(ctx context.Context, db pgx.Tx, row tableRow) (strin
 	return found, nil
 }
 
-// read tells whether a row has every key, which keys those are, and which edges of its class find a source.
+// read tells whether a row has every key, which keys those are, and how many sources each edge of its class finds. The
+// tables of items have no key check of their own, and their rows hold the keys of the source rule.
 func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (trialReading, error) {
 	class := RowSecurityClasses[table]
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
-	if err != nil {
-		return trialReading{}, err
+	complete := sourceRuleKeyCheck(class)
+	if !slices.Contains(itemClaimTables, table) {
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			return trialReading{}, err
+		}
+		complete = metadata.Complete
 	}
-	var conditions []string
+	var counts []string
 	for _, edge := range class.edges() {
-		conditions = append(conditions, "exists (select from public."+edge.Table+" p where "+edge.On+")")
+		counts = append(counts, "(select count(*) from public."+edge.Table+" p where "+edge.On+")")
 	}
 	var reading trialReading
-	err = db.QueryRow(ctx, `select (`+metadata.Complete+`) is true,
-		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(conditions, ", ")+`]::boolean[]
+	err := db.QueryRow(ctx, `select (`+complete+`) is true,
+		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(counts, ", ")+`]::bigint[]
 		from public.`+pgx.Identifier{table}.Sanitize()+` t where to_jsonb(t) @> $1::jsonb`,
 		row, []string{class.KeyColumn(), "owner", class.PartiesColumn(), class.TargetColumn(), "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
 	if err != nil {
@@ -666,7 +671,7 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 				t.Errorf("%s: missing source has keys %s; want the closed mark (fill begun: %t)", source.name, got.first.keys, len(begun) != 0)
 			}
 			for at, edge := range RowSecurityClasses[source.row.table].edges() {
-				if got.wanted.found[at] && !got.first.found[at] {
+				if got.wanted.found[at] > got.first.found[at] {
 					found[source.row.table+": "+edge.Table+" by "+edge.On] = true
 				}
 			}
