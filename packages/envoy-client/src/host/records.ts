@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -6,6 +8,7 @@ import {
   effectTime,
   HandledIdentitySchema,
   heldOf,
+  isSameMessage,
   namesOf,
   PersonIdentitySchema,
   repeats,
@@ -29,6 +32,9 @@ export type PersonRowAttribution = PersonIdentity & {
   readonly runId?: string | undefined;
   readonly takeId?: string | undefined;
   readonly contentDigest?: string | undefined;
+  readonly queueAt?: number | undefined;
+  readonly queueOutcome?: "queued" | "refused" | "not-known" | undefined;
+  readonly clientId?: string | undefined;
 };
 export type RowReference = {
   readonly binding: Binding;
@@ -88,6 +94,7 @@ export type NoDisplayOutcome =
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
+      readonly heldElsewhere?: true | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
@@ -167,6 +174,16 @@ export type FollowPayload =
       readonly added: FollowLists;
       readonly removed: FollowLists;
     };
+export type Debt =
+  | { readonly kind: "card"; readonly subject: string; readonly raw: string }
+  | {
+      readonly kind: "answer";
+      readonly key: string;
+      readonly reply: DeliveryReplyArgs;
+      readonly mayBeStored?: true | undefined;
+    }
+  | { readonly kind: "none"; readonly movedTo?: string | undefined };
+export type OwedPayload = { readonly identity: HandledIdentity; readonly debt: Debt };
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
@@ -175,6 +192,7 @@ export type HostRecordPayloads = {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
     readonly stoppedAt?: number | undefined;
+    readonly takenAt?: number | undefined;
   };
   readonly "hand-over": { readonly identity: HandledIdentity };
   readonly "command-state": CommandPayload;
@@ -182,6 +200,7 @@ export type HostRecordPayloads = {
     | { readonly attribution: PersonRowAttribution }
     | { readonly row: RowReference }
   );
+  readonly owed: OwedPayload;
   readonly gap: { readonly gapId: string; readonly effect: DurableEffect; readonly detail: string };
   readonly "follow-change": FollowPayload;
   readonly "relay-position": {
@@ -200,6 +219,17 @@ export type HostRecordPayloads = {
       | undefined;
   };
   readonly "session-thread": { readonly thread: string };
+  readonly "queued-input": {
+    readonly identity: HandledIdentity;
+    readonly thread: string;
+    readonly digest: string;
+    readonly clientId?: string | undefined;
+    readonly process: {
+      readonly pid: number;
+      readonly started?: string | undefined;
+      readonly generation?: string | undefined;
+    };
+  };
 };
 export type HostRecordKind = keyof HostRecordPayloads;
 export type HostRecord<K extends HostRecordKind = HostRecordKind> = {
@@ -241,6 +271,7 @@ export type RecordView = {
   readonly handOvers: readonly HandledIdentity[];
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
+  readonly owed: readonly OwedPayload[];
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
   readonly relayPositions: ReadonlyMap<string, number>;
   readonly initialization?: InitializationPayload;
@@ -249,6 +280,7 @@ export interface Unavailable {
   readonly kind: "unavailable";
   readonly reason: string;
   readonly lost?: true;
+  readonly damaged?: true;
 }
 export type HostRead<T> =
   | { readonly kind: "found"; readonly value: T }
@@ -312,6 +344,9 @@ export const PersonRowAttributionSchema = PersonIdentitySchema.extend({
   runId: text.optional(),
   takeId: text.optional(),
   contentDigest: digest.optional(),
+  queueAt: time.optional(),
+  queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
+  clientId: text.optional(),
 });
 export const RowReferenceSchema = z
   .object({
@@ -418,6 +453,7 @@ const answerOutcomes = [
         shown: z.literal(false),
         reason: z.string(),
         knownToDispatch: z.literal(true).optional(),
+        heldElsewhere: z.literal(true).optional(),
       })
       .passthrough()
   ),
@@ -539,6 +575,24 @@ export const FollowPayloadSchema = z.discriminatedUnion("operation", [
     })
     .passthrough(),
 ]);
+const DebtSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+  z
+    .object({
+      kind: z.literal("answer"),
+      key: text,
+      reply: z
+        .object({
+          body: z.string().optional(),
+          error: z.string().optional(),
+          followUp: z.boolean().optional(),
+        })
+        .passthrough(),
+      mayBeStored: z.literal(true).optional(),
+    })
+    .passthrough(),
+  z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
+]);
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),
@@ -579,6 +633,7 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           identity: HandledIdentitySchema,
           acceptedAt: time,
           stoppedAt: time.optional(),
+          takenAt: time.optional(),
         })
         .passthrough(),
     })
@@ -603,6 +658,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           .object({ identity: HandledIdentitySchema, attribution: PersonRowAttributionSchema })
           .passthrough(),
       ]),
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("owed"),
+      payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
     })
     .passthrough(),
   z
@@ -650,6 +712,27 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
       payload: z.object({ thread: text }).passthrough(),
     })
     .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("queued-input"),
+      payload: z
+        .object({
+          identity: HandledIdentitySchema,
+          thread: text,
+          digest: text,
+          clientId: text.optional(),
+          process: z
+            .object({
+              pid: z.number().int().positive(),
+              started: text.optional(),
+              generation: z.string().optional(),
+            })
+            .passthrough(),
+        })
+        .passthrough(),
+    })
+    .passthrough(),
 ]);
 const optionalEnvelope = z
   .object({
@@ -663,19 +746,39 @@ const optionalEnvelope = z
     payload: z.unknown(),
   })
   .passthrough();
-const kinds: Readonly<Record<string, true>> = {
-  initialization: true,
-  completion: true,
-  "display-confirmed": true,
-  "acceptance-attempt": true,
-  "hand-over": true,
-  "command-state": true,
-  "person-row": true,
-  gap: true,
-  "follow-change": true,
-  "relay-position": true,
-  "session-thread": true,
+const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
+  initialization: "required",
+  completion: "required",
+  "display-confirmed": "required",
+  "acceptance-attempt": "required",
+  "hand-over": "optional",
+  "command-state": "required",
+  "person-row": "required",
+  owed: "optional",
+  gap: "required",
+  "follow-change": "required",
+  "relay-position": "required",
+  "session-thread": "optional",
+  "queued-input": "optional",
 };
+
+export function hostRecord<Kind extends HostRecordKind>(
+  binding: Binding,
+  kind: Kind,
+  payload: HostRecordPayloads[Kind],
+  recordedAt: number,
+  id: string = randomUUID()
+): HostRecord<Kind> {
+  return {
+    format: 1,
+    required: kinds[kind] === "required",
+    ...binding,
+    id,
+    recordedAt,
+    kind,
+    payload,
+  } as HostRecord<Kind>;
+}
 
 export function sameBinding(left: Binding, right: Binding): boolean {
   return left.sessionId === right.sessionId && left.journalId === right.journalId;
@@ -731,6 +834,8 @@ interface DecodedRecord {
   readonly canonical: string;
 }
 
+const broken = (reason: string): Unavailable => ({ kind: "unavailable", reason, ...(process.env["LEGION_CONTROL"] === "s1-broken" ? {} : { damaged: true as const }) });
+
 function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
   let raw: string;
@@ -740,10 +845,10 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
     value = typeof input === "string" ? JSON.parse(input) : input;
     canonical = typeof input === "string" ? JSON.stringify(value) : raw;
   } catch {
-    return { kind: "unavailable", reason: "Invalid complete host record JSON" };
+    return broken("Invalid complete host record JSON");
   }
   const envelope = optionalEnvelope.safeParse(value);
-  if (!envelope.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
+  if (!envelope.success) return broken("Invalid host record envelope");
   const head = envelope.data;
   const decoded = (record: HostRecord | undefined): HostRead<DecodedRecord> => ({
     kind: "found",
@@ -755,7 +860,7 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
       : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.kind} host record` };
+  if (!parsed.success) return broken(`Invalid ${head.kind} host record`);
   return decoded(parsed.data as HostRecord);
 }
 
@@ -797,6 +902,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const handOvers: HandledIdentity[] = [];
   const personRows = new Map<WordsKey, RowReference>();
   const personAttributions = new Map<WordsKey, PersonRowAttribution>();
+  const owed: OwedPayload[] = [];
   const gaps = new Map<string, HostRecord<"gap">>();
   const relayPositions = new Map<string, number>();
   const ids = new Map<string, string>();
@@ -818,6 +924,23 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     if (previous === "answered") return;
     if (previous !== undefined && previous !== "queued" && state === "queued") return;
     commands.set(key, command);
+  };
+  const endOwed = (ends: (held: HandledIdentity) => boolean) => {
+    const at = owed.findIndex(({ identity }) => ends(identity));
+    if (at !== -1) owed.splice(at, 1);
+  };
+  const setOwed = (next: OwedPayload) => {
+    const { identity, debt } = next;
+    const isCompleted = namesOf(identity).some(({ text }) =>
+      completionsByName
+        .get(text)
+        ?.some((completion) => repeats(heldOf(completion), identity, Infinity))
+    );
+    const isSame = (held: HandledIdentity) => isSameMessage(held, identity);
+    if (debt.kind === "none" || isCompleted) return endOwed(isSame);
+    const at = owed.findIndex((earlier) => isSame(earlier.identity));
+    if (at === -1) owed.push(next);
+    else owed[at] = next;
   };
   const indexOutcome = (completion: ProjectedCompletion) => {
     const { identity, outcome } = completion;
@@ -865,6 +988,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           else named.push(completion);
         }
         indexOutcome(completion);
+        endOwed((held) => repeats(heldOf(completion), held, Infinity));
         break;
       }
       case "display-confirmed": {
@@ -899,6 +1023,9 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         else personAttributions.set(key, record.payload.attribution);
         break;
       }
+      case "owed":
+        setOwed(record.payload);
+        break;
       case "gap":
         if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
         break;
@@ -925,6 +1052,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       handOvers,
       personRows,
       personAttributions,
+      owed,
       gaps,
       relayPositions,
       ...(initialization === undefined ? {} : { initialization }),
@@ -944,10 +1072,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         return { kind: "unavailable", reason: "Host record belongs to another binding" };
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
       if (previous !== undefined && previous !== canonical)
-        return {
-          kind: "unavailable",
-          reason: "Host record id was reused with different content",
-        };
+        return broken("Host record id was reused with different content");
       batchIds.set(head.id, canonical);
       batch.push({ decoded: decoded.value, repeated: previous !== undefined });
       if (previous !== undefined) continue;
@@ -961,27 +1086,18 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         };
       if (record.kind === "initialization") {
         if (boundary !== undefined && record.payload.firstUpgradedAt < boundary)
-          return {
-            kind: "unavailable",
-            reason: "Host takeover boundary moved backwards",
-          };
+          return broken("Host takeover boundary moved backwards");
         boundary = record.payload.firstUpgradedAt;
       }
       if (record.kind === "command-state" && namesOf(record.payload.identity).length === 0)
-        return {
-          kind: "unavailable",
-          reason: "Command record has no message identity",
-        };
+        return broken("Command record has no message identity");
       if (record.kind === "completion") batchCompletions.add(record.id);
       if (
         record.kind === "display-confirmed" &&
         !completionById.has(record.payload.completionId) &&
         !batchCompletions.has(record.payload.completionId)
       )
-        return {
-          kind: "unavailable",
-          reason: "Display confirmation has no matching completion",
-        };
+        return broken("Display confirmation has no matching completion");
       let row: RowReference | undefined;
       switch (record.kind) {
         case "completion":
