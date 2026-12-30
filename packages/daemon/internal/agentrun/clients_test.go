@@ -342,14 +342,11 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		again.wants(`begins `+cut+` for "m-2"`, "in: Go on.", "ends "+cut+" with _interrupted", "over: program_ended")
 
 		r.launch()
-		third := r.view("watch")
-		wantLines(t, third.earlier()[:3], "in: Do it.", "out: Done.", "in: Go on.")
-
-		third.mu.Lock()
-		if again := strings.Join(third.lines, "\n"); !strings.Contains(again, "in from legion: A turn of yours was interrupted") {
+		lines := r.view("watch").earlier()
+		wantLines(t, lines[:3], "in: Do it.", "out: Done.", "in: Go on.")
+		if again := strings.Join(lines, "\n"); !strings.Contains(again, "in from legion: A turn of yours was interrupted") {
 			t.Errorf("the client has the lines\n%s\nwant the launcher's own message with its writer", again)
 		}
-		third.mu.Unlock()
 		killed := r.running()
 		r.dies()
 		if lines := r.view("watch").earlier(); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, killed) }) {
