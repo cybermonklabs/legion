@@ -238,17 +238,8 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 
 // UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
 func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
-	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[coreSubscription]
-	c.awaitBindLocked(subscription)
-	if sub == nil || subscription.subscribed != sub {
-		c.subscriptionsMu.Unlock()
-		return nil
-	}
-	active := subscription.active
-	*subscription = recoverableSubscription{transport: coreSubscription}
-	c.subscriptionsMu.Unlock()
-	if !active.IsValid() {
+	active, _ := c.retire(sub)
+	if active == nil {
 		return nil
 	}
 	return active.Unsubscribe()
