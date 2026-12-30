@@ -6,9 +6,13 @@ import {
   afterAddress,
   createRequest,
   drawnItems,
+  isLineKey,
+  kindsReachable,
   kindsTyped,
   kindsUnder,
   type Line,
+  placedFirst,
+  placeOfKind,
   readKindTag,
   storedFrom,
   underAddress,
@@ -178,6 +182,88 @@ test("a kind tag typed after the words sets the kind and leaves the words, as it
   expect(readKindTag("Reads keep the order. #check", here)).toBe(undefined);
   expect(kindsTyped("Reads keep the order. #re", here)).toEqual(["requirement"]);
   expect(kindsTyped("Reads keep the order.#re", here)).toEqual([]);
+});
+
+/** The small tree with a check under its requirement. */
+function treeWithCheck() {
+  const post = treeNode({ author: [READER], id: IDS.post, kind: "comment", text: "A log." });
+  const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }, post), {
+    selected: ["Write order"],
+  });
+  const requirement = treeNode(
+    { id: IDS.r1, kind: "requirement", state: "proposed", text: "Reads keep the order." },
+    ask
+  );
+  const check = treeNode(
+    { id: IDS.c1, kind: "check", state: "proposed", text: "Two reads in order." },
+    requirement
+  );
+  return assembleTree([post, ask, requirement, check]);
+}
+
+test("a kind the line's parent does not take, but a row above it does, moves the line out to stand right after the row it stood under", () => {
+  const tree = treeWithCheck();
+  const C1 = rowIdOf("check", IDS.c1);
+  const under = line({ key: "line:under-check", parent: C1 });
+  const lines = [under];
+  const items = new Map(drawnItems(tree, lines, new Set()).map((item) => [item.id, item]));
+  const parentOf = (id: string) => items.get(id)?.parent;
+  const kindsAt = (parent: string | null) =>
+    isLineKey(parent ?? "") ? [] : kindsUnder(parent === null ? undefined : tree.rows.get(parent));
+  expect(placeOfKind(under.key, "question", parentOf, kindsAt)).toBe("here");
+  expect(placeOfKind(under.key, "check", parentOf, kindsAt), "a check after the check").toEqual({
+    after: C1,
+    parent: R1,
+  });
+  expect(
+    placeOfKind(under.key, "requirement", parentOf, kindsAt),
+    "a requirement after the requirement, under the same answered question"
+  ).toEqual({ after: R1, parent: Q1 });
+  expect(kindsReachable(under.key, parentOf, kindsAt)).toEqual([
+    "post",
+    "question",
+    "requirement",
+    "check",
+  ]);
+  expect(readKindTag("#check Reads", kindsReachable(under.key, parentOf, kindsAt))).toEqual({
+    kind: "check",
+    rest: "Reads",
+  });
+  expect(kindsTyped("#c", kindsReachable(under.key, parentOf, kindsAt))).toEqual(["check"]);
+
+  const atTop = line({ key: "line:top" });
+  const topItems = new Map(drawnItems(tree, [atTop], new Set()).map((item) => [item.id, item]));
+  const topParent = (id: string) => topItems.get(id)?.parent;
+  expect(placeOfKind(atTop.key, "check", topParent, kindsAt), "no row above takes a check").toBe(
+    undefined
+  );
+  expect(kindsReachable(atTop.key, topParent, kindsAt)).toEqual(["post", "question"]);
+  const zoomed = (id: string) => (id === C1 ? null : parentOf(id));
+  expect(
+    placeOfKind(under.key, "check", zoomed, kindsAt),
+    "a line never leaves the rows the tree draws"
+  ).toBe(undefined);
+
+  const lifted = placedFirst(
+    [line({ after: C1, key: "line:standing", parent: R1 }), under],
+    under.key,
+    { after: C1, parent: R1 },
+    { kind: "check", text: "Reads" }
+  );
+  expect(lifted.map((each) => each.key)).toEqual(["line:under-check", "line:standing"]);
+  expect(lifted[0]).toMatchObject({ after: C1, kind: "check", parent: R1, text: "Reads" });
+  expect(
+    drawnItems(tree, lifted, new Set()).map((item) => [item.id, item.depth]),
+    "the line stands right after the check, at its depth, before the line that stood there"
+  ).toEqual([
+    [POST, 0],
+    [Q1, 1],
+    [R1, 2],
+    [C1, 3],
+    ["line:under-check", 3],
+    ["line:standing", 3],
+    [answerRowId(Q1), 2],
+  ]);
 });
 
 test("a row's line is drawn where it was opened: first under its parent, after a sibling, or as its stored row", () => {
