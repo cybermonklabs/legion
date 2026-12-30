@@ -46,7 +46,7 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			uri, admin, seed := deniedIntakeServer(t, row.deny...)
 			if row.unbound {
-				unbound := deliveryConsumerConfig(tuningFor(t))
+				unbound := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 				if _, err := admin.JS().AddConsumer(testnatsstream.NotificationsStream, &unbound); err != nil {
 					t.Fatalf("the admin creates the unbound durable: %v", err)
 				}
