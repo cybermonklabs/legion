@@ -5,7 +5,6 @@ package delivery_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -41,7 +40,7 @@ func TestASessionsReachOfAPrivateProjectEndsTheSocketsAccessAnswers(t *testing.T
 	settle()
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
-	if err := access.RecordListedReach(t.Context(), database.Pool, "ses_token", []string{"PRIV"}); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into session_reached_projects (session_id, project_key) values ('ses_token', 'PRIV')`); err != nil {
 		t.Fatalf("record that the session reached PRIV: %v", err)
 	}
 	testwait.Receive(t, "the end of the access answers from before the session reached PRIV", epoch)
