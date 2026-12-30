@@ -2,10 +2,25 @@ package core
 
 import (
 	"container/list"
+	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-func (s *Server) forgetDatabaseReads() {
+// coldReadsForgetter is the method the forget hook clears the document service's renderings
+// with. docs.API does not name it, so a document service without it (a test's wrapper of
+// docs.API alone) fails the hook (forgetDatabaseReads), and the assertion below makes a change
+// of the method in docs.Service fail the build.
+type coldReadsForgetter interface{ ForgetColdReads() }
+
+var _ coldReadsForgetter = (*docs.Service)(nil)
+
+func (s *Server) forgetDatabaseReads() error {
+	documents, forgets := s.Deps.Docs.(coldReadsForgetter)
+	if !forgets && s.Deps.Docs != nil {
+		return fmt.Errorf("the document service %T has no ForgetColdReads, so its renderings cannot be forgotten", s.Deps.Docs)
+	}
 	s.Deps.IdentityCache.ForgetAll()
 	if s.ListAnswers != nil {
 		s.ListAnswers.DeleteFunc(func(ListAnswerKey) bool { return true })
@@ -22,10 +37,11 @@ func (s *Server) forgetDatabaseReads() {
 	}
 	s.OwedVersionTexts.Clear()
 	s.SessionRecords.Forget()
-	if docs, ok := s.Deps.Docs.(interface{ ForgetColdReads() }); ok {
-		docs.ForgetColdReads()
+	if forgets {
+		documents.ForgetColdReads()
 	}
 	s.Rosters.mu.Lock()
 	s.Rosters.built, s.Rosters.builtSent = RouteRoster{}, time.Time{}
 	s.Rosters.mu.Unlock()
+	return nil
 }

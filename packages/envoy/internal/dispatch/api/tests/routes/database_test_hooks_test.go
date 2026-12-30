@@ -17,9 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -264,3 +267,22 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 		t.Fatalf("the silent peer is still registered or could not be read: registered = %t, err = %v", registered, err)
 	}
 }
+
+// The forget hook forgets the document service's renderings through a method docs.API does not
+// name (docs.Service.ForgetColdReads). A document service without that method would forget none
+// of them, so the hook fails there and does not answer 200 over the renderings it kept.
+func TestForgetFailsWhereTheDocumentServiceCannotForget(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewInteractionServer(t, func(database *store.Store) docs.API {
+		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+		return documentsThatCannotForget{API: service}
+	})
+	status, body := core.ServerRunTestHookForTest(served.Server, t.Context(), core.TestHookCall{Hook: core.HookForgetDatabase})
+	if status != http.StatusInternalServerError || !strings.Contains(string(body), "TEST_HOOK_FAILED") {
+		t.Fatalf("with a document service that cannot forget its renderings, the forget hook answered %d %s, want 500 TEST_HOOK_FAILED", status, body)
+	}
+}
+
+// documentsThatCannotForget is a document service whose method set is docs.API alone.
+type documentsThatCannotForget struct{ docs.API }

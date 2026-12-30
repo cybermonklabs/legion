@@ -434,7 +434,9 @@ func (s *Server) runTestHook(ctx context.Context, call TestHookCall) (int, []byt
 		}
 		s.Deps.IdentityCache.ForgetAll()
 	case HookForgetDatabase:
-		s.forgetDatabaseReads()
+		if err := s.forgetDatabaseReads(); err != nil {
+			return testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", err.Error())
+		}
 	case HookPublishFrame:
 		if set := s.Deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
 			break
