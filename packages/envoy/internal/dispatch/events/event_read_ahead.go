@@ -134,11 +134,11 @@ func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 		}
 		r.counts.rows.Add(int64(len(found)))
 	}
-	above, dropped := ahead.take(found, cmp.Or(r.gapLimit, readAheadGapLimit), keptLimit)
-	r.counts.gapsDropped.Add(dropped)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	above, dropped := ahead.take(found, cmp.Or(r.gapLimit, readAheadGapLimit), keptLimit)
+	r.counts.gapsDropped.Add(dropped)
 	if g.ahead != ahead {
 		return
 	}

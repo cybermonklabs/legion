@@ -30,6 +30,15 @@ func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) { r.a
 // AfterReadForTest runs after once each read has ended, with the horizon and the gap it left.
 func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) { r.afterRead = after }
 
+// SetOpenGapLimitForTest sets how many open gaps the read ahead keeps; 0 is production's limit. It
+// can be called while the relay runs, and holds for each event that commits after it returns. The
+// gaps past a lower limit are dropped at the next new event.
+func (r *EventStreamRelay) SetOpenGapLimitForTest(limit int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gapLimit = limit
+}
+
 // WindowForTest is how long the relay coalesces notifications before it reads.
 func (r *EventStreamRelay) WindowForTest() time.Duration { return r.window() }
 

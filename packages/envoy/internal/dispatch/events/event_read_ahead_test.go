@@ -353,6 +353,40 @@ func TestAGapPastTheLimitComesWhenTheHorizonPassesIt(t *testing.T) {
 	}
 }
 
+func TestTheOpenGapLimitForTestHoldsUntilItsReset(t *testing.T) {
+	t.Parallel()
+	database := openRelayLog(t)
+	relay, fake, registry := newReadAheadRelay(t, newReadAheadDeps(t, database))
+	log := logCommitted(t, relay)
+
+	relay.SetOpenGapLimitForTest(1)
+	low, commitLow := openHorizonEvent(t, database)
+	high, commitHigh := openHorizonEvent(t, database)
+	above := commitHorizonEvent(t.Context(), t, database)
+	log.await(t, fake, "above two open writes", above)
+	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
+		t.Fatalf("%d gaps dropped after two opened past a limit of 1, want 1", got)
+	}
+	commitHigh()
+	commitLow()
+	fence := commitHorizonEvent(t.Context(), t, database)
+	awaitPublished(t, fake, relay, fence)
+	log.requireOnce(t, low, high, above, fence)
+
+	relay.SetOpenGapLimitForTest(0)
+	release := holdHorizon(t, database)
+	sequenceSQL(t, database, `select nextval('public.events_id_seq') from generate_series(1, $1::int)`, readAheadGapLimit+3)
+	next := commitHorizonEvent(t.Context(), t, database)
+	log.await(t, fake, "above three more missing ids than production's limit", next)
+	requireOrderedBelow(t, relay, next)
+	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1+3 {
+		t.Errorf("%d gaps dropped once three opened past production's limit, want 4", got)
+	}
+	last := release()
+	awaitPublished(t, fake, relay, last)
+	log.requireOnce(t, next, last)
+}
+
 func TestTheReadAheadTakesNoNewRowsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	if readAheadGapLimit != 1_000 || readAheadKeptLimit != 10_000 {
