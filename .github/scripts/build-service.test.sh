@@ -590,10 +590,10 @@ check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
 
-echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET:"
+echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET and BUILD_SERVICE:"
 tailnet_run() {
   status=0
-  out=$(env -u BUILD_SERVICE_TAILNET RUNNER_TEMP="$work" "$@" bash "$script" tailnet 2> "$work/tailnet-err") || status=$?
+  out=$(env -u BUILD_SERVICE_TAILNET -u BUILD_SERVICE RUNNER_TEMP="$work" "$@" bash "$script" tailnet 2> "$work/tailnet-err") || status=$?
   err=$(< "$work/tailnet-err")
 }
 tailnet_run
@@ -601,13 +601,17 @@ check "without it, exits 0" "$(is "$status" 0)"
 check "without it, prints nothing" "$(is "$out" '')"
 check "without it, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE_TAILNET secret')"
 tailnet_run BUILD_SERVICE_TAILNET="$tailnet"
+check "without BUILD_SERVICE, exits 0" "$(is "$status" 0)"
+check "without BUILD_SERVICE, prints nothing" "$(is "$out" '')"
+check "without BUILD_SERVICE, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE secret to sign in with')"
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet"
 check "with it, prints join=true" "$(is "$status:$out" 0:join=true)"
 for value in private-client private.test/tailnet tag:ci 10.0.0.53; do
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
 done
-tailnet_run BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
 check "without the resolver, fails" "$(is "$(is "$status" 0)" false)"
-tailnet_run BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
   "resolver": "10.0.0.53"}'
 check "encodes % and a line break in a mask as the runner decodes them" \
   "$(is "$(contains "$err" '^::add-mask::private%2525client$'):$(contains "$err" '^::add-mask::private.test/tailnet%0Asecond-line$')" true:true)"

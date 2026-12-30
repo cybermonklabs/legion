@@ -8,7 +8,8 @@
 #                                   ($RUNNER_TEMP/bazel-bep by default), each value that sign-in
 #                                   listed replaced with x's.
 #   build-service.sh tailnet        Masks the values of BUILD_SERVICE_TAILNET and prints join=true
-#                                   as a step output when the run has that secret, else nothing.
+#                                   as a step output when the run has that secret and
+#                                   BUILD_SERVICE, else nothing.
 #
 # CI uploads DIR as a public artifact, and Bazel writes its options into its event files and
 # execution logs. So once this job signs in, ci-build-and-test.sh gives Bazel the private directory
@@ -266,6 +267,10 @@ PY
 tailnet() {
   if [[ -z ${BUILD_SERVICE_TAILNET:-} ]]; then
     echo 'Build service: no private network, since this run has no BUILD_SERVICE_TAILNET secret.' >&2
+    return 0
+  fi
+  if [[ -z ${BUILD_SERVICE:-} ]]; then
+    echo 'Build service: no private network, since this run has no BUILD_SERVICE secret to sign in with.' >&2
     return 0
   fi
   local key value
