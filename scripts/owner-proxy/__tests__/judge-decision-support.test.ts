@@ -90,10 +90,12 @@ test("decision support passes only the factual question and issue to a fresh ski
 
 const readerModel = process.env.OWNER_PROXY_TEST_READER_MODEL;
 const readerTimeoutMs = readerModel ? 210_000 : 10_000;
+const uuidSlug = "01111111-1111-4222-8333-444444444445";
 
 test.each([
   { issue: "TEST-42", scope: "TEST-42", title: "Queue placement" },
   { issue: null, scope: "TEST/artifact/deploy-notes", title: "Deployment windows" },
+  { issue: null, scope: `TEST/artifact/${uuidSlug}`, title: "Deployment windows" },
 ])(
   "the sealed $scope question gets a topical reader and fallback search at the earlier cutoff",
   async (fixture) => {
@@ -105,7 +107,7 @@ test.each([
       id: artifactId,
       issue_key: null,
       project: "TEST",
-      slug: "deploy-notes",
+      slug: fixture.scope.split("/").at(-1),
       name: fixture.title,
       versions: [{ number: 1 }],
     };
@@ -114,7 +116,11 @@ test.each([
         ? { [`/api/v1/issues/${fixture.issue}`]: { title: fixture.title } }
         : {
             [`/api/v1/artifacts/${artifactId}`]: document,
-            "/api/v1/projects/TEST/artifacts/deploy-notes": document,
+            [`/api/v1/artifacts/${uuidSlug}`]: {
+              ...document,
+              id: uuidSlug,
+              name: "Unrelated rollout",
+            },
             [`/api/v1/artifacts/${artifactId}/versions/1`]: { number: 1 },
           }),
       [`/api/v1/asks/${askId}`]: {

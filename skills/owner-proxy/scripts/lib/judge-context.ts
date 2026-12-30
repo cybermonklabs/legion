@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
+import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
-import { type DispatchItem, dispatchGet, type JudgeFacts } from "./judge-packet.ts";
+import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
 import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
 
 interface ReaderOptions {
@@ -108,19 +109,12 @@ async function questionLookup(work: DispatchItem, cut: string) {
     const issue = await dispatchGet(`/api/v1/issues/${work.issue}`, cut).catch(() => null);
     return { question: stringField(issue, "title").trim() || work.issue, issue: work.issue };
   }
-  const { artifact, project } = work;
-  const byId = artifact && /^[0-9a-f-]{36}$/.test(artifact);
-  const path = byId
-    ? `/api/v1/artifacts/${artifact}`
-    : `/api/v1/projects/${project}/artifacts/${artifact}`;
-  const metadata = artifact ? await dispatchGet(path, cut).catch(() => null) : null;
-  const id = stringField(metadata, "id");
-  const bound =
-    field(metadata, "project") === project &&
-    field(metadata, "issue_key") === null &&
-    (byId ? id === artifact : stringField(metadata, "slug") === artifact);
-  const name = bound ? stringField(metadata, "name").trim() : "";
-  return { question: name || project, project, artifact: bound ? id : undefined };
+  const document = (await readAsk(work, dispatchGet, cut).catch(() => null))?.document;
+  return {
+    question: stringField(document, "name").trim() || work.project,
+    project: work.project,
+    artifact: stringField(document, "id") || undefined,
+  };
 }
 
 export async function decisionContext(
