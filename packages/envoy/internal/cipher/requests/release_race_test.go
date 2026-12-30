@@ -920,13 +920,20 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 		}
 		revoke := `update grants set revoked_at=now(), revoked_by='human:` + fixtureOperator + `' where id=$1`
 		expire := `update grants set expires_at=now()-interval '1 second' where id=$1`
+		revokeEnrollment := `update enrollments set revoked_at=now() where id=$1`
+		lapseLease := `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`
 		cases := []struct {
 			name, route, companion, statement string
+			enrollment                        bool
 		}{
-			{"direct revoke", "direct", "REVOKED_DIRECT_LOGIN", revoke},
-			{"direct expiry", "direct", "EXPIRED_DIRECT_LOGIN", expire},
-			{"cache revoke", "cache", "REVOKED_CACHE_LOGIN", revoke},
-			{"cache expiry", "cache", "EXPIRED_CACHE_LOGIN", expire},
+			{"direct revoke", "direct", "REVOKED_DIRECT_LOGIN", revoke, false},
+			{"direct expiry", "direct", "EXPIRED_DIRECT_LOGIN", expire, false},
+			{"cache revoke", "cache", "REVOKED_CACHE_LOGIN", revoke, false},
+			{"cache expiry", "cache", "EXPIRED_CACHE_LOGIN", expire, false},
+			{"direct enrollment revoke", "direct", "REVOKED_ENROLLMENT_DIRECT_LOGIN", revokeEnrollment, true},
+			{"direct lease lapse", "direct", "LAPSED_LEASE_DIRECT_LOGIN", lapseLease, true},
+			{"cache enrollment revoke", "cache", "REVOKED_ENROLLMENT_CACHE_LOGIN", revokeEnrollment, true},
+			{"cache lease lapse", "cache", "LAPSED_LEASE_CACHE_LOGIN", lapseLease, true},
 		}
 		retag(t, m,
 			policytest.TypeSecret(name, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
@@ -934,6 +941,10 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 			policytest.TypeSecret("EXPIRED_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 			policytest.TypeSecret("REVOKED_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 			policytest.TypeSecret("EXPIRED_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_ENROLLMENT_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("LAPSED_LEASE_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_ENROLLMENT_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("LAPSED_LEASE_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 		)
 		minters, giveBacks := m.Minters[policy.TypeGoogleLogin], m.GiveBacks
 		t.Cleanup(func() { m.Minters[policy.TypeGoogleLogin], m.GiveBacks = minters, giveBacks })
@@ -942,6 +953,19 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				fixed.Set(start)
 				state.Store(0)
 				_, ending := grantOf(t, m, enrollment, key, "read the session and proxy logins", name, tc.companion)
+				target := ending
+				if tc.enrollment {
+					target = enrollment
+					var revokedAt, lease *time.Time
+					if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_at, lease_expires_at from enrollments where id=$1`, enrollment).Scan(&revokedAt, &lease); err != nil {
+						t.Fatalf("read the enrollment before it ends: %v", err)
+					}
+					t.Cleanup(func() {
+						if _, err := m.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at=$2, lease_expires_at=$3 where id=$1`, enrollment, revokedAt, lease); err != nil {
+							t.Errorf("restore the enrollment: %v", err)
+						}
+					})
+				}
 				mintName := tc.companion
 				if tc.route == "cache" {
 					mintName = name
@@ -975,7 +999,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 					if !audited || !ended.CompareAndSwap(false, true) {
 						return
 					}
-					if _, err := m.Store.Pool.Exec(ctx, tc.statement, ending); err != nil {
+					if _, err := m.Store.Pool.Exec(ctx, tc.statement, target); err != nil {
 						t.Errorf("end the grant during the final recipient read: %v", err)
 					}
 				}
