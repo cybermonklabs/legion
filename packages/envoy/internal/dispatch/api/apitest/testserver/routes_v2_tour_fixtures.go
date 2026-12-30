@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -114,7 +115,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Serve})
+	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(github.Serve)})
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := apitest.FixtureAppPEM(t)
@@ -143,8 +144,9 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
-		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
+		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		AgentSecretsURL:          secrets.Server.URL,
 		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
 		Oidc:                     serviceTokens.Verifier(t),
@@ -153,7 +155,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		SessionMoveConsumers:     []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
-		AgentStream:              agentStream,
+		AgentStream:              &apitest.TourStopSource{Memory: agentStream},
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
@@ -357,7 +359,7 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 
 func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	t.Helper()
-	repo := "tour/arch-" + uuid.NewString()[:8]
+	repo := fmt.Sprintf("tour/arch-%d", tour.Keys.Add(1))
 	answerJSON := func(status int, body any) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

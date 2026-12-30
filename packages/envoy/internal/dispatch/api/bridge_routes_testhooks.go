@@ -76,6 +76,8 @@ const HorizonObserveEveryForTest = horizonObserveEvery
 
 const IncludedPageMaxForTest = includedPageMax
 
+const InstructedRewriteRequestedRouteForTest = instructedRewriteRequestedRoute
+
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
 type LayerJudgeForTest = layerJudge
@@ -145,6 +147,8 @@ var RequestKeyExpiredForTest = requestKeyExpired
 var RequestKeyLoginForTest = requestKeyLogin
 
 type RequestKeyReceivedForTest = requestKeyReceived
+
+const RewriteRequestedRouteForTest = rewriteRequestedRoute
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
