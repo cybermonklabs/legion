@@ -130,6 +130,7 @@ tool_harness_test(
         ".bazelrc",
         ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         "//bazel/sh:test-lib.sh",
@@ -179,6 +180,7 @@ tool_harness_test(
     data = [
         ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
@@ -242,6 +244,7 @@ tool_harness_test(
         data = [
             ".github/scripts/build-service.sh",
             ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-disk-floor.py",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
             ".github/scripts/ci-package-parts.py",
@@ -274,12 +277,29 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_disk_floor_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_disk_floor_test",
+    ],
+    data = [
+        ".github/scripts/ci-disk-floor.py",
+        ".github/scripts/ci_disk_floor_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [
         ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
     ],

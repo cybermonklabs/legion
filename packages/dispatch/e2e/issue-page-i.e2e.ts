@@ -5142,25 +5142,44 @@ test("a row taller than the screen whose Mermaid source line in hand the reader 
       await item.focus();
       await page.keyboard.press("f");
       await expect(line, "f does not reach the source line").toBeFocused();
+      const start = await line.boundingBox();
+      if (start === null) throw new Error("the source line has no box");
       await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
-      for (let step = 0; step < 12; step += 1) {
-        await page.mouse.wheel(0, -150);
-        await nextFrames(page);
-      }
-      await expect(line, "the wheel left the source line on screen").not.toBeInViewport();
+      await page.mouse.wheel(0, start.y + start.height + 50);
+      await expect
+        .poll(
+          async () => {
+            const box = await line.boundingBox();
+            return box === null ? Number.NaN : box.y + box.height;
+          },
+          { message: "the wheel left part of the source line in the window" }
+        )
+        .toBeLessThan(0);
+      await nextFrames(page);
+      const before = await item.boundingBox();
+      if (before === null) throw new Error("the row has no box before its source opens");
+      expect(
+        before.y,
+        "the row's top is in the window before its source opens, so the move below proves nothing"
+      ).toBeLessThan(0);
       await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
       await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeAttached();
       await nextFrames(page);
       await nextFrames(page);
+      const after = await item.boundingBox();
+      if (after === null) throw new Error("the row has no box after its source opened");
+      expect(after.height, "the open source did not make the row higher").toBeGreaterThan(
+        before.height
+      );
       await expect(
         line,
         "the row's change of height took the page to the source line the reader scrolled away from"
       ).not.toBeInViewport();
-      const top = (await item.boundingBox())?.y ?? Number.NaN;
-      expect(top, "the row's change of height left its top off the screen").toBeGreaterThanOrEqual(
-        0
-      );
-      expect(top, "the row's change of height left its top off the screen").toBeLessThan(
+      expect(
+        after.y,
+        "the row's change of height left its top above the window"
+      ).toBeGreaterThanOrEqual(0);
+      expect(after.y, "the row's change of height left its top below the window").toBeLessThan(
         DESKTOP.height
       );
     }

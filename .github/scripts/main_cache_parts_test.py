@@ -294,7 +294,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "build-service.sh", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "build-service.sh", "ci-build-and-test.sh", "ci-disk-floor.py", "ci-failed-targets.py",
+                     "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -358,6 +359,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_JOB=name,
             BAZEL_SAW=str(self.saw),
+            CI_DISK_FLOOR_BYTES="0",
+            CI_DISK_FLOOR_INODES_PERCENT="0",
             BAZEL_FAILED=failed_test("//:small"),
             BAZEL_BROKEN="\n".join(
                 json.dumps(event)

@@ -37,6 +37,8 @@ SH
 # execution log it is given, as Bazel does.
 cat > "$work/bin/bazel" << 'SH'
 #!/usr/bin/env bash
+# A client that runs until something stops it (FAKE_BAZEL_RUNS) ignores SIGTERM until its files are written.
+if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then trap '' TERM; fi
 printf '%s\n' "$@" > "$FAKE_BAZEL_ARGS"
 for arg; do
   case $arg in
@@ -50,6 +52,13 @@ for arg; do
       printf '%s\n' '{"before_stop":1}' >&5; : > "$FAKE_BAZEL_LATE.done") < /dev/null > /dev/null 2>&1 &
   fi
 done
+# Then it ends as Bazel's client ends a cancelled command. A SIGTERM that came while it ignored them is
+# lost, and ci-disk-floor.py kills it after its grace period.
+if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then
+  trap 'exit 8' TERM
+  sleep 20 &
+  wait $!
+fi
 exit "${FAKE_BAZEL_EXIT:-0}"
 SH
 chmod +x "$work/bin/curl" "$work/bin/bazel"
@@ -57,6 +66,8 @@ chmod +x "$work/bin/curl" "$work/bin/bazel"
 secret='{"provider": "projects/1/providers/p", "account": "ci@private.test", "project": "private-project",
   "image": "docker://registry.private.test/runner@sha256:0123"}'
 oidc=(ACTIONS_ID_TOKEN_REQUEST_URL='https://token.github.test/token?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token)
+# ci-disk-floor.py stops no command here, except where a case sets a floor.
+export CI_DISK_FLOOR_BYTES=0 CI_DISK_FLOOR_INODES_PERCENT=0
 case_number=0
 
 # Runs build-service.sh with the given environment in a runner directory of its own.
@@ -365,6 +376,21 @@ for code in 8 124 137 143 0; do
     grep -c before_stop "$run_dir/bazel-bep/bep.json"):$(named "$run_dir/bazel-bep")" \
     "written:${want%:*}:$(wc -c < "$run_dir/bazel-bep/bep.json"):${want#*:}:0")"
 done
+
+echo "Signed in, the disk floor stops Bazel, which ran with the build service's options, and its files stay private until the snapshot:"
+run_dir=$work/floor
+CI_DISK_FLOOR_BYTES=$((1 << 62)) FAKE_BAZEL_RUNS=1 step_test "$run_dir" "$work/bin" "$secret"
+check "ci-disk-floor.py stopped the command and said why" \
+  "$(is "$(grep -c '^::error title=Runner disk below its floor::Bazel test was stopped' "$run_dir/run.out")" 1)"
+check "Bazel got the build service's options and the private directory" "$(is "$(grep -cxE -- \
+  "--remote_instance_name=rocq/legion-ci|--build_event_json_file=$run_dir/build-service/raw/bep.json" "$run_dir/args")" 2)"
+check "the stop (8, or 137 after the grace period) keeps both files private" "$(is "$(
+  grep -cxE '8|137' "$run_dir/ci-build-and-test/test.exit"):$(inputs "$run_dir/build-service/raw"):$(inputs "$run_dir/bazel-bep")" 1:2:0)"
+RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" sizes
+RUNNER_TEMP="$run_dir" bash "$script_dir/ci-build-and-test.sh" publish > /dev/null 2>&1
+check "after the snapshot, publish moves both over with no private value" \
+  "$(is "$(inputs "$run_dir/bazel-bep"):$(< "$run_dir/ci-build-and-test/bep.size"):$(named "$run_dir/bazel-bep")" \
+    "2:$(wc -c < "$run_dir/bazel-bep/bep.json"):0")"
 
 echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
 run_dir=$work/late
