@@ -61,7 +61,7 @@ func newSlowCreateRig(t *testing.T, options ...session.KnownSessionsOption) *slo
 	}
 	rig.records = records
 	rig.expiryRig = expiryRigOn(t, relay, options...)
-	rig.join(t, expirySession)
+	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
 	return rig
 }
 

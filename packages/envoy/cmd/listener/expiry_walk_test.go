@@ -335,8 +335,13 @@ func (r *expiryRig) comeBack(t *testing.T, back expiryReturn) expiryAnswer {
 
 func (r *expiryRig) join(t *testing.T, sessionID string, topics ...string) {
 	t.Helper()
+	r.joinAs(t, sessionID, expiryReturn{topics: topics})
+}
+
+func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
+	t.Helper()
 	r.sessionID = sessionID
-	answer := r.comeBack(t, expiryReturn{topics: topics})
+	answer := r.comeBack(t, first)
 	if answer.start == 0 {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
