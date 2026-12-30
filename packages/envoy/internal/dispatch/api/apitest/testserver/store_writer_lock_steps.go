@@ -763,7 +763,7 @@ func (r *StoreWriterRig) DocumentUpload() apitest.StoreWriter {
 	return apitest.StoreWriter{
 		Name: "storeArtifact creating a document", ProjectKeyShare: true,
 		Steps: []apitest.StoreStep{
-			apitest.OwnerLockStep(store.IssueOwner(r.Issue)), object[0], givesItsKeys(object[1]),
+			apitest.OwnerLockStep(store.IssueOwner(r.Issue)), object[0], GivesItsKeys(object[1]),
 			r.newFenceStep(),
 			r.heldBlockNodesStep(),
 			r.blockRowsStep(),
@@ -824,12 +824,12 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 				Hold: holdTableWrites(r, "graph_nodes"), At: apitest.NodeWriteStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
-			givesItsKeys(apitest.StoreStep{
+			GivesItsKeys(apitest.StoreStep{
 				Name: "the issue's row", Order: apitest.ProjectionStep, Names: nodes,
 				Hold: holdTableWrites(r, "issues"), At: "insert into issues (",
 				Takes: []apitest.TableLock{{Table: "issues", Mode: apitest.RowExclusiveMode}},
 			}),
-			givesItsKeys(apitest.StoreStep{
+			GivesItsKeys(apitest.StoreStep{
 				Name: "the spec's row", Order: apitest.ProjectionStep, Names: nodes,
 				Hold: holdTableWrites(r, "artifacts"), At: "insert into artifacts (",
 				Takes: []apitest.TableLock{{Table: "artifacts", Mode: apitest.RowExclusiveMode}},
@@ -941,7 +941,9 @@ func (r *StoreWriterRig) heldBlockTuplesStep() apitest.StoreStep {
 	return step
 }
 
-func givesItsKeys(step apitest.StoreStep) apitest.StoreStep {
+// GivesItsKeys is step, the insert of a row that gives its keys to the rows stored about it before it: the insert takes
+// graph_tuples too, ahead of the append of its own tuples.
+func GivesItsKeys(step apitest.StoreStep) apitest.StoreStep {
 	step.Takes = append(step.Takes, apitest.TableLock{Table: "graph_tuples", Mode: apitest.RowExclusiveMode})
 	return step
 }
