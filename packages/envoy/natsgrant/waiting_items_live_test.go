@@ -88,7 +88,7 @@ func requireAdmitted(t *testing.T, conn *natsgo.Conn, admitted bool, violation s
 func TestEachUserReachesTheWaitingItemsAsItsRowSays(t *testing.T) {
 	t.Parallel()
 	const machine = "waiting-machine"
-	grants, err := natsgrant.Grants("waiting-session", []string{machine}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("waiting-session", []string{machine}, []string{"PRIV"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	hub := newWaitingHub(t, grants)
 
@@ -153,10 +153,10 @@ func TestEveryListenerInTheClusterStoresReadsListsAndDeletesAWaitingItem(t *test
 	t.Parallel()
 	const machine = "waiting-machine"
 	grants := map[string]natsgrant.Permissions{
-		"listener":              natsgrant.Listener(machine),
-		"listener host":         natsgrant.ListenerHost(machine),
-		"webhook listener":      natsgrant.WebhookListener(machine),
-		"webhook listener host": natsgrant.WebhookListenerHost(machine),
+		"listener":              natsgrant.Listener(machine, storeWords),
+		"listener host":         natsgrant.ListenerHost(machine, storeWords),
+		"webhook listener":      natsgrant.WebhookListener(machine, storeWords),
+		"webhook listener host": natsgrant.WebhookListenerHost(machine, storeWords),
 	}
 	hub := newWaitingHub(t, grants)
 	for name := range grants {
@@ -189,8 +189,8 @@ func TestOnlyAUserWithAListenersGrantReadsAWaitingItem(t *testing.T) {
 	const machine = "waiting-machine"
 	session, err := natsgrant.Session("waiting-session")
 	require.NoError(t, err)
-	listener := natsgrant.Listener(machine)
-	outsiders := map[string]natsgrant.Permissions{"session": session, "host": natsgrant.Host(machine), "edge": edge(t, "waiting-edge", "PRIV"), "dispatch": natsgrant.Dispatch(machine)}
+	listener := natsgrant.Listener(machine, storeWords)
+	outsiders := map[string]natsgrant.Permissions{"session": session, "host": natsgrant.Host(machine), "edge": edge(t, "waiting-edge", "PRIV"), "dispatch": natsgrant.Dispatch(machine, storeWords)}
 	grants := map[string]natsgrant.Permissions{"listener": listener}
 	for name, own := range outsiders {
 		grants[name] = own
