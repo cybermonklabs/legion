@@ -6,8 +6,9 @@ body: |-
   on the issue, overlapping the phase visit (VLX-5145 and VLX-5153 in production). Each session a
   visit holds now ends that session's earlier visit. Migration
   `20261227063300_stage_visits_phase_session_end`, which Dispatch applies at boot and which also
-  starts a late-posted launch at its launch, makes `events.stage_visits` again; the stored rows of
-  the issues it can change are computed again once, by the statement in the telemetry REFERENCE.md.
+  starts a late-posted launch at its launch, makes `events.stage_visits` again. It does not
+  compute again the stored rows of the issues it can change, and the statement in the telemetry
+  REFERENCE.md that would mark them is held until the refresh's cursor is repaired: do not run it.
 time: 2026-12-26T08:30:00Z
 custom:
   Issue: INFRA-979

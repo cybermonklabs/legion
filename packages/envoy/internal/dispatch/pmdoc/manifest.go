@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -108,10 +109,11 @@ type compiledManifest struct {
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
-	json   []byte
-	source []byte
-	serial uint64
-	digest string
+	json          []byte
+	source        []byte
+	serial        uint64
+	digest        string
+	defaultsMoved uint64
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -137,6 +139,35 @@ func init() {
 
 func (m *compiledManifest) install() {
 	active.Store(m)
+}
+
+func (m *compiledManifest) succeed() {
+	served := active.Load()
+	m.defaultsMoved = served.defaultsMoved
+	if !m.keepsDefaultsOf(served) {
+		m.defaultsMoved = m.serial
+	}
+	m.install()
+}
+
+func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
+	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
+}
+
+func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
+	for name, typ := range earlier.types {
+		kept := m.types[name].Attributes
+		for _, attr := range typ.Attributes {
+			if !earlier.writesDefault(name, attr) {
+				continue
+			}
+			now := BlockAttribute{Name: attr.Name, BlockAttributeSchema: kept.Get(attr.Name)}
+			if !m.writesDefault(name, now) || !reflect.DeepEqual(now.Default, attr.Default) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Install makes value, read from the node store, the installed manifest. The store holds the
@@ -171,7 +202,7 @@ func Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.install()
+	compiled.succeed()
 	return nil
 }
 
@@ -704,7 +735,8 @@ func bridgesMinutes(element Element) bool {
 // DocumentSince returns the schema version a stored version of doc declares (AdmitDeclared): the
 // highest since among the declared elements a build must read to read doc's text. A node attribute
 // counts for nothing, since a build that does not declare one reads the node without it. An
-// element this build's manifest does not declare counts for nothing either, and a nil doc is 0.
+// element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
+// attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
 	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
 }
@@ -736,9 +768,9 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 }
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
-// whether yield never returned false.
+// returns false: each node, mark and typed block, each attribute a typed block holds a value for or
+// the writer gives its default, each versioned attribute a node holds a value for, and each enum
+// attribute's value. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -748,17 +780,28 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
+			attribute := func(name string, value any) bool {
 				if value == nil {
-					continue
+					return true
 				}
 				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
 					return false
 				}
-				if choice, ok := value.(string); ok && typ.Attributes.Get(name).Kind == BlockAttributeEnum {
-					if !yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice}) {
-						return false
-					}
+				choice, ok := value.(string)
+				return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
+					yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
+			}
+			for name, value := range node.Attrs.Block {
+				if !attribute(name, value) {
+					return false
+				}
+			}
+			for _, declared := range typ.Attributes {
+				if _, held := node.Attrs.Block[declared.Name]; held {
+					continue
+				}
+				if value, written := writtenDefault(typ, declared); written && !attribute(declared.Name, value) {
+					return false
 				}
 			}
 		} else {
