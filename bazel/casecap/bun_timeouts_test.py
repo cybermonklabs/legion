@@ -847,9 +847,14 @@ class BunTimeoutTest(TestCase):
             replace_source(build, 'bun_test(name="renamed", script="", bun_args=["--parallel=4", "--timeout=55000"])\n')
             replace_source(path, files[path].replace('"existing row"', '"fresh row"'))
             numeric_graph = command_graph([*args, "--timeout=55000"], "//test:renamed")
+            self.assertEqual(findings(numeric_graph, old_graph), [
+                "//test:renamed: --timeout rose from 5000 to 55000 ms",
+                "//test:renamed: inherited Bun default rose from 5000 to 55000 ms",
+            ])
+            replace_source(build, 'bun_test(name="renamed", script="", bun_args=["--parallel=4"])\n')
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.assertEqual(findings(numeric_graph, old_graph), [])
+                self.assertEqual(findings(command_graph(args, "//test:renamed"), old_graph), [])
             self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
 
             build.write_text(files[build.as_posix()])
@@ -898,13 +903,18 @@ class BunTimeoutTest(TestCase):
         second_path = f"{package}/{second}"
         arguments = ["--parallel=4", entry, second]
         preload = f"{package}/test-timeout-preload.ts"
-        graph = RuleGraph([json.dumps({"type": "RULE", "rule": {
-            "name": target, "ruleClass": "sh_test", "ruleInput": [f"//{package}:{name}" for name in (entry, second)],
-            "attribute": [{"name": "args", "stringListValue": [
-                "$(rlocationpath @bun//:bun)", "members", package, "--junit", "--",
-                "bun", "test", *arguments,
-            ]}],
-        }})])
+
+        def launch_graph(args):
+            return RuleGraph([json.dumps({"type": "RULE", "rule": {
+                "name": target, "ruleClass": "sh_test",
+                "ruleInput": [f"//{package}:{name}" for name in (entry, second)],
+                "attribute": [{"name": "args", "stringListValue": [
+                    "$(rlocationpath @bun//:bun)", "members", package, "--junit", "--",
+                    "bun", "test", *args,
+                ]}],
+            }})])
+
+        graph = launch_graph(arguments)
         original = 'import {test} from "bun:test";\ntest("existing replay", () => {});\n'
         recorder = {
             "bazel/bun/registration-mode.sh": "#!/usr/bin/env bash\n",
@@ -936,7 +946,7 @@ class BunTimeoutTest(TestCase):
                 "-c", "core.hooksPath=/dev/null", "commit", "-qm", "replay rows", "--no-gpg-sign",
             ], check=True)
 
-        def bind(side, ref, rows):
+        def bind(side, ref, rows, args=arguments):
             relative = f"{side}/{label_digest}.json"
             (bundle / side).mkdir(exist_ok=True)
             records = [
@@ -946,7 +956,7 @@ class BunTimeoutTest(TestCase):
                 for line, name, operand, timeout in rows
             ]
             records.append({**records[0], "entry": second_path, "name": "second replay", "site": [second_path, 2, 1]})
-            launch = {"target": target, "bun": "1.4.4", "directory": package, "arguments": arguments,
+            launch = {"target": target, "bun": "1.4.4", "directory": package, "arguments": args,
                       "entries": [path, second_path]}
             defaults = [{"entry": name, "worker": True,
                          "setters": [{"site": [preload, 4, 25], "preload": True, "timeout": 300_000, "position": 0}]}
@@ -1008,6 +1018,23 @@ class BunTimeoutTest(TestCase):
                         check(graph, base, graph, problems)
                     self.assertIn("compared 1 base and 1 head receipts", output.getvalue(), problems)
                     self.assertEqual(problems, expected)
+
+            explicit = (2, "existing replay", 5000, 5000)
+            Path(path).write_text(original.replace("() => {});", "() => {}, 5000);"))
+            Path(second_path).write_text(files[second_path].replace("() => {});", "() => {}, 5000);"))
+            commit()
+            before = bind("base", "HEAD", [explicit])
+            raised = ["--timeout", "20000", *arguments]
+            after = bind("head", "HEAD", [explicit], args=raised)
+            (bundle / "manifest.json").write_text(json.dumps({"format": 2, "base": before, "head": after}))
+            problems = []
+            with mock.patch.dict(os.environ, {
+                "GITHUB_ACTIONS": "false", "LEGION_BUN_RECEIPTS": str(bundle),
+                "LEGION_BUN_RECEIPT_SIDE": "head",
+            }):
+                os.environ.pop("LEGION_BUN_RECEIPT_PACKAGES", None)
+                check(launch_graph(raised), "HEAD", graph, problems)
+            self.assertEqual(problems, [f"{target}: --timeout rose from 5000 to 20000 ms"])
 
     def test_action_uses_the_proved_preload_default_and_validates_registration_order(self):
         entries = ["pkg/first.test.ts", "pkg/second.test.ts"]
@@ -1234,6 +1261,45 @@ class BunTimeoutTest(TestCase):
         findings = runtime_findings((base, head), (before_ids, old_launch), (after_ids, new_launch),
                                     scanned, graphs=(old_graph, new_graph))
         self.assertEqual(list(findings), [])
+
+    def test_action_wide_preload_cannot_raise_the_default_with_fixed_case_timeouts(self):
+        target, entry, preload = "//pkg:test", "pkg/phase.test.ts", "pkg/preload.ts"
+        args = ["--preload=./preload.ts", "./phase.test.ts"]
+        launches = {target: (("pkg", args), (preload,))}
+
+        def snapshot(limit):
+            texts = {
+                entry: 'import { test } from "bun:test";\ntest("fixed", () => {}, 5000);\n',
+                preload: 'import { setDefaultTimeout } from "bun:test";\n'
+                         f'setDefaultTimeout({limit});\n',
+            }
+            receipt = {
+                "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                "entries": [entry], "scopes": [],
+                "defaults": [{"entry": entry, "worker": False, "setters": [
+                    {"site": [preload, 2, 1], "position": 0, "preload": True, "timeout": limit},
+                ]}],
+                "rows": [{"entry": entry, "site": [entry, 2, 1], "kind": "row", "name": "fixed",
+                          "suite": [], "occurrence": 1, "caller": None, "preload": False,
+                          "default": limit, "operand": 5000, "timeout": 5000}],
+            }
+            return texts, {target: receipt}
+
+        original, base = snapshot(5000)
+        raised, head = snapshot(20000)
+        refusal = f"{target}: inherited Bun default rose from 5000 to 20000 ms"
+        for before, receipts, prior_launches, current, recorded, expected in (
+            (original, base, launches, original, base, []),
+            (original, base, launches, raised, head, [refusal]),
+            (raised, head, launches, original, base, []),
+            ({}, {}, {}, raised, head, [refusal]),
+        ):
+            with self.subTest(base_present=bool(receipts), raised=recorded is head):
+                inputs, before_ids, after_ids = syntax_inputs(set(before), before, current,
+                                                              positions=source_positions(receipts, recorded))
+                findings = runtime_findings((receipts, recorded), (before_ids, prior_launches),
+                                            (after_ids, launches), self.parse(inputs))
+                self.assertEqual(list(findings), expected)
 
     def test_an_entry_setter_does_not_raise_the_action_threshold(self):
         entry = "pkg/phase.test.ts"

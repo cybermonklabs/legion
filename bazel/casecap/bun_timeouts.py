@@ -783,10 +783,12 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
     for target, receipt in head.items():
         command, preloads = new_launches[target]
         try:
-            action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
+            limit = action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
             if target in thresholds or target not in base:
-                yield from compare_target(base.get(target), receipt, thresholds.get(target, DEFAULT_MS),
-                                          hook_grants=hook_grants, case_caps=caps)
+                threshold = thresholds.get(target, DEFAULT_MS)
+                if limit > threshold:
+                    yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
+                yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants, case_caps=caps)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
@@ -1209,7 +1211,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             except ValueError as error:
                 problems.append(f"UNKNOWN: base {target}: {error}")
                 continue
-            if not runtime and target not in new_targets and after > before:
+            if after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             members = action_sources(graph, target)
             old_preloads = preload_paths(before_dir, before_words, old, old_exports)
@@ -1278,7 +1280,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                     if target in old_commands else {}
                 )
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, problems, base_preload_ids=base_preload_ids)
-            if target not in new_targets and new_limit > old_limit:
+            if new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
         checked = after_ids if scope is None else {
