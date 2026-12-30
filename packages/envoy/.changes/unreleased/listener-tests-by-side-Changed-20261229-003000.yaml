@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Most tests that spanned the listener and Dispatch are split by side, with the Dispatch half beside the Dispatch package it proves, and a fixture under `cmd/listener/testdata` carries what one side writes and the other reads.
+  Only tests change.
+time: 2026-12-29T00:30:00Z
+custom:
+  Issue: listener-tests-by-side
