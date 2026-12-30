@@ -31,8 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read. An ask held in, anchored to or owned by a deleted " +
 			"document is 410 ARTIFACT_DELETED, naming who deleted it and when, before any model call. It needs the person " +
 			"scope, and with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 " +
-			"REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED but on a server with its test " +
-			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+			"REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no test " +
+			"model.",
 		Handler:  (&server{Server: s}).rewriteAskWithInstructions,
 		Resource: "instructed-rewrites", Kind: core.KindCollectionForAPI,
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		GoingExempt: core.GoingWriteNoToolYet,
 		IDs:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, rewriteInstructionsRefusal,
 		},
 	}

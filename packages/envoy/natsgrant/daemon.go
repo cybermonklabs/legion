@@ -70,9 +70,8 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, StartsAfter: wake},
 		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true, FixedName: true},
-		{Name: name(consumernames.DaemonPrivateProjectWake), Filter: private, Probe: true, FixedName: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }
@@ -167,7 +166,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 	}
 	calls := daemonConsumerCall
-	const roleExceptions = bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"
 	out := Permissions{}
 	pubSeen := make(map[string]struct{})
 	pub := func(subject string) {
@@ -213,7 +211,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case inboxes:
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
-		case roleExceptions:
+		case listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)

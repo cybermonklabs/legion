@@ -64,7 +64,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
 	}
-	document := []string{documentTopicPrefix + "TT.plan.subscription.removed"}
+	document := []string{"notifications.dispatch.document.TT.plan.subscription.removed"}
 	planner, route := contracts.LegacyAgentSubject("planner"), contracts.LegacyAgentSubject("router")
 	for _, tc := range []struct {
 		name       string

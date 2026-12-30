@@ -38,6 +38,8 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedTransactionForTest = boundedTransaction
 
+type CallerWriterForTest = callerWriter
+
 type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
@@ -57,6 +59,8 @@ var ConversationVisibilityForTest = conversationVisibility
 type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
+
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
@@ -85,6 +89,12 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
+
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
@@ -94,6 +104,12 @@ const IndexRetirementFailedLineForTest = indexRetirementFailedLine
 const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
+
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
@@ -165,6 +181,10 @@ func NewSettlementTxForTest(f SettlementTxFieldsForTest) *settlementTx {
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
+}
+
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
@@ -286,6 +306,8 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
 var ServerResolverOfForTest = (*server).resolverOf
 
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
@@ -303,6 +325,8 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 }
 
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
+
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
@@ -358,6 +382,11 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -365,6 +394,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
@@ -375,3 +406,5 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+var CollectMyReviewsForTest = collectMyReviews

@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -403,7 +403,7 @@ func (w *gatedVerifyPreparation) ReadRequests(ctx context.Context) ([]contracts.
 	return w.Writer.ReadRequests(ctx)
 }
 
-func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+func (w *gatedVerifyPreparation) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error) {
 	call := w.gate(ctx, "places")
 	defer close(call.returned)
 	if err := ctx.Err(); err != nil {
