@@ -558,6 +558,16 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	marker := filepath.Join(c.Root, identity.Hash, repo, "disk-low", checkoutHash(checkout))
 	switch {
 	case errors.Is(err, ErrDiskLow):
+		// Another engine's collector can remove an empty repository while
+		// the marker's parent directories are being created.
+		markerLock, lockErr := lockRepo(ctx, c.Root, repo)
+		if lockErr != nil {
+			return result, errors.Join(err, lockErr)
+		}
+		defer markerLock.Close()
+		if markErr := c.ensureRepositoryDirectory(ctx, identity.Hash, repo); markErr != nil {
+			return result, errors.Join(err, markErr)
+		}
 		if markErr := atomicWrite(marker, nil, 0600); markErr != nil {
 			c.log("write disk-low marker: %v", markErr)
 		}
@@ -602,7 +612,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			c.log("%v", failure)
 			failures = append(failures, failure)
 		}
-		if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
+		if err := c.markFromIndex(ctx, repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 			return Prepared{}, err
 		}
 		indices[bucket] = index
@@ -693,15 +703,23 @@ func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	}
 }
 
-func (c Consumer) markFromIndex(repo string, repositoryID int64, engine, onlyFromBucket string, index Index) error {
+func (c Consumer) markFromIndex(ctx context.Context, repo string, repositoryID int64, engine, onlyFromBucket string, index Index) error {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	withdrawn := make(map[string]bool)
 	addIndexWithdrawals(withdrawn, index)
 	var failures []error
+	ready := false
 	for id := range withdrawn {
-		if ValidGeneration(id) {
-			failures = append(failures, markWithdrawal(repoDir, repo, engine, id, repositoryID, onlyFromBucket))
+		if !ValidGeneration(id) {
+			continue
 		}
+		if !ready {
+			if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
+				return err
+			}
+			ready = true
+		}
+		failures = append(failures, markWithdrawal(repoDir, repo, engine, id, repositoryID, onlyFromBucket))
 	}
 	return errors.Join(failures...)
 }

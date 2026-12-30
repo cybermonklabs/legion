@@ -282,7 +282,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			if pass == selectionMarks {
 				onlyFromBucket = allWithdrawalSuppliers
 			}
-			if err := c.markFromIndex(repo, id, engine, onlyFromBucket, index); err != nil {
+			if err := c.markFromIndex(ctx, repo, id, engine, onlyFromBucket, index); err != nil {
 				failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 				continue
 			}

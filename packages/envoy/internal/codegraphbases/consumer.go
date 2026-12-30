@@ -365,6 +365,74 @@ func syncDirectory(path string) error {
 	return errors.Join(syncDirectoryFile(file), file.Close())
 }
 
+var (
+	errRepositoryNamespace  = errors.New("create durable repository namespace")
+	errRepositoryParentSync = errors.New("sync repository parent")
+)
+
+func (c Consumer) ensureRepositoryDirectory(ctx context.Context, engine, repo string) error {
+	repoDir := filepath.Join(c.Root, engine, repo)
+	if err := c.createRepositoryDirectory(ctx, engine, repo); err != nil {
+		return fmt.Errorf("%w %s: %w", errRepositoryNamespace, repoDir, err)
+	}
+	return nil
+}
+
+func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repo string) error {
+	// Different repositories can share an engine, host, or owner directory.
+	lockDir := filepath.Join(c.Root, "engine-locks")
+	lock, err := lockFile(ctx, filepath.Join(lockDir, "namespace.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	parent := c.Root
+	relative := ""
+	for _, component := range append([]string{engine}, strings.Split(repo, "/")...) {
+		relative = filepath.Join(relative, component)
+		child := filepath.Join(c.Root, relative)
+		exists, err := storeDirectory(child)
+		if err != nil {
+			return err
+		}
+		// Publish the intent before mkdir so another process can retry the
+		// parent sync even if this process stops while the child is visible.
+		digest := sha256.Sum256([]byte(relative))
+		pending := filepath.Join(lockDir, "namespace-pending-"+hex.EncodeToString(digest[:]))
+		_, err = os.Lstat(pending)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if exists {
+				parent = child
+				continue
+			}
+			marker, err := os.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			if err := marker.Close(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		}
+		if !exists {
+			if err := os.Mkdir(child, 0700); err != nil {
+				return err
+			}
+		}
+		if err := syncDirectory(parent); err != nil {
+			return fmt.Errorf("%w %s: %w", errRepositoryParentSync, parent, err)
+		}
+		if err := os.Remove(pending); err != nil {
+			return err
+		}
+		parent = child
+	}
+	return nil
+}
+
 func lockFile(ctx context.Context, name string) (*os.File, error) {
 	return lockPath(ctx, name, unix.LOCK_EX, true)
 }

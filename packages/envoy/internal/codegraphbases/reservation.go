@@ -283,9 +283,13 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if recovery && usage.count > storeGenerationLimit {
 		return Prepared{}, false, fmt.Errorf("%w: %s already holds a recovery generation above the store limit", ErrBaseMissing, repo)
 	}
-	stage, err := reserve(repoDir, best.entry, recovery)
+	var stage reservation
+	err = c.ensureRepositoryDirectory(ctx, engine, repo)
+	if err == nil {
+		stage, err = reserve(repoDir, best.entry, recovery)
+	}
 	if err != nil {
-		if errors.Is(err, unix.ENOSPC) {
+		if errors.Is(err, unix.ENOSPC) && !errors.Is(err, errRepositoryParentSync) {
 			if local.id == "" {
 				return Prepared{}, false, fmt.Errorf("%w: %v", ErrDiskLow, err)
 			}
@@ -327,7 +331,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		}
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, initializedIndexError(err))
 	}
-	if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
+	if err := c.markFromIndex(ctx, repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 		return Prepared{}, false, err
 	}
 	withdrawn, err := withdrawalStatus(repoDir, best.id, repositoryID)
@@ -512,6 +516,9 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 				return Prepared{}, errors.Join(withdrawnErr, err)
 			}
 			defer fetchLock.Close()
+			if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
+				return Prepared{}, errors.Join(withdrawnErr, err)
+			}
 			err = markWithdrawal(filepath.Join(c.Root, engine, repo), repo, engine, generation, source.RepositoryID, allWithdrawalSuppliers)
 			return Prepared{}, errors.Join(withdrawnErr, err)
 		}
@@ -541,7 +548,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 		if ctx.Err() != nil {
 			return Prepared{}, ctx.Err()
 		}
-		if errors.Is(err, errNamedWithdrawal) || errors.Is(err, ErrObjectIntegrity) {
+		if errors.Is(err, errNamedWithdrawal) || errors.Is(err, ErrObjectIntegrity) || errors.Is(err, errRepositoryNamespace) {
 			return Prepared{}, err
 		}
 		failures = append(failures, err)
@@ -598,6 +605,9 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		}
 		return Prepared{Generation: entry.Generation, Store: store}, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Prepared{}, err
+	}
+	if err := c.ensureRepositoryDirectory(ctx, engine, repo); err != nil {
 		return Prepared{}, err
 	}
 	stage, err := newStaging(repoDir, entry.Generation)
