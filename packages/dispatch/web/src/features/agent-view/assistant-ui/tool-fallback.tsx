@@ -29,7 +29,7 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, type Ref, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
@@ -57,7 +57,7 @@ const KIND_MARKS: Partial<Record<AgentStreamToolKind, readonly string[]>> = {
   search: ["M7 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z", "M10 10l3.5 3.5"],
 };
 
-function KindMark({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
+export function KindMark({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
   const paths = (kind === undefined ? undefined : KIND_MARKS[kind]) ?? OTHER_MARK;
   return (
     <svg
@@ -91,6 +91,9 @@ export function ToolFallback({
   duration,
   facts = [],
   kind,
+  onOpenChange,
+  open: controlledOpen,
+  ref,
   status,
   title,
 }: {
@@ -99,11 +102,14 @@ export function ToolFallback({
   duration?: string;
   facts?: readonly string[];
   kind?: AgentStreamToolKind;
+  onOpenChange?: (open: boolean) => void;
+  open?: boolean;
+  ref?: Ref<HTMLDivElement>;
   status: ToolFallbackStatus;
   title: string;
 }): ReactNode {
   const [toggled, setToggled] = useState<boolean>();
-  const open = toggled ?? defaultOpen;
+  const open = controlledOpen ?? toggled ?? defaultOpen;
   const contentId = useId();
   const tone = status.tone ?? textMutedOnCanvas;
   return (
@@ -113,11 +119,15 @@ export function ToolFallback({
       data-slot="tool-fallback-root"
       data-status={status.name}
       data-testid="agent-tool-call"
+      ref={ref}
     >
       <DisclosureToggle
         controls={contentId}
         expanded={open}
-        onToggle={() => setToggled(!open)}
+        onToggle={() => {
+          setToggled(!open);
+          onOpenChange?.(!open);
+        }}
         testId="agent-tool-header"
       >
         <KindMark kind={kind} />
