@@ -516,3 +516,31 @@ func TestASuitesRunCountTellsZeroFromNone(t *testing.T) {
 		t.Fatalf("a suite with no count reads as %+v, want its runs unknown", got)
 	}
 }
+
+func TestAnIDThatIsNoNumberIsNamedWithoutItsText(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, id, want string }{
+		{"an object", `{"text":"words of a message"}`, notANumber},
+		{"a text", `"words of a message"`, notANumber},
+		{"an empty text", `""`, notANumber},
+		{"a number with a fraction", `17.75`, "17.75"},
+		{"a whole number", `99`, "99"},
+		{"a text of digits", `"99"`, "99"},
+		{"none", `null`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var object map[string]any
+			if err := json.Unmarshal([]byte(`{"head_sha":"abc","app":{"id":`+row.id+`},"check_suite":{"id":`+row.id+`},"id":1,"name":"build"}`), &object); err != nil {
+				t.Fatal(err)
+			}
+			run, ok := GithubCIObservation(GithubCheckRun, object, "acme", "widgets", "1")
+			if !ok || run.SuiteID != row.want || run.AppID != row.want {
+				t.Fatalf("the check run is read as suite %q of App %q (%t), want %q for both", run.SuiteID, run.AppID, ok, row.want)
+			}
+			if held := GithubSuiteCanHold(run.AppID); held != (row.want == "") {
+				t.Fatalf("a suite of App %q can hold a head: %t", run.AppID, held)
+			}
+		})
+	}
+}

@@ -113,19 +113,29 @@ var slackID = regexp.MustCompile(`^[A-Z][A-Z0-9]+$`)
 var slackErrorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
 // slackPostAllowed reads r as a post of a Limited name and answers its body when r is one, or why
-// it is not: readSlackPost with slackPostKeys, and then channel is one of channels byte for byte,
-// so a channel's name, which only Slack resolves, is refused. The body answered is the bytes read,
-// which the caller serves upstream in place of r's own, so the post Slack receives is the post
-// this read.
-func slackPostAllowed(r *http.Request, channels []string) (body []byte, why string) {
-	body, channel, why := readSlackPost(r, slackPostKeys)
-	switch {
-	case why != "":
-		return nil, why
-	case !slices.Contains(channels, channel):
-		return nil, "the channel is not one its project's owner named"
+// it is not: readSlackPost with slackPostKeys, and then channel is one of channels byte for byte
+// (slackChannelRefused), so a channel's name, which only Slack resolves, is refused. The body
+// answered is the bytes read, which the caller serves upstream in place of r's own, so the post
+// Slack receives is the post this read, and the channel answered is the one this read, which the
+// caller holds against the channels a later read of the grant lists (slackChannelRefused).
+func slackPostAllowed(r *http.Request, channels []string) (body []byte, channel, why string) {
+	body, channel, why = readSlackPost(r, slackPostKeys)
+	if why == "" {
+		why = slackChannelRefused(channels, channel)
 	}
-	return body, ""
+	if why != "" {
+		return nil, "", why
+	}
+	return body, channel, ""
+}
+
+// slackChannelRefused is slackPostAllowed's channel rule: why channel is not one of channels byte
+// for byte, or "" when it is one.
+func slackChannelRefused(channels []string, channel string) string {
+	if !slices.Contains(channels, channel) {
+		return "the channel is not one its project's owner named"
+	}
+	return ""
 }
 
 // readSlackPost reads r as a post that may carry keys, and answers its body and its channel when r
