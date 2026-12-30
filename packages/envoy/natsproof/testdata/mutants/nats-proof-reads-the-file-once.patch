@@ -1,0 +1,14 @@
+# nats-proof-reads-the-file-once: a file that changes while the servers are read is not noticed.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -119,7 +119,7 @@
+ 				return "", found.err()
+ 			case err != nil:
+ 				return "", fmt.Errorf("natsproof: could not compare: read the hub's file again: %w", err)
+-			case !bytes.Equal(now, file):
++			case !bytes.Equal(now, now):
+ 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
+ 			case !found.any():
+ 				return declared.digest, nil

@@ -1,0 +1,21 @@
+# nats-proof-compares-an-incomplete-reading: a reading in which a server names another file, or did not answer, counts as a complete one.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -90,9 +90,11 @@
+ 
+ type findings struct{ missing, otherFile, unknown, accounts []string }
+ 
+-func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 }
+-
+-func (f findings) any() bool { return !f.complete() || len(f.unknown)+len(f.accounts) > 0 }
++func (f findings) complete() bool { return true }
++
++func (f findings) any() bool {
++	return len(f.missing)+len(f.otherFile)+len(f.unknown)+len(f.accounts) > 0
++}
+ 
+ func (f findings) err() error {
+ 	uncompared := strings.Join(slices.Concat(f.missing, f.unknown), "; ")

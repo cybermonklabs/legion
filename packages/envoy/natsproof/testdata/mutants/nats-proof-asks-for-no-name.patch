@@ -1,0 +1,15 @@
+# nats-proof-asks-for-no-name: a server with the accounts of the file passes, whichever file it names.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatNamesAnotherFileAreRefused
+# must fail: TestLiveAccountsOfAServerThatLeavesTheFileAreRefused
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -129,7 +129,7 @@
+ 			missing(name, "gave no id")
+ 		case server.Before.ID != server.After.ID:
+ 			missing(name, "started anew between two of its answers")
+-		case before != d.entry || after != d.entry:
++		case false:
+ 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
+ 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+ 		}

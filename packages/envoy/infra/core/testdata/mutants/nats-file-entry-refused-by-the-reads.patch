@@ -1,0 +1,14 @@
+# nats-file-entry-refused-by-the-reads: the readers of the hub's file refuse one that names itself.
+# package: ./infra/core/
+# must fail: TestFileEntryChangesNoReadOfTheFile
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -89,7 +89,7 @@
+ 		return renderedConf{}, err
+ 	}
+ 	var read renderedConf
+-	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey, natslayout.FileEntryKey); err != nil {
++	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
+ 		return renderedConf{}, err
+ 	}
+ 	if entry, ok := read.metadata[natslayout.FileEntryKey]; ok {

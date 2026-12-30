@@ -1,0 +1,19 @@
+# nats-proof-writes-before-the-comparison: the proof is written before the comparison.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -155,10 +155,10 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
++	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
++		return "", err
++	}
+ 	if digest, err = Compare(ctx, hub); err != nil {
+-		return "", err
+-	}
+-	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
+ 		return "", err
+ 	}
+ 	return digest, nil

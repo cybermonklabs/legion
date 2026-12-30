@@ -1,0 +1,13 @@
+# nats-proof-passes-an-unknown-field: a field of an answer that this release does not know is passed over.
+# package: ./natsproof/
+# must fail: TestLiveAccountsWithAnUnknownFieldAreNotCompared
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -37,7 +37,6 @@
+ 
+ func accountOf(raw json.RawMessage) (account, error) {
+ 	decoder := json.NewDecoder(bytes.NewReader(raw))
+-	decoder.DisallowUnknownFields()
+ 	var info natsserver.AccountInfo
+ 	if err := decoder.Decode(&info); err != nil {
+ 		if field, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {

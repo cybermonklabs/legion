@@ -1,0 +1,14 @@
+# nats-proof-passes-a-hidden-setting: a setting of the file that no server shows is passed over.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared
+--- a/packages/envoy/natsproof/declaration.go
++++ b/packages/envoy/natsproof/declaration.go
+@@ -36,7 +36,7 @@
+ 	}
+ 	if hidden, err := hiddenSettings(string(prepared)); err != nil {
+ 		return declaration{}, err
+-	} else if len(hidden) > 0 {
++	} else if len(hidden) < 0 {
+ 		return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: no server's answer shows these settings of the hub's file: %s", strings.Join(hidden, "; "))
+ 	}
+ 	raw, err := loadedAccounts(string(prepared))

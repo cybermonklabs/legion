@@ -1,0 +1,14 @@
+# nats-proof-names-a-crossing: an error holds the subject of a crossing that differs.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/accounts_and_crossings
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -56,7 +56,7 @@
+ 	}
+ 	for _, export := range info.Exports {
+ 		slices.Sort(export.ApprovedAccounts)
+-		if err := add(export.Type.String()+" export", "", export); err != nil {
++		if err := add(export.Type.String()+" export "+string(export.Subject), "", export); err != nil {
+ 			return nil, err
+ 		}
+ 	}

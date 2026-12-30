@@ -1,0 +1,23 @@
+# nats-proof-passes-rows-of-the-file-alone: a server may lack an account, a crossing or a mapping of the file.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -174,7 +174,6 @@
+ 		got, onServer := live[name]
+ 		switch {
+ 		case !onServer:
+-			found = append(found, fmt.Sprintf("lacks the account %q", name))
+ 		case !inFile:
+ 			found = append(found, fmt.Sprintf("has the account %q, which the file does not declare", name))
+ 		default:
+@@ -193,7 +192,7 @@
+ 	maps.Copy(rows, got)
+ 	for r := range rows {
+ 		c := kinds[r.kind]
+-		c.lacking += max(want[r]-got[r], 0)
++		c.lacking += 0
+ 		c.extra += max(got[r]-want[r], 0)
+ 		kinds[r.kind] = c
+ 	}

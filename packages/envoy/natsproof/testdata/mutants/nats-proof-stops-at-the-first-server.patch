@@ -1,0 +1,13 @@
+# nats-proof-stops-at-the-first-server: the comparison ends at the first server that differs.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -146,6 +146,7 @@
+ 		}
+ 		if differing := differences(d.accounts, live); len(differing) > 0 {
+ 			found.accounts = append(found.accounts, versioned(server)+" "+strings.Join(differing, ", "))
++			break
+ 		}
+ 	}
+ 	return found

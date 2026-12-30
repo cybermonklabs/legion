@@ -1,0 +1,14 @@
+# nats-proof-ignores-a-new-start: a server that started anew between two of its answers is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -127,7 +127,7 @@
+ 			missing(name, "did not answer")
+ 		case server.Before.ID == "":
+ 			missing(name, "gave no id")
+-		case server.Before.ID != server.After.ID:
++		case false:
+ 			missing(name, "started anew between two of its answers")
+ 		case before != d.entry || after != d.entry:
+ 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",

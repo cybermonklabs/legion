@@ -1,0 +1,15 @@
+# nats-proof-reads-once: a hub is not read again, neither where a reading is not complete nor where it differs.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
+# must fail: TestLiveAccountsThatDifferAreReadOnceMore
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -143,7 +143,7 @@
+ 	case <-ctx.Done():
+ 	case <-timer.C:
+ 	}
+-	return ctx.Err() == nil
++	return false
+ }
+ 
+ // Prove compares as Compare does and, only on a full match, writes the digest under LayoutKey. It

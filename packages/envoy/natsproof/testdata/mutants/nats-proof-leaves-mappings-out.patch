@@ -1,0 +1,15 @@
+# nats-proof-leaves-mappings-out: the mappings of an account are not compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/mappings_and_JetStream
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -65,7 +65,7 @@
+ 			return nil, err
+ 		}
+ 	}
+-	for source, destinations := range info.Mappings {
++	for source, destinations := range map[string][]*natsserver.MapDest{} {
+ 		slices.SortStableFunc(destinations, func(a, b *natsserver.MapDest) int { return strings.Compare(a.Cluster, b.Cluster) })
+ 		if err := add("mapping", source+" ", destinations); err != nil {
+ 			return nil, err

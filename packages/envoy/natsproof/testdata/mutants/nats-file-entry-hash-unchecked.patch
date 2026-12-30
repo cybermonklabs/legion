@@ -1,0 +1,14 @@
+# nats-file-entry-hash-unchecked: the entry of a file is taken for the hash of the file.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared
+--- a/packages/envoy/natslayout/file_entry.go
++++ b/packages/envoy/natslayout/file_entry.go
+@@ -75,7 +75,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	if hash != read.hash() {
++	if false {
+ 		return "", fmt.Errorf("natslayout: the %s entry of auth.conf holds a hash that is not the hash of this file", FileEntryKey)
+ 	}
+ 	return name + " " + hash, nil

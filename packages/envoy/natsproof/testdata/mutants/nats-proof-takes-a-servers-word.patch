@@ -1,0 +1,15 @@
+# nats-proof-takes-a-servers-word: a server that names the file is not compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -134,7 +134,7 @@
+ 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+ 		}
+ 	}
+-	if !found.complete() {
++	if len(d.accounts) > 0 {
+ 		return found
+ 	}
+ 	for _, name := range servers {

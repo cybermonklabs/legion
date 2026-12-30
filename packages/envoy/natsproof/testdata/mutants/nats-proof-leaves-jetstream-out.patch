@@ -1,0 +1,14 @@
+# nats-proof-leaves-jetstream-out: whether an account has JetStream is not compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/mappings_and_JetStream
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -72,7 +72,7 @@
+ 		}
+ 	}
+ 	info.Exports, info.Imports, info.Mappings = nil, nil, nil
+-	info.AccountName, info.LastUpdate = "", time.Time{}
++	info.AccountName, info.LastUpdate, info.JetStream = "", time.Time{}, false
+ 	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist, info.Responses = 0, 0, 0, nil, nil
+ 	rest, err := json.Marshal(info)
+ 	if err != nil {

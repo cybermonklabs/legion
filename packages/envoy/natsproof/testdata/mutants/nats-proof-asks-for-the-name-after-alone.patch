@@ -1,0 +1,14 @@
+# nats-proof-asks-for-the-name-after-alone: the file that a server names before its first answer is not looked at.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatLeavesTheFileAreRefused/before_the_first_answer
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -129,7 +129,7 @@
+ 			missing(name, "gave no id")
+ 		case server.Before.ID != server.After.ID:
+ 			missing(name, "started anew between two of its answers")
+-		case before != d.entry || after != d.entry:
++		case after != d.entry:
+ 			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
+ 				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
+ 		}
