@@ -42,7 +42,7 @@ func replayDecoderFile(name string) bool {
 		slices.Contains([]string{"refs.go", "rooms.go", "live.go", "stubembed.go", "sessions.go"}, base)
 }
 
-var serverPackages = []string{"model", "api", "docs", "contracts", "embed", "listenerwire", "live"}
+var serverPackages = []string{"model", "api", "dispatchwire", "docs", "contracts", "embed", "listenerwire", "live"}
 
 type shape map[string]shape
 

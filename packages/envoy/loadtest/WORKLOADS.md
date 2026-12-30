@@ -222,8 +222,8 @@ On the local stack, an already restored `dispatch_replay_seed` can be upgraded i
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
 For a dump not yet restored, restore it into a separate database and finish the fills there.
 
-Before running `stack.sh replay-prepare` on a database upgraded in place, or checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
-`replay-prepare` reuses a finished template, so a move made after it does not reach that template.
+Before checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
+`stack.sh replay-prepare` makes this move itself in the template it creates.
 The following does nothing when the tables already have their public names:
 
 ```sql
@@ -778,9 +778,12 @@ comment the API can no longer create.
 The seed dismisses zero-reply threads after creating their roots, in batches of up to 500
 per reader.
 A create takes a question of at most 1,000 UTF-16 units, and production still serves longer ones that were
-written before that cap. `seed-asks` cannot store those yet: it refuses a census whose plan holds one before it
-writes anything, and the committed census is such a census. `stack.sh seed` asks
-`--plan-only --require-references` first, which refuses it too, so the old seed stays. The plan
+written before that cap. `seed-asks` creates such a question cut to the cap, then stores it whole, as an ask written
+before the cap holds it: in its row, its `ask.opened` event, that event's keyword version and revision 1 of its parts.
+`--dispatch-seed` names the `dispatch-seed` binary whose `--stored-questions` writes them; `stack.sh setup` builds it
+from the harness's tree into `bin/dispatch-seed-harness`, so a base run seeds as the head's does. Without that binary
+`seed-asks` refuses a census whose plan holds such a question before it writes anything, and the committed census is
+one. `stack.sh seed` asks `--plan-only --require-references` first, which refuses it too, so the old seed stays. The plan
 refuses a census whose longest question and its option exceed the 32,000 units Dispatch ever took
 for an ask's wording.
 
@@ -1674,54 +1677,6 @@ mode, which the script's header describes in full:
   `defaultIssueStreamBlockCap` in each next one) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
   `db_ms` is within 5% of the largest block's.
-
-- `v1-same`, c-v1-same: both source revisions are exported into isolated evidence build trees.
-  `job/v1-evidence-build.sh` injects identical clock-input wiring in `routes.mountOn`,
-  immediately before it calls `mount`, after `api.NewDeps` has built the listener client.
-  It uses `clocktest.WithNow(clock.Real(), fixedNow)` at the UTC instant `v1CompareNow`.
-  Only `Now()` is fixed: listener time, duration timers, context/connection deadlines and PostgreSQL limits stay real.
-  These are evidence builds, not untouched release binaries; the deployed server gains no clock setting.
-
-  `DISPATCH_HEAD_SERVER` and `DISPATCH_BASE_SERVER` name these binaries.
-  `DISPATCH_LATER_SERVER` names a third head build at the fixed instant plus 1 ns.
-  Before the full corpora, `TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange` runs on AccessTree.
-  Its real HTTP responses must give a known omitted gone holder null `last_seen` and exact fixed `takeable_at`.
-  It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
-  These clock requirements apply only to the issue-list proof.
-  `TestTheSharedV1ReadsAnswerTheBaseBytes` keeps its ordinary local head build, writes and real-time cut;
-  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
-
-  The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
-  Decoded bodies are compared without rewriting any byte.
-  `ISSUE_LIST_V1_CORPUS` chooses `production` (default) or `access-tree`.
-  `ISSUE_LIST_V1_SCALE=1` adds 7,558- and 75,580-issue corpora.
-  Logs separate projects, named cases and raw-identical bodies; Production has 25 projects.
-  `v1-evidence.tgz` records source SHAs, exports, the complete overlay, changed paths, build commands and executable digests.
-  `v1-same.txt` gives clock inputs and digests; `v1-small.test.log` and `v1-same.test.log` hold results.
-  The Job stops if the small proof fails; full tests use a 3 h 20 min timeout unless `ISSUE_LIST_TEST_TIMEOUT` is set.
-  A failed comparison exits 3; startup without a selected-test verdict exits 4.
-  A nonzero test process exit never passes, even when the selected tests reported passes.
-  CI sets no evidence paths, so these opt-in proofs skip there.
-  `ISSUE_LIST_CAPTURE_DIR` has `TestTheV2IssueFiltersAnswerOnABuiltServer` record its `changed_after` pages for the client's `testdata/changedafter` fixtures.
-
-- Reproduce the v1 byte comparison on the build route, from the repository root, with `base` and `head` at the source SHAs
-  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database.
-  `base` must be `legion-envoy-v51.5.9` or later, because an earlier release reads tables that `head`'s migrations drop:
-
-  ```sh
-  b=$(mktemp -d) && h=$(mktemp -d) && e=$(mktemp -d)
-  git archive "$base" packages/envoy | tar -x -C "$b"
-  git archive "$head" packages/envoy | tar -x -C "$h"
-  now=$(sed -nE 's/^const v1CompareNow = "([^"]+)"$/\1/p' packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go)
-  bash packages/envoy/loadtest/job/v1-evidence-build.sh "$b" "$base" "$now" "$e/base" "$b/envoy-dispatch"
-  bash packages/envoy/loadtest/job/v1-evidence-build.sh "$h" "$head" "$now" "$e/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns"
-  export DISPATCH_HEAD_SERVER="$h/envoy-dispatch" DISPATCH_BASE_SERVER="$b/envoy-dispatch"
-  export DISPATCH_LATER_SERVER="$h/envoy-dispatch-plus-1ns"
-  GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
-    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -timeout 3h20m \
-      -run '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$' ./cmd/dispatch/
-  ```
-
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with
@@ -1793,6 +1748,9 @@ mode, which the script's header describes in full:
   two writes of `issue_last_event` per event fail (3), and a third added index of `issues` fails (c),
   as does a head without an index of the base.
 
+No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`), which uses an ordinary local head build, writes and a real-time cut;
+its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
+
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
 read limits, which the base `load` run's `GET /api/v1/issues` line must be: c-limits' negative
@@ -1809,7 +1767,7 @@ container's PID 1, which ignores a signal it has no handler for, so it traps `TE
 exits 143: a Spot reclaim's SIGTERM then copies `logs.tgz` once the command running returns.
 
 The manifest is agent-infra's `build-warm` template.
-`v1-same`, `lint-counts` and `scale-tests` run under gVisor.
+`lint-counts` and `scale-tests` run under gVisor.
 `check-stream` runs natively because the priority-list CPU bound reads scheduler accounting
 for both the test process and PostgreSQL, which gVisor does not expose.
 Its CPU request equals its limit, and its pod carries `theorem.dev/cpu-qos: "guaranteed"`.
@@ -1835,7 +1793,7 @@ so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run o
 `v2-tenfold` likewise with a 7-hour-20-minute deadline, which holds two runs of about 3 h 35 min: `v2-explain-1`'s measured seed, the step's 105 minutes of load, the judge and the totals, each with the page past its end (`render_mode`'s row).
 `v1-tenfold` likewise with `v2-tenfold`'s deadline, which holds two runs of its three parts in turn: about 63, 11 and 30 minutes, each measured in a Job of its own.
 The other modes run on Spot.
-`check-stream` uses the native Spot class with a 6-hour deadline; `v1-same` has a 6.5-hour deadline; `scale-tests` has a 4-hour deadline, which no run has measured yet.
+`check-stream` uses the native Spot class with a 6-hour deadline; `scale-tests` has a 4-hour deadline, which no run has measured yet.
 Each holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
 Every mode mounts a 2 GiB memory-backed `/dev/shm`, where the stack's Postgres keeps the dynamic shared memory of its parallel queries:
 a container's own is 64 MB, which the `/api/v2` forms filled at `v2-tenfold`'s rate, failing each statement that met it with SQLSTATE 53100.
@@ -1863,7 +1821,6 @@ ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=2 ISSUE_LIST_RUN=v1-tenfold-statistics-1
 ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=3 ISSUE_LIST_RUN=v1-tenfold-pairs-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-pairs-1.yaml"
 ISSUE_LIST_SIDE=base ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-base-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-base-1.yaml"
 ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
-ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
 ISSUE_LIST_RUN=scale-tests-1 bash issue-list-run.sh render scale-tests >"$TMPDIR/infra-7548-scale-tests-1.yaml"
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7548-<run>.yaml" -o jsonpath='{.spec.managedBy}'
