@@ -604,7 +604,9 @@ in the broker's own database, and rows that are there stay.
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:
 
-1. Set the address on every auth pod, and wait until the last pod without it has ended.
+1. Set the address on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens.
+   Wait until the last of them without it has ended.
+   A copy without it reads the broker's own database, also a copy that only gives out tokens.
 2. Write the first `released` row of the writer hold ([Restoring a lost hold
    row](../README.md#restoring-a-lost-hold-row)).
 3. Set `BROKER_NATS_HOLD_READ=true`.
@@ -743,25 +745,25 @@ and for secrets.
 
 1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
-2. The release that stores the paths has run on every auth pod for at least one token's life
-   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
-3. The address of the login's own database is set, where the stack has one, and then every session
-   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
-   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
-   wait for this. The offer to every session does.
+2. The release that stores the paths has run on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens for at least one token's life (`BROKER_ACCESS_TOKEN_SECONDS`).
+   Offer `native` in a later deploy than the one that brings it.
+   A copy without `BROKER_NATS_URLS` needs the release that takes the four settings there: an older one refuses to start with them.
+3. The address of the login's own database is set on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens, where the stack has one.
+   Then every session that the listener knows has a path: send the `"from": "none"` request for each, at the earliest 10 minutes after the last older auth pod has ended.
+   An offer that names its sessions does not wait for this.
+   The offer to every session does.
 4. The release has the rights for `native`.
 5. The broker is never rolled back below the release that stores the paths. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.
-6. Before the first agent that is not a test session, the release that stores the lists of projects runs
-   on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
-   second list in. Each program that says it can run `native` then has the client of that release. An
-   older client ends its own running connection when its token names `another_list`.
-7. Before the first agent that is not a test session, and before new sessions get `native`, the release
-   that takes a listener's word runs on every auth pod, and every replica of each listener says which
-   session it serves. Then point 3's request has been sent once more for each session without a path.
-   From then on the broker is never rolled back below that release, and no listener below the one that
-   says it. Else a session that only a listener serves has no path, and an update of its program takes
-   it to `native` without a move, away from its unread mail.
+6. Before the first agent that is not a test session, the release that stores the lists of projects runs on every auth pod and each copy without `BROKER_NATS_URLS` that gives out tokens.
+   From then on the broker is never rolled back below it: an older one lets a second list in.
+   Each program that says it can run `native` then has the client of that release.
+   An older client ends its own running connection when its token names `another_list`.
+7. Before the first agent that is not a test session, and before new sessions get `native`, the release that takes a listener's word runs on every auth pod and each copy without `BROKER_NATS_URLS` that a listener asks.
+   Every replica of each listener then says which session it serves.
+   Then point 3's request has been sent once more for each session without a path.
+   From then on the broker is never rolled back below that release, and no listener below the one that says it.
+   Else a session that only a listener serves has no path, and an update of its program takes it to `native` without a move, away from its unread mail.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
@@ -805,8 +807,8 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    `other_path` for good.
 5. Do this step only after the line of step 2 is there: without the mark, the restored access list lets in
    whom Dispatch has removed since the backup.
-   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
-   30 seconds in that time and come back by themselves.
+   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on every auth pod and on each copy without `BROKER_NATS_URLS` that gives out tokens.
+   The programs ask every 30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
 clock is compared. A request whose `place` is not above the stored one changes nothing and answers
