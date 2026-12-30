@@ -33,8 +33,10 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. It leaves out each session, and each role of a project, that the caller may not see. " +
+	"A session or a role that the written post itself names stays, and reads as one that does not exist. A role that such a session holds reads as a role that nobody holds. " +
+	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. What is left out for the caller does not change known, so a known empty audience means nobody that the caller may see. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -300,6 +302,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		seen[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
+	comments := map[string]bool{}
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
@@ -331,7 +334,12 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-		if err := s.AddRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
+		if err := s.AddRecordedWriteRecipients(ctx, event.Event, func(item model.WriteRecipient) {
+			for _, attempt := range item.Attempts {
+				comments[attempt.ItemID] = strings.HasPrefix(event.Event.Type, "comment.")
+			}
+			addRecipient(item)
+		}); err != nil {
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {
@@ -348,6 +356,10 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			clear(pendingPeople)
 			pendingPeople = pendingPeople[:0]
 		}
+	}
+	if err := s.leaveOutHiddenAgents(ctx, answer, comments); err != nil {
+		slog.Warn("dispatch: a write names no recipient, since what its caller may be told was not read", "error", err)
+		answer.Known, answer.Items = false, []model.WriteRecipient{}
 	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {
@@ -380,6 +392,85 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+func (s *Server) leaveOutHiddenAgents(ctx context.Context, answer *model.WriteRecipients, comments map[string]bool) error {
+	var sessions, roles []string
+	for _, item := range answer.Items {
+		switch item.Kind {
+		case "session":
+			sessions = append(sessions, item.ID)
+		case "role":
+			roles = append(roles, item.ID)
+			if item.SessionID != nil {
+				sessions = append(sessions, *item.SessionID)
+			}
+			for _, attempt := range item.Attempts {
+				if attempt.SessionID != nil {
+					sessions = append(sessions, *attempt.SessionID)
+				}
+			}
+		}
+	}
+	if len(sessions) == 0 && len(roles) == 0 {
+		return nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return err
+	}
+	if access.SeesEveryRow(viewer) {
+		return nil
+	}
+	seen, err := VisibleSessions(ctx, s.Deps.Store.Pool, viewer, sessions)
+	if err != nil {
+		return err
+	}
+	hiddenRoles, err := HiddenRoles(ctx, s.Deps.Store.Pool, viewer, roles)
+	if err != nil {
+		return err
+	}
+	shown := make([]model.WriteRecipient, 0, len(answer.Items))
+	for _, item := range answer.Items {
+		target := item.Kind + ":" + item.ID
+		named := slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool { return attempt.Target == target })
+		switch {
+		case item.Kind == "session" && !seen[item.ID]:
+			if !named {
+				continue
+			}
+			item.State = "attempted"
+			for index := range item.Attempts {
+				if attempt := &item.Attempts[index]; comments[attempt.ItemID] {
+					attempt.SessionID = nil
+				}
+			}
+		case item.Kind == "role" && hiddenRoles[item.ID] && !named:
+			continue
+		case item.Kind == "role":
+			held := item.SessionID != nil && !seen[*item.SessionID]
+			for index := range item.Attempts {
+				attempt := &item.Attempts[index]
+				if attempt.SessionID == nil || seen[*attempt.SessionID] && !hiddenRoles[item.ID] {
+					continue
+				}
+				held, attempt.SessionID = true, nil
+				answer.Known = answer.Known && attempt.Kept
+			}
+			if !held && !hiddenRoles[item.ID] {
+				break
+			}
+			item.SessionID = nil
+			if hiddenRoles[item.ID] {
+				item.State = "attempted"
+			} else if item.State != "attempted" {
+				item.State = "will_keep"
+			}
+		}
+		shown = append(shown, item)
+	}
+	answer.Items = shown
+	return nil
 }
 
 var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
@@ -534,6 +625,13 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 		}
 	}
 	w.Header().Del(canonicalWriteValueHeader)
+	if judging := agentsShownBy(w); judging != nil && status < http.StatusBadRequest && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+		shown := judging.server.AnswerShown(judging.request, status, body)
+		if len(shown) != len(body) {
+			w.Header().Del("Content-Length")
+		}
+		body = shown
+	}
 	nonObject := status >= 200 && status < 300 &&
 		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
 	if nonObject {

@@ -299,6 +299,9 @@ func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basi
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
+	if basis.Sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
+	}
 	return s.ListETag(hash, trees)
 }
 
@@ -340,7 +343,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	s.WriteListAnswer(w, kept, s.ListAttemptsShown(encoded, basis), basis.Keeps())
 }
 
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {

@@ -156,7 +156,7 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}, nil, nil
 }
 
-var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
+var errStaleFixFinding = errors.New(core.StaleFixFindingText)
 
 func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key := m.intent.DedupeID

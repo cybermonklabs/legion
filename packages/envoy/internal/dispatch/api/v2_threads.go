@@ -544,7 +544,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	s.WriteListAnswer(w, kept, s.ListAttemptsShown(encoded, basis), basis.Keeps())
 }
 
 func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {

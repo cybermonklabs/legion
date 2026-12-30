@@ -97,10 +97,10 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		return
 	}
 	if atCut {
-		s.WritePastListAnswer(w, r, cut, encoded, trees)
+		s.WritePastListAnswer(w, r, cut, s.AnswerShown(r, http.StatusOK, encoded), trees)
 		return
 	}
-	s.WriteListAnswer(w, key, encoded, basis.Keeps())
+	s.WriteListAnswer(w, key, s.ListAttemptsShown(encoded, basis), basis.Keeps())
 }
 
 type CommentListBasis struct {
@@ -109,6 +109,8 @@ type CommentListBasis struct {
 	CreatedAt time.Time `json:"-" dispatch:"private"`
 	OwnerHeld bool      `json:"-" dispatch:"private"`
 	Sight     string    `json:"-" dispatch:"private"`
+
+	agents AgentSight
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -151,10 +153,45 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	}
 	basis.settle()
 	basis.CreatedAt = timeOrZero(createdAt)
-	if ViewerHidesRows(ctx) {
-		basis.Sight = listAnswerSight(ctx)
+	if !ViewerHidesRows(ctx) {
+		basis.agents = AgentSight{everyone: true}
+		return basis, nil
 	}
+	var err error
+	if basis.agents, err = s.readCommentListAgents(ctx, owner); err != nil {
+		return CommentListBasis{}, err
+	}
+	basis.Sight = listAnswerSight(ctx) + basis.agents.digest()
 	return basis, nil
+}
+
+func (s *Server) readCommentListAgents(ctx context.Context, owner Owner) (AgentSight, error) {
+	column, value, err := commentOwnerColumn(owner)
+	if err != nil {
+		return AgentSight{}, err
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select d.target, d.session_id, d.error, d.resolve_error
+		from comments c join comment_deliveries d on d.comment_id = c.id
+		where c.`+column+` = $1
+		union
+		select m.target, m.resolved_session_id, null, null
+		from comments c join comment_mentions m on m.comment_id = c.id
+		where c.`+column+` = $1
+	`, value)
+	if err != nil {
+		return AgentSight{}, fmt.Errorf("read the agents of the comment list: %w", err)
+	}
+	attempts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (attemptPlace, error) {
+		var attempt attemptPlace
+		err := row.Scan(&attempt.target, &attempt.session, &attempt.failure, &attempt.resolution)
+		return attempt, err
+	})
+	if err != nil {
+		return AgentSight{}, fmt.Errorf("read the agents of the comment list: %w", err)
+	}
+	viewer, _ := ViewerFrom(ctx)
+	return ReadAgentSight(ctx, s.Deps.Store.Pool, viewer, agentsOf(attempts))
 }
 
 func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {

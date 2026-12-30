@@ -90,13 +90,13 @@ func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
 	return core.HasCapability(target.Capabilities, delivery)
 }
 
-const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
+const listenerNotConfiguredText = core.ListenerNotConfiguredText
 
-const listenerUnreachablePrefix = "envoy listener: "
+const listenerUnreachablePrefix = core.ListenerUnreachablePrefix
 
-const listenerAnsweredPrefix = "envoy listener answered: "
+const listenerAnsweredPrefix = core.ListenerAnsweredPrefix
 
-const listenerAccountTokenPrefix = "envoy listener account token: "
+const listenerAccountTokenPrefix = core.ListenerAccountTokenPrefix
 
 func deliveryErrorText(err error) string {
 	reason := strings.TrimPrefix(err.Error(), "envoy listener unavailable: ")
