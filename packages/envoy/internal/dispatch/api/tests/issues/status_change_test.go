@@ -2032,20 +2032,39 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	markedAt, current := started, "other"
+	phases := make(map[string]time.Duration)
+	mark := func(next string) {
+		now := time.Now()
+		phases[current] += now.Sub(markedAt)
+		markedAt, current = now, next
+	}
+	testcleanup.Add(t, func() {
+		mark("other")
+		t.Logf("phase wall time rig=%s fixture=%s verification=%s keyed_requests=%s held_requests_and_waits=%s lease_and_other_writes=%s settle_and_fingerprint=%s other=%s total=%s", phases["rig"], phases["fixture"], phases["verification"], phases["keyed requests"], phases["held requests and waits"], phases["lease and other writes"], phases["settle and fingerprint"], phases["other"], markedAt.Sub(started))
+	})
 	const changedSince = "issue changed since the hand-over read"
+	mark("rig")
 	rig := newRepeatRig(t)
 
 	t.Run("a fenced unlink whose process died before the named issue's step is finished by its repeat", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue closed after its unlinks", "in_progress", "")
 		first := rig.File(t, "First child unlinked", "todo", named)
 		second := rig.File(t, "Second child unlinked", "todo", named)
+		mark("verification")
 		seq := rig.seqs(t, named, first, second)
 		const key = "repeat-unlinks"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "unlink_children": true, "expected_sequence": seq[named]})
+		mark("held requests and waits")
 		resume := rig.stopAfterStep(t, write, key, 1)
+		mark("verification")
 		if held := rig.keyRow(t, key); !slices.Equal(held.pointKeys(), []string{first, second}) || len(held.point.Events) != 2 || held.point.Finished {
 			t.Fatalf("the stopped run left the point %+v, want the two unlinks' entries and their child.removed events, unmarked", held.point)
 		}
+		mark("lease and other writes")
 		rig.lapse(t, key)
 		want := wantAnswer(
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
@@ -2053,6 +2072,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			wantChange{second, "todo", "", seq[second], seq[second] + 2},
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
 		)
+		mark("keyed requests")
 		repeat := rig.KeyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated past the lease", repeat, http.StatusOK, want)
 		if apitest.Replayed(repeat) {
@@ -2063,12 +2083,15 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		}](t, repeat).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated past the lease answered the recipients %+v, want an unknown audience", write, recipients)
 		}
+		mark("verification")
 		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
 			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2 with every entry, marked", held.attempt, held.point)
 		}
+		mark("held requests and waits")
 		if stopped := resume(); stopped.Code != http.StatusConflict {
 			t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 		}
+		mark("verification")
 		rig.RequireIssue(t, named, "done", "")
 		rig.RequireIssue(t, first, "todo", "")
 		rig.RequireIssue(t, second, "todo", "")
@@ -2078,7 +2101,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			namedComment(named, "alice", "`unlink_children`", removedLine(first, named), removedLine(second, named)),
 		}
 		requireComments(t, rig.Database, []string{named, first, second}, comments...)
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated after it finished", again, http.StatusOK, want)
 		if !apitest.Replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
@@ -2092,22 +2117,31 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a resumed attempt cut off in its turn and repeated again makes every step once", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue closed over three cut-off runs", "in_progress", "")
 		children := []string{
 			rig.File(t, "Child closed by the first run", "todo", named),
 			rig.File(t, "Child closed by the second run", "todo", named),
 			rig.File(t, "Child closed by the third run", "todo", named),
 		}
+		mark("verification")
 		seq := rig.seqs(t, append([]string{named}, children...)...)
 		const key = "repeat-twice"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true})
+		mark("held requests and waits")
 		resumeFirst := rig.stopAfterStep(t, write, key, 0)
+		mark("lease and other writes")
 		rig.lapse(t, key)
+		mark("held requests and waits")
 		resumeSecond := rig.stopAfterStep(t, write, key, 0)
+		mark("verification")
 		if held := rig.keyRow(t, key); held.attempt != 2 || !slices.Equal(held.pointKeys(), children[:2]) {
 			t.Fatalf("the second run left attempt %d with the point %+v, want attempt 2 with the first two children's entries", held.attempt, held.point)
 		}
+		mark("lease and other writes")
 		rig.lapse(t, key)
+		mark("keyed requests")
 		requireStatusChange(t, write.String()+" repeated a second time", rig.KeyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
 			wantChange{named, "done", "", seq[named] + 3, seq[named] + 4},
 			wantChange{children[0], "done", named, seq[children[0]], seq[children[0]] + 2},
@@ -2115,11 +2149,13 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			wantChange{children[2], "done", named, seq[children[2]], seq[children[2]] + 2},
 			wantChange{named, "done", "", seq[named] + 3, seq[named] + 4},
 		))
+		mark("held requests and waits")
 		for _, resume := range []func() *httptest.ResponseRecorder{resumeFirst, resumeSecond} {
 			if stopped := resume(); stopped.Code != http.StatusConflict {
 				t.Errorf("a stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 			}
 		}
+		mark("verification")
 		apitest.RequireEachClosedOnce(t, rig.Database, append([]string{named}, children...)...)
 		requireComments(t, rig.Database, append([]string{named}, children...),
 			movedComment(children[0], "todo", "done", named), movedComment(children[1], "todo", "done", named),
@@ -2129,9 +2165,12 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a run cut off at its time bound keeps its row with a released lease, and its repeat finishes", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue whose run hit its bound", "in_progress", "")
 		first := rig.File(t, "Child closed before the bound", "todo", named)
 		second := rig.File(t, "Child closed by the repeat", "todo", named)
+		mark("verification")
 		seq := rig.seqs(t, named, first, second)
 		const key = "repeat-cut-off"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true})
@@ -2149,6 +2188,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		})
 		start := rig.clock.Now()
 		cutOff := make(chan *httptest.ResponseRecorder, 1)
+		mark("held requests and waits")
 		go func() { cutOff <- rig.KeyedStatusChange(t, write, key) }()
 		testwait.Receive(t, "the run to commit its first step", reached)
 		bound := start.Add(contracts.IdempotencyRunLimit)
@@ -2157,31 +2197,41 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if cut := testwait.Receive(t, "the cut-off run's answer", cutOff); cut.Code < http.StatusInternalServerError {
 			t.Fatalf("%s cut off at its bound answered %d %s, want a 5xx", write, cut.Code, cut.Body.String())
 		}
+		mark("verification")
 		if held := rig.keyRow(t, key); held.status != nil || !held.released || !slices.Equal(held.pointKeys(), []string{first}) {
 			t.Fatalf("the cut-off run left status %v, a released lease %t and the point %+v, want no answer, the lease released and the first child's entry",
 				held.status, held.released, held.point)
 		}
+		mark("keyed requests")
 		requireStatusChange(t, write.String()+" repeated after the bound", rig.KeyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
 			wantChange{first, "done", named, seq[first], seq[first] + 2},
 			wantChange{second, "done", named, seq[second], seq[second] + 2},
 			wantChange{named, "done", "", seq[named] + 2, seq[named] + 3},
 		))
+		mark("verification")
 		apitest.RequireEachClosedOnce(t, rig.Database, named, first, second)
 	})
 
 	t.Run("a repeat of a call that finished is answered from its point with no fence, after the close's sweep", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue closed with an open ask", "in_progress", "")
 		ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Ship the close?")
+		mark("verification")
 		seq := apitest.IssueLastSeq(t, rig.Database, named)
 		const key = "repeat-finished"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "expected_sequence": seq})
+		mark("keyed requests")
 		first := rig.KeyedStatusChange(t, write, key)
 		if first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
+		mark("verification")
 		rig.requireSweptOnce(t, named, ask)
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, projectedStatusChange(t, first).(map[string]any))
 		if got, want := apitest.DecodeBody[map[string]json.RawMessage](t, again)["write_recipients"], apitest.DecodeBody[map[string]json.RawMessage](t, first)["write_recipients"]; want == nil || !bytes.Equal(got, want) {
 			t.Errorf("%s repeated answered the recipients %s, want the first answer's %s", write, got, want)
@@ -2194,19 +2244,26 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a marked point with no answer is answered from the point after another writer's write", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue started whose answer was lost", "backlog", "")
 		child := rig.File(t, "Child started whose answer was lost", "backlog", named)
+		mark("verification")
 		seq := rig.seqs(t, named, child)
 		const key = "repeat-marked"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
+		mark("keyed requests")
 		if first := rig.KeyedStatusChange(t, write, key); first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
+		mark("lease and other writes")
 		apitest.LoseAnswer(t, rig.Database, key)
 		if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
@@ -2221,12 +2278,17 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a point with every entry and no mark is taken over, and no step is left", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue started whose holder died after its last step", "backlog", "")
 		child := rig.File(t, "Last child started", "backlog", named)
+		mark("verification")
 		seq := rig.seqs(t, named, child)
 		const key = "repeat-unmarked"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
+		mark("held requests and waits")
 		resume := rig.stopAfterStep(t, write, key, 1)
+		mark("lease and other writes")
 		rig.lapse(t, key)
 		before := apitest.LastEventID(t, rig.Database)
 		want := wantAnswer(
@@ -2234,7 +2296,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		)
+		mark("keyed requests")
 		requireStatusChange(t, write.String()+" repeated", rig.KeyedStatusChange(t, write, key), http.StatusOK, want)
+		mark("verification")
 		var appended []string
 		rows, err := rig.Database.Pool.Query(context.Background(), `select issue_key || ' ' || type from events where id > $1 order by id`, before)
 		if err == nil {
@@ -2246,11 +2310,14 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished {
 			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2, marked", held.attempt, held.point)
 		}
+		mark("held requests and waits")
 		if stopped := resume(); stopped.Code != http.StatusConflict || apitest.RefusalCode(stopped.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
 			t.Errorf("the stopped run went on and answered %d %s, want 409 %s: its mark found the key taken over",
 				stopped.Code, stopped.Body.String(), contracts.IdempotencyKeyInFlight)
 		}
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated again", again, http.StatusOK, want)
 		if !apitest.Replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
@@ -2260,54 +2327,76 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a point with no mark and another writer's event on the named issue answers ISSUE_CHANGED", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue retitled after its holder died", "backlog", "")
 		child := rig.File(t, "Child started before the retitle", "backlog", named)
+		mark("verification")
 		seq := rig.seqs(t, named, child)
 		const key = "repeat-changed"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
+		mark("held requests and waits")
 		resume := rig.stopAfterStep(t, write, key, 1)
+		mark("lease and other writes")
 		rig.lapse(t, key)
 		if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled after the holder died"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
+		mark("verification")
 		before := apitest.LastEventID(t, rig.Database)
 		want := wantRefusal("ISSUE_CHANGED", changedSince,
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		)
+		mark("keyed requests")
 		requireStatusChange(t, write.String()+" repeated", rig.KeyedStatusChange(t, write, key), http.StatusConflict, want)
+		mark("verification")
 		if after := apitest.LastEventID(t, rig.Database); after != before {
 			t.Errorf("the refused repeat appended events up to %d after %d, want none", after, before)
 		}
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated again", again, http.StatusConflict, want)
 		if !apitest.Replayed(again) {
 			t.Error("the repeat of the refusal is not marked replayed")
 		}
+		mark("held requests and waits")
 		if stopped := resume(); stopped.Code != http.StatusConflict {
 			t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 		}
 	})
 
 	t.Run("a point that holds the named issue's close sweeps its withdrawn ask once, refused or not", func(t *testing.T) {
+		defer mark("other")
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("another writer's event on the issue %t", refused), func(t *testing.T) {
+				defer mark("other")
+				mark("fixture")
 				named := rig.File(t, fmt.Sprintf("Issue closed before its holder died, refused %t", refused), "in_progress", "")
 				child := rig.File(t, fmt.Sprintf("Child closed first, refused %t", refused), "todo", named)
 				ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Close it with its child?")
+				mark("verification")
 				seq := rig.seqs(t, named, child)
 				key := fmt.Sprintf("repeat-closed-%t", refused)
 				write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true, "expected_sequence": seq[named]})
+				mark("held requests and waits")
 				resume := rig.stopAfterStep(t, write, key, 1)
+				mark("verification")
 				closed := apitest.IssueLastSeq(t, rig.Database, named)
+				mark("lease and other writes")
 				rig.lapse(t, key)
+				mark("verification")
 				if swept := rig.sweptOf(named); len(swept) != 0 {
 					t.Fatalf("the close of %s was swept %v before its mark", named, swept)
 				}
+				mark("lease and other writes")
 				if refused {
 					apitest.CreateThreadComment(t, rig.Handler, named, map[string]any{"body": "Closed while its call was cut off."}, "alice")
 				}
+				mark("keyed requests")
 				repeat := rig.KeyedStatusChange(t, write, key)
+				mark("verification")
 				changed := []wantChange{
 					{child, "done", named, seq[child], seq[child] + 2},
 					{named, "done", "", seq[named] + 1, closed},
@@ -2318,9 +2407,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusOK, wantAnswer(changed[1], changed...))
 				}
 				rig.requireSweptOnce(t, named, ask)
+				mark("held requests and waits")
 				if stopped := resume(); stopped.Code != http.StatusConflict {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
+				mark("verification")
 				rig.requireSweptOnce(t, named, ask)
 				apitest.RequireEachClosedOnce(t, rig.Database, named, child)
 			})
@@ -2328,11 +2419,15 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a resumed attempt whose named issue another writer closed answers as the uninterrupted call would", func(t *testing.T) {
+		defer mark("other")
 		for _, fenced := range []bool{true, false} {
 			t.Run(fmt.Sprintf("fenced %t", fenced), func(t *testing.T) {
+				defer mark("other")
+				mark("fixture")
 				named := rig.File(t, fmt.Sprintf("Issue closed by another writer, fenced %t", fenced), "in_progress", "")
 				first := rig.File(t, fmt.Sprintf("First child unlinked, fenced %t", fenced), "todo", named)
 				second := rig.File(t, fmt.Sprintf("Second child unlinked, fenced %t", fenced), "todo", named)
+				mark("verification")
 				seq := rig.seqs(t, named, first, second)
 				key := fmt.Sprintf("repeat-closed-by-another-%t", fenced)
 				body := map[string]any{"status": "done", "unlink_children": true}
@@ -2342,40 +2437,54 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					code, message = "ISSUE_CHANGED", changedSince
 				}
 				write := apitest.StatusChangeOf(named, body)
+				mark("held requests and waits")
 				resume := rig.stopAfterStep(t, write, key, 1)
+				mark("lease and other writes")
 				rig.lapse(t, key)
 				apitest.SetIssueStatus(t, rig.Handler, named, "done")
+				mark("verification")
 				before := apitest.LastEventID(t, rig.Database)
 				want := wantRefusal(code, message,
 					wantChange{first, "todo", "", seq[first], seq[first] + 2},
 					wantChange{second, "todo", "", seq[second], seq[second] + 2},
 				)
+				mark("keyed requests")
 				requireStatusChange(t, write.String()+" repeated", rig.KeyedStatusChange(t, write, key), http.StatusConflict, want)
+				mark("verification")
 				if after := apitest.LastEventID(t, rig.Database); after != before {
 					t.Errorf("the refused repeat appended events up to %d after %d, want none", after, before)
 				}
+				mark("keyed requests")
 				again := rig.KeyedStatusChange(t, write, key)
+				mark("verification")
 				requireStatusChange(t, write.String()+" repeated again", again, http.StatusConflict, want)
 				if !apitest.Replayed(again) {
 					t.Error("the repeat of the refusal is not marked replayed")
 				}
+				mark("held requests and waits")
 				if stopped := resume(); stopped.Code != http.StatusConflict {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
+				mark("verification")
 				apitest.RequireEachClosedOnce(t, rig.Database, named)
 			})
 		}
 	})
 
 	t.Run("a resumed attempt refused at one of its own steps carries the stored entries and its own", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue whose resumed close is refused", "in_progress", "")
 		first := rig.File(t, "Child closed by the first run", "todo", named)
 		second := rig.File(t, "Child closed by the resumed run", "todo", named)
 		third := rig.File(t, "Child that gains an open child", "todo", named)
+		mark("verification")
 		seq := rig.seqs(t, named, first, second, third)
 		const key = "repeat-refused-step"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true})
+		mark("held requests and waits")
 		resume := rig.stopAfterStep(t, write, key, 0)
+		mark("lease and other writes")
 		rig.lapse(t, key)
 		var late string
 		var once sync.Once
@@ -2391,24 +2500,31 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				late = apitest.DecodeBody[model.Issue](t, created).Key
 			})
 		})
+		mark("keyed requests")
 		repeat := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated", repeat, http.StatusConflict, wantConflict([]ruleHolder{
 			{late, "Filed during the resumed run", model.IssueStatusTriage, "child", late + " (triage) is a child of " + third + " and is not done"},
 		},
 			wantChange{first, "done", named, seq[first], seq[first] + 2},
 			wantChange{second, "done", named, seq[second], seq[second] + 2},
 		))
+		mark("held requests and waits")
 		if stopped := resume(); stopped.Code != http.StatusConflict {
 			t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 		}
+		mark("verification")
 		rig.RequireIssue(t, third, "todo", named)
 		rig.RequireIssue(t, named, "in_progress", "")
 	})
 
 	t.Run("a call whose last step writes nothing still leaves the mark", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue started whose last child moved first", "backlog", "")
 		child := rig.File(t, "Child started by the call", "backlog", named)
 		last := rig.File(t, "Child another writer started", "backlog", named)
+		mark("verification")
 		seq := rig.seqs(t, named, child)
 		const key = "repeat-last-step-left"
 		var once sync.Once
@@ -2418,16 +2534,21 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			}
 		})
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
+		mark("keyed requests")
 		requireStatusChange(t, write.String(), rig.KeyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		))
+		mark("verification")
 		if held := rig.keyRow(t, key); !held.point.Finished {
 			t.Fatalf("the call left the point %+v, want it marked", held.point)
 		}
+		mark("lease and other writes")
 		apitest.LoseAnswer(t, rig.Database, key)
+		mark("keyed requests")
 		again := rig.KeyedStatusChange(t, write, key)
+		mark("verification")
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
@@ -2439,6 +2560,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a repeat of a stored answer replays it and writes nothing", func(t *testing.T) {
+		defer mark("other")
+		mark("fixture")
 		named := rig.File(t, "Issue refused midway", "in_progress", "")
 		first := rig.File(t, "Child closed before the refusal", "todo", named)
 		second := rig.File(t, "Child that gains an open child midway", "todo", named)
@@ -2452,6 +2575,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				})
 			}
 		})
+		mark("fixture")
 		dry := apitest.StatusChangeOf(rig.File(t, "Issue whose close is a dry run", "in_progress", ""), map[string]any{"status": "done", "dry_run": true})
 		for _, stored := range []struct {
 			name   string
@@ -2462,16 +2586,22 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			{"a keyed dry run", dry, http.StatusOK},
 		} {
 			t.Run(stored.name, func(t *testing.T) {
+				defer mark("other")
 				key := "repeat-stored-" + strings.ReplaceAll(stored.name, " ", "-")
+				mark("keyed requests")
 				answered := rig.KeyedStatusChange(t, stored.write, key)
 				if answered.Code != stored.status {
 					t.Fatalf("%s: status=%d body=%s, want %d", stored.write, answered.Code, answered.Body.String(), stored.status)
 				}
+				mark("verification")
 				if held := rig.keyRow(t, key); held.status == nil || *held.status != stored.status || (stored.status == http.StatusOK && held.point != nil) {
 					t.Fatalf("the key holds status %v and the point %+v, want the answer stored with no point", held.status, held.point)
 				}
+				mark("settle and fingerprint")
 				before := rig.Quiet(t)
+				mark("keyed requests")
 				again := rig.KeyedStatusChange(t, stored.write, key)
+				mark("verification")
 				apitest.AssertUnchanged(t, stored.write.String()+" repeated", before, apitest.DatabaseFingerprint(t, rig.Database))
 				if again.Code != answered.Code || again.Body.String() != answered.Body.String() || !apitest.Replayed(again) {
 					t.Errorf("the repeat answered %d %s replayed %t, want the stored %d %s replayed",
@@ -2479,10 +2609,12 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				}
 			})
 		}
+		mark("verification")
 		requireComments(t, rig.Database, []string{named, first, second}, movedComment(first, "todo", "done", named))
 	})
 
 	t.Run("a close whose settlement marked the key committed before any point is taken over", func(t *testing.T) {
+		defer mark("other")
 		pattern := "/api/v1/issues/{key}/status-change"
 		holdSettled := func(t *testing.T, write apitest.RuleWrite, key, named string) {
 			t.Helper()
@@ -2497,31 +2629,42 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			}
 		}
 
+		mark("fixture")
 		named := rig.File(t, "Issue whose settlement committed", "in_progress", "")
 		child := rig.File(t, "Child of the settled issue", "todo", named)
+		mark("verification")
 		seq := rig.seqs(t, named, child)
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true})
+		mark("lease and other writes")
 		holdSettled(t, write, "repeat-settled", named)
+		mark("keyed requests")
 		requireStatusChange(t, write.String()+" repeated", rig.KeyedStatusChange(t, write, "repeat-settled"), http.StatusOK, wantAnswer(
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 			wantChange{child, "done", named, seq[child], seq[child] + 2},
 			wantChange{named, "done", "", seq[named] + 1, seq[named] + 2},
 		))
+		mark("verification")
 		if held := rig.keyRow(t, "repeat-settled"); held.attempt != 2 {
 			t.Errorf("the key holds attempt %d, want the takeover's 2", held.attempt)
 		}
 		apitest.RequireEachClosedOnce(t, rig.Database, named, child)
 
+		mark("fixture")
 		stale := rig.File(t, "Issue whose settled close is stale", "in_progress", "")
+		mark("verification")
 		staleSeq := apitest.IssueLastSeq(t, rig.Database, stale)
+		mark("lease and other writes")
 		if retitled := rig.Send(t, apitest.PatchOf(stale, map[string]any{"title": "Retitled before the repeat"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", stale, retitled.Code, retitled.Body.String())
 		}
 		staleWrite := apitest.StatusChangeOf(stale, map[string]any{"status": "done", "expected_sequence": staleSeq})
 		holdSettled(t, staleWrite, "repeat-settled-stale", stale)
+		mark("settle and fingerprint")
 		before := rig.Quiet(t)
+		mark("keyed requests")
 		requireStatusChange(t, staleWrite.String()+" repeated", rig.KeyedStatusChange(t, staleWrite, "repeat-settled-stale"), http.StatusConflict,
 			wantRefusal("ISSUE_CHANGED", changedSince))
+		mark("verification")
 		after := apitest.DatabaseFingerprint(t, rig.Database)
 		delete(before, "request_keys")
 		delete(after, "request_keys")
@@ -2529,6 +2672,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	})
 
 	t.Run("a repeat judged once its body arrived is judged the same way", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		server := httptest.NewServer(rig.Handler)
 		testcleanup.Add(t, server.Close)
 		found := make(chan struct{}, 1)
@@ -2552,6 +2697,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		}
 
 		t.Run("a call refused midway while the body arrived answers the stored refusal", func(t *testing.T) {
+			defer mark("other")
+			mark("fixture")
 			named := rig.File(t, "Issue refused while a repeat arrives", "in_progress", "")
 			rig.File(t, "Child closed while a repeat arrives", "todo", named)
 			second := rig.File(t, "Child that gains an open child while a repeat arrives", "todo", named)
@@ -2580,8 +2727,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				status, body, _, err := apitest.KeyedPostContext(ctx, server, write.Path, string(encoded), key)
 				firstAnswer <- apitest.KeyedAnswered{Status: status, Body: body, Err: err}
 			}()
+			mark("held requests and waits")
 			testwait.Receive(t, "the first run to reach its first step", reached)
+			mark("lease and other writes")
 			rig.renewHeldLease(t, key, beforeTake)
+			mark("held requests and waits")
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			releaseOnce()
@@ -2590,6 +2740,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				t.Fatalf("the first run answered %d %s (%v), want its 409 refusal", first.Status, first.Body, first.Err)
 			}
 			response, got := repeat.Finish(body[5:])
+			mark("verification")
 			if response.StatusCode != first.Status || string(got) != first.Body || response.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
 				t.Errorf("the drained repeat answered %d %s replayed %q, want the stored %d %s replayed",
 					response.StatusCode, got, response.Header.Get(contracts.IdempotencyReplayedHeader), first.Status, first.Body)
@@ -2597,27 +2748,38 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		})
 
 		t.Run("a key whose holder lapsed with no mark is freed, and the retry finishes the call", func(t *testing.T) {
+			defer mark("other")
+			mark("fixture")
 			named := rig.File(t, "Issue whose holder lapsed while a repeat arrived", "backlog", "")
 			child := rig.File(t, "Child started by the retry", "backlog", named)
+			mark("verification")
 			seq := rig.seqs(t, named, child)
 			const key = "repeat-drained-freed"
 			write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
 			beforeTake := rig.clockBeforeTake(t)
+			mark("held requests and waits")
 			resume := rig.stopAfterStep(t, write, key, 0)
+			mark("lease and other writes")
 			rig.renewHeldLease(t, key, beforeTake)
+			mark("held requests and waits")
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
+			mark("lease and other writes")
 			rig.lapse(t, key)
+			mark("held requests and waits")
 			response, got := repeat.Finish(body[5:])
+			mark("verification")
 			if response.StatusCode != http.StatusConflict || apitest.RefusalCode(got) != contracts.IdempotencyKeyInFlight ||
 				!strings.Contains(string(got), "ended while this one's body arrived") {
 				t.Errorf("the drained repeat answered %d %s, want 409 %s telling it to ask again", response.StatusCode, got, contracts.IdempotencyKeyInFlight)
 			}
+			mark("keyed requests")
 			requireStatusChange(t, write.String()+" retried", rig.KeyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
 				wantChange{named, "todo", "", seq[named], seq[named] + 1},
 				wantChange{named, "todo", "", seq[named], seq[named] + 1},
 				wantChange{child, "todo", named, seq[child], seq[child] + 2},
 			))
+			mark("held requests and waits")
 			if stopped := resume(); stopped.Code != http.StatusConflict {
 				t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 			}
