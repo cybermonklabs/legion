@@ -67,15 +67,48 @@ func (h *beforeOwedRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 func TestAPointerWhoseTargetIsIndexedBetweenTheTwoReadsLands(t *testing.T) {
 	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		besideOwed bool
+	}{
+		{name: "alone"},
+		{name: "unless another pointer's target still owes its index", besideOwed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			requirePointerIndexedBetweenTheTwoReads(t, test.besideOwed)
+		})
+	}
+}
+
+func requirePointerIndexedBetweenTheTwoReads(t *testing.T, besideOwed bool) {
+	t.Helper()
 	hook := &beforeOwedRead{}
 	rig := testserver.NewOwedSpecRigOn(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: hook})
+	content := apitest.CheckServing("c1", rig.Address("r1"))
+	notes := rig
+	if besideOwed {
+		uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md",
+			apitest.TwoRequirements+"\n"+strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound))
+		notes.Spec, notes.SpecID, notes.RefKey, notes.Owed =
+			"dispatch://"+rig.Issue+"/artifact/notes-md", uploaded.Artifact.ID, uploaded.Artifact.RefKey, uploaded.Version.Number
+		// The tick goes on to the notes while the upload runs.
+		if _, err := rig.Database.Pool.Exec(context.Background(), `
+			create function refuse_index_of_notes() returns trigger language plpgsql as $$
+			begin raise exception 'the test keeps the index of the notes owed'; end $$;
+			create trigger refuse_index_of_notes before insert on document_indexed_versions for each row
+				when (new.artifact_id = '`+notes.SpecID+`'::uuid) execute function refuse_index_of_notes()`); err != nil {
+			t.Fatalf("keep the index of the notes owed: %v", err)
+		}
+		content += "\n" + apitest.CheckServing("c2", notes.Address("r2"))
+	}
 	// The write of another issue holds no lock that the pass over the spec needs.
 	child := apitest.CreateChildIssue(t, rig.Handler, "OWED", rig.Issue, "# Scope\n")
-	upload := func(ref string) *httptest.ResponseRecorder {
+	upload := func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/artifacts",
-			map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", ref)}, "alice")
+			map[string]any{"name": "checks.md", "content": content}, "alice")
 	}
-	rig.RequireOwed("the upload while the spec owes its index", upload(rig.Address("r1")))
+	rig.RequireOwed("the upload while the spec owes its index", upload())
 
 	service, ok := testserver.DocumentServiceOf(rig.Deps.Docs)
 	if !ok {
@@ -95,12 +128,16 @@ func TestAPointerWhoseTargetIsIndexedBetweenTheTwoReadsLands(t *testing.T) {
 		indexed = true
 	}
 	hook.run.Store(&run)
-	response := upload(rig.Address("r1"))
+	response := upload()
 	if !indexed {
 		t.Fatal("the upload read nothing about an owed index, so no pass ran between its reads")
 	}
 	if err := testwait.Receive(t, "the tick beside the upload", ended); err != nil {
 		t.Fatalf("the tick beside the upload: %v", err)
+	}
+	if besideOwed {
+		notes.RequireOwed("the upload whose other target the pass indexed between the two reads", response)
+		return
 	}
 	apitest.WantStatus(t, "the upload whose target the pass indexed between the two reads", response, http.StatusCreated)
 }
