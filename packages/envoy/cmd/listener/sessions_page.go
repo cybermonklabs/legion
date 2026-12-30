@@ -31,13 +31,13 @@ type sessionsPage struct {
 	query   listenerwire.SessionsQuery
 	after   string
 	total   int
-	counted bool
+	first   bool
 	matched int
 	last    string
 }
 
 func sessionsPageOf(query listenerwire.SessionsQuery) (*sessionsPage, *listenerwire.APIError) {
-	page := &sessionsPage{query: query, counted: query.PageToken == ""}
+	page := &sessionsPage{query: query, first: query.PageToken == ""}
 	if query.PageToken == "" {
 		return page, nil
 	}
@@ -101,7 +101,7 @@ func (p *sessionsPage) holds(entry session.ListEntry) bool {
 }
 
 func (p *sessionsPage) full() bool {
-	return !p.counted && p.more()
+	return !p.first && p.more()
 }
 
 func (p *sessionsPage) more() bool {
@@ -113,7 +113,7 @@ func (p *sessionsPage) writeHeader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total := p.total
-	if p.counted {
+	if p.first {
 		total = p.matched
 	}
 	w.Header().Set(listenerwire.SessionsTotalHeader, strconv.Itoa(total))
