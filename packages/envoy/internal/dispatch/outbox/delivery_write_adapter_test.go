@@ -59,13 +59,16 @@ func deliveryWriteRetry(t *testing.T, box *Outbox) {
 	}
 }
 
+func deliveryWriteRelation(mode string) string {
+	if mode == "state-only" {
+		return "event_delivery_state"
+	}
+	return "events"
+}
+
 func deliveryWriteMakeDue(t *testing.T, database *store.Store, mode string) {
 	t.Helper()
-	relation := "events"
-	if mode == "state-only" {
-		relation = "event_delivery_state"
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update `+relation+`
+	if _, err := database.Pool.Exec(t.Context(), `update `+deliveryWriteRelation(mode)+`
 		set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatal(err)
 	}

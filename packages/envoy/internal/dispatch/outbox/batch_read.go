@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +54,33 @@ type routing struct {
 	claimant string
 }
 
-const readBatchSQL = `
+func eventRowsSQL(from, recordTypes string) string {
+	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'")
+}
+
+func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey string) string {
+	return `
+	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
+	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
+	       e.seq, e.type, e.actor, e.notify, e.created_at, ` + payload + `, e.attempt_count,
+	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
+	       ` + recipients.IssueSessionClaimantSQL + `,
+	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
+	       r.window_size, ri.key, ri.project_key, rp.visibility, coalesce(ip.visibility, ''), ` + eventRecipientsSQL + `
+	from ` + from + ` r
+	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
+	left join issues i on i.key = e.issue_key
+	left join projects ip on ip.key = i.project_key
+	left join artifacts ar on ar.id = e.artifact_id
+	left join issues ai on ai.key = ar.issue_key
+	left join projects p on p.key = e.project_key
+	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
+	  and e.type = any(` + recordTypes + `::text[]) and ri.key = ` + recordKey + `
+	left join projects rp on rp.key = ri.project_key
+`
+}
+
+var readBatchSQL = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
@@ -128,24 +155,7 @@ const readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	)
-	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
-	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
-	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
-	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       ` + recipients.IssueSessionClaimantSQL + `,
-	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, rp.visibility, coalesce(ip.visibility, ''), ` + eventRecipientsSQL + `
-	from ranked r
-	cross join lateral (select * from event_delivery where id = r.id limit 1) e
-	left join issues i on i.key = e.issue_key
-	left join projects ip on ip.key = i.project_key
-	left join artifacts ar on ar.id = e.artifact_id
-	left join issues ai on ai.key = ar.issue_key
-	left join projects p on p.key = e.project_key
-	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
-	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
-	left join projects rp on rp.key = ri.project_key
+	)` + eventRowsSQL("ranked", "$3") + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -190,91 +200,11 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item pendingEvent
-		var actor, payload, refused, recorded []byte
-		var destinations []pgtype.Text
-		var owner, recordKey, recordProject, recordVisibility *string
-		if err := rows.Scan(
-			&item.event.ID,
-			&item.ownerSeq,
-			&item.event.IssueKey,
-			&item.event.ArtifactID,
-			&item.event.Project,
-			&item.event.Seq,
-			&item.event.Type,
-			&actor,
-			&item.event.Notify,
-			&item.event.CreatedAt,
-			&payload,
-			&item.attempts,
-			&destinations,
-			&refused,
-			&item.slug,
-			&item.routing.route,
-			&item.routing.claimant,
-			&owner,
-			&item.due,
-			&item.nextAttempt,
-			&item.candidates,
-			&item.windowSize,
-			&recordKey,
-			&recordProject,
-			&recordVisibility,
-			&item.visibility,
-			&item.marked,
-			&recorded,
-		); err != nil {
-			item.failure = fmt.Errorf("read event: %w", err)
-			item.failureLog = "dispatch outbox: read event"
-			item.due = true
-			pending = append(pending, item)
+		item, scanned := scanEvent(rows)
+		if scanned {
+			item.mayBeSent = deps.prior.mayInclude(item.event.ID)
+		} else {
 			stopped = true
-			continue
-		}
-		item.mayBeSent = deps.prior.mayInclude(item.event.ID)
-		if owner != nil {
-			item.owner = *owner
-			if item.event.Type == model.ControllerFeedEventType {
-				item.owner = controllerFeedOwnerPrefix + item.owner
-			}
-		}
-		if recordKey != nil && recordProject != nil {
-			item.record = &recordIssue{key: *recordKey, project: *recordProject}
-			if recordVisibility != nil {
-				item.record.visibility = *recordVisibility
-			}
-			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
-		}
-		for _, destination := range destinations {
-			if !destination.Valid {
-				item.failure = errors.New("read event: published_destinations holds a null")
-				item.failureLog = "dispatch outbox: read event"
-				break
-			}
-			item.destinations = append(item.destinations, destination.String)
-		}
-		if item.failure == nil {
-			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
-				item.failure = fmt.Errorf("decode event actor: %w", err)
-				item.failureLog = "dispatch outbox: decode event actor"
-			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-				item.failure = fmt.Errorf("decode event payload: %w", err)
-				item.failureLog = "dispatch outbox: decode event payload"
-			} else {
-				item.event, item.asksUnfollow = asPublished(item.event)
-				if refused != nil {
-					if err := json.Unmarshal(refused, &item.refused); err != nil {
-						item.failure = fmt.Errorf("decode event refused destinations: %w", err)
-						item.failureLog = "dispatch outbox: decode event refused destinations"
-					}
-				}
-			}
-		}
-		if item.failure == nil {
-			if err := decodeRecipients(recorded, &item.recipients); err != nil {
-				item.failure = fmt.Errorf("decode event recipients: %w", err)
-				item.failureLog = "dispatch outbox: decode event recipients"
-			}
 		}
 		pending = append(pending, item)
 	}
@@ -294,4 +224,90 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		}
 	}
 	return pending, stopped, nil
+}
+
+func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
+	var actor, payload, refused, recorded []byte
+	var destinations []pgtype.Text
+	var owner, recordKey, recordProject, recordVisibility *string
+	if err := rows.Scan(
+		&item.event.ID,
+		&item.ownerSeq,
+		&item.event.IssueKey,
+		&item.event.ArtifactID,
+		&item.event.Project,
+		&item.event.Seq,
+		&item.event.Type,
+		&actor,
+		&item.event.Notify,
+		&item.event.CreatedAt,
+		&payload,
+		&item.attempts,
+		&destinations,
+		&refused,
+		&item.slug,
+		&item.routing.route,
+		&item.routing.claimant,
+		&owner,
+		&item.due,
+		&item.nextAttempt,
+		&item.candidates,
+		&item.windowSize,
+		&recordKey,
+		&recordProject,
+		&recordVisibility,
+		&item.visibility,
+		&item.marked,
+		&recorded,
+	); err != nil {
+		item.failure = fmt.Errorf("read event: %w", err)
+		item.failureLog = "dispatch outbox: read event"
+		item.due = true
+		return item, false
+	}
+	if owner != nil {
+		item.owner = *owner
+		if item.event.Type == model.ControllerFeedEventType {
+			item.owner = controllerFeedOwnerPrefix + item.owner
+		}
+	}
+	if recordKey != nil && recordProject != nil {
+		item.record = &recordIssue{key: *recordKey, project: *recordProject}
+		if recordVisibility != nil {
+			item.record.visibility = *recordVisibility
+		}
+		item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
+	}
+	for _, destination := range destinations {
+		if !destination.Valid {
+			item.failure = errors.New("read event: published_destinations holds a null")
+			item.failureLog = "dispatch outbox: read event"
+			return item, true
+		}
+		item.destinations = append(item.destinations, destination.String)
+	}
+	if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
+		item.failure = fmt.Errorf("decode event actor: %w", err)
+		item.failureLog = "dispatch outbox: decode event actor"
+		return item, true
+	}
+	if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
+		item.failure = fmt.Errorf("decode event payload: %w", err)
+		item.failureLog = "dispatch outbox: decode event payload"
+		return item, true
+	}
+	item.event, item.asksUnfollow = asPublished(item.event)
+	if refused != nil {
+		if err := json.Unmarshal(refused, &item.refused); err != nil {
+			item.failure = fmt.Errorf("decode event refused destinations: %w", err)
+			item.failureLog = "dispatch outbox: decode event refused destinations"
+		}
+	}
+	if item.failure == nil {
+		if err := decodeRecipients(recorded, &item.recipients); err != nil {
+			item.failure = fmt.Errorf("decode event recipients: %w", err)
+			item.failureLog = "dispatch outbox: decode event recipients"
+		}
+	}
+	return item, true
 }

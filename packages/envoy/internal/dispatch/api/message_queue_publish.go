@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -49,7 +50,9 @@ func (s *server) queueForUnknownSession(
 			return sendOutcome{beforeSendErr: err}, nil
 		}
 	}
+	sentAt := time.Now()
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	roundTrip := time.Since(sentAt)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
@@ -60,9 +63,9 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 }
 
 var (

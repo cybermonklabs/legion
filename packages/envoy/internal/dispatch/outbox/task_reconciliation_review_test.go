@@ -81,7 +81,7 @@ func TestContendedWakeSchedulesPastAndFutureRetries(t *testing.T) {
 						t.Fatal(err)
 					}
 					service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
-						deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil }
+						deps.TaskPlanDependents = eachSource(func(context.Context, store.Queryer, string) ([]string, error) { return []string{"BB-1"}, nil })
 					})
 					if wait := testwait.Receive(t, "the service's actual contention retry timer", service.armed); wait != row.want {
 						t.Fatalf("contention armed %v, want %v", wait, row.want)

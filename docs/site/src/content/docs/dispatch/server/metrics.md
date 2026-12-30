@@ -68,6 +68,17 @@ The delivery of a message deleted while in back-off counts until its next try.
 The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
 
+`envoy_dispatch_outbox_unsent` is the number of events the outbox still owes a destination, by the label `destination`, and `envoy_dispatch_outbox_unsent_age_seconds` is the age of the oldest of them.
+The values are `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` (a role's route, whether or not the role has a holder), `role_kept` (a role's expired copy, owed another keep), `delivery_intent` (a delivery not yet settled, on an event or not) and `other` (an event whose destinations cannot all be named).
+An event counts once under each kind it owes, so the counts do not add up to a number of events.
+It counts from its commit, before the outbox first tries it.
+Its sessions and roles are the ones its write recorded, or, for an event an older release wrote without them, the ones the issue's route, claim, authors and followers name at the read.
+A role's holder and the issues that depend on the event's issue are the ones there are at the read.
+The publisher holder reads both in one database snapshot, first when it takes the hold and then 5 seconds after the last count ended, and `envoy_dispatch_outbox_unsent_read_timestamp_seconds` is when that read began.
+The ages are as of that time and do not advance between reads, so two scrapes with one timestamp are one measurement.
+The three have a sample together or not at all: none before the first read ends, after a read that failed, could not resolve every event or ran out of time, or once the read is more than 30 s old.
+An absent sample means unknown, not an empty backlog, and `envoy_dispatch_outbox_unsent_read_failures_total` counts the reads that answered nothing.
+
 ### Relation-size freshness
 
 Every process with the `worker` role reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection; no other process serves them.

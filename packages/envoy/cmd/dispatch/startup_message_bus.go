@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -143,13 +143,12 @@ type outboxDial struct {
 }
 
 func (state *startupState) startOutboxDial() <-chan outboxDial {
-	sends := state.met.NewHistogram("envoy_dispatch_outbox_publish_round_trip_seconds",
-		"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+	state.outboxRoundTrips = outbox.NewRoundTrips(state.met, outboxSendBuckets)
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, state.outboxRoundTrips.Observe)
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -163,9 +162,14 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 	return bus.SharedInbox(), 1
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(bus.AcknowledgedSend), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
 	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
-	return bus.DialReplyPath(urls, inbox, observe, options...)
+	path, err := bus.DialReplyPath(urls, inbox, nil, options...)
+	if err != nil {
+		return nil, err
+	}
+	path.ObserveSends(observe)
+	return path, nil
 }
 
 func serverBus() []bus.DialOption {

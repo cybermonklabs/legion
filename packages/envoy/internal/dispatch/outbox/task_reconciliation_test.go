@@ -37,12 +37,12 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 			}
 			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "session", ID: "hidden-source-session"}, Payload: report.TaskChanged{Task: "hidden-source-task"}})
-			scene.outbox.deps.TaskPlanDependents = func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
+			scene.outbox.deps.TaskPlanDependents = eachSource(func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
 				if issue != "AA-1" {
 					return nil, fmt.Errorf("unexpected recursive dependency read for %s", issue)
 				}
 				return []string{"BB-1", "BB-1"}, nil
-			}
+			})
 			scene.outbox.deps.prior.startTurn(source.ID)
 			scene.scan(t).await(t)
 			var target model.Event
@@ -549,12 +549,12 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 			}
 			source := appendEvent(t, database, broker, model.Event{IssueKey: new("BB-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "session", ID: "hidden-BB-source"}, Payload: report.TaskChanged{Task: "secret-BB-task"}})
-			dependents := func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
+			dependents := eachSource(func(_ context.Context, _ store.Queryer, issue string) ([]string, error) {
 				if issue != "BB-1" {
 					return nil, fmt.Errorf("recursive source lookup for %s", issue)
 				}
 				return []string{"AA-1", "AA-1"}, nil
-			}
+			})
 			holding(t, Deps{Store: database, Publisher: hub.publisher(t), Broker: broker, TaskPlanDependents: dependents}).scan(ctx, unfenced{})
 			var target model.Event
 			if err := database.Pool.QueryRow(ctx, `select e.id, e.created_at from outbox_task_reconciliations r
@@ -613,5 +613,19 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 				t.Fatalf("restart minted %d target associations: %v", count, err)
 			}
 		})
+	}
+}
+
+func eachSource(read func(context.Context, store.Queryer, string) ([]string, error)) func(context.Context, store.Queryer, []string) (map[string][]string, error) {
+	return func(ctx context.Context, q store.Queryer, sources []string) (map[string][]string, error) {
+		found := make(map[string][]string, len(sources))
+		for _, source := range sources {
+			issues, err := read(ctx, q, source)
+			if err != nil {
+				return nil, err
+			}
+			found[source] = issues
+		}
+		return found, nil
 	}
 }

@@ -655,6 +655,7 @@ They select by state-row presence, since a null `owed_keys` means that no snapsh
 `outbox_task_reconciliation_queue` separately holds unpublished mapped pending target events, keyed by their target event id.
 The mapping insert and every state change refresh its authoritative retry time in the same transaction.
 Fresh, retry, owner-window and oldest reads use its indexes, so completed target history does not enter those reads.
+The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding` and this queue, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
 The task queue's covering schedule index `(next_attempt_at, id) include (owner)` bounds fresh and due ranges even when a completed burst leaves sparse index pages.
 Its covering owner index `(owner, id) include (next_attempt_at)` can avoid heap reads while the queue's pages are all-visible; lower visibility can still make another owner plan cheaper.
 Migrations `20261229165838` and `20261229165922` build these non-unique indexes concurrently; both permit ordinary reads and writes and can wait for older snapshots.
@@ -700,17 +701,17 @@ Each down file deletes its `schema_migrations` row so a later upgrade applies it
 The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
-The same file runs on the pre-State parent `502671e1a6bf9bb653693366f06c10c4dd6f9a17` with its baseline adapter and on the State tree in compatibility and state-only modes.
-The parent and the earlier baseline binding `312291510aae20e18e8c488d9d318a7d070eb9e3` have the identical full tree `23b5c67bf4c702c302e359848945533131a0f433`.
+It runs in compatibility and state-only modes.
 Compare the logged workload digest across storage modes before comparing their costs.
 The history sizes describe this fixture's populations, not a production population or a shared ten-times load run.
 The history type distribution is skewed: all completed person messages belong to T-10 and T-20, while T-1's holder query sees no completed person-message history.
 All modes use that same distribution; this fixture does not claim balanced person-message history across owners.
 
 `outbox_delivery_cost_current_test` and `outbox_delivery_cost_ten_times_test` each run one history size serially with their own PostgreSQL service.
-The supplemental `outbox_delivery_mapped_cost_current_test` and `outbox_delivery_mapped_cost_ten_times_test` measure ten live mapped targets over 1,000 and 10,000 completed mappings in both State modes.
-The mapped workload has no pre-State counterpart and is reported separately from the identical ordinary workload.
-Every new root keeps the default 60-second case cap, and each new small part has a 60-second deadline.
+The supplemental `outbox_delivery_mapped_cost_current_test` and `outbox_delivery_mapped_cost_ten_times_test` measure ten live mapped targets over 1,000 and 10,000 completed mappings in both modes.
+The mapped workload is reported separately from the ordinary one.
+Run the four with `bazel test` on their labels in `//packages/envoy/internal/dispatch/outbox`.
+Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
 It separates history import, bounded seed/activation, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
@@ -729,21 +730,25 @@ Custom and generic plans run in separate fresh databases with matching history a
 They never replay writes on the physical-measurement database.
 The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
 It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
-Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, both owed reads, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
 The mapped fixture captures actual pair-plan/source-lock/association/target-append calls and mapped claim/completion.
 Mapped completion uses the `settlement_mapped_complete` family and records a published outcome.
 Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
-Other changed entry points require their own measurements; the frozen query inventory lists each missing measurement and its existing assertion/target.
-Core-family capture does not qualify every changed query.
+An entry point outside these families needs a measurement of its own.
+
+`TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows` holds both owed reads to one keyed lookup in `events` and in `event_delivery_state` for each owed event, over 1,000 and 10,000 published events, in both modes and under custom and generic plans.
+`TestTheOwedCursorsAvoidPublishedHistoryScans` checks the plans of the two cursors that the reads declare.
+Both run in `//packages/envoy/internal/dispatch/outbox:outbox_test`.
 
 State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
 Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.
-Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both State modes.
-The baseline retains its actual release behavior as measured output.
+Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both modes.
 Repeating a completed outcome writes no row in every mode.
-The State-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the unchanged five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+The state-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+It registers no metrics, so the count by destination does not run there.
 Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
 The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
-The existing compatibility idle and fault roots stay unchanged; State-only fault extensions hook and read authoritative state while fingerprinting raw committed events.
-
-No application execution or measurement is claimed by this source packet, and it gives no overall State pass.
+`outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server, in both modes.
+It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
+In compatibility mode it compares the eight fields of `events` with state after each fault; in state-only mode it requires each committed event row unchanged.
+`outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record in state-only mode.

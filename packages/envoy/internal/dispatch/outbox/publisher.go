@@ -93,7 +93,7 @@ type Deps struct {
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
-	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
+	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -169,8 +169,9 @@ type Deps struct {
 	// stopped or one_at_a_time.
 	Windows         *metrics.Counter
 	SendTimes       *SendTimes
+	RoundTrips      *RoundTrips
 	EventsPublished *metrics.Counter
-	// Metrics is the registry New registers the oldest-unsent gauge on. Nil registers none.
+	// Metrics is the registry New registers the gauges of what the outbox owes on. Nil registers none.
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
@@ -235,7 +236,10 @@ type Deps struct {
 	// it - wakes nothing.
 	wakeIntents func()
 
-	snapshot store.Queryer
+	snapshot        store.Queryer
+	mentionAttempts mentionAttempts
+	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
+	counting        bool
 }
 
 // intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
@@ -452,13 +456,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	result := batchResult{}
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
-		// What the event sends nothing to again: each subject it reached, and each NATS refused
-		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := recordedSetOf(pending[index].destinations)
-		for subject := range pending[index].refused {
-			delivered.add(subject)
-		}
-		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
+		events[index] = newBatchEvent(pending[index])
 		if pending[index].due {
 			result.sendable++
 		}
@@ -861,31 +859,38 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
+		if !event.owes(dest, reached, refused) {
 			continue
 		}
-		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
-			continue
-		}
-		if (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
-			continue
-		}
-		key := dest.key()
-		switch {
-		case dest.intent != nil:
-			if role := intentRole(*dest.intent); role != "" {
-				key = contracts.RoleTopicPrefix + role
-			}
-		case dest.role != "":
-			key = subjectnames.OldForm(dest.subject)
-		case key == ownerTopicKey:
-			key = model.OwedTopicFamily
-		}
-		if !slices.Contains(owed, key) {
+		if key := dest.owedKey(); !slices.Contains(owed, key) {
 			owed = append(owed, key)
 		}
 	}
 	return owed
+}
+
+func (e *batchEvent) owes(dest destination, reached []string, refused []refusedDestination) bool {
+	if e.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
+		return false
+	}
+	if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
+		return false
+	}
+	return (dest.forward == nil || dest.forward.skip == "") && !e.skippedSubject(dest.subject)
+}
+
+func (d destination) owedKey() string {
+	key := d.key()
+	switch {
+	case d.intent != nil:
+		return intentKey(*d.intent, "")
+	case d.role != "":
+		return subjectnames.OldForm(d.subject)
+	case key == ownerTopicKey:
+		return model.OwedTopicFamily
+	default:
+		return key
+	}
 }
 
 func (o outcome) marks(holds bool) bool {
@@ -1323,7 +1328,11 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := scopedEnvelope(event.event, event.slug, event.record, event.visibility)
+		scoped := scopedEnvelope
+		if deps.counting && !event.fullCountPayload {
+			scoped = scopedCountEnvelope
+		}
+		item, err := scoped(event.event, event.slug, event.record, event.visibility)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1379,7 +1388,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
-		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
+		source, wakes, own := taskDependencySource(event.event, event.record)
+		if wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
@@ -1414,6 +1424,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
+		event.unread = event.incomplete || wakes && dependencyErr != nil
+		event.intents = found.intentsOfEvent(event.event.ID)
 	}
 	return nil
 }
@@ -1522,16 +1534,16 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 // on it. A source never wakes itself, except a source in own, whose record no issue owns
 // (taskDependencySource): its own issue is one of its targets too.
 func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own []string,
-	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
+	selectedPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error),
 ) (map[string][]taskDependentIssue, error) {
 	var planSources, planIssues []string
 	if selectedPlanDependents != nil {
+		dependents, err := selectedPlanDependents(ctx, db, sources)
+		if err != nil {
+			return nil, fmt.Errorf("read selected task plan dependents: %w", err)
+		}
 		for _, source := range sources {
-			issues, err := selectedPlanDependents(ctx, db, source)
-			if err != nil {
-				return nil, fmt.Errorf("read selected task plan dependents of %s: %w", source, err)
-			}
-			for _, issue := range issues {
+			for _, issue := range dependents[source] {
 				planSources = append(planSources, source)
 				planIssues = append(planIssues, issue)
 			}
@@ -2421,76 +2433,11 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
-	var topic string
-	if record != nil {
-		if !slices.Contains(model.RecordEventTypes, event.Type) {
-			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
-		}
-		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
-		switch record.visibility {
-		case model.ProjectPublic:
-		case model.ProjectPrivate:
-			topic = contracts.PrivateSubject(record.project, topic)
-		default:
-			return contracts.Envelope{}, fmt.Errorf("record %s requires stored project visibility, got %q", record.key, record.visibility)
-		}
-	} else if event.ArtifactID != nil {
-		if event.Project == "" || slug == "" {
-			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
-		}
-		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
-	} else if event.IssueKey != nil {
-		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
-	} else if event.Project != "" {
-		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
-	} else {
-		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
+	item, err := envelopeMetadata(event, slug, record)
+	if err != nil {
+		return contracts.Envelope{}, err
 	}
-	eventID := events.EnvelopeEventID(event.ID)
-	item := contracts.Envelope{
-		EventID:        eventID,
-		Source:         "dispatch",
-		SourceEventID:  fmt.Sprint(event.ID),
-		Topic:          topic,
-		DedupeKey:      eventID,
-		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(carried, slug),
-		Payload:        string(payload),
-		TraceID:        eventID,
-	}
-	if event.Actor.Kind == "session" {
-		item.SourceSession = event.Actor.ID
-	}
-	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
-		item.InReplyTo = payloadString(event.Payload, "id")
-	}
-	if event.Type == "comment.created" || event.Type == "comment.answered" {
-		if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
-			item.InReplyTo = replyTo
-		}
-		// An ask reply is correlated to the question, not the thread root.
-		if askID := payloadString(event.Payload, "ask_id"); askID != "" {
-			item.InReplyTo = askID
-		}
-	}
-	if event.Type == "message.created" || event.Type == "message.answered" {
-		// A message reply correlates to the original message so the recipient's
-		// TOON renders "re: <message ref>" and the payload carries reply_body.
-		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
-			item.InReplyTo = inReplyTo
-		}
-	}
-	if strings.HasPrefix(event.Type, "ask.") {
-		item.Urgency = payloadString(event.Payload, "urgency")
-	}
-	// An answered ask and an approved artifact are receipts: the event tells its reader what a
-	// person decided, and there is nothing to send back. The envelope leaves the field out all
-	// the same, as every other event type does, because a listener built before #2903 reads
-	// expects_reply only as a string: the literal false fails its decode, and the frame is
-	// acknowledged and dropped, so a Dispatch server rolled ahead of the listeners of its
-	// deployment would lose every answered ask and approved artifact. What removes the
-	// workaround: every listener of a deployment at or after #2903, after which these two types
-	// carry contracts.ExpectsReplyNone again and say "nothing wanted back" out loud.
+	item.PayloadSummary, item.Payload = payloadSummary(carried, slug), string(payload)
 	return item, nil
 }
 
@@ -2548,13 +2495,7 @@ func payloadSummary(event model.Event, slug string) string {
 		// so its summary names the rule that changed (api.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	}
-	owner := ""
-	if event.ArtifactID != nil {
-		owner = event.Project + "/" + slug
-	} else if event.IssueKey != nil {
-		owner = *event.IssueKey
-	}
-	return contracts.DispatchPayloadSummary(owner, event.Type, detail)
+	return contracts.DispatchPayloadSummary(envelopeSummaryOwner(event, slug), event.Type, detail)
 }
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
