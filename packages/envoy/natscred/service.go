@@ -68,18 +68,25 @@ const ServiceRenewBefore = 10 * time.Minute
 // allows; natsgrant.CalloutUserLife is this. nats-server closes a connection when its user ends.
 const LoginLife = 900 * time.Second
 
-// ShortestCalloutLife is the shortest login the hub's auth callout gives a user whose token has left
-// to live, left being at most LoginLife. A service's keeper counts each login's end from it, so it
-// logs in again before the shortest login ends. A hub that draws the length of each login draws
-// none shorter. The hub draws none yet, so it is all of left.
+// ShortestCalloutLife is the shortest login the hub's auth callout gives a service whose token has
+// left to live, left being at most LoginLife: seven tenths of left, or all of left when less than two
+// minutes are left. A hub that draws the length of each login draws evenly from here up to left, so
+// that logins that began together need not end together, and it draws nothing in a token's last two
+// minutes, where a client that renews early would sign in again and again. A service's keeper counts
+// each login's end from here, so it logs in again before the shortest login ends whether or not the
+// hub draws. A callout that draws takes its shortest draw from this function, so the two agree.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	return left
+	if left < 2*time.Minute {
+		return left
+	}
+	return left * 7 / 10
 }
 
-// ServiceLoginRenewBefore is how long before the hub ends a login a service's keeper starts to log
-// in again, on the same token or a later one: the hub ends each login at most LoginLife after it
-// began however long the token lives, and NATS renews no login on a live connection. From then the
-// keeper probes once a second until the hub admits a token or the connection logs in again.
+// ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
+// (ShortestCalloutLife) a service's keeper starts to log in again, on the same token or a later one:
+// the hub ends each login at most LoginLife after it began however long the token lives, and NATS
+// renews no login on a live connection. From then the keeper probes once a second until the hub
+// admits a token or the connection logs in again.
 const ServiceLoginRenewBefore = 2 * time.Minute
 
 const servicePoll = time.Second

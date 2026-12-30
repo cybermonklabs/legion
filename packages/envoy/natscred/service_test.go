@@ -229,6 +229,24 @@ func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
 	require.GreaterOrEqual(t, seen.count(token), 1+2*logins, "the hub was presented the token %d times; want at the connect, and at a probe and a reconnect for each later login", seen.count(token))
 }
 
+// A hub that draws the length of each service login can end a login at seven tenths of
+// natscred.LoginLife, 10 minutes 30 seconds after it began. On a token that lives an hour, the keeper
+// starts to log in again 2 minutes before that, 8 minutes 30 seconds after the login, and not 2
+// minutes before the full 15 minutes.
+func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T) {
+	rig := newRig(t, nil, (&presented{}).serviceToken)
+	fake := clocktest.New(time.Now())
+	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
+	option, keeper := natscred.ServiceOn(readerFunc(func() (string, error) { return token, nil }), fake)
+	nc, err := nats.Connect(rig.url, option, nats.Name("daemon"), nats.Timeout(10*time.Second))
+	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
+	defer nc.Close()
+	loggedIn := fake.Now()
+	go keeper.Keep(t.Context(), nc)
+	fake.AwaitArmedAt(t, "the keeper's wait to log in again 2 minutes before the shortest login the hub draws ends",
+		loggedIn.Add(8*time.Minute+30*time.Second))
+}
+
 type readerFunc func() (string, error)
 
 func (r readerFunc) Read() (string, error) { return r() }
@@ -240,7 +258,7 @@ func TestAServiceKeeperLogsInOnNoTokenDueForRenewalItself(t *testing.T) {
 	seen := &presented{}
 	rig := newRig(t, nil, seen.serviceToken)
 	fake := clocktest.New(time.Now())
-	token := platformToken(daemonAccount, fake.Now().Add(22*time.Minute))
+	token := platformToken(daemonAccount, fake.Now().Add(18*time.Minute))
 	later := platformToken(daemonAccount, fake.Now().Add(time.Hour))
 	var written atomic.Bool
 	option, keeper := natscred.ServiceOn(readerFunc(func() (string, error) {
