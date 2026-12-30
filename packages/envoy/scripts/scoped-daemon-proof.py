@@ -199,10 +199,12 @@ def main():
         description=__doc__,
         epilog='Without --private, --consumer is legion-go-<KEY>-wake-project, the reader of the project\'s public wakes, '
                'and the candidate is a Legion release whose daemon opens it at each start. '
+               'The candidate runs with consumer_names: fixed and is the only client of its account on the scratch hub. '
                'With --private, --consumer is legion-go-<KEY>-private-wake. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
                '3 UNKNOWN: the candidate or the scratch data could not be read, '
+               'another client of the daemon\'s account is connected, '
                'or the hub refused a check at the second try alone.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
         parser.add_argument('--' + name, required=True)
@@ -229,7 +231,7 @@ def main():
         print(f'scoped daemon proof failed: {err}', file=sys.stderr)
         return 1
     except Exception as err:
-        print(f'UNKNOWN: the scoped daemon proof could not read the candidate or its scratch data: {err!r}', file=sys.stderr)
+        print(f'UNKNOWN: the scoped daemon proof could not judge the candidate: {err!r}', file=sys.stderr)
         return 3
     return 0
 

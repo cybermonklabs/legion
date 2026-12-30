@@ -2937,12 +2937,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   [Notice identifiers](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
   A `delivered` of 0 is no reading of a drop at all: the daemon's read of the message's
   metadata failed, so the line carries five fields, with an empty `consumer` and no sequences.
-  The line asks nothing of an operator on its own. Two numbers are read from these lines. Their
-  total is this consumer's share of what `ApplyFact`'s order costs: every copy dropped here but a
-  wake report's took the fact lock before the deduplication found it applied, whichever reading it
-  is, and `ApplyFact`'s other callers drop duplicates the same way and write no line, so the total is
-  the intake consumer's part of what decides whether `processed_events` should be read before
-  the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
+  The line asks nothing of an operator on its own. The total of these lines is no count of fact
+  locks taken in vain: a copy of a wake report, or of a fact that this consumer applied a short time
+  ago, is found applied before the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
   JetStream delivers again a fact this consumer had already applied. The daemon writes a line only
   for a copy it finds already applied, so that rate counts no redelivery of an event that carries
   no fact, and none of an event not yet applied. A recreated consumer's delivery of its last
@@ -3001,8 +2998,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
   no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
-  `-private-wake`, start at the beginning of their subject instead, with no line: the daemon takes
-  the wakes it applied and those somebody discarded as duplicates.
+  `-private-wake`, start at the beginning of their subject instead, with no line: the daemon
+  acknowledges the wakes it applied and those somebody discarded, and applies none of them again.
   On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with

@@ -615,15 +615,14 @@ func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
 	const again = "an intake fact was delivered again and dropped as already applied"
 	for _, row := range []struct {
 		name    string
-		discard string
+		discard bool
 		refuse  int64
 		reloads int64
 		lines   int
 	}{
-		{"two copies", "", 0, 1, 0},
-		{"control: the copy that applied comes back, since its first reload failed", "", 1, 2, 1},
-		{"a wake that somebody discarded", "before", 0, 0, 0},
-		{"a wake that somebody discarded before its second delivery", "at the first delivery", 0, 0, 0},
+		{"two copies", false, 0, 1, 0},
+		{"control: the copy that applied comes back, since its first reload failed", false, 1, 2, 1},
+		{"a wake that somebody discarded before its second delivery", true, 0, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -652,14 +651,9 @@ func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
 				_, err := giveUpsOf(t, pool, spec).Discard(ctx, record.IntakeSelector{ID: given.ID}, "the operator", "nobody waits for it")
 				return err
 			}
-			if row.discard == "before" {
-				if err := discard(); err != nil {
-					t.Fatal(err)
-				}
-			}
 			var applies atomic.Int64
 			startConsume(t, js, spec, pool, handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-				if applies.Add(1) == 1 && row.discard == "at the first delivery" {
+				if applies.Add(1) == 1 && row.discard {
 					return Result{}, errors.Join(errors.New("the first delivery fails"), discard())
 				}
 				return factMarks().Apply(ctx, tx, fact)

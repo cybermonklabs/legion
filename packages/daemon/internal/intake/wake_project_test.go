@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}, placed: &atomic.Int64{}}
+	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}, placed: &time.Time{}}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 

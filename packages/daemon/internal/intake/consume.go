@@ -1098,7 +1098,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	names := &issueNames{}
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &atomic.Int64{}}
+	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &time.Time{}}
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())
@@ -1418,7 +1418,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.acknowledgeDuplicate(ctx, log, message, metadata, decoded, mayHaveFailed)
 	}
 	started := time.Now()
-	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers)
+	outcome := handleMessage(withWakeCopies(work, spec), log, position, spec, run.pool, decoded, handlers)
 	took := time.Since(started)
 	stop()
 
@@ -1524,11 +1524,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = prepared
 
-	applying := withStreamPosition(work, position)
-	if _, wake := decoded.Fact.(ListenerWake); wake && !replayedByID(work) {
-		applying = context.WithValue(applying, wakeCopiesKey{}, wakeCopies{spec.Project, spec.wakeReaders})
-	}
-	result, err := ApplyFact(applying, pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}

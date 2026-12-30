@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,7 +135,7 @@ type consumerRun struct {
 	names   *issueNames
 	remade  *remadeFailures
 	applied *appliedEvents
-	placed  *atomic.Int64
+	placed  *time.Time
 }
 
 func logicalConsumer(metadata *jetstream.MsgMetadata) string {

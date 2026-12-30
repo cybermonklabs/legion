@@ -134,9 +134,12 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		g.spec.Logger.Log(context.Background(), level, line,
 			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
 	}
-	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, byID: byID, by: caller, now: g.spec.Clock.Now}),
+	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
+	if !byID {
+		work = withWakeCopies(work, g.spec)
+	}
 	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers)
 	switch outcome.kind {
 	case outcomeNak:
@@ -245,7 +248,6 @@ func (g *GiveUps) write(ctx context.Context, fn func(ctx context.Context, tx pgx
 type replayClose struct {
 	project string
 	id      int64
-	byID    bool
 	by      string
 	now     func() time.Time
 }
@@ -257,31 +259,17 @@ func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 }
 
 func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
+	return endReplay(ctx, func(replay replayClose) (bool, error) {
+		return record.NewStore().CloseIntakeGiveUp(ctx, tx, replay.project, replay.id, how, replay.by, replay.now())
+	})
+}
+
+func endReplay(ctx context.Context, end func(replayClose) (bool, error)) error {
 	replay, ok := ctx.Value(replayCloseKey{}).(replayClose)
 	if !ok {
 		return nil
 	}
-	closed, err := record.NewStore().CloseIntakeGiveUp(ctx, tx, replay.project, replay.id, how, replay.by, replay.now())
-	if err != nil {
-		return err
-	}
-	if !closed {
-		return closedByAnotherReplay(replay.id)
-	}
-	return nil
-}
-
-func replayedByID(ctx context.Context) bool {
-	replay, _ := ctx.Value(replayCloseKey{}).(replayClose)
-	return replay.byID
-}
-
-func closeReplayedAsDiscarded(ctx context.Context, tx pgx.Tx, discarded int64) error {
-	replay, ok := ctx.Value(replayCloseKey{}).(replayClose)
-	if !ok {
-		return nil
-	}
-	closed, err := record.NewStore().FollowIntakeDiscard(ctx, tx, replay.project, replay.id, discarded, replay.by, replay.now())
+	closed, err := end(replay)
 	if err != nil {
 		return err
 	}

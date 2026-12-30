@@ -78,6 +78,19 @@ type wakeCopies struct {
 	readers []string
 }
 
+func withWakeCopies(ctx context.Context, spec ConsumerSpec) context.Context {
+	return context.WithValue(ctx, wakeCopiesKey{}, wakeCopies{spec.Project, spec.wakeReaders})
+}
+
+func discardedCopy(ctx context.Context, tx pgx.Tx, source, eventID string) (int64, error) {
+	copies, ok := ctx.Value(wakeCopiesKey{}).(wakeCopies)
+	if !ok {
+		return 0, nil
+	}
+	_, discarded, err := record.NewStore().EventEnd(ctx, tx, copies.project, copies.readers, source, eventID)
+	return discarded, err
+}
+
 type earlyEnd int
 
 const (
@@ -124,11 +137,13 @@ func (r consumerRun) readWake(ctx context.Context, position *streamPosition, dec
 	return end, store.Transact(read, r.pool, position.record)
 }
 
-// placeDue has a run of ended wakes write its place at most once a second. A reader made again
-// from the older place reads those wakes again and ends them again.
 func (r consumerRun) placeDue(position *streamPosition) bool {
-	now, last := r.spec.Clock.Now().UnixNano(), r.placed.Load()
-	return position.openFailure || now-last >= int64(time.Second) && r.placed.CompareAndSwap(last, now)
+	now := r.spec.Clock.Now()
+	if !position.openFailure && now.Sub(*r.placed) < time.Second {
+		return false
+	}
+	*r.placed = now
+	return true
 }
 
 func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {
