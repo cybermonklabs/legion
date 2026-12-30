@@ -309,14 +309,16 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			})
 		}},
 		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
-			markOccurrence(t, service, id, "c-step", "Last paragraph.", nil)
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
 			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
 			return err
 		}},
 		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
-			markOccurrence(t, service, id, "c-step", "Last paragraph.", nil)
-			_, err := joinedReplaceText(service, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent)
-			return err
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
+			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
+				return err
+			})
 		}},
 		{"margin", func(t *testing.T, service *Service, id string) error {
 			return joinedProjectMark(service, id, "c-step", MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-12-02T00:00:00Z", Text: "note"}, reuseAlice)

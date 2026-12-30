@@ -480,16 +480,16 @@ func TestAVersionAnInstallOvertookLeavesATokenThatAnEditTakes(t *testing.T) {
 func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphans(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
-	typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), "Alpha bravo charlie.")
+	typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), "Alpha, bravo.")
 	waitForLandedAppends(t, service, id)
-	placed := markOccurrence(t, service, id, "c-overtaken", "bravo", nil)
+	placed := markOccurrence(t, service, id, uploadCommentID(0), "bravo", nil)
 	if placed.held != "" {
 		t.Fatalf("the paragraph just typed holds the id %q before the edit, want none", placed.held)
 	}
 	runs := 0
 	service.afterLiveChange = func() { runs++ }
 	installAtFirstWriteCheck(t, service)
-	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "replace", Find: "bravo", With: "delta"}}, reuseAgent, nil); err != nil {
+	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: ", bravo"}}, reuseAgent, nil); err != nil {
 		t.Fatalf("the edit an install overtook answered %v, want it taken", err)
 	}
 	if runs != 2 {
@@ -497,7 +497,7 @@ func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphan
 	}
 	var written string
 	pmdoc.Walk(liveTree(t, service, id), func(node *pmdoc.Node) bool {
-		if node.Type == "paragraph" && blockTextOf(node) == "Alpha delta charlie." {
+		if node.Type == "paragraph" && blockTextOf(node) == "Alpha." {
 			written = node.ID()
 		}
 		return true
