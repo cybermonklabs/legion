@@ -352,6 +352,9 @@ func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle 
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
 		decision, err := a.decide(ctx, a.deps, a.services, req)
+		if !decision.Until.IsZero() && !a.deps.now().Before(decision.Until) {
+			decision, err = a.decide(ctx, a.deps, a.services, req)
+		}
 		refused := asRefusal(err)
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")
@@ -481,12 +484,25 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
-func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+func wholeSeconds(d time.Duration) time.Duration {
+	return (d + time.Second - 1).Truncate(time.Second)
+}
+
+func loginEnd(issued, now, expires, until time.Time) (time.Time, bool) {
 	left := min(userLife, expires.Sub(now))
 	if issued.IsZero() {
 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
 	}
-	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+	end := issued.Add(wholeSeconds(left))
+	if !until.IsZero() {
+		if !until.After(issued) {
+			until = issued.Add(max(time.Second, wholeSeconds(until.Sub(now))))
+		}
+		if until.Before(end) {
+			end = until
+		}
+	}
+	return end, left > 0
 }
 
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
@@ -504,7 +520,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	expires, live := loginEnd(req.IssuedAt, now, decision.Expires, decision.Until)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
