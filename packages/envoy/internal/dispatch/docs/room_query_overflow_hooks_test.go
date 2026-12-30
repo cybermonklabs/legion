@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -166,7 +168,7 @@ func TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe(t *testing.T) {
 			gate := newGatedAppends(second, nil)
 			deps = testServiceDeps(second)
 			deps.Persistence, deps.Rooms, deps.TestHooks, deps.Settle = gate, roombus.Over(roomsB), true, time.Hour
-			deps.RoomRereadOff = true
+			deps.RoomFaults = roombus.FaultSettings{RereadOff: true}
 			peer := newSeamService(t, deps)
 			testcleanup.Add(t, gate.release)
 			asking.peer = peer.processID

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -19,6 +21,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -111,7 +114,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		})
 		testwait.Receive(t, "the process to listen for PostgreSQL awareness", connected)
 		deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-			Store: processStore, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens, TestHooksEnabled: true,
+			Store: processStore, Docs: documents, Events: broker, ServerURL: urls[0], Identity: people, AgentTokens: tokens, TestHooks: core.TestHooks{Enabled: true},
 		})
 		if err != nil {
 			t.Fatal(err)
