@@ -26,6 +26,7 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "read_role.go",
         "restore.go",
         "rollback.go",
         "runs.go",

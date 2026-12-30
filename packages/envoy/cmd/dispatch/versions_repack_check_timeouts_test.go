@@ -15,10 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -43,25 +41,10 @@ var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_st
 // than the login's statement timeout.
 func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	t.Parallel()
-	pgConfig, err := exec.LookPath("pg_config")
-	if err != nil {
-		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
-	}
-	bindir, err := exec.Command(pgConfig, "--bindir").Output()
-	if err != nil {
-		t.Fatalf("pg_config --bindir: %v", err)
-	}
+	pgBin := repackPgBin(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	ctx := context.Background()
-	source := storetest.OpenFrom(t, "this tree's runner with the read role's grants kept (TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts)", func(databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.Migrate(ctx)
-	})
+	source := storetest.OpenWithReadRole(t)
 	if _, err := source.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -97,6 +80,9 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	}
 
 	sourceURL := repackReaderURL(t, source, repackSourceTimeouts)
+	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+sourceURL.User.Username()); err != nil {
+		t.Fatalf("make the source's login a member of dispatch_reader: %v", err)
+	}
 	urlFile := filepath.Join(t.TempDir(), "source-url")
 	if err := os.WriteFile(urlFile, []byte(sourceURL.String()+"\n"), 0o600); err != nil {
 		t.Fatalf("write the source's URL file: %v", err)
@@ -105,7 +91,7 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	home := t.TempDir()
 
 	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", strings.TrimSpace(string(bindir)), "--documents", "1", "--min-versions", fmt.Sprint(versions))
+		"--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions))
 	command.Dir = home
 	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
 	output, err := command.CombinedOutput()
