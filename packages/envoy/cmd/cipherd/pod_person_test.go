@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
@@ -14,14 +15,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
@@ -34,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -275,6 +280,154 @@ func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
 	}
 }
 
+// TestManagedPersonPodSettingsNeedPostgreSQL17: with BROKER_MANAGED_PERSON_PODS set, the broker
+// must refuse to start on a PostgreSQL 16 database, naming the setting and the server_version_num
+// the database reports, and must serve on the PostgreSQL 18 test database.
+func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		database func(t *testing.T) string
+		refused  bool
+	}{
+		{"PostgreSQL 16", startPostgres16, true},
+		{"PostgreSQL 18", func(t *testing.T) string { return storetest.URL(t) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			databaseURL := row.database(t)
+			var version int
+			if err := connectToBroker(t, databaseURL).QueryRow(t.Context(), `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+				t.Fatalf("read the server_version_num of the %s database: %v", row.name, err)
+			}
+			if (version < 170000) != row.refused {
+				t.Fatalf("the %s database reports server_version_num %d; want it below 170000 exactly when the broker is to refuse it", row.name, version)
+			}
+			issuer := oidctest.New(t)
+			issuer.PublishKey(t, "worker-key")
+			google := startFakeGoogle(t)
+			workerAPI := podpersontest.New().Serve(t, requesterMintedToken)
+			worker := podperson.ManagedSettings{
+				API: workerAPI, Audience: personPodAudience, Namespaces: []string{"engineering"},
+				NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+				LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+			}
+			for _, name := range []string{"launch", "session", "streams", "service-proxy"} {
+				worker.Protection = append(worker.Protection, podperson.ProtectionPin{
+					Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 2},
+					Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 2},
+				})
+			}
+			settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: worker})
+			if err != nil {
+				t.Fatal(err)
+			}
+			binary, giveUp := brokerGivingUp(t)
+			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append([]string{
+				giveUp,
+				"BROKER_DATABASE_URL=" + databaseURL,
+				"BROKER_LISTEN_ADDR=127.0.0.1:0",
+				"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+				"BROKER_SECRETS_STORE=memory",
+				"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
+				"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+				"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+				"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+				"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
+				"BROKER_PERSON_POD_API=" + workerAPI,
+				"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
+				"BROKER_PERSON_DOMAIN=example.com",
+				"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
+				"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+				"BROKER_MANAGED_PERSON_PODS=" + string(settings),
+			}, google.env()...)})
+			testwait.Until(t, "the broker to refuse its settings or begin serving", func() (string, bool) {
+				select {
+				case <-broker.Exited:
+					return broker.Log(), true
+				default:
+				}
+				return broker.Log(), len(recordsWith(broker.Log(), "broker listening", nil)) != 0
+			})
+			refusals := recordsWith(broker.Log(), "broker: fatal", nil)
+			var refusal string
+			if len(refusals) == 1 {
+				refusal, _ = refusals[0]["error"].(string)
+			}
+			select {
+			case <-broker.Exited:
+				if !row.refused {
+					t.Fatalf("the broker ended on a database that reports server_version_num %d, with %d refusals, the last %q; want it to serve:\n%s", version, len(refusals), refusal, broker.Log())
+				}
+				if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(refusal, "server_version_num "+strconv.Itoa(version)) {
+					t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal of BROKER_MANAGED_PERSON_PODS naming server_version_num %d:\n%s", len(refusals), refusal, version, broker.Log())
+				}
+			default:
+				if row.refused {
+					t.Fatalf("the broker served on a database that reports server_version_num %d, with BROKER_MANAGED_PERSON_PODS set; want it to refuse at start, naming the setting and that version:\n%s", version, broker.Log())
+				}
+			}
+		})
+	}
+}
+
+// startPostgres16 starts, on a new data directory, the PostgreSQL 16 of //bazel/postgres that
+// LEGION_TEST_POSTGRES16 names in the test's runfiles, and answers the URL of its postgres
+// database once it accepts a connection.
+func startPostgres16(t *testing.T) string {
+	t.Helper()
+	const env = "LEGION_TEST_POSTGRES16"
+	rel, root := os.Getenv(env), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if rel == "" || root == "" {
+		if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("%s=%q and the runfiles root %q name no PostgreSQL 16; the cipherd_test target gives its runfiles one", env, rel, root)
+		}
+		t.Skipf("%s names no PostgreSQL 16; the cipherd_test target gives its runfiles one", env)
+	}
+	postgres := filepath.Join(root, filepath.FromSlash(rel))
+	data := filepath.Join(t.TempDir(), "data")
+	initdb := exec.Command(filepath.Join(filepath.Dir(postgres), "initdb"), "--pgdata="+data, "--username=postgres", "--auth=trust",
+		"--encoding=UTF8", "--no-locale", "--no-sync", "--no-instructions")
+	initdb.Env = append(os.Environ(), "TZ=UTC")
+	if out, err := initdb.CombinedOutput(); err != nil {
+		t.Fatalf("initdb of PostgreSQL 16: %v\n%s", err, out)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := cmdtest.Start(t, "PostgreSQL 16", exec.Command(postgres, "-D", data, "-p", port,
+		"-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off", "-c", "dynamic_shared_memory_type=mmap"))
+	t.Cleanup(func() {
+		_ = server.Cmd.Process.Signal(os.Interrupt)
+		testwait.ReceiveInCleanup(t, "PostgreSQL 16 to stop", server.Exited)
+	})
+	databaseURL := "postgres://postgres@127.0.0.1:" + port + "/postgres?sslmode=disable"
+	testwait.Until(t, "PostgreSQL 16 to accept a connection or exit", func() (string, bool) {
+		select {
+		case <-server.Exited:
+			return server.Output.String(), true
+		default:
+		}
+		conn, err := pgx.Connect(t.Context(), databaseURL)
+		if err != nil {
+			return err.Error(), false
+		}
+		_ = conn.Close(t.Context())
+		return "", true
+	})
+	select {
+	case <-server.Exited:
+		t.Fatalf("PostgreSQL 16 exited before it accepted a connection:\n%s", server.Output.String())
+	default:
+	}
+	return databaseURL
+}
+
 // TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait: a managed Pod's renewal
 // waits behind a writer that changes nothing, while the worker's service-proxy binding stops
 // enforcing or is deleted. The writer holds the enrollment's row, or holds the enrollments table in
@@ -497,18 +650,25 @@ func TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls(t *testing.T) {
 	if _, err := waiter.Exec(t.Context(), `select set_config('lock_timeout', '0', true), set_config('statement_timeout', '0', true)`); err != nil {
 		t.Fatalf("lift the waiter's own timeouts: %v", err)
 	}
-	waited := make(chan error, 1)
+	type took struct {
+		at  time.Time
+		err error
+	}
+	waited := make(chan took, 1)
 	go func() {
 		_, err := waiter.Exec(t.Context(), `select 1 from enrollments where id=$1 for share`, pod.enrollmentID)
-		waited <- err
+		waited <- took{time.Now(), err}
 	}()
 	taken, proceeded := testwait.Within(waited, time.Until(stalledAt.Add(10*time.Second)))
 	if !proceeded {
-		t.Fatalf("a transaction that takes the enrollment's row for share still waited %s after the renewal stalled in a refresh of the broker's token for the worker; want it to have the row within 10s of the stall, the renewal's limit on holding the row plus a margin",
-			time.Since(stalledAt).Round(time.Millisecond))
+		taken.at = time.Now()
 	}
-	if taken != nil {
-		t.Fatalf("take the enrollment's row for share: %v", taken)
+	if waitedFor := taken.at.Sub(stalledAt); !proceeded || waitedFor > 10*time.Second {
+		t.Fatalf("a transaction that takes the enrollment's row for share waited %s after the renewal stalled in a refresh of the broker's token for the worker, and had the row: %t; want it to have the row within 10s of the stall, the renewal's limit on holding the row plus a margin",
+			waitedFor.Round(time.Millisecond), proceeded)
+	}
+	if taken.err != nil {
+		t.Fatalf("take the enrollment's row for share: %v", taken.err)
 	}
 	select {
 	case early = <-done:
