@@ -75,8 +75,8 @@ export interface SessionStanding {
 export type MoveAnswer = "next" | "leave" | "wait"
 
 export function decideMove({ isPod, role }: SessionStanding): MoveAnswer {
-  if (isPod || role === "held") return "next"
-  return role === "none" ? "leave" : "wait"
+  if (isPod) return "next"
+  return role === "not known" ? "wait" : "leave"
 }
 
 export type EntryAnswer = "shown" | "again" | MoveAnswer
