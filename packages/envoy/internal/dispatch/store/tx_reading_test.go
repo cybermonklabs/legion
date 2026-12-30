@@ -56,6 +56,17 @@ func requireNoHiddenRow(t *testing.T, database *store.Store) {
 	}
 }
 
+func underTheCutDecorator(t *testing.T, pool *store.Pool) *store.Pool {
+	t.Helper()
+	opened, err := pgxpool.NewWithConfig(t.Context(), pool.Config())
+	if err != nil {
+		t.Fatalf("open the pool under the cut decorator: %v", err)
+	}
+	decorated := store.NewPool(opened, asof.Decorate)
+	t.Cleanup(decorated.Close)
+	return decorated
+}
+
 type sqlSender func(ctx context.Context, sql string, args ...any) error
 
 type statements interface {
