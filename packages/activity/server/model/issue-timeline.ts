@@ -6,6 +6,7 @@ import type {
   ReadCut,
   VisibleProject,
 } from "../sources/types";
+import { stampCommit } from "./commit-stamp";
 import type { WriteGeneration } from "./surface-steps";
 import { unlisted } from "./unlisted";
 
@@ -337,6 +338,7 @@ export function holdIssueTimelineVisibility(
       [withdrawal, JSON.stringify(projects), generation]
     );
     recordIssueTimelineWithdrawalScope(db, withdrawal);
+    stampCommit(db);
   })();
 }
 

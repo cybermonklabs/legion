@@ -48,6 +48,7 @@ import {
   publishActivityIndex,
   type SliceLimits,
 } from "./activity-index";
+import { stampCommit } from "./commit-stamp";
 import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   holdIssueTimelineVisibility,
@@ -1456,6 +1457,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     const saved = reader.current();
     if (!saved || reader.hasTimelineIndexes(saved.id)) return false;
     prepareTimelineIndexes(saved.id, true);
+    stampCommit(db);
     return true;
   });
 
@@ -1633,6 +1635,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     );
     recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
     keepRecentRefreshTimes.run(recentRefreshes);
+    // Every row this transaction writes, the surfaces' and any table built from them before it
+    // commits, is of this commit: a writer path that commits rows outside it stamps its own.
+    stampCommit(db);
     return {
       id,
       from: cut.from,
@@ -3091,6 +3096,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the first generation, also before the writer's own report reaches it.
         db.transaction(() => {
           if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
+          stampCommit(db);
           if (error instanceof HostCoverageError)
             recordExperimentRefusal(
               db,

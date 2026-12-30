@@ -593,6 +593,13 @@ const surfaceHistoryReplicaProof: Migration = {
     WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
 };
 
+// The writer's commits within one generation also change answers: history parts, refusals and
+// visibility holds commit between publications. A shared answer cache keys on this count.
+const commitStamp: Migration = {
+  id: "core.040",
+  sql: "ALTER TABLE generation ADD COLUMN commit_stamp INTEGER NOT NULL DEFAULT 0",
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -639,6 +646,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecovery,
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
+    commitStamp,
     ...migrations,
   ];
   const ids = new Set<string>();
