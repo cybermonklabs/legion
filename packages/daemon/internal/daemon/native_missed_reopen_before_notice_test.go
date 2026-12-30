@@ -780,6 +780,7 @@ type missedOrderCase struct {
 	name      string
 	open      bool
 	unbound   bool
+	rooted    bool
 	held      bool
 	walked    bool
 	waits     bool
@@ -1029,6 +1030,28 @@ func TestAMissedWithdrawalOrUnverifiedCloseSettlesAsItsEventsDoInOrder(t *testin
 	})
 }
 
+func TestAMissedStopOfAClosedRootUnderAParentSettlesAsItsEventsDoInOrder(t *testing.T) {
+	t.Parallel()
+	unlabelled := func(history []json.RawMessage) []json.RawMessage {
+		for i := range history {
+			history[i] = bytes.ReplaceAll(history[i], []byte(`"labels":["`+dispatch.LegionLabel+`"]`), []byte(`"labels":[]`))
+		}
+		return history
+	}
+	closed := func(later ...json.RawMessage) []json.RawMessage {
+		return append([]json.RawMessage{missedOrderBegin(), missedReopenClose(2)}, later...)
+	}
+	title := missedOrderMove(5, "todo", map[string]any{"changed": []string{"title"}})
+	requireEachOrderSettlesAlike(t, []missedOrderCase{
+		{name: "the stop after one todo", rooted: true, whole: closed(missedReopenTodo(3), listedProofNotice(4, 9))},
+		{name: "the stop after one todo without the label", rooted: true, whole: unlabelled(closed(missedReopenTodo(3), listedProofNotice(4, 9)))},
+		{name: "a later edit finds the stop after one todo without the label", rooted: true, lastStop: 4,
+			whole: unlabelled(closed(missedReopenTodo(3), listedProofNotice(4, 9), title))},
+		{name: "the root's own park after one todo", rooted: true, whole: closed(missedReopenTodo(3), missedOrderMove(4, "backlog", nil))},
+		{name: "the stop after a failure and one todo", rooted: true, later: []json.RawMessage{listedProofNotice(5, 9)}},
+	})
+}
+
 func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -1049,6 +1072,12 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 					HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 				if tc.unbound {
 					r.unbound, r.served.Parent = true, nil
+				}
+				if tc.rooted {
+					if _, err := r.w.pool.Exec(t.Context(), `update issues set tree = key, handed_over = $2 where key = $1`,
+						writeChild, bytes.Contains(history[0], []byte(`"labels":["`+dispatch.LegionLabel))); err != nil {
+						t.Fatalf("make %s the root of its own tree: %v", writeChild, err)
+					}
 				}
 				if tc.waits {
 					r.waitOnChildren()
