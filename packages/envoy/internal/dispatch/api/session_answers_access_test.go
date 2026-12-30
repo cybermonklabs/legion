@@ -109,7 +109,7 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 
 func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
-	rig := newAsOfRig(t)
+	rig := newTracedAsOfRig(t, testServerOptions{recipientsAtCommit: true})
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Private publication", "The issue's spec.")
 	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	seedMember(t, f.database, f.deps, "bob", "full", "")

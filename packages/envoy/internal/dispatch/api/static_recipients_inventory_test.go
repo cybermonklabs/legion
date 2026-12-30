@@ -77,6 +77,7 @@ type atCommitWorld struct {
 
 func newAtCommitWorld(t *testing.T, options testServerOptions) *atCommitWorld {
 	t.Helper()
+	options.recipientsAtCommit = true
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	w := &atCommitWorld{handler: handler, database: database, deps: deps, served: served}
 	w.must(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "INV", "name": "Inventory"}, "alice")

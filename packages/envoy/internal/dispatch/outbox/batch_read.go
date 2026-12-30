@@ -133,7 +133,7 @@ const readBatchSQL = `
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
 	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
 	                                            'follows_thread', r.follows_thread)
-	                         order by r.place)
+	                         order by r.place, r.addressee_kind, r.addressee)
 	        from event_recipients r where r.event_id = e.id and r.reason <> '` + model.RecipientReasonPublished + `')`
 
 type eventRecipient struct {

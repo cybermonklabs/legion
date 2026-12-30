@@ -493,6 +493,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			event.outcome.recipients = deps.lookupPathRecipients(event)
 			event.outcome.unrecorded = unrecordedRoles(event)
+			event.outcome.unmarked = !event.marked
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
 			switch event.outcome.state {
@@ -788,6 +789,9 @@ type outcome struct {
 	owedSeq   int
 
 	recipients []eventRecipient
+	// unmarked is that the batch read the event with no mark. Another holder can have settled the
+	// event's recipients since, and the record then leaves it open for them (recordBatch).
+	unmarked bool
 }
 
 // owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
@@ -1113,7 +1117,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // published_destinations, but a role's subject too long for that column's index (unrecordedRoles),
 // those NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
-// refused at every destination is marked published, its publish_error cleared. A back-off
+// refused at every destination is marked published, its publish_error cleared, unless its
+// recipients were settled since the batch read it (below). A back-off
 // (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
 // (next_attempt_at alone, the earlier of its delay out and its until), a release, and what the
 // event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq the
@@ -1131,8 +1136,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // the roles and sessions it reached, the pages under them, each role's held_by tuple and the
 // delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
 // hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
+// take no owner row - this statement runs in no transaction but its batch's - and each is repeat-safe under the store's two partial repeat keys, which is what a record
 // that is retried needs.
 //
 // The lookup path's recipient rows of an event, one for each destination the event reached
@@ -1144,6 +1148,18 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // destination it adds: a role left out of published_destinations is recorded in its row alone. The
 // rows are inserted in the catch-up pass's (event_id, addressee_kind, addressee) order, so two
 // writers of one event's rows cannot deadlock.
+//
+// An event that the batch read with no mark, and that has one by now, stays open whatever the
+// batch came to: another holder has settled its recipients since (batch_read.go,
+// eventRecipientsSQL), and publishing it would keep their copies from the recipients that this
+// batch did not know. What the batch reached is recorded all the same. The mark is read in a
+// statement after the one that locks the batch's events, because a statement that waits for a row
+// lock still reads every other table as it stood when the statement began. Every record locks all of
+// its events, in the order of their ids, so that the late record of a former holder and its
+// successor's cannot each wait for an event that the other has locked. So a settling must lock its
+// events' rows for no key update, in the order of their ids, before it writes a mark. It must read
+// in a later statement of that transaction that an event is still unpublished: a record that came
+// first has published it, and a settled recipient would then be listed for a copy that nobody sends.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1171,8 +1187,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recipientIDs, recipientPlaces []int64
 	var recipientKinds, recipientAddressees, recipientReasons []string
 	var recipientFollows []bool
+	var closing []int64
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
+		if result.unmarked && result.state == published {
+			closing = append(closing, result.id)
+		}
 		states = append(states, string(result.state))
 		var attempt *int32
 		var failure *string
@@ -1220,7 +1240,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
-		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows}
+		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, closing}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1232,14 +1252,18 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var holds bool
 	var recordedWarnings []int64
 	var closed int64
-	if err := deps.lanes.statement(func() error {
-		return deps.Store.Pool.QueryRow(ctx, `
+	batch := &pgx.Batch{}
+	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
+	batch.Queue(`
 		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
 		), outcome as (
-			select * from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[])
+			select o.id, case
+				when o.id = any($25::bigint[]) and exists (select from event_recipients_written w where w.event_id = o.id) then 'released'
+				else o.state end as state, o.attempts, o.delay, o.until, o.failure, o.owed_known, o.owed_seq
+			from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[])
 				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq)
 		), reached as (
 			select id, array_agg(topic order by position) as topics
@@ -1314,8 +1338,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed, &recordedWarnings)
-	}); err != nil {
+	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &closed, &recordedWarnings) })
+	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(closed)
@@ -1719,7 +1743,7 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names and the previous claimant's notice. For a marked event those recipients are
-// the rows its write recorded, in their places, with no lookup of any of them (addRecipients). A
+// the rows recorded for it, in their places, with no lookup of any of them (addRecipients). A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
 // route that does not parse, ends the list there: the destinations before it are returned with the
@@ -1836,7 +1860,7 @@ func (d *destinations) addRole(role, label, id, reason string) {
 // claimant's own mention of it delivers is left to that mention (decidePostIntentCopy); a claimant
 // whose mention failed gets this copy instead, and the comment's edit, delete, resolution and
 // reopening are never left to it.
-// Only unmarked events use publish-time claims; marked events keep the claim read at commit.
+// Only unmarked events use publish-time claims; a marked event keeps the claim its rows were recorded by.
 // The claimant's ordinary agent subject shares ordering and deduplication with its other routes.
 // Whether the route applies at all - a person's event, on an issue a session claims, of a type a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.

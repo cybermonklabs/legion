@@ -68,11 +68,6 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
-	rig.wantStatements["cookie-post-answer"] += 1
-	rig.wantStatements["cookie-post-comment"] += 1
-	rig.wantStatements[expertPressBlockAnswer] += 1
-	rig.wantStatements[expertPressBlockAnswerChange] += 1
-	rig.wantStatements[expertPressAskReply] += 1
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             5,
 		"bearer-get-ask":             3,

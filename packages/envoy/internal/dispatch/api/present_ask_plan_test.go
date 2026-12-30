@@ -25,7 +25,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	probe := newRelationProbe()
-	handler, db, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: probe})
+	handler, db, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: probe, recipientsAtCommit: true})
 	issue := createInteractionIssue(t, handler, "APIX", "One ask to read", "")
 	noise := asOfIssue(t, handler, map[string]any{"project": "APIX", "title": "Other asks"})
 	list := "/api/v1/issues/" + issue.Key + "/asks"
