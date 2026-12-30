@@ -332,7 +332,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
+	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
 	state.SettledHash = state.Hash()
 	record := &apitest.ListenerBridgeFixture{}
 	record.Set(state, true, nil)
@@ -355,7 +355,7 @@ func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
 		t.Errorf("standing at the replaced head: %+v, want yes on result %s", standing, id)
 	}
 	gate, err := api.NewGateReader(deps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70)
-	wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
+	wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
 	if err != nil || gate.StaleHead == nil || gate.StaleHead.Stored != apitest.NewHeadCommit ||
 		gate.StaleHead.Asked != apitest.HeadCommit || !slices.Equal(gate.RecordKeys, wantKeys) {
 		t.Fatalf("gate at the replaced head: %+v, %v, want stale %s and record %v", gate, err, apitest.NewHeadCommit, wantKeys)

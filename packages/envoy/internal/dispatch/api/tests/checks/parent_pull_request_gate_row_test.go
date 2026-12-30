@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -138,7 +138,7 @@ func TestAParentGateDoesNotUseASiblingNumberInTheForksListener(t *testing.T) {
 	if err != nil || !got.Read || slices.Contains(got.Failing, "pa") {
 		t.Errorf("the parent's gate answers %+v (%v), want the verified fallback to stand", got, err)
 	}
-	want := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1)}
+	want := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1)}
 	if !slices.Equal(got.RecordKeys, want) {
 		t.Errorf("the parent's gate read %v, want only %v", got.RecordKeys, want)
 	}
@@ -161,8 +161,8 @@ func TestTheGateLogsTheRepositoryOfEachListenerRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := []string{
-		cistore.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1),
-		cistore.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1),
+		cirecord.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1),
+		cirecord.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1),
 	}
 	if !slices.Equal(slices.Sorted(slices.Values(got.RecordKeys)), slices.Sorted(slices.Values(keys))) {
 		t.Fatalf("the gate read %v, want both record keys %v", got.RecordKeys, keys)
@@ -216,8 +216,8 @@ func TestTheGateKeepsALegacyListenerAliasSeparateFromTheRepositoryRecord(t *test
 
 	got, err := r.gate.ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
 	wantKeys := []string{
-		cistore.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1),
-		cistore.RevisionKey("acme", "widgets", "71", apitest.EachHeadH1),
+		cirecord.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1),
+		cirecord.RevisionKey("acme", "widgets", "71", apitest.EachHeadH1),
 	}
 	if err != nil || !got.Read || !slices.Equal(slices.Sorted(slices.Values(got.Failing)), []string{"fallback", "ordinary"}) ||
 		!slices.Equal(slices.Sorted(slices.Values(got.RecordKeys)), wantKeys) {
@@ -260,7 +260,7 @@ func TestTheGateNamesTheSelectedListenerRecordInFallbackDetail(t *testing.T) {
 	deps := *api.ServerDepsForTest(r.served)
 	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	got, err := api.NewGateReader(deps, nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
-	wantKeys := []string{cistore.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1)}
+	wantKeys := []string{cirecord.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1)}
 	if err != nil || !slices.Equal(got.RecordUndecided, []string{"fallback"}) || !slices.Equal(got.RecordKeys, wantKeys) {
 		t.Fatalf("the parent's gate answers %+v (%v), want a gap in the record %v", got, err, wantKeys)
 	}

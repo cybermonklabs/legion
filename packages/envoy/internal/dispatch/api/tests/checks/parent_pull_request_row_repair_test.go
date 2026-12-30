@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -20,16 +20,16 @@ import (
 
 // rowRepairRecords is the listener's record of each repository's pull request #70 at eachHeadH1,
 // by repository, as the results read reads it.
-type rowRepairRecords map[string]cistore.State
+type rowRepairRecords map[string]cirecord.State
 
-func (r rowRepairRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r rowRepairRecords) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	state, held := r[strings.ToLower(owner+"/"+repo)]
 	return state, held && number == "70" && sha == apitest.EachHeadH1, nil
 }
 
 // rowRepairNoSuiteFacts is repo's whole record of #70 at eachHeadH1 without the facts of the
 // suite its run holds: a record the settler's repair asks the suite's facts for.
-func rowRepairNoSuiteFacts(repo string) cistore.State {
+func rowRepairNoSuiteFacts(repo string) cirecord.State {
 	state := partialParentState(repo, true)
 	state.SuiteFacts = nil
 	state.SettledHash = state.Hash()
@@ -41,7 +41,7 @@ func TestAResultsReadWithoutLiveSuiteEvidenceAsksNoParentRepair(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		scope  string
-		parent cistore.State
+		parent cirecord.State
 	}{
 		{"the parent's run list incomplete", "", partialParentState(matrixParent, false)},
 		{"the parent's run list whole and a suite's facts missing", "", rowRepairNoSuiteFacts(matrixParent)},

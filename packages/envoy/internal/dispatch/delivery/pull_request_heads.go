@@ -1564,7 +1564,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		lay("pull_request_id", "case when excluded.pull_request_id > 0 then excluded.pull_request_id else stored.pull_request_id end")
 	layingCI := `case when (` + applies + ` or not stored.found)
 		and excluded.ci_fork_repo <> '' and excluded.pull_request_id > 0
-		then jsonb_build_object('repo', lower(excluded.ci_fork_repo), 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
+		then jsonb_build_object('repo', lower(excluded.ci_fork_repo), 'spelling', excluded.ci_fork_repo, 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
 			'pull_id', excluded.pull_request_id, 'only_fork',
 			not stored.found or ` + compare.otherPull + ` or coalesce(
 				stored.ci_fork_repair->>'pull_id' = excluded.pull_request_id::text

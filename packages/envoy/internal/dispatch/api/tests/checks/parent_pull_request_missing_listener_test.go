@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -45,14 +45,14 @@ var missingParentChecks = apitest.CheckStatesBlock("mk", apitest.CiCheckOrdinary
 // eachHeadH1, by repository; the listener holds no other record.
 type missingParentRecords struct {
 	mu     sync.Mutex
-	states map[string]cistore.State
+	states map[string]cirecord.State
 }
 
-func (r *missingParentRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *missingParentRecords) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if number != "70" || sha != apitest.EachHeadH1 {
-		return cistore.State{}, false, nil
+		return cirecord.State{}, false, nil
 	}
 	state, held := r.states[strings.ToLower(owner+"/"+repo)]
 	return state, held, nil
@@ -64,14 +64,14 @@ func (r *missingParentRecords) Head(_ context.Context, owner, repo, number, sha 
 // workflow. An empty conclusion proves the job absent there.
 func (r *missingParentRecords) set(repo, conclusion string) {
 	owner, name, _ := strings.Cut(repo, "/")
-	run := func(check, conclusion string) cistore.Check {
-		return cistore.Check{Name: check, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
+	run := func(check, conclusion string) cirecord.Check {
+		return cirecord.Check{Name: check, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
 			Conclusion: conclusion, StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
 	}
 	lint := run("lint", "success")
 	lint.CheckRunID = 911
-	state := cistore.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
-		Checks: map[string]cistore.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	state := cirecord.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
+		Checks: map[string]cirecord.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
 	if conclusion != "" {
 		job := run(apitest.CheckStatesJob, conclusion)
 		job.CheckRunID = 901
@@ -84,7 +84,7 @@ func (r *missingParentRecords) set(repo, conclusion string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.states == nil {
-		r.states = map[string]cistore.State{}
+		r.states = map[string]cirecord.State{}
 	}
 	r.states[strings.ToLower(repo)] = state
 }
@@ -184,8 +184,8 @@ func (r *missingParentRig) published(t *testing.T) string {
 }
 
 var (
-	missingParentKey = cistore.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1)
-	missingForkKey   = cistore.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1)
+	missingParentKey = cirecord.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1)
+	missingForkKey   = cirecord.RevisionKey("acme", "widgets", "70", apitest.EachHeadH1)
 )
 
 // TestAnUnscopedCheckReadsTheInstalledParentsListenerKeyWhereTheListenerHoldsNoRecordOfIt: before

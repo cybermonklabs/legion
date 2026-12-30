@@ -30,7 +30,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -65,11 +65,11 @@ func unscopedListenerLine(state stateAt) string {
 // runs: main's results route lists them at GitHub beside the record's suites.
 type unscopedListenerRecords struct {
 	mu     sync.Mutex
-	states map[string]cistore.State
+	states map[string]cirecord.State
 	runs   map[string][]map[string]any
 }
 
-func (r *unscopedListenerRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *unscopedListenerRecords) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state, held := r.states[strings.ToLower(owner+"/"+repo)+"#"+number+"@"+sha]
@@ -78,8 +78,8 @@ func (r *unscopedListenerRecords) Head(_ context.Context, owner, repo, number, s
 
 // unscopedListenerJob is checkStatesJob's run in repo's record with conclusion, completed in suite
 // 100: the fork's is run 902, the parent's success run 901 and the parent's failure run 912.
-func unscopedListenerJob(repo, conclusion string) cistore.Check {
-	job := cistore.Check{Name: apitest.CheckStatesJob, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
+func unscopedListenerJob(repo, conclusion string) cirecord.Check {
+	job := cirecord.Check{Name: apitest.CheckStatesJob, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
 		Conclusion: conclusion, StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
 	switch {
 	case repo == unscopedListenerFork:
@@ -95,12 +95,12 @@ func unscopedListenerJob(repo, conclusion string) cistore.Check {
 // set holds, as the listener's settled record of repo's pull request #70 at eachHeadH1, lint's
 // success (run 911, the run that shows a pull_request workflow ran there) and each of jobs, every run
 // completed in suite 100 of a pull_request workflow; GitHub lists the same runs of the jobs there.
-func (r *unscopedListenerRecords) set(repo string, jobs ...cistore.Check) {
+func (r *unscopedListenerRecords) set(repo string, jobs ...cirecord.Check) {
 	owner, name, _ := strings.Cut(repo, "/")
 	lint := unscopedListenerJob(repo, "success")
 	lint.Name, lint.CheckRunID = "lint", 911
-	state := cistore.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
-		Checks: map[string]cistore.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	state := cirecord.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
+		Checks: map[string]cirecord.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
 	runs := []map[string]any{}
 	for _, job := range jobs {
 		state.Checks[job.Name] = job
@@ -112,7 +112,7 @@ func (r *unscopedListenerRecords) set(repo string, jobs ...cistore.Check) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.states == nil {
-		r.states, r.runs = map[string]cistore.State{}, map[string][]map[string]any{}
+		r.states, r.runs = map[string]cirecord.State{}, map[string][]map[string]any{}
 	}
 	r.states[strings.ToLower(repo)+"#70@"+apitest.EachHeadH1] = state
 	r.runs[strings.ToLower(repo)] = runs

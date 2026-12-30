@@ -69,6 +69,7 @@ go_test(
         "parent_pull_request_readers_test.go",
         "parent_pull_request_row_repair_test.go",
         "parent_pull_request_shared_commit_limit_test.go",
+        "parent_pull_request_subject_listing_test.go",
         "parent_pull_request_unscoped_listener_test.go",
         "result_role_test.go",
         "results_after_merge_test.go",

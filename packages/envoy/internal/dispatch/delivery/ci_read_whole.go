@@ -87,27 +87,31 @@ const onlyCIForkRepair = `(` + matchedCIForkRepair + ` and h.ci_fork_repair->>'o
 
 // CIOrdinaryRecordRepo selects the fork for a row known only from a fork's commit read-through.
 // An independent parent webhook restores the parent as the ordinary CI record repository.
-// ci_fork_repair keys the fork lowercased, as ci_read_whole_scoped keys a scoped read's
-// repository; GitHub and the CI record take the fork as the row's head_repo spells it
-// (ciForkSpelling), as a scoped read of the fork does (ScopedCIReadRepo), so both ask GitHub for one
-// installation and write one record under one spelling.
+// ci_fork_repair keys the fork lowercased ('repo'), as ci_read_whole_scoped keys a scoped read's
+// repository, and keeps the fork as the read-through spelled it ('spelling'), the key main kept
+// this row under (readThroughRowKey's repoFull). GitHub and the CI record take the fork in that
+// spelling (ciForkSpelling), as a scoped read of the fork does (ScopedCIReadRepo), so the row costs
+// the installation lookups and record keys main's fork-keyed row cost.
 const CIOrdinaryRecordRepo = `(case when h.read_via is null and ` + onlyCIForkRepair + `
 	then ` + ciForkSpelling + ` else h.repo end)`
 
-const ciForkSpelling = `(case when lower(h.head_repo) = lower(h.ci_fork_repair->>'repo') then h.head_repo
-	else h.ci_fork_repair->>'repo' end)`
+const ciForkSpelling = `coalesce(nullif(h.ci_fork_repair->>'spelling', ''), h.ci_fork_repair->>'repo')`
 
-// ScopedCIReadRepo is the repository a pending scoped whole read of h names, as the row spells it:
-// its head_repo or its own repo where the lowercased key names either, else the key.
-const ScopedCIReadRepo = `(case h.ci_read_whole_scoped->>'repo'
-	when lower(h.head_repo) then h.head_repo
-	when lower(h.repo) then h.repo
+// ScopedCIReadRepo is the repository a pending scoped whole read of h names, in the spelling main
+// read it under: the row's own repo, its read_via, or its CI repair's fork as the read-through
+// spelled it, where the lowercased key names one of them; else its head_repo; else the key.
+const ScopedCIReadRepo = `(case
+	when lower(h.ci_read_whole_scoped->>'repo') = lower(h.repo) then h.repo
+	when lower(h.ci_read_whole_scoped->>'repo') = lower(h.read_via) then h.read_via
+	when ` + matchedCIForkRepair + ` and lower(h.ci_read_whole_scoped->>'repo') = lower(h.ci_fork_repair->>'repo')
+		then ` + ciForkSpelling + `
+	when lower(h.ci_read_whole_scoped->>'repo') = lower(h.head_repo) then h.head_repo
 	else h.ci_read_whole_scoped->>'repo' end)`
 
 const storedCIForkRepair = `
 	update pull_request_heads h
 	set ci_fork_repair = jsonb_build_object(
-		'repo', lower($3::text), 'sha', $4::text, 'pull_id', $5::bigint,
+		'repo', lower($3::text), 'spelling', $3::text, 'sha', $4::text, 'pull_id', $5::bigint,
 		'only_fork', $6::boolean or coalesce(h.ci_fork_repair->>'pull_id' = $5::bigint::text
 			and h.ci_fork_repair->>'only_fork' = 'true', false))
 	where h.repo = $1 and h.number = $2 and h.head_sha = $4 and h.pull_request_id = $5

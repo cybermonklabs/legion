@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,22 +23,22 @@ import (
 
 // partialParentRecords is the listener's record of each repository's pull request #70 at
 // eachHeadH1, by repository.
-type partialParentRecords map[string]cistore.State
+type partialParentRecords map[string]cirecord.State
 
-func (r partialParentRecords) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r partialParentRecords) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	state, held := r[strings.ToLower(owner+"/"+repo)]
 	return state, held && number == "70" && sha == apitest.EachHeadH1, nil
 }
 
 // partialParentState is repo's record of #70 at eachHeadH1 holding lint's success alone, whole or
 // not (RunsWhole).
-func partialParentState(repo string, whole bool) cistore.State {
+func partialParentState(repo string, whole bool) cirecord.State {
 	owner, name, _ := strings.Cut(repo, "/")
-	lint := cistore.Check{Name: "lint", AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success",
+	lint := cirecord.Check{Name: "lint", AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success",
 		StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
 	lint.CheckRunID = 911
-	state := cistore.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: whole,
-		Checks: map[string]cistore.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	state := cirecord.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: whole,
+		Checks: map[string]cirecord.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
 	state.SettledHash = state.Hash()
 	return state
 }

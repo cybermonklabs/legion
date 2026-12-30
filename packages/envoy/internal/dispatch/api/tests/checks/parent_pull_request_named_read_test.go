@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -335,7 +335,7 @@ func TestSelectCIRecordsPrefersApplyingCurrentRowsThenLowestNumber(t *testing.T)
 	}
 }
 
-func siblingListenerRecord(repo string, jobs ...cistore.Check) cistore.State {
+func siblingListenerRecord(repo string, jobs ...cirecord.Check) cirecord.State {
 	state := parentAbsenceState(repo, jobs...)
 	state.Number = "71"
 	state.SettledHash = state.Hash()

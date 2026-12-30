@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -50,7 +50,7 @@ var parentAbsenceModes = []struct {
 // read.
 type parentAbsenceRecords struct {
 	mu         sync.Mutex
-	states     map[string]cistore.State
+	states     map[string]cirecord.State
 	beforeRead func(context.Context)
 }
 
@@ -58,7 +58,7 @@ func parentAbsenceKey(owner, repo, number, sha string) string {
 	return strings.ToLower(owner+"/"+repo) + "#" + number + "@" + sha
 }
 
-func (r *parentAbsenceRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *parentAbsenceRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	r.mu.Lock()
 	hook := r.beforeRead
 	r.mu.Unlock()
@@ -77,24 +77,24 @@ func (r *parentAbsenceRecords) armBeforeRead(hook func(context.Context)) {
 	r.beforeRead = hook
 }
 
-func (r *parentAbsenceRecords) set(state cistore.State) {
+func (r *parentAbsenceRecords) set(state cirecord.State) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.states == nil {
-		r.states = map[string]cistore.State{}
+		r.states = map[string]cirecord.State{}
 	}
 	r.states[parentAbsenceKey(state.Owner, state.Repo, state.Number, state.SHA)] = state
 }
 
 // parentAbsenceRun is a completed run of name in suite 100 with conclusion; the caller gives its id.
-func parentAbsenceRun(name, conclusion string) cistore.Check {
-	return cistore.Check{Name: name, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
+func parentAbsenceRun(name, conclusion string) cirecord.Check {
+	return cirecord.Check{Name: name, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
 		Conclusion: conclusion, StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
 }
 
 // parentAbsenceJob is checkStatesJob's completed run in suite 100: the fork's success, run 902, or
 // the parent's failure, run 912.
-func parentAbsenceJob(conclusion string) cistore.Check {
+func parentAbsenceJob(conclusion string) cirecord.Check {
 	job := parentAbsenceRun(apitest.CheckStatesJob, conclusion)
 	job.CheckRunID = 902
 	if conclusion == "failure" {
@@ -106,12 +106,12 @@ func parentAbsenceJob(conclusion string) cistore.Check {
 // parentAbsenceState is the listener's settled record of repo's pull request #70 at eachHeadH1, each
 // of whose runs completed in suite 100, a pull_request workflow: lint's success, run 911, and each of
 // jobs.
-func parentAbsenceState(repo string, jobs ...cistore.Check) cistore.State {
+func parentAbsenceState(repo string, jobs ...cirecord.Check) cirecord.State {
 	owner, name, _ := strings.Cut(repo, "/")
 	lint := parentAbsenceRun("lint", "success")
 	lint.CheckRunID = 911
-	state := cistore.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
-		Checks: map[string]cistore.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	state := cirecord.State{Owner: owner, Repo: name, Number: "70", SHA: apitest.EachHeadH1, RunsWhole: true,
+		Checks: map[string]cirecord.Check{"lint": lint}, SuiteFacts: apitest.BridgeSuiteFacts()}
 	for _, job := range jobs {
 		state.Checks[job.Name] = job
 	}
