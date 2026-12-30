@@ -17,7 +17,7 @@ export interface MarkReads {
   readonly events: EventPages;
 }
 
-function writtenEntry(event: DispatchEvent): string | undefined {
+export function writtenEntry(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "ask.answered":
     case "ask.opened":

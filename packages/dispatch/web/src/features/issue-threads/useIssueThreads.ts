@@ -13,6 +13,7 @@ import {
   handoffsQuery,
   inboxQuery,
   myRepliesOwnerQuery,
+  userStateQuery,
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import type { HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
@@ -21,6 +22,8 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
+import { stateForIssue } from "../issue/pins";
+import { threadEventsQuery } from "../issue-page/threads/thread-reads";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
@@ -31,6 +34,7 @@ import {
   type IssueThreadStream,
   inboxAskThread,
   issueAskRow,
+  issueEventMarks,
   issueThreadRow,
   mergeIssueThreads,
   threadPosition,
@@ -339,6 +343,15 @@ export function useIssueThreads(
     [askRoots, inboxRows, issue, replyRows, viewer]
   );
   const handoffRows = handoffs.data;
+  const events = useInfiniteQuery({ ...threadEventsQuery(key), enabled: section !== "waiting" });
+  const repliesWhole =
+    marks.data !== undefined &&
+    !Array.isArray(marks.data) &&
+    marks.data.total <= (marks.data.rows ?? []).length;
+  const eventPage = repliesWhole ? events.data?.pages[0] : undefined;
+  const readState = useQuery(userStateQuery()).data;
+  const lastRead =
+    readState === undefined ? undefined : stateForIssue(readState, key).last_read_seq;
   const handoffsLost = section === "agents" && lostRead(handoffs);
   const handoffsWaiting = section === "agents" && unanswered(handoffs);
   const streams = streamed?.streams;
@@ -355,11 +368,14 @@ export function useIssueThreads(
     if (streams === undefined || handoffsWaiting) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
+    const marked = issueEventMarks(streams, eventPage, lastRead, viewer);
     const posts = threads.rows.map((thread, index): IssueThreadEntry => {
+      const count = unread.has(thread.thread_id) ? 0 : (marked.get(thread.thread_id) ?? 0);
+      const listed = count === 0 ? thread : { ...thread, unread: true, unread_count: count };
       const ask = askRows.get(thread.thread_id);
       return {
         position: threads.positions[index],
-        row: ask === undefined ? { kind: "thread", thread } : { ask, kind: "ask" },
+        row: ask === undefined ? { kind: "thread", thread: listed } : { ask, kind: "ask" },
         thread,
       };
     });
@@ -376,7 +392,19 @@ export function useIssueThreads(
       rows,
       unreached: threads.unreached + handoffsRead.length - (rows.length - posts.length),
     };
-  }, [askRows, handoffRows, handoffsWaiting, issue, markRows, section, streams, waiting]);
+  }, [
+    askRows,
+    eventPage,
+    handoffRows,
+    handoffsWaiting,
+    issue,
+    lastRead,
+    markRows,
+    section,
+    streams,
+    viewer,
+    waiting,
+  ]);
   const closedRootKey = closedRoots.join(" ");
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
