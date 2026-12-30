@@ -165,6 +165,7 @@ import {
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
+  handedConfigFile,
   type SessionSettings,
   sessionConfigFile,
   sessionDispatchSettings,
@@ -822,9 +823,18 @@ const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(S
 const NATIVE_ASK_OFF =
   "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
 
-async function turnOffNativeAsk(pi: PiApi): Promise<void> {
-  const active = pi.getActiveTools();
-  if (active.includes("ask")) await pi.setActiveTools(active.filter((name) => name !== "ask"));
+async function dispatchOnInAgentShell(cwd: string): Promise<boolean> {
+  const env = process.env;
+  const session = env.DISPATCH_SESSION_ID;
+  if (session === undefined) return false;
+  const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
+  if (file.path === null) return false;
+  const { dispatch } = await sessionDispatchSettings(file, env, {
+    cwd,
+    session,
+    tokenFiles: true,
+  });
+  return dispatch.enabled;
 }
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
@@ -8713,7 +8723,6 @@ function installSessionLifecycle(
 ) {
   const {
     pi,
-    atStart,
     notify,
     publishedInterface,
     inbound,
@@ -8768,7 +8777,6 @@ function installSessionLifecycle(
     stopAgentStreamWork,
   } = scope;
   pi.on("session_start", async (_event, context) => {
-    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
       vars.subagentEntries = () => context.sessionManager.getEntries();
@@ -8900,10 +8908,9 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
-  pi.on("session_switch", async (event, context) => {
+  pi.on("session_switch", (event, context) => {
     if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
-    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => {
@@ -9204,7 +9211,7 @@ function installRunHooks(
 ) {
   const {
     pi,
-    atStart,
+    logger,
     askNudgeEnabled,
     takeSettledDuringCheck,
     abortSelfCheck,
@@ -9435,9 +9442,26 @@ function installRunHooks(
     );
   }
 
+  const unresolvedAskSessionIDs = new Set<string>();
+  const dispatchOnForAsk = async (context: SessionContext): Promise<boolean> => {
+    try {
+      return await dispatchOnInAgentShell(context.cwd);
+    } catch (error) {
+      const sessionID = context.sessionManager.getSessionId();
+      if (!unresolvedAskSessionIDs.has(sessionID)) {
+        unresolvedAskSessionIDs.add(sessionID);
+        logger.warn("envoy: could not tell whether Dispatch is on; Oh My Pi's ask tool runs", {
+          sessionID,
+          error: messageFor(error),
+        });
+      }
+      return false;
+    }
+  };
+
   const writeToolCallTitle = dispatchTitleWriter();
   pi.on("tool_call", async (event, context) => {
-    if (atStart.dispatch.enabled && event.toolName === "ask") {
+    if (event.toolName === "ask" && (await dispatchOnForAsk(context))) {
       return { block: true, reason: NATIVE_ASK_OFF };
     }
     if (context.agent?.kind !== "main") return undefined;
