@@ -69,9 +69,10 @@ function issueLines({ rows, openMs, last }: IssueSessionHour): Line[] | { reason
       (row.issueKey === "" && row.attribution === "unattributed" && row.issueCount === 0)
     )
       lines.push({ kind: "other", ms: row.ms });
+    // The row's issue list can hold an issue the caller may not read, so no count of it is shown.
     else
       return {
-        reason: `The session split holds a row the calibration's rule does not read: attribution ${row.attribution}, ${row.issueKey === "" ? "no issue key" : "an issue key"}, ${row.issueCount === 1 ? "1 issue" : `${row.issueCount} issues`}.`,
+        reason: `The session split holds a row the calibration's rule does not read: attribution ${row.attribution}, ${row.issueKey === "" ? "no issue key" : "an issue key"}.`,
       };
   }
   const split = lines.reduce((sum, { ms }) => sum + ms, 0);

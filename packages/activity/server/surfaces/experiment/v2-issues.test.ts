@@ -14,6 +14,8 @@ import {
   issueModel,
   parityHours,
   paritySessions,
+  publishSplit,
+  splitStore,
 } from "./v2-issues.fixture";
 
 const label = "ACME/experiment:forest-exp-a";
@@ -407,7 +409,7 @@ test("a split row of a shape the calibration's rule does not read, and a window 
   const read = await comparisonReader(odd as never)(label, day.from, day.from + 4 * hour);
   expect(read.issues?.["part_share:work"]).toEqual({
     reason:
-      "The session split holds a row the calibration's rule does not read: attribution shared, no issue key, 1 issue.",
+      "The session split holds a row the calibration's rule does not read: attribution shared, no issue key.",
   });
   // No split row at all: every session hour is UNKNOWN, as in a study population the store did not map.
   using unmapped = await issueModel(
@@ -482,7 +484,7 @@ test("a split row of another project's issue in a shape the calibration's rule d
   const item = await comparisonReader(own as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual({
     reason:
-      "The session split holds a row the calibration's rule does not read: attribution guessed, an issue key, 1 issue.",
+      "The session split holds a row the calibration's rule does not read: attribution guessed, an issue key.",
   });
 });
 
@@ -545,7 +547,8 @@ test("the top-level ID takes the configured project's issues while the data set 
   expect(unset.issues?.["part_share:work"]).toEqual({
     reason: "no project is set whose issues this experiment's samples take",
   });
-  project.db.run("DELETE FROM visible_projects");
+  // The data set lists another project, not this one.
+  project.db.run("UPDATE visible_projects SET project = 'OTHER', issue_key = 'OTHER-7'");
   const hidden = await withProject("ACME", () =>
     withQualifyingFit(() => comparison(project, "before_after", id))
   );
@@ -556,4 +559,62 @@ test("the top-level ID takes the configured project's issues while the data set 
   ]);
   expect(text(hidden)).not.toContain("ACME");
   expect(text(unset.issues)).not.toContain("ACME");
+});
+
+test("a session with a public and a hidden claim keeps its public issue's time, and no answer names or counts the hidden issue", async () => {
+  // The store's row of the two claims at once is shared time: no issue's time.
+  using mixed = await halfSplit(["", "shared", ["ACME-1", "HIDDEN-3"]]);
+  const item = await comparisonReader(mixed as never)(label, day.from, day.from + 4 * hour);
+  expect(item.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+  ]);
+  expect(text(item)).not.toContain("HIDDEN-3");
+  // A row of a shape the rule does not read, whose issue list holds the hidden issue as well.
+  using odd = await halfSplit(["ACME-1", "guessed", ["ACME-1", "HIDDEN-3"]]);
+  const answer = await withQualifyingFit(() => comparison(odd));
+  const work = answer.measures.find((entry) => entry.measure === "part_share:work");
+  expect([work?.verdict, work?.reason]).toEqual([
+    "not_verifiable",
+    "Baseline: The session split holds a row the calibration's rule does not read: attribution guessed, an issue key.",
+  ]);
+  expect(text(answer)).not.toContain("HIDDEN-3");
+  expect(text(answer)).not.toMatch(/\d issues?\b/);
+});
+
+test("the top-level ID's samples are not ready, never 0, while the list of visible projects or the project's issues is empty", async () => {
+  const id = "forest-exp-a";
+  using model = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  const work = async () => {
+    const answer = await withProject("ACME", () =>
+      withQualifyingFit(() => comparison(model, "before_after", id))
+    );
+    const measure = answer.measures.find((entry) => entry.measure === "part_share:work");
+    return [measure?.verdict, measure?.reason];
+  };
+  expect(await work()).toEqual([
+    "not_verifiable",
+    "Baseline: the data set lists no visible project yet, so no issue is known",
+  ]);
+  model.db.run("INSERT INTO visible_projects VALUES ('ACME', 'ACME-1')");
+  expect((await work())[0]).toBe("real");
+  model.db.run("DELETE FROM issues WHERE project = 'ACME'");
+  expect(await work()).toEqual([
+    "not_verifiable",
+    "Baseline: the issues of the project this experiment's samples take are not read yet",
+  ]);
+});
+
+test("through the route, a split the store gives no coverage receipt for is not read yet, never 0", async () => {
+  const hours = routeHours([...before.first, ...after.first], [...before.second, ...after.second]);
+  using model = await issueModel(routeSessions, hours);
+  expect((await withQualifyingFit(() => compareShare(model))).verdict).toBe("real");
+  // A first read at a cut whose receipt has neither the marker nor the first fill's proof.
+  model.db.run("DELETE FROM experiment_issue_time_read");
+  await publishSplit(model, splitStore(hours, [], { markerThrough: null, completeFrom: null }));
+  const work = await withQualifyingFit(() => compareShare(model));
+  expect([work.verdict, work.reason]).toEqual([
+    "not_verifiable",
+    "Baseline: the session split of the hour from 2026-12-26T00:00:00.000Z is not read yet",
+  ]);
 });

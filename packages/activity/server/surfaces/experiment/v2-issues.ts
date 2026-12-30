@@ -213,13 +213,23 @@ function issuesOf(
   }
   if (scope.project === undefined)
     return { reason: "no project is set whose issues this experiment's samples take" };
-  const shown = db
-    .query<{ shown: 1 }, [string]>("SELECT 1 AS shown FROM visible_projects WHERE project = ?")
+  // An empty list is a source not read yet, never a project with no issues: each visible project
+  // names one of its issues.
+  const lists = db
+    .query<{ listed: number; shown: number; read: number }, [string]>(
+      `SELECT EXISTS (SELECT 1 FROM visible_projects) AS listed,
+         EXISTS (SELECT 1 FROM visible_projects WHERE project = ?1) AS shown,
+         EXISTS (SELECT 1 FROM issues WHERE project = ?1) AS read`
+    )
     .get(scope.project);
-  if (shown === null)
+  if (lists?.listed !== 1)
+    return { reason: "the data set lists no visible project yet, so no issue is known" };
+  if (lists.shown !== 1)
     return {
       reason: "the data set does not show the project whose issues this experiment's samples take",
     };
+  if (lists.read !== 1)
+    return { reason: "the issues of the project this experiment's samples take are not read yet" };
   return { sql: "SELECT issue_key FROM issues WHERE project = $scope", key: scope.project };
 }
 
