@@ -69,11 +69,7 @@ func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFun
 		if !ok {
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
-		admission, err := s.controllerScopeRefusal(r.Context(), q, caller, &mounted, r)
+		admission, err := s.controllerScopeRefusal(r.Context(), s.Database(), caller, &mounted, r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

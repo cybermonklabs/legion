@@ -727,13 +727,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if input.CheckAdmission {
-		if input.ExpectedSeq == nil {
-			return IssueWriteResult{}, Errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
-		}
-		if err := checkIssueAdmission(ctx, tx, before, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
+	if err := checkIssueAdmission(ctx, tx, call, before); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if step != nil && step.Leaves != nil {
 		leaves, err := step.Leaves(ctx, tx, before)

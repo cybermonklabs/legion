@@ -950,11 +950,7 @@ func actScopes(credential *model.Credential) []string {
 }
 
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
+	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, err
 	}
@@ -1026,11 +1022,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 }
 
 func (s *Server) pathSessionOfThePerson(w http.ResponseWriter, r *http.Request, acting model.Actor, session string) bool {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	if err := PathSessionPersonRefusal(r.Context(), q, acting, session); err != nil {
+	if err := PathSessionPersonRefusal(r.Context(), s.Database(), acting, session); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -1348,11 +1340,7 @@ func (s *Server) actingPersonFrom(w http.ResponseWriter, r *http.Request, actor 
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		WarnOfALoneCR(r, "session", sent)
 	}
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	person, err := ActingPersonOf(r.Context(), q, actor, sent)
+	person, err := ActingPersonOf(r.Context(), s.Database(), actor, sent)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -1429,11 +1417,7 @@ func personActor(caller model.Actor, session string) model.Actor {
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	WarnLoneCRActSession(r, actor, supplied)
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	acting, err := ActSessionOf(r.Context(), q, actor, supplied)
+	acting, err := ActSessionOf(r.Context(), s.Database(), actor, supplied)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -1898,6 +1882,15 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// Database is the pool a rule reads through, nil where this server has no database, so a rule that
+// refuses without one compares it with nil.
+func (s *Server) Database() Queryer {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return nil
+	}
+	return s.Deps.Store.Pool
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

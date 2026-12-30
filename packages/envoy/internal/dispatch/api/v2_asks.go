@@ -251,7 +251,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.Where(inboxsql.AskedOfPersonExpression + " = " + read.Argument(person.ID))
 	default:
-		login, err := core.AllowedLogin(r.Context(), s.Deps.Store.Pool, waitingOn.Value)
+		login, err := core.AllowedLogin(r.Context(), s.Database(), waitingOn.Value)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

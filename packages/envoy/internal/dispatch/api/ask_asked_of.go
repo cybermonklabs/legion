@@ -44,11 +44,11 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := core.AllowedProjectLogin(r.Context(), s.Deps.Store.Pool, named, func() (string, error) {
+	askedOf, err := core.AllowedProjectLogin(r.Context(), s.Database(), named, func() (string, error) {
 		if core.HidesID(r.Context(), askID) {
 			return "", nil
 		}
-		project, _, err := askProject(r.Context(), s.Deps.Store.Pool, askID)
+		project, _, err := askProject(r.Context(), s.Database(), askID)
 		return project, err
 	})
 	if err != nil {

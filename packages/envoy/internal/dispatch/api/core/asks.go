@@ -246,7 +246,7 @@ func (s *Server) OpenAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := AllowedProjectLogin(r.Context(), s.Deps.Store.Pool, *input.AskedOf, askOwnerProject(r.Context(), s.Deps.Store.Pool, r, owner))
+		canonical, err := AllowedProjectLogin(r.Context(), s.Database(), *input.AskedOf, askOwnerProject(r.Context(), s.Database(), r, owner))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false

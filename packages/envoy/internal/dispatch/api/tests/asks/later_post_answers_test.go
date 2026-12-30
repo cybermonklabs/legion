@@ -35,6 +35,7 @@ import (
 // session's broker token proved for its own person (refuseSessionOfAnotherPerson): it gets what an
 // id no row has gets, is never sent on, and is answered 403 ACTOR_SESSION_MISMATCH on a message
 // this build holds.
+// A message that a session does not read costs its request as many statements as an id no row has.
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
@@ -333,8 +334,29 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	keyed("no project is private", callers[0])
 	keyed("no project is private", callers[2])
 	keyedByTheLaterBuild()
+	unread := rig.Issue(t, apitest.PrivateTestProject, "The issue of a message the session does not read", nil)
 	rig.MakePrivate(t)
 	walk("a project is private", true)
+	hidden := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "a message on an issue the session does not read", `
+		insert into messages (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', $3)
+	`, hidden, unread, words)
+	naming := func(id string) (count int) {
+		for _, statement := range statements.Matching() {
+			if slices.Contains(statement.Args, any(id)) {
+				count++
+			}
+		}
+		return count
+	}
+	for _, w := range writes {
+		what := callers[0].name + ", " + w.method + " " + w.pattern + " of a message that it does not read"
+		hiddenBefore, absentBefore := naming(hidden), naming(absent)
+		requireSame(what, send(callers[0], w.method, w.pattern, hidden, w.body, ""), send(callers[0], w.method, w.pattern, absent, w.body, ""), hidden, absent)
+		if ofHidden, ofAbsent := naming(hidden)-hiddenBefore, naming(absent)-absentBefore; ofHidden != ofAbsent || ofAbsent == 0 {
+			t.Errorf("%s: %d statements name it and %d name an id no row has, want one count above 0", what, ofHidden, ofAbsent)
+		}
+	}
 	renamed := 0
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		if !route.SendsOnLaterPost {

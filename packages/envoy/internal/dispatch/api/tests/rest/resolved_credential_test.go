@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -319,4 +321,56 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			t.Fatalf("ran the row %d times, at a cut %t (%d %s), want once at the token's cut", ran, atCut, response.Code, response.Body.String())
 		}
 	})
+}
+
+// TestAServerWithNoDatabaseRefusesWithoutReading: a server that holds no store, or a store with no
+// pool, answers each refusal that rests on the request alone, and answers a rule that must read with
+// the refusal of a database it does not have.
+func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
+	t.Parallel()
+	delegated := model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Credential: &model.Credential{Delegated: true}}
+	proven := model.Actor{Kind: "session", ID: "s-controller", Proven: true, Credential: &model.Credential{}}
+	routes := testserver.ReadOnlyTable()
+	for _, row := range []struct {
+		name, method, pattern, body string
+		caller                      model.Actor
+		layer                       func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc
+		status                      int
+		code                        string
+	}{
+		{"a delegated write that sends a member it may not", http.MethodPost, "/api/v2/issues/{key}/comments", `{"body":"Please look.","title":"A title"}`, delegated,
+			func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+				return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
+			}, http.StatusForbidden, "DELEGATION_ONLY_TOKEN"},
+		{"a delegated /api/v1 write whose body names a role", http.MethodPost, "/api/v1/issues/{key}/comments", `{"body":"[reviewers](dispatch://role/acme-reviewer) please look."}`, delegated,
+			func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+				return api.ServerGateDelegatedWriteForTest(served, route, nil, next)
+			}, http.StatusForbidden, "DELEGATION_ONLY_TOKEN"},
+		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, proven,
+			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
+		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven,
+			func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if served.RequireMessageV2(w, r, "no-message") {
+						next(w, r)
+					}
+				}
+			}, http.StatusNotFound, "MESSAGE_NOT_FOUND"},
+	} {
+		for held, database := range map[string]*store.Store{"no store": nil, "a store with no pool": {}} {
+			t.Run(row.name+" on "+held, func(t *testing.T) {
+				served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler), Store: database}})
+				route := *api.RouteMountedAtForTest(routes, row.method, row.pattern)
+				request := apitest.RawJSONRequest(row.method, "/requested", row.body)
+				request.Header.Set("Authorization", "DPoP presented")
+				request.SetPathValue("key", "ACME")
+				response := httptest.NewRecorder()
+				api.WithAPIVersionForTest(route.Version, row.layer(served, route, func(http.ResponseWriter, *http.Request) { t.Error("the handler ran") }))(
+					response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.caller})))
+				if code := apitest.GateRefusalOf(response).Code; response.Code != row.status || code != row.code {
+					t.Errorf("answered %d %s, want %d %s", response.Code, response.Body, row.status, row.code)
+				}
+			})
+		}
+	}
 }
