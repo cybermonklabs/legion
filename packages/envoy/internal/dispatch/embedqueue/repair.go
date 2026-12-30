@@ -41,7 +41,6 @@ var satisfyIssueRepair = `with settled as (
 	update embeddings e set text_snapshot = settled.body, content_hash = settled.hash, covers = null,
 		project_key = settled.project_key, pending_since = now()
 		from settled where e.kind = 'issue' and e.id = settled.key
-		  and (e.text_snapshot, e.content_hash, e.covers) is distinct from (settled.body, settled.hash, null::text[])
 )
 select from settled`
 
