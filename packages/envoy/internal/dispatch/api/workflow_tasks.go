@@ -193,10 +193,10 @@ func taskWriteError(err error) error {
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	s.mutateTaskGraph(w, r, teamIssue, personAllowed, false, run)
+	s.mutateTaskGraph(w, r, teamIssue, personAllowed, nil, run)
 }
 
-func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -221,13 +221,13 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
 	}
-	lock := store.LockDeliveryEvidence
-	if graphWrite {
-		lock = core.LockDeploymentIssueDependencies
-	}
-	if err := lock(ctx, tx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if lock != nil {
+		ctx = core.AsDependencyWrite(ctx)
+		r = r.WithContext(ctx)
+		if err := lock(ctx, tx, writer); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
 		s.WriteHandlerError(w, r, err)

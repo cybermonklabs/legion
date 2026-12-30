@@ -24,4 +24,5 @@ type ServerWriteState struct {
 	SlowWritesArming                                       sync.Mutex                            `json:"-" dispatch:"private"`
 	NewIssueOverride                                       atomic.Pointer[NewIssueSettings]      `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
+	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
 }

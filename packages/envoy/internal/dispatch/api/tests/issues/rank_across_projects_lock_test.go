@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -292,7 +293,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
+		return s.Request == "create under a parent" && len(s.Args) != 0 && s.Args[0] == advisorystore.DependencyTreeLockNamespace
 	})
 	defer trace.Release()
 	r := testserver.NewCrossRankRig(t, trace)
@@ -301,7 +302,7 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
 	create := r.Send(ctx, "create under a parent", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PP", "title": "Child of the moved issue", "parent": moved, "force": true})
-	testwait.Receive(t, "the create to take PP's dependency lock", trace.Arrived)
+	parked := testwait.Receive(t, "the create to take the tree of its parent", trace.Arrived)
 	body := apitest.CrossRankPlace(a, b)
 	if field == "parent" {
 		body["parent"] = a
@@ -309,21 +310,21 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 		body["priority"] = 2
 	}
 	move := r.Send(ctx, "combined move", http.MethodPatch, "/api/v1/issues/"+moved, body)
-	testwait.Eventually(t, "the combined move to wait for PP's dependency lock", func() bool {
+	testwait.Eventually(t, "the combined move to wait for a lock of the create", func() bool {
 		select {
 		case early := <-move:
-			t.Fatalf("the combined move answered %d %s before it waited for PP's dependency lock", early.Code, early.Body)
+			t.Fatalf("the combined move answered %d %s before it waited for a lock of the create", early.Code, early.Body)
 		default:
 		}
 		pid := r.Trace.TxBackend("combined move")
-		var waiting bool
-		if err := r.Db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $1
-			and locktype = 'advisory' and objsubid = 2
-			and database = (select oid from pg_database where datname = current_database())
-			and classid = hashtext('dispatch-issue-dependencies')::oid and objid = hashtext('PP')::oid)`, pid).Scan(&waiting); err != nil {
+		if pid == 0 {
+			return false
+		}
+		waiting, err := storetest.QueuedBehindBackend(context.Background(), r.Db, parked.PID, pid)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return pid != 0 && waiting
+		return waiting
 	})
 	trace.Release()
 	child := apitest.CreatedIssue(t, "create under a parent", requireCrossRank(t, "create under a parent", create, http.StatusCreated))

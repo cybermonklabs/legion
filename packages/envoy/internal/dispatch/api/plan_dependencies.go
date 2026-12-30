@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -98,16 +100,9 @@ func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workfl
 func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflowstore.Plan, sourceIssue string, task workflowstore.PlanTask,
 	prior *workflowstore.PlanTask, reference string, visible func(string) (bool, error),
 ) (workflowstore.TaskNeed, error) {
-	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
-	taskKey, taskPath := strings.CutPrefix(path, "tasks/")
-	defaultTask := taskPath && strings.HasPrefix(taskKey, "default/")
-	lookup := reference
-	if defaultTask {
-		lookup = "dispatch://" + issue
-	}
-	ref, parsed := text.LocateSpan(lookup, text.Origins{}, false)
-	if !parsed || ref.IssueKey == "" || defaultTask && ref.IssueKey != issue ||
-		ref.Kind != "issue" && (ref.Kind != "block" || ref.Item != "") {
+	ref, taskKey, parsed := locatePlanNeed(reference)
+	defaultTask := taskKey != ""
+	if !parsed {
 		return workflowstore.TaskNeed{}, core.Errorf(apicode.PlanInput, "task %s names %q, which must refer to an issue or selected plan task", task.ID, reference)
 	}
 	if prior != nil {
@@ -131,8 +126,8 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		}
 		if need.Issue != sourceIssue {
 			// A need the prior plan held returned above, so this need is new. A plan write that
-			// adds one holds the deployment dependency lock (putIssuePlanFrom's graphWrite), the
-			// lock the reader floor takes before it admits a process below block schema 25.
+			// adds one holds the deployment dependency lock (lockPlanDependencies), which the
+			// reader floor takes exclusive before it admits a process below block schema 25.
 			shares, err := qualifiedNeedFleetSharesGraph(ctx, tx)
 			if err != nil {
 				return workflowstore.TaskNeed{}, err
@@ -204,8 +199,98 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	return workflowstore.TaskNeed{}, notFound
 }
 
-func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
+func locatePlanNeed(reference string) (ref text.Ref, defaultTask string, ok bool) {
+	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
+	taskKey, taskPath := strings.CutPrefix(path, "tasks/")
+	lookup := reference
+	if taskPath && strings.HasPrefix(taskKey, "default/") {
+		lookup, defaultTask = "dispatch://"+issue, taskKey
+	}
+	ref, parsed := text.LocateSpan(lookup, text.Origins{}, false)
+	return ref, defaultTask, parsed && ref.IssueKey != "" && (defaultTask == "" || ref.IssueKey == issue) &&
+		(ref.Kind == "issue" || ref.Kind == "block" && ref.Item == "")
+}
+
+func issuesNamedByPlans(plans ...*workflowstore.Plan) []string {
+	named := map[string]struct{}{}
+	for _, plan := range plans {
+		if plan == nil {
+			continue
+		}
+		for _, task := range plan.Tasks {
+			if task.ChildIssue != "" {
+				named[task.ChildIssue] = struct{}{}
+			}
+			for _, need := range task.QualifiedNeeds {
+				named[need.Issue] = struct{}{}
+			}
+			if task.Needs == nil {
+				continue
+			}
+			for _, reference := range *task.Needs {
+				if !workflowstore.IsQualifiedNeed(reference) {
+					continue
+				}
+				if ref, _, ok := locatePlanNeed(reference); ok {
+					named[ref.IssueKey] = struct{}{}
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(named))
+}
+
+type planLock struct {
+	caller string
+	plan   workflowstore.Plan
+	carry  func(held *workflowstore.Plan, tasks []workflowstore.PlanTask)
+}
+
+type planDependencies struct {
+	trees   *treelocks.Trees
+	waiting removedTaskWaits
+	refusal *apicode.Refused
+}
+
+func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write planLock) (planDependencies, error) {
+	var held planDependencies
+	var current *workflowstore.Plan
+	candidate := write.plan
+	walk := func(ctx context.Context, q pgx.Tx, holder treelocks.Holder) error {
+		var err error
+		if current, err = workflowstore.NewestPlan(ctx, q, write.plan.Issue); err != nil {
+			return err
+		}
+		candidate.Tasks = slices.Clone(write.plan.Tasks)
+		for i := range candidate.Tasks {
+			candidate.Tasks[i].QualifiedNeeds = nil
+		}
+		if write.carry != nil {
+			write.carry(current, candidate.Tasks)
+		}
+		if err := holder.Hold(ctx, issuesNamedByPlans(current, &candidate)); err != nil {
+			return err
+		}
+		held.refusal = nil
+		if err := preparePlanDependencies(ctx, q, write.caller, current, &candidate); err != nil {
+			if errors.As(err, &held.refusal) {
+				return nil
+			}
+			return err
+		}
+		_, err = workflowstore.NewDependencyGraph(q, holder).PlanCycle(ctx, &candidate)
+		return err
+	}
+	var err error
+	if held.trees, err = s.LockDependencyWrite(ctx, tx, treelocks.Write{Exclusive: []string{write.plan.Issue}, Walk: walk}, apicode.PlanInput); err != nil {
+		return planDependencies{}, err
+	}
+	held.waiting, err = planRemovalWaiters(ctx, tx, current, candidate.Tasks)
+	return held, err
+}
+
+func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, plan *workflowstore.Plan) error {
+	cycle, err := workflowstore.NewDependencyGraph(tx, holder).PlanCycle(ctx, plan)
 	if err != nil || len(cycle) == 0 {
 		return err
 	}

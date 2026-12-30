@@ -23,7 +23,7 @@ Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) 
 Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
 PostgreSQL then aborts one request with `40P01`, and that request answers 500.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must lock the issue's tree as well as its owner, because another writer can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.

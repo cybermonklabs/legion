@@ -351,9 +351,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return false, failed(err)
-	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
 			return false, failed(err)

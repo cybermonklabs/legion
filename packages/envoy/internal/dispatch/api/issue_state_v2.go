@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
 const (
@@ -247,11 +248,11 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.Steps(change))
+	trees, err := run.lockDependencies(ctx, tx, preparation, read.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(dependencies) != 0 {
+	if trees != nil {
 		if read, err = core.ReadStatusChange(ctx, tx, run.key, change); err != nil {
 			return nil, nil, issueStateReadError(run.key, err)
 		}
@@ -276,12 +277,17 @@ func (run *issueStateRun) plan(
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	needed, err := run.dependencyProjects(ctx, tx, preparation, again.Steps(change))
+	needed, err := run.dependencyTrees(ctx, tx, preparation, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, project := range needed {
-		if _, locked := slices.BinarySearch(dependencies, project); !locked {
+	if len(needed.Exclusive) != 0 {
+		if trees == nil {
+			return nil, nil, core.ErrIssueStatePlanMoved
+		}
+		if held, err := trees.Covers(ctx, needed); err != nil {
+			return nil, nil, err
+		} else if !held {
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
@@ -336,7 +342,7 @@ func (run *issueStateRun) plan(
 	joined := &core.IssueWriteTransaction{
 		Plan: writes, Chains: chains, Owners: held,
 		Named: run.key, Reason: run.reason,
-		Dependencies: dependencies, ProvenSessions: provenSessions,
+		Trees: trees, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
@@ -389,11 +395,12 @@ func issueStateReadError(key string, err error) error {
 	return err
 }
 
-func (run *issueStateRun) dependencyProjects(
+func (run *issueStateRun) dependencyTrees(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
-) ([]string, error) {
+) (treelocks.Write, error) {
+	var write treelocks.Write
 	if run.change.DryRun || preparation.reading {
-		return nil, nil
+		return write, nil
 	}
 	keys := make([]string, len(steps))
 	for i, step := range steps {
@@ -401,9 +408,8 @@ func (run *issueStateRun) dependencyProjects(
 	}
 	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
 	if err != nil {
-		return nil, err
+		return write, err
 	}
-	var projects []string
 	for _, step := range steps {
 		row, found := rows[step.Key]
 		if !found {
@@ -411,11 +417,13 @@ func (run *issueStateRun) dependencyProjects(
 		}
 		open := row.Status != "done" && !row.Closed
 		if step.Reparent || step.StatusAfter != nil && core.StatusWriteLocksDependencies(row.Status, open, *step.StatusAfter) {
-			projects = append(projects, row.Project)
+			write.Exclusive = append(write.Exclusive, step.Key)
+		}
+		if step.Reparent {
+			write.NewRoots = append(write.NewRoots, step.Key)
 		}
 	}
-	slices.Sort(projects)
-	return slices.Compact(projects), nil
+	return write, nil
 }
 
 func (run *issueStateRun) readProvenSessions(
@@ -448,24 +456,12 @@ func (run *issueStateRun) readProvenSessions(
 
 func (run *issueStateRun) lockDependencies(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
-) ([]string, error) {
-	projects, err := run.dependencyProjects(ctx, tx, preparation, steps)
-	if err != nil || len(projects) == 0 {
+) (*treelocks.Trees, error) {
+	write, err := run.dependencyTrees(ctx, tx, preparation, steps)
+	if err != nil || len(write.Exclusive) == 0 {
 		return nil, err
 	}
-	ordered, err := docs.ProjectsInLockOrder(ctx, tx, projects)
-	if err != nil {
-		return nil, err
-	}
-	for _, project := range ordered {
-		if err := core.LockProjectIssueDependencies(ctx, tx, project); err != nil {
-			return nil, err
-		}
-	}
-	if err := core.LockDeploymentIssueDependencies(ctx, tx); err != nil {
-		return nil, err
-	}
-	return projects, nil
+	return run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
 }
 
 func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) ([]string, map[string][]string, error) {
