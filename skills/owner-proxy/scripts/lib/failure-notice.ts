@@ -13,6 +13,17 @@ export function isActNotice({ type }: ProxyFailure): boolean {
   return Object.hasOwn(noticeTypes, type);
 }
 
+export function hasOwnerNoticeReceipt(row: WakeEntry | undefined): boolean {
+  return Boolean(
+    row?.owner_delivered === true &&
+      stringField(row, "owner_receipt") &&
+      (row.delivery_route === "comment" ||
+        (typeof row.owner_event_id === "number" &&
+          Number.isSafeInteger(row.owner_event_id) &&
+          row.owner_event_id > 0))
+  );
+}
+
 export function actNotice(row: WakeEntry): ProxyFailure | undefined {
   const item = stringField(row, "item");
   if (!item) return;

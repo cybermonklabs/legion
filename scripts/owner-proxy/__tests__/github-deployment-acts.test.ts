@@ -250,7 +250,7 @@ test("a newer waiting run cannot supersede an already accepted approval", async 
 });
 
 test.each(["before the POST", "after the POST", "during read-back"] as const)(
-  "preserves the exact deployment decision when a replacement approves %s without source timestamps",
+  "rejects the still-pending gate when a different same-job run approves %s",
   async (order) => {
     const f = fixture();
     expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
@@ -264,7 +264,7 @@ test.each(["before the POST", "after the POST", "during read-back"] as const)(
 
     const checked = await verifyGitHubAct(context, f.read);
     expect(checked).toMatchObject({
-      status: "confirmed",
+      status: "stale",
       reason: expect.any(String),
       receipt: {
         source_id_kind: "intent_marker",
@@ -274,15 +274,59 @@ test.each(["before the POST", "after the POST", "during read-back"] as const)(
           approved_attempt: 1,
           attempt_condition: "unsupported",
           replacement: newItem,
-          supersession: "order_unknown",
           outcome: "pending",
         },
       },
     });
-    expect(checked).not.toHaveProperty("undo");
-    expect(f.writes).toEqual([ready.write]);
+    if (checked.status !== "stale" || !checked.undo)
+      throw new Error("Expected a recorded rejection");
+    const reversal = {
+      ...context,
+      entry: { ...entry, type: "stale_caught", read_back: checked.receipt.read_back },
+    };
+    expect(await githubActs.refreshGitHubUndo(reversal, checked.undo, f.read)).toBe(true);
+    expect(f.send(checked.undo).ok).toBe(true);
+    expect(f.writes).toEqual([
+      ready.write,
+      {
+        ...ready.write,
+        body: {
+          state: "rejected",
+          environment_ids: [8],
+          comment: `${text}\n\nThe owner's proxy rejects this superseded deployment.`,
+        },
+      },
+    ]);
+    expect((await verifyGitHubUndo(reversal, checked.undo, f.read)).confirmed).toBe(true);
   }
 );
+
+test("a gate release during the last reversal job read prevents a rejection POST", async () => {
+  const f = fixture();
+  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+  expect(f.send(ready.write).ok).toBe(true);
+  f.plantApprovedReplacement();
+  f.old.status = "in_progress";
+  const observed = await verifyGitHubAct(context, f.read);
+  if (observed.status !== "stale" || !observed.undo)
+    throw new Error("Expected the still-pending original gate to qualify before refresh");
+  const reversal = {
+    ...context,
+    entry: { ...entry, type: "stale_caught", read_back: observed.receipt.read_back },
+  };
+  f.afterRead.set(`${path}/actions/runs/41/attempts/1/jobs?per_page=100`, () => {
+    f.gates.set(41, []);
+  });
+  if (await githubActs.refreshGitHubUndo(reversal, observed.undo, f.read)) f.send(observed.undo);
+  expect(f.writes).toEqual([ready.write]);
+  const released = await verifyGitHubAct(reversal, f.read);
+  expect(released).toMatchObject({
+    status: "stale",
+    reason: expect.stringContaining(newItem),
+    receipt: { read_back: { outcome: "released" } },
+  });
+  expect(released).not.toHaveProperty("undo");
+});
 
 test("does not attribute a recorded rejection to the original attempt when GitHub reruns the run", async () => {
   const f = fixture();
@@ -321,8 +365,8 @@ test("records the original job release when its gate closes during replacement r
   expect(f.gates.get(41)).toEqual([]);
   expect(checked).not.toHaveProperty("undo");
   expect(checked).toMatchObject({
-    status: "confirmed",
-    reason: expect.any(String),
+    status: "stale",
+    reason: expect.stringContaining(newItem),
     receipt: {
       source_id_kind: "intent_marker",
       read_back: { replacement: newItem, outcome: "released" },
@@ -330,6 +374,68 @@ test("records the original job release when its gate closes during replacement r
   });
   expect(f.writes).toEqual([ready.write]);
 });
+
+test("a released job keeps its receipt without a notice when the replacement run started after the accepted approval", async () => {
+  const f = fixture();
+  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+  expect(f.send(ready.write).ok).toBe(true);
+  f.gates.set(41, []);
+  f.old.status = "in_progress";
+  f.plantApprovedReplacement();
+  const checked = await verifyGitHubAct(
+    { ...context, entry: { ...entry, write_accepted_at: "2026-12-01T00:00:30Z" } },
+    f.read
+  );
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    receipt: { link: oldItem, read_back: { replacement: newItem, outcome: "released" } },
+  });
+  expect(checked).not.toHaveProperty("reason");
+  expect(checked).not.toHaveProperty("undo");
+  expect(f.writes).toEqual([ready.write]);
+});
+
+test.each([true, false])(
+  "uses exact replacement job and actor evidence for a replacement on attempt two (%s)",
+  async (sameActor) => {
+    const f = fixture();
+    expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+    expect(f.send(ready.write).ok).toBe(true);
+    f.plantApprovedReplacement();
+    f.next.run_attempt = 2;
+    const review = { ...approval, comment: "The replacement's exact decision marker." };
+    f.history.set(42, [
+      { ...review, user: sameActor ? owner : { login: "other-maintainer", id: 85 } },
+    ]);
+    const receipt = newEntry({
+      ...entry,
+      id: undefined,
+      type: "confirmed",
+      state: "confirmed",
+      mode: "decide",
+      item: newItem,
+      revision: { ...newRevision, run_attempt: 2, job_id: 922 },
+      read_back: {
+        review,
+        run: { id: 42, attempt: 2, head: newSha, workflowFile: workflow },
+        approved_attempt: 2,
+        environment,
+        job: { id: 922, name: "Deploy" },
+      },
+    });
+    const result = await verifyGitHubAct({ ...context, records: [receipt] }, f.read);
+    if (sameActor) {
+      expect(result).toMatchObject({
+        status: "stale",
+        undo: { body: { state: "rejected", environment_ids: [8] } },
+      });
+    } else {
+      expect(result).toMatchObject({ status: "confirmed", receipt: { link: oldItem } });
+      expect(result).not.toHaveProperty("undo");
+    }
+    expect(f.writes).toEqual([ready.write]);
+  }
+);
 
 test("stale deployment does not use approval from a replacement that reruns during read-back", async () => {
   const f = fixture();
@@ -399,7 +505,7 @@ test("records a released stale approval without inventing a native review ID or 
   f.history.set(41, [approval]);
   const checked = await verifyGitHubAct(context, f.read);
   expect(checked).toMatchObject({
-    status: "confirmed",
+    status: "stale",
     reason: expect.stringContaining(newItem),
     receipt: {
       link: oldItem,
@@ -407,13 +513,12 @@ test("records a released stale approval without inventing a native review ID or 
     },
   });
   expect(checked).not.toHaveProperty("undo");
-  if (checked.status === "confirmed") {
-    expect(checked.receipt).toMatchObject({
-      source_id: "41/1/8:Owner proxy act intent (judge session).",
-      source_id_kind: "intent_marker",
-    });
-    expect(checked.receipt).not.toHaveProperty("acted_at");
-  }
+  if (checked.status !== "stale") throw new Error("Expected the released job's stale receipt");
+  expect(checked.receipt).toMatchObject({
+    source_id: "41/1/8:Owner proxy act intent (judge session).",
+    source_id_kind: "intent_marker",
+  });
+  expect(checked.receipt).not.toHaveProperty("acted_at");
 });
 
 test("does not confirm a different writer with the same login", async () => {
@@ -596,7 +701,9 @@ test("requires the exact dependency item and revision confirmed approved and sti
       f.read
     )
   ).toMatchObject({ status: "wait" });
-  expect(await prepareGitHubAct({ ...rejecting, records: [confirmed] }, f.read)).toEqual({
+  const withReceipt = { ...rejecting, records: [confirmed] };
+  const prepared = await prepareGitHubAct(withReceipt, f.read);
+  expect(prepared).toEqual({
     status: "ready",
     write: {
       path: actionPath,
@@ -604,7 +711,16 @@ test("requires the exact dependency item and revision confirmed approved and sti
       body: { state: "rejected", environment_ids: [8], comment: text },
     },
   });
+  if (prepared.status !== "ready") throw new Error("Expected the original run to be rejectable");
+  f.old.run_attempt = 2;
+  expect(await githubActs.refreshGitHubAct(withReceipt, prepared.write, f.read)).toMatchObject({
+    status: "ready",
+    observed_attempt: 2,
+  });
   f.next.run_attempt = 2;
+  const refreshed = await githubActs.refreshGitHubAct(withReceipt, prepared.write, f.read);
+  if (refreshed.status === "ready") f.send(refreshed.write);
+  expect(f.writes).toEqual([]);
   expect(await prepareGitHubAct({ ...rejecting, records: [confirmed] }, f.read)).toMatchObject({
     status: "changed",
   });

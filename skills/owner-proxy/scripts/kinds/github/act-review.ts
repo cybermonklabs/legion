@@ -5,6 +5,7 @@ import type {
   ActReceipt,
   ActWrite,
   PreparedAct,
+  UndoCheck,
 } from "../../lib/act-types.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
 import {
@@ -274,19 +275,55 @@ export async function refreshReviewUndo(ctx: ActContext, write: ActWrite, read: 
   );
 }
 
-export async function verifyReviewUndo(ctx: ActContext, write: ActWrite, read: GitHubRead) {
+export async function verifyReviewUndo(
+  ctx: ActContext,
+  write: ActWrite,
+  read: GitHubRead
+): Promise<UndoCheck> {
   const { target, head } = bindReview(ctx);
   const path = `${pullPath(target)}/reviews/`;
   const id = positiveId(Number(/^(\d+)\/dismissals$/.exec(write.path.slice(path.length))?.[1]));
-  if (!id || write.path !== `${path}${id}/dismissals` || write.method !== "PUT") return false;
+  if (!id || write.path !== `${path}${id}/dismissals` || write.method !== "PUT")
+    return { confirmed: false };
   const result = await read(ctx.config, target.repository, `${path}${id}`);
-  if (!result.ok) return false;
+  if (!result.ok) return { confirmed: false };
   const review: unknown = await result.json();
-  return (
-    field(review, "id") === id &&
-    field(review, "state") === "DISMISSED" &&
-    field(review, "commit_id") === head &&
-    field(review, "body") === ctx.text &&
-    sameOwner(ctx, review)
-  );
+  const submitted = instant(field(review, "submitted_at"));
+  if (
+    field(review, "id") !== id ||
+    field(review, "state") !== "DISMISSED" ||
+    field(review, "commit_id") !== head ||
+    field(review, "body") !== ctx.text ||
+    !sameOwner(ctx, review) ||
+    !submitted
+  ) {
+    return { confirmed: false };
+  }
+  const dismissals = [];
+  for await (const event of reviewRows(
+    read,
+    ctx.config,
+    target.repository,
+    `/repos/${target.repository}/issues/${target.number}/timeline?per_page=100`
+  )) {
+    if (
+      field(event, "event") === "review_dismissed" &&
+      field(field(event, "dismissed_review"), "review_id") === id
+    ) {
+      dismissals.push(event);
+    }
+  }
+  const [event] = dismissals;
+  if (dismissals.length !== 1 || !event) return { confirmed: false, read_back: { review } };
+  const at = instant(field(event, "created_at"));
+  const actor = stringField(field(event, "actor"), "login");
+  if (!at || Date.parse(at) < Date.parse(submitted) || !actor)
+    return { confirmed: false, read_back: { review, dismissal: event } };
+  return {
+    confirmed:
+      actor.toLowerCase() === ctx.config.owner.github.toLowerCase() &&
+      field(field(event, "dismissed_review"), "dismissal_message") === write.body.message,
+    dismissed_by: actor,
+    read_back: { review, dismissal: event },
+  };
 }

@@ -71,6 +71,12 @@ switch (command) {
     );
     break;
   }
+  case "role": {
+    const role = args[0];
+    if (!role || args.length !== 1) throw new Error("Supply the fixture role name");
+    await print(await request(`/api/v1/fixture/role?${new URLSearchParams({ name: role })}`));
+    break;
+  }
   case "send":
     await print(
       await request("/api/v1/fixture/session", {

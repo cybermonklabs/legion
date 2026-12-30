@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { deploymentDependency } from "./act-dependency.ts";
 import { writeCredential, writeGrant } from "./act-grant.ts";
 import { authorizeAct, currentAct, currentActRevision } from "./act-state.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { readJudgeInstructions } from "./judge-instructions.ts";
+import { type Ledger, stopIsCurrent } from "./ledger.ts";
 
 export type InstructionRefusal = "instructions_changed" | "instructions_unreadable";
 
@@ -24,14 +26,15 @@ export function sendingAuthority(
   config: ProxyConfig,
   entry: ProxyEntry,
   grant: ReleasedGrant,
-  scope: "owner" | "project"
+  scope: "owner" | "project",
+  phase = entry
 ) {
   return async (records: readonly ProxyEntry[]) => {
     const fresh = loadConfig(config.path);
     const forward = entry.type === "intent";
     if (
       fresh.changed_at !== config.changed_at ||
-      !(forward ? currentAct(records, entry) : currentActRevision(records, entry))
+      !(forward ? currentAct(records, phase) : currentActRevision(records, phase))
     ) {
       throw new ActAuthorityChanged("The configuration or act changed before sending.");
     }
@@ -66,4 +69,44 @@ export function sendingAuthority(
       );
     }
   };
+}
+
+const sendAuthorityTypes = new Set([
+  "start",
+  "stop",
+  "grant_status",
+  "round",
+  "shadow_report",
+  "mode_hold",
+  "mode_hold_cleared",
+  "principle_line",
+  "principle_retired",
+]);
+
+export async function recheckGitHubSendAuthority(
+  ledger: Ledger,
+  config: ProxyConfig,
+  entry: ProxyEntry,
+  phase: ProxyEntry,
+  grant: ReleasedGrant,
+  scope: "owner" | "project"
+): Promise<void> {
+  const snapshot = await ledger.readDays();
+  await sendingAuthority(config, entry, grant, scope, phase)(snapshot);
+  const latest = await ledger.readDays();
+  if (stopIsCurrent(latest)) throw new ActAuthorityChanged("The proxy is stopped");
+  const fresh = loadConfig(config.path);
+  const forward = entry.type === "intent";
+  if (
+    fresh.changed_at !== config.changed_at ||
+    !(forward ? currentAct(latest, phase) : currentActRevision(latest, phase)) ||
+    writeGrant(fresh, latest, grant.name) !== grant.id ||
+    (forward && deploymentDependency(entry, latest) !== "ready") ||
+    !isDeepStrictEqual(
+      snapshot.filter(({ type }) => sendAuthorityTypes.has(type)),
+      latest.filter(({ type }) => sendAuthorityTypes.has(type))
+    )
+  ) {
+    throw new ActAuthorityChanged("The act's authority changed during the final GitHub check.");
+  }
 }

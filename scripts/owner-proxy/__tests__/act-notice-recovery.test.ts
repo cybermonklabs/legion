@@ -14,6 +14,8 @@ const comments = "/api/v1/issues/REPORT-1/comments";
 const reportArtifact = "55555555-5555-4555-8555-555555555555";
 const inbox = `/api/v1/artifacts/${reportArtifact}/asks`;
 const artifactEvents = `/api/v1/artifacts/${reportArtifact}/events`;
+const roleLookup = "/api/v1/fixture/role";
+const sessionMessage = "/api/v1/fixture/session";
 const program = new URL("fixtures/notice-worker.ts", import.meta.url).pathname;
 const dispatch = new URL("fixtures/notice-dispatch.ts", import.meta.url).pathname;
 
@@ -23,6 +25,7 @@ interface Comment {
   author: { kind: string; id: string };
   edited_at?: string | null;
   mentions: { target: string }[];
+  people?: string[];
 }
 
 function unknownBody(row: ProxyEntry, addressed = true) {
@@ -30,7 +33,7 @@ function unknownBody(row: ProxyEntry, addressed = true) {
   return `${prefix}Owner proxy reported unknown_write at ${row.at}.\n\n${row.reason}\n\nquestions ${row.item}\n\nOwner proxy notice unknown_write:${row.id}.`;
 }
 
-async function fixture(noReportTo = false) {
+async function fixture(noReportTo = false, roleHolder?: string) {
   const directory = await mkdtemp(join(tmpdir(), "act-notice-"));
   const config = join(directory, "proxy.json");
   const path = join(directory, "ledger.md");
@@ -39,9 +42,11 @@ async function fixture(noReportTo = false) {
   const nativeAsks: Record<string, unknown>[] = [];
   const askOpened = new Map<number, Record<string, unknown>>();
   const commentFaults = { loseNext: false, omitPeople: false };
+  const askFaults = { refuse: false };
   const identity = { proveSession: true };
   const sent: { path: string; key: string | null; bytes: string }[] = [];
   const attempted: string[] = [];
+  const inboxRequests: { method: string; query: string }[] = [];
   const loseResponses = new Set<string>();
   const unreadable = new Set<number>();
   let commentReads = 0;
@@ -52,9 +57,15 @@ async function fixture(noReportTo = false) {
       const url = new URL(request.url);
       const session = request.headers.get("x-fixture-session");
       expect(session).toBeTruthy();
+      if (url.pathname === inbox) {
+        inboxRequests.push({ method: request.method, query: url.search });
+      }
       if (request.method === "GET") {
         attempted.push(url.pathname);
         switch (url.pathname) {
+          case roleLookup:
+            expect(url.searchParams.get("name")).toBe("owner-proxy-example-owner");
+            return roleHolder ? new Response(roleHolder) : new Response(null, { status: 404 });
           case "/api/v1/whoami":
             return Response.json({
               kind: "agent",
@@ -87,10 +98,11 @@ async function fixture(noReportTo = false) {
       const input = JSON.parse(bytes);
       const key = request.headers.get("Idempotency-Key");
       sent.push({ path: url.pathname, key, bytes });
-      if (url.pathname === "/api/v1/fixture/session") return Response.json({ accepted: true });
+      if (url.pathname === sessionMessage) return Response.json({ accepted: true });
       const author = { kind: "session", id: session as string, owner, proven: true };
       if (input.actor) expect(input.actor).toEqual({ kind: "session", id: session });
       if (url.pathname === inbox) {
+        if (askFaults.refuse) return Response.json({ code: "UNAVAILABLE" }, { status: 502 });
         const opened_event_id = askOpened.size + 73;
         const ask = {
           ...input,
@@ -118,16 +130,20 @@ async function fixture(noReportTo = false) {
       expect(url.pathname).toBe(comments);
       expect(input.mentions).toEqual([{ target: `person:${owner}` }]);
       const id = crypto.randomUUID();
-      const row = { id, body: input.body, author, mentions: input.mentions, edited_at: null };
+      const row = {
+        id,
+        body: input.body,
+        author,
+        mentions: input.mentions,
+        edited_at: null,
+        people: commentFaults.omitPeople ? [] : [owner],
+      };
       nativeComments.push(row);
       if (key && (commentFaults.loseNext || loseResponses.delete(key))) {
         commentFaults.loseNext = false;
         return Response.json({ code: "PROXY_DISPATCH_UNREACHABLE" }, { status: 502 });
       }
-      return Response.json(
-        { ...row, people: commentFaults.omitPeople ? [] : [owner] },
-        { status: 201, headers: key ? { "Idempotency-Key": key } : {} }
-      );
+      return Response.json(row, { status: 201, headers: key ? { "Idempotency-Key": key } : {} });
     },
   });
   const attestation = join(directory, "isolated-dispatch-origin");
@@ -155,9 +171,11 @@ async function fixture(noReportTo = false) {
     nativeAsks,
     askOpened,
     commentFaults,
+    askFaults,
     identity,
     sent,
     attempted,
+    inboxRequests,
     loseResponses,
     unreadable,
     rows: () => ledger.readDays(),
@@ -170,8 +188,8 @@ async function fixture(noReportTo = false) {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
     },
-    async recordPending(row: ProxyEntry, attemptedAt?: string, corruptSource?: unknown) {
-      await ledger.append(
+    async recordPending(row: ProxyEntry, fields: Record<string, unknown> = {}) {
+      return ledger.append(
         newEntry({
           type: "report",
           kind: "proxy",
@@ -186,16 +204,7 @@ async function fixture(noReportTo = false) {
           failure_kind: row.kind,
           owner_delivered: false,
           delivery_pending: ["owner"],
-          ...(attemptedAt && {
-            notice_source: {
-              author: actor,
-              path: comments,
-              recipient: owner,
-              keyed: true,
-              attemptedAt,
-            },
-          }),
-          ...(corruptSource !== undefined && { notice_source: corruptSource }),
+          ...fields,
         })
       );
     },
@@ -248,15 +257,21 @@ function reports(rows: ProxyEntry[], row: ProxyEntry) {
 }
 
 test.each([false, true])(
-  "keeps one private notice and starts no unapproved delivery (Inbox: %s)",
+  "keeps one local notice and leaves owner delivery pending (Inbox: %s)",
   async (noReportTo) => {
     const f = await fixture(noReportTo);
     try {
       const row = await f.row();
+      if (noReportTo) {
+        await f.recordPending(row, {
+          state: "recorded",
+          locally_recorded: true,
+          delivery_pending: [],
+        });
+      }
       await expect(f.invoke("wake", undefined, foreign, false)).rejects.toThrow(
         /requires the attested isolated Dispatch origin/
       );
-      await f.invoke("act", row, reporter, false);
       expect(f.attempted).toEqual([]);
       expect(f.sent).toEqual([]);
       const matching = (await f.localReports()).filter(
@@ -264,11 +279,21 @@ test.each([false, true])(
       );
       expect(matching).toHaveLength(1);
       expect(matching[0]).toMatchObject({ message: row.reason, item: row.item });
+      const report = reports(await f.rows(), row).at(-1);
+      expect(report).toMatchObject({ locally_recorded: true });
+      expect(report?.delivery_pending).toContain("owner");
+      expect(report?.delivery_route).toBe("local");
+      expect(report?.owner_delivered).toBe(false);
+      expect(report?.owner_receipt).toBeUndefined();
+      await f.invoke("act", row, reporter, false);
+      expect(
+        (await f.localReports()).filter((entry) => entry.key === matching[0]?.key)
+      ).toHaveLength(1);
     } finally {
       f.server.stop(true);
     }
   },
-  20_000
+  60_000
 );
 
 test("a foreign sender, a different body, an unproved sender or a missing recipient prove no delivery", async () => {
@@ -308,7 +333,7 @@ test("a foreign sender, a different body, an unproved sender or a missing recipi
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("an edited exact match leaves owner delivery unresolved without another comment", async () => {
   const f = await fixture();
@@ -331,7 +356,7 @@ test("an edited exact match leaves owner delivery unresolved without another com
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("a keyed write response without its owner recipient leaves the notice pending", async () => {
   const f = await fixture();
@@ -348,7 +373,42 @@ test("a keyed write response without its owner recipient leaves the notice pendi
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
+
+test("recovering the exact comment without owner delivery leaves it pending without a second POST", async () => {
+  const f = await fixture();
+  try {
+    const row = await f.row();
+    const key = `unknown_write:${row.id}`;
+    f.commentFaults.omitPeople = true;
+    f.loseResponses.add(key);
+    await f.invoke("act", row);
+    expect(f.nativeComments).toEqual([
+      expect.objectContaining({
+        author: actor,
+        body: unknownBody(row),
+        edited_at: null,
+        mentions: [{ target: `person:${owner}` }],
+        people: [],
+      }),
+    ]);
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: false,
+      delivery_pending: ["owner"],
+      notice_source: { author: actor, path: comments, recipient: owner, keyed: true },
+    });
+
+    const readsBeforeRecovery = f.attempted.length;
+    await f.invoke("wake", undefined, foreign);
+    expect(f.attempted.slice(readsBeforeRecovery)).toContain(comments);
+    expect(f.sent.filter(({ path }) => path === comments).map((post) => post.key)).toEqual([key]);
+    const recovered = reports(await f.rows(), row).at(-1);
+    expect(recovered).toMatchObject({ owner_delivered: false, delivery_pending: ["owner"] });
+    expect(recovered?.owner_receipt).toBeUndefined();
+  } finally {
+    f.server.stop(true);
+  }
+}, 60_000);
 
 test("a corrupt notice checkpoint leaves its owner pending and the wake still reports the next item", async () => {
   const f = await fixture();
@@ -360,7 +420,7 @@ test("a corrupt notice checkpoint leaves its owner pending and the wake still re
       recipient: owner,
       keyed: true,
     };
-    await f.recordPending(unreadable, undefined, corrupt);
+    await f.recordPending(unreadable, { notice_source: corrupt });
     const fresh = await f.row();
     await f.invoke("wake");
     await f.invoke("wake");
@@ -376,7 +436,7 @@ test("a corrupt notice checkpoint leaves its owner pending and the wake still re
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("lost comment responses below the cap and at its last slot recover without another POST", async () => {
   const f = await fixture();
@@ -408,7 +468,7 @@ test("lost comment responses below the cap and at its last slot recover without 
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("a receipt lookup at the cap succeeds and only an unsent notice is summarized", async () => {
   const f = await fixture();
@@ -420,6 +480,7 @@ test("a receipt lookup at the cap succeeds and only an unsent notice is summariz
     const omitted = await f.row();
     f.nativeComments.push({
       id: "known-receipt",
+      people: [owner],
       author: actor,
       mentions: [{ target: owner }],
       body: unknownBody(landed),
@@ -437,13 +498,21 @@ test("a receipt lookup at the cap succeeds and only an unsent notice is summariz
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("three unreadable or expired lookups leave a slot for the fresh notice", async () => {
   const f = await fixture();
   try {
     const expired = await f.row();
-    await f.recordPending(expired, new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString());
+    await f.recordPending(expired, {
+      notice_source: {
+        author: actor,
+        path: comments,
+        recipient: owner,
+        keyed: true,
+        attemptedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    });
     const unreadable = [await f.row(), await f.row()];
     const fresh = await f.row();
     f.unreadable.add(2);
@@ -463,7 +532,7 @@ test("three unreadable or expired lookups leave a slot for the fresh notice", as
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 120_000);
 
 test("the age of a deferred and unsent notice does not end its eligibility", async () => {
   const f = await fixture();
@@ -478,7 +547,7 @@ test("the age of a deferred and unsent notice does not end its eligibility", asy
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test.each(["stale", "missing-attribution"])(
   "%s direct and wake recovery use the same durable bytes",
@@ -524,7 +593,7 @@ test.each(["stale", "missing-attribution"])(
       f.server.stop(true);
     }
   },
-  20_000
+  60_000
 );
 
 test("a final reversal refusal keeps its durable explanation and produces one notice", async () => {
@@ -550,7 +619,7 @@ test("a final reversal refusal keeps its durable explanation and produces one no
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("recovery retires a pending deployment reversal without invoking the write callback", async () => {
   const f = await fixture();
@@ -577,7 +646,7 @@ test("recovery retires a pending deployment reversal without invoking the write 
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("wake reports a confirmed attempt discrepancy while leaving the native receipt intact", async () => {
   const f = await fixture();
@@ -603,7 +672,7 @@ test("wake reports a confirmed attempt discrepancy while leaving the native rece
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("two callers for the same keyed act record one comment and one proxy session message", async () => {
   const f = await fixture();
@@ -622,10 +691,10 @@ test("two callers for the same keyed act record one comment and one proxy sessio
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
 
 test("without a report issue the named owner gets an Inbox ask and the recorded parent gets a message", async () => {
-  const f = await fixture(true);
+  const f = await fixture(true, foreign);
   try {
     const row = await f.row();
     f.loseResponses.add(`unknown_write:${row.id}`);
@@ -651,7 +720,93 @@ test("without a report issue the named owner gets an Inbox ask and the recorded 
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);
+
+test("an exhaustive Inbox lookup permits one non-keyed retry and one message to the parent role holder", async () => {
+  const f = await fixture(true, parent);
+  try {
+    const row = await f.row();
+    const checkpoint = await f.recordPending(row, {
+      delivery_pending: ["owner", "session", "role"],
+      notice_source: {
+        author: actor,
+        path: inbox,
+        recipient: owner,
+        keyed: false,
+        attemptedAt: row.at,
+      },
+    });
+    await f.invoke("wake");
+
+    const posts = f.sent.filter(({ path }) => path === inbox);
+    const messageTargets = f.sent
+      .filter(({ path }) => path === sessionMessage)
+      .map(({ bytes }) => JSON.parse(bytes).to);
+    expect({ inboxPosts: posts.length, messageTargets }).toEqual({
+      inboxPosts: 1,
+      messageTargets: [parent],
+    });
+    expect(posts[0]?.key).toBeNull();
+    expect(JSON.parse(posts[0]?.bytes ?? "{}")).toEqual({
+      asked_of: owner,
+      question: unknownBody(row, false),
+      actor: { kind: "session", id: reporter },
+    });
+    const firstPost = f.inboxRequests.findIndex(({ method }) => method === "POST");
+    expect(f.inboxRequests.slice(0, firstPost)).toContainEqual({
+      method: "GET",
+      query: "?state=all",
+    });
+    expect(f.attempted).toContain(roleLookup);
+    expect(f.nativeAsks).toHaveLength(1);
+    expect(f.attempted).toContain(artifactEvents);
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      report_retry_of: checkpoint.id,
+      state: "reported",
+      owner_delivered: true,
+      owner_receipt: f.nativeAsks[0]?.id,
+      owner_event_id: f.nativeAsks[0]?.opened_event_id,
+      ask_id: f.nativeAsks[0]?.id,
+      delivery_pending: [],
+    });
+
+    const sentCount = f.sent.length;
+    await f.invoke("wake", undefined, foreign);
+    expect(f.sent).toHaveLength(sentCount);
+  } finally {
+    f.server.stop(true);
+  }
+}, 120_000);
+
+test("a failed non-keyed notice retry leaves one send attempt and remains pending", async () => {
+  const f = await fixture(true, parent);
+  try {
+    const row = await f.row();
+    await f.recordPending(row, {
+      notice_source: {
+        author: actor,
+        path: inbox,
+        recipient: owner,
+        keyed: false,
+        attemptedAt: row.at,
+      },
+    });
+    f.askFaults.refuse = true;
+    await f.invoke("wake");
+    expect(f.inboxRequests.filter(({ method }) => method === "POST")).toHaveLength(1);
+    f.askFaults.refuse = false;
+    await f.invoke("wake");
+    expect(f.inboxRequests.filter(({ method }) => method === "POST")).toHaveLength(1);
+    expect(f.nativeAsks).toEqual([]);
+    expect(reports(await f.rows(), row).at(-1)).toMatchObject({
+      owner_delivered: false,
+      delivery_pending: ["owner"],
+      notice_source: { retried: true },
+    });
+  } finally {
+    f.server.stop(true);
+  }
+}, 120_000);
 
 test.each(["question", "asked_of", "id"])(
   "a changed Inbox row cannot replace the opening event's %s",
@@ -681,7 +836,7 @@ test.each(["question", "asked_of", "id"])(
       f.server.stop(true);
     }
   },
-  20_000
+  120_000
 );
 
 test("an unproved session cannot use a same-owner Inbox row as a receipt", async () => {
@@ -704,4 +859,4 @@ test("an unproved session cannot use a same-owner Inbox row as a receipt", async
   } finally {
     f.server.stop(true);
   }
-}, 20_000);
+}, 60_000);

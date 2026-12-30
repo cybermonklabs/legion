@@ -117,9 +117,18 @@ export async function sendActNotice(
             question: false,
           },
           async (readPath) => JSON.parse(await run(["dispatch", "api", "--path", readPath])),
-          async (body) => {
-            await runNotice(command, path, body);
-          },
+          async (body, author) =>
+            JSON.parse(
+              await runNotice(
+                ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"],
+                path,
+                JSON.stringify({
+                  body,
+                  mentions: [{ target: `person:${delivery.owner}` }],
+                  actor: { kind: author.kind, id: author.id },
+                })
+              )
+            ),
           summarize
         );
       }

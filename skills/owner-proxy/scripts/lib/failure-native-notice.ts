@@ -18,6 +18,7 @@ export interface NoticeSource {
   recipient: string;
   attemptedAt?: string;
   keyed: boolean;
+  retried?: true;
 }
 
 export interface OwnerNotice {
@@ -48,6 +49,7 @@ export function parseNoticeSource(value: unknown): NoticeSource | undefined {
   const recipient = stringField(value, "recipient");
   const keyed = field(value, "keyed");
   const attemptedAt = stringField(value, "attemptedAt");
+  const retried = field(value, "retried");
   const hasProven = field(author, "proven") !== undefined;
   const hasOwner = field(author, "owner") !== undefined;
   const hasAttemptedAt = field(value, "attemptedAt") !== undefined;
@@ -61,12 +63,14 @@ export function parseNoticeSource(value: unknown): NoticeSource | undefined {
     return;
   if ((kind === "session" && !proven) || (hasProven && !proven) || (hasOwner && !owner)) return;
   if (hasAttemptedAt && !Number.isFinite(Date.parse(attemptedAt))) return;
+  if (retried !== undefined && (keyed || retried !== true)) return;
   return {
     author: { kind, id, ...(owner && { owner }), ...(proven && { proven: true }) },
     path,
     recipient,
     keyed,
     ...(attemptedAt && { attemptedAt }),
+    ...(retried && { retried: true }),
   };
 }
 
@@ -106,10 +110,8 @@ async function deliverNative(
   summarize: (count: number) => Promise<void>
 ): Promise<NativeNoticeReceipt> {
   const address = question ? "" : `[Owner](dispatch://person/${recipient})\n\n`;
-  const payload = `${address}${body.trimEnd()}\n\nOwner proxy notice ${notice.key}.`.replace(
-    /\r\n?/g,
-    "\n"
-  );
+  const marker = `Owner proxy notice ${notice.key}.`;
+  const payload = `${address}${body.trimEnd()}\n\n${marker}`.replace(/\r\n?/g, "\n");
   const bodyField = question ? "question" : "body";
   const listPath = question ? `${path}?state=all` : path;
   const previous = notice.source;
@@ -130,6 +132,9 @@ async function deliverNative(
         throw new Error(
           "The exact Dispatch notice comment was edited or has no readable edit status"
         );
+      }
+      if (!stringsField(row, "people").includes(recipient)) {
+        throw new Error("The exact Dispatch notice comment did not confirm the owner recipient");
       }
       return { id };
     }
@@ -173,6 +178,17 @@ async function deliverNative(
     }
     const matches = rows.filter(exactBody);
     if (matches.length > 1) throw new Error("Dispatch returned multiple exact notice receipts");
+    if (
+      previous &&
+      !matches.length &&
+      rows.some(
+        (row) =>
+          stringField(row, bodyField).trimEnd().endsWith(marker) &&
+          sameAuthor(field(row, "author"), author)
+      )
+    ) {
+      throw new Error("A stored notice from the original sender could not be reconciled");
+    }
     return receiptOf(matches[0]);
   };
   const existing = await lookup();
@@ -181,7 +197,9 @@ async function deliverNative(
     const age = Date.now() - Date.parse(previous.attemptedAt ?? notice.at);
     if (!(age >= 0 && age < replayWindowMs))
       throw new Error("The Dispatch notice replay window has expired");
-    if (!previous.keyed || !keyed) throw new Error("The prior notice send is still unconfirmed");
+    if (previous.keyed !== keyed)
+      throw new Error("The notice transport changed after a send was attempted");
+    if (previous.retried) throw new Error("The one unkeyed notice retry remains unconfirmed");
     const current = caller(await read(identityPath));
     if (!sameAuthor(current, previous.author) || current.owner !== previous.author.owner) {
       throw new Error("The authenticated notice sender changed after a send was attempted");
@@ -195,16 +213,14 @@ async function deliverNative(
       receipt = answer === undefined ? await lookup() : await receiptOf(answer);
     },
     summarize,
-    previous
-      ? undefined
-      : () =>
-          notice.checkpoint({
-            author,
-            path,
-            recipient,
-            keyed,
-            attemptedAt: new Date().toISOString(),
-          })
+    !previous || !keyed
+      ? () =>
+          notice.checkpoint(
+            previous
+              ? { ...previous, retried: true }
+              : { author, path, recipient, keyed, attemptedAt: new Date().toISOString() }
+          )
+      : undefined
   );
   if (!posted) throw new Error("Dispatch notice deferred by the wake limit");
   if (!receipt) throw new Error("Dispatch returned no native receipt for the exact notice");
@@ -286,13 +302,7 @@ export async function sendNativeNotice(
               `Dispatch did not return a receipt for the keyed notice (HTTP ${response.status})`
             );
           }
-          const answer: unknown = await response.json();
-          if (!stringsField(answer, "people").includes(delivery.recipient)) {
-            throw new Error(
-              "The keyed Dispatch notice response did not confirm the owner recipient"
-            );
-          }
-          return answer;
+          return response.json();
         },
         true,
         summarize

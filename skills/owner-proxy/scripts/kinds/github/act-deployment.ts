@@ -7,7 +7,7 @@ import type {
   UndoCheck,
 } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
-import { positiveId } from "../deployments/api.ts";
+import { instant, positiveId } from "../deployments/api.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import {
   type BoundDeployment,
@@ -38,22 +38,22 @@ export async function prepareDeploymentAct(
   if (!pending)
     return { status: "answered", reason: "The deployment environment stopped waiting." };
   if (bound.state === "approved") {
-    const replacement = await readNewerGate(api, run, bound, "waiting_or_approved");
+    const replacement = await readNewerGate(api, run, bound, "waiting_or_approved", ctx.records);
     if (replacement)
       return {
         status: "changed",
-        reason: `GitHub shows a newer run of the judged job. ${replacement}`,
+        reason: `GitHub shows a newer run of the judged job. ${replacement.link}`,
       };
-  } else {
-    const refusal = await replacementApproval(ctx, api, run, bound);
-    if (refusal) return refusal;
-  }
-  const { job } = await packetGateJob(api, run, bound.environment, true);
-  if (job?.name !== bound.job.name || (run.attempt === bound.attempt && job.id !== bound.job.id)) {
-    return {
-      status: "changed",
-      reason: "GitHub did not bind the pending environment to the judged job.",
-    };
+    const { job } = await packetGateJob(api, run, bound.environment, true);
+    if (
+      job?.name !== bound.job.name ||
+      (run.attempt === bound.attempt && job.id !== bound.job.id)
+    ) {
+      return {
+        status: "changed",
+        reason: "GitHub did not bind the pending environment to the judged job.",
+      };
+    }
   }
   const write = deploymentWrite(api, bound, bound.state, ctx.text);
   const refreshed = await refreshDeploymentAct(ctx, write, read);
@@ -69,6 +69,20 @@ export async function refreshDeploymentAct(
   if (!isDeepStrictEqual(write, deploymentWrite(api, bound, bound.state, ctx.text)))
     return { status: "changed", reason: "The prepared deployment request changed." };
   const observed = await currentRun(api, bound.id);
+  if (bound.state === "rejected") {
+    const refusal = await replacementApproval(ctx, api, observed, bound);
+    if (refusal) return refusal;
+    const { job } = await packetGateJob(api, observed, bound.environment, true);
+    if (
+      job?.name !== bound.job.name ||
+      (observed.attempt === bound.attempt && job.id !== bound.job.id)
+    ) {
+      return {
+        status: "changed",
+        reason: "GitHub did not bind the pending environment to the judged job.",
+      };
+    }
+  }
   const live = await pendingGate(api, bound.id, bound.environment);
   const final = await currentRun(api, bound.id);
   const moved = changedDeploymentIdentity(final, bound);
@@ -183,11 +197,11 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
   if (bound.state !== "approved") return { status: "confirmed", receipt };
 
   try {
-    const replacement = await readNewerGate(api, checked, bound, "approved");
+    const replacement = await readNewerGate(api, checked, bound, "approved", ctx.records);
     if (replacement) {
-      receipt.read_back.replacement = replacement;
+      receipt.read_back.replacement = replacement.link;
+      receipt.read_back.replacement_run = replacement.run;
       receipt.read_back.supersession = "order_unknown";
-      receipt.read_back.needs_review = true;
     }
     const pending = replacement ? await pendingGate(api, bound.id, bound.environment) : undefined;
     const released =
@@ -203,16 +217,32 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
     }
     if (!replacement) return { status: "confirmed", receipt };
     receipt.read_back.outcome = pending ? "pending" : released ? "released" : "unavailable";
-    if (released) receipt.read_back.released_job = released;
-    const state = pending
-      ? "The original gate is still pending."
-      : released
-        ? "The original job passed its gate."
-        : "GitHub could not confirm that the original job passed its gate.";
+    if (pending?.owned && pending.eligible && pending.environment.name === bound.environment.name) {
+      receipt.read_back.deployment_rejection = "superseded_pending_gate";
+      return {
+        status: "stale",
+        receipt,
+        reason: `GitHub showed the original gate pending and a newer approved run of the same job at ${replacement.link}.`,
+        undo: deploymentWrite(api, bound, "rejected", reversalComment(ctx)),
+      };
+    }
+    if (released) {
+      receipt.read_back.released_job = released;
+      const acceptedAt = instant(field(ctx.entry, "write_accepted_at"));
+      if (acceptedAt && Date.parse(replacement.run.created) > Date.parse(acceptedAt)) {
+        receipt.read_back.supersession = "replacement_created_after_write";
+        return { status: "confirmed", receipt };
+      }
+      return {
+        status: "stale",
+        receipt,
+        reason: `The original job passed its gate before it could be rejected. GitHub shows a newer approved run at ${replacement.link}.`,
+      };
+    }
     return {
       status: "confirmed",
       receipt,
-      reason: `GitHub shows a newer approved run at ${replacement}. Its approval history does not establish which approval came first. ${state}`,
+      reason: `GitHub shows a newer approved run at ${replacement.link}. GitHub could not confirm that the original job can be rejected or that it passed its gate.`,
     };
   } catch (error) {
     receipt.read_back.supersession = "lookup_failed";
@@ -222,6 +252,39 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
       reason: `GitHub recorded the original decision. The replacement lookup could not be completed. ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+export async function refreshDeploymentUndo(ctx: ActContext, write: ActWrite, read: GitHubRead) {
+  const { api, bound } = deploymentAct(ctx, read);
+  const replacementLink = stringField(ctx.entry.read_back, "replacement");
+  if (
+    bound.state !== "approved" ||
+    field(ctx.entry.read_back, "deployment_rejection") !== "superseded_pending_gate" ||
+    field(ctx.entry.read_back, "approved_attempt") !== bound.attempt ||
+    !replacementLink ||
+    !isDeepStrictEqual(write, deploymentWrite(api, bound, "rejected", reversalComment(ctx)))
+  )
+    return false;
+  const run = await currentRun(api, bound.id);
+  if (run.attempt !== bound.attempt || changedDeploymentIdentity(run, bound)) return false;
+  const replacement = await readNewerGate(api, run, bound, "approved", ctx.records);
+  if (!replacement || replacement.run.id === bound.id || replacement.link !== replacementLink)
+    return false;
+  const pending = await pendingGate(api, bound.id, bound.environment);
+  if (!pending?.owned || !pending.eligible || pending.environment.name !== bound.environment.name)
+    return false;
+  const { job } = await packetGateJob(api, run, bound.environment, true);
+  const final = await currentRun(api, bound.id);
+  const live = await pendingGate(api, bound.id, bound.environment);
+  return Boolean(
+    job?.id === bound.job.id &&
+      job.name === bound.job.name &&
+      final.attempt === bound.attempt &&
+      !changedDeploymentIdentity(final, bound) &&
+      live?.owned &&
+      live.eligible &&
+      live.environment.name === bound.environment.name
+  );
 }
 
 export async function verifyDeploymentUndo(

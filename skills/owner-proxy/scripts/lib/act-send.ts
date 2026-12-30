@@ -6,6 +6,7 @@ import {
   ActAuthorityChanged,
   type InstructionRefusal,
   type ReleasedGrant,
+  recheckGitHubSendAuthority,
   sendingAuthority,
 } from "./act-authority.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
@@ -239,10 +240,30 @@ async function runReleased(
       return cancelPreparation(ledger, sending, session, refreshed, true);
     if (refreshed.observed_attempt !== undefined)
       sending = { ...sending, write_observed_attempt: refreshed.observed_attempt };
+    try {
+      await recheckGitHubSendAuthority(
+        ledger,
+        config,
+        previous,
+        sending,
+        grant,
+        authorization.scope
+      );
+    } catch (error) {
+      const refusal =
+        error instanceof ActAuthorityChanged
+          ? error
+          : new ActAuthorityChanged("The act's authority could not be confirmed before sending.");
+      return cancelBeforeSend(config, ledger, sending, session, refusal.message, refusal.cause);
+    }
   }
   let row = sending;
   try {
     const response = await auth.request(prepared.write.path, prepared.write);
+    const acceptedAt =
+      previous.kind === "deployments" && response.ok
+        ? Date.parse(response.headers.get("date") ?? "")
+        : NaN;
     const writeEventIds =
       service === "dispatch" && response.ok
         ? field(field(await response.json().catch(() => null), "write_recipients"), "event_ids")
@@ -257,6 +278,7 @@ async function runReleased(
       );
     row = await transitionAct(ledger, sending, session, "sent", {
       http_status: response.status,
+      ...(Number.isFinite(acceptedAt) && { write_accepted_at: new Date(acceptedAt).toISOString() }),
       ...(Array.isArray(writeEventIds) && {
         write_event_ids: writeEventIds.filter(
           (id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0

@@ -153,11 +153,12 @@ export async function prepareLinkedQuestion(
   const qualification =
     review.kind !== "deployments"
       ? ""
-      : field(review.read_back, "attempt_attribution") === "unknown"
-        ? " for this run and environment. GitHub did not identify the attempt"
-        : typeof attempt === "number"
-          ? ` on attempt ${attempt}`
-          : "";
+      : typeof attempt === "number" &&
+          Number.isSafeInteger(attempt) &&
+          attempt > 0 &&
+          field(review.read_back, "attempt_attribution") !== "unknown"
+        ? ` on attempt ${attempt}`
+        : " for this run and environment. GitHub did not identify the attempt";
   const { revision: instructionsRevision } = await readJudgeInstructions(fresh, project, records);
   return ledger.append(
     newEntry({

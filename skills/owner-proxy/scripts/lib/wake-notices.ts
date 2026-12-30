@@ -1,5 +1,5 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
-import { actNotice } from "./failure-notice.ts";
+import { actNotice, hasOwnerNoticeReceipt } from "./failure-notice.ts";
 import {
   type CapacityChange,
   capacityHistory,
@@ -8,25 +8,37 @@ import {
   VERDICT_AFTER_ARRIVAL_MS,
   VERDICT_AFTER_FREE_MS,
 } from "./wake-queue.ts";
+import { sendWakeReport } from "./wake-reports.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 import { judgeActivity } from "./wake-work.ts";
 
 export { isActNotice } from "./failure-notice.ts";
 
 export function* unreportedActNotices(records: readonly WakeEntry[]) {
-  const attempted = new Set(
-    records
-      .filter(({ type }) => type === "report")
-      .flatMap((row) => [row.attempted_key, row.failure_key])
-  );
+  const attempted = new Map<string, WakeEntry>();
+  for (const row of records) {
+    if (row.type !== "report") continue;
+    if (typeof row.attempted_key === "string") attempted.set(row.attempted_key, row);
+    if (typeof row.failure_key === "string") attempted.set(row.failure_key, row);
+  }
   for (const entry of records) {
     const failure = actNotice(entry);
-    if (failure && !attempted.has(failure.key)) yield failure;
+    if (!failure?.key) continue;
+    const latest = attempted.get(failure.key);
+    if (
+      !latest ||
+      (!hasOwnerNoticeReceipt(latest) &&
+        !(Array.isArray(latest.delivery_pending) && latest.delivery_pending.length > 0))
+    )
+      yield failure;
   }
 }
 
 export async function reportActNotices(state: WakeState): Promise<void> {
-  for (const failure of unreportedActNotices(state.records)) await state.report(failure);
+  for (const failure of unreportedActNotices(state.records)) {
+    if (state.runtime.reportNotice) await sendWakeReport(state, failure);
+    else await state.report(failure);
+  }
 }
 
 export async function reportJudgmentFailures(state: WakeState): Promise<void> {

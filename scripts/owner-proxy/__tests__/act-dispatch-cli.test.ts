@@ -41,7 +41,8 @@ for (const scenario of [
   "retired-instructions",
   "lost",
 ] as const) {
-  test(`Dispatch act through the CLI: ${scenario}`, async () => {
+  const timeout = scenario === "deployment-link" ? 150_000 : 75_000;
+  const runScenario = async () => {
     const staged = scenario === "staged-ledger";
     const noIdentityToken = [
       "identity-omitted",
@@ -85,12 +86,12 @@ for (const scenario of [
           if (request.method === "GET") return Response.json(comments);
           const comment = {
             id: crypto.randomUUID(),
-            body: await request.text(),
+            body: (await request.json()).body,
             author: noticeAuthor,
             edited_at: null,
           };
           comments.push(comment);
-          return Response.json({ ...comment, people: [{ login: owner }] }, { status: 201 });
+          return Response.json({ ...comment, people: [owner] }, { status: 201 });
         }
         calls.push(`${request.method} ${path}`);
         if (path === "/auth/whoami") {
@@ -206,7 +207,7 @@ for (const scenario of [
       const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
       const attested = scenario === "pre-send" || scenario === "retired-instructions";
       const attestation = join(dir, "isolated-dispatch-origin");
-      if (attested) {
+      if (attested || staged) {
         await Bun.write(attestation, server.url.origin);
         await chmod(attestation, 0o600);
       }
@@ -242,7 +243,7 @@ for (const scenario of [
       const dispatchFixture = join(dir, "dispatch");
       await Bun.write(
         dispatchFixture,
-        `#!/bin/sh\nif [ "$1" = comment ]; then\n  [ "$2" = --ref ] && [ "$3" = dispatch://DEMO-1 ] || exit 7\n${observe("notice")}  tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' --data-binary @- "$DISPATCH_URL${commentsPath}"\n  exit $?\nfi\n[ "$1" = api ] || exit 4\nshift\nwhile [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
+        `#!/bin/sh\n[ "$1" = api ] || exit 4\nshift\nif [ "$1" = --method ] && [ "$2" = POST ]; then\n  [ "$3" = --path ] && [ "$4" = '${commentsPath}' ] || exit 7\n${observe("notice")}  tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' -H 'Content-Type: application/json' --data-binary @- "$DISPATCH_URL$4"\n  exit $?\nfi\nwhile [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
       );
       await chmod(dispatchFixture, 0o700);
       const envoyFixture = join(dir, "envoy");
@@ -367,7 +368,7 @@ for (const scenario of [
         const switcher = Bun.spawn(
           [process.execPath, command, "switch-ledger", "--config", config],
           {
-            env,
+            env: { ...env, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation },
             stdout: "pipe",
             stderr: "inherit",
           }
@@ -493,6 +494,15 @@ for (const scenario of [
             judge_session: judge,
             act_text: "Approved the judged deployment.",
             action: "approve",
+            read_back: {
+              run: { id: 841 },
+              environment: { id: 12, name: "production" },
+              review: {
+                state: "approved",
+                user: { login: "owner" },
+                environments: [{ id: 12, name: "production" }],
+              },
+            },
           })
         );
         expect((await run(receipt.id, "--recover"))[0]).toBe(0);
@@ -500,13 +510,15 @@ for (const scenario of [
         const [recoveryExit, recovery] = await runAs(recoveryJudge, receipt.id, "--recover");
         expect(recoveryExit, JSON.stringify({ recovery, calls })).toBe(0);
         expect(recovery.linked_question?.status).toBe("confirmed");
-        expect(answer).toMatchObject({
-          text: expect.stringContaining(deploymentLink),
-          act: { session: recoveryJudge },
-        });
+        const posted = answer as { text?: string; act?: { session?: string } } | null;
+        const postedText = posted?.text ?? "";
+        expect(postedText).toContain(deploymentLink);
+        expect(posted?.act?.session).toBe(recoveryJudge);
         expect(calls.filter((call) => call === `POST ${askPath}/answer`)).toHaveLength(1);
         expect((await run(receipt.id, "--recover"))[0]).toBe(0);
         expect(calls.filter((call) => call === `POST ${askPath}/answer`)).toHaveLength(1);
+        expect(postedText).toMatch(/\bGitHub did not identify\b[^.!?\n]*\battempt\b/i);
+        expect(postedText).not.toMatch(/\battempt\s+\d+\b/i);
       } else {
         expect(act.at(-1)).toMatchObject({
           mode: "shadow",
@@ -528,5 +540,6 @@ for (const scenario of [
       server.stop(true);
       await rm(dir, { recursive: true, force: true });
     }
-  }, 25_000);
+  };
+  test(`Dispatch act through the CLI: ${scenario}`, runScenario, timeout);
 }

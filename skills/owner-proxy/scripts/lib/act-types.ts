@@ -36,5 +36,6 @@ export type ActCheck =
 
 export interface UndoCheck {
   confirmed: boolean;
+  dismissed_by?: string;
   read_back?: Record<string, unknown>;
 }

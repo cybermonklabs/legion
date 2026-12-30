@@ -8,6 +8,7 @@ import type {
 import {
   prepareDeploymentAct,
   refreshDeploymentAct,
+  refreshDeploymentUndo,
   verifyDeploymentAct,
   verifyDeploymentUndo,
 } from "./act-deployment.ts";
@@ -54,7 +55,14 @@ export async function refreshGitHubUndo(
   write: ActWrite,
   read: GitHubRead
 ): Promise<boolean> {
-  return ctx.entry.kind === "code_owner_reviews" && (await refreshReviewUndo(ctx, write, read));
+  switch (ctx.entry.kind) {
+    case "deployments":
+      return refreshDeploymentUndo(ctx, write, read);
+    case "code_owner_reviews":
+      return refreshReviewUndo(ctx, write, read);
+    default:
+      return false;
+  }
 }
 
 export async function verifyGitHubAct(
@@ -81,7 +89,7 @@ export async function verifyGitHubUndo(
 ): Promise<UndoCheck> {
   switch (ctx.entry.kind) {
     case "code_owner_reviews":
-      return { confirmed: await verifyReviewUndo(ctx, write, read) };
+      return verifyReviewUndo(ctx, write, read);
     case "deployments":
       return verifyDeploymentUndo(ctx, write, read);
     default:

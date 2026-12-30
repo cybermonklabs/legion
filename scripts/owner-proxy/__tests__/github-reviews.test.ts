@@ -157,7 +157,10 @@ function reviewWake(
   alwaysAsk: string[] = []
 ) {
   const { source } = discovery(routes, prior);
-  const records: WakeEntry[] = [...prior];
+  const records: WakeEntry[] = [
+    { type: "start", kind: "proxy", id: "start", at: "2026-01-04T10:00:00Z", session: "fixture" },
+    ...prior,
+  ];
   const notices: string[] = [];
   const execute = (now: string) =>
     runWake({

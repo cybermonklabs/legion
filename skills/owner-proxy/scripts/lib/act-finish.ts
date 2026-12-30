@@ -6,7 +6,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { recordActNotice } from "./failure-act-report.ts";
 import { actNotice } from "./failure-notice.ts";
-import { stringField } from "./json.ts";
+import { field, stringField } from "./json.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
 
 interface Finish {
@@ -29,7 +29,11 @@ export async function finishStaleAct(options: Finish) {
   const { config, ledger, entry, session, undo } = options;
   const write = entry.undo_write as ActWrite | undefined;
   let row = entry;
-  if (entry.kind === "deployments" && entry.undo_state === "pending") {
+  if (
+    entry.kind === "deployments" &&
+    entry.undo_state === "pending" &&
+    field(entry.read_back, "deployment_rejection") !== "superseded_pending_gate"
+  ) {
     row = await transitionAct(ledger, entry, session, "stale_caught", {
       state: "final",
       undo_state: "not_sent",
@@ -64,7 +68,11 @@ export async function finishStaleAct(options: Finish) {
     if (row.undo_state === "sending") {
       const context = { config, entry: row, records, text: actText(row) };
       verification = await verifyGitHubUndo(context, write).catch(() => undefined);
-      outcome = verification?.confirmed ? "reversed" : "The reversal could not be confirmed";
+      outcome = verification?.confirmed
+        ? "reversed"
+        : verification?.dismissed_by
+          ? `dismissed by ${verification.dismissed_by}`
+          : "The reversal could not be confirmed";
     }
     row = await transitionAct(ledger, row, session, "stale_caught", {
       undo_state: outcome,

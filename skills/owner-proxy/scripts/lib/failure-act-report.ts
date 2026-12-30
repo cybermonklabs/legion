@@ -7,7 +7,7 @@ import {
   type OwnerNotice,
   parseNoticeSource,
 } from "./failure-native-notice.ts";
-import { actNotice } from "./failure-notice.ts";
+import { actNotice, hasOwnerNoticeReceipt } from "./failure-notice.ts";
 import { withNoticeLock } from "./failure-notice-lock.ts";
 import {
   ownerProxyRole,
@@ -54,6 +54,7 @@ async function deliverActNotice(
   config: ReportConfig,
   failure: ProxyFailure,
   parent: string | undefined,
+  roleHolder: string | undefined,
   send: (delivery: ActNoticeDelivery) => Promise<string | NativeNoticeReceipt | undefined>,
   previous?: ActNoticeProgress,
   notice?: OwnerNotice
@@ -82,7 +83,10 @@ async function deliverActNotice(
   const deliveries: Partial<Record<ReportTarget, ActNoticeDelivery>> = {
     owner,
     session: parent ? { channel: "session", session: parent, body } : undefined,
-    role: config.report_to ? undefined : { channel: "role", role: ownerProxyRole(config), body },
+    role:
+      config.report_to || !roleHolder || roleHolder === parent
+        ? undefined
+        : { channel: "role", role: ownerProxyRole(config), body },
   };
   const targets = previous?.pending ?? reportTargets;
   const results = await Promise.all(
@@ -150,6 +154,13 @@ function noticeFields(failure: ProxyFailure, attempt: ActNoticeAttempt, retryOf?
     failure_key: attempt.ownerDelivered ? failure.key : undefined,
     owner_delivered: attempt.ownerDelivered,
     locally_recorded: attempt.locallyRecorded,
+    delivery_route: attempt.ownerDelivered
+      ? attempt.askId
+        ? "inbox"
+        : "comment"
+      : attempt.locallyRecorded
+        ? "local"
+        : undefined,
     ask_id: attempt.askId,
     owner_receipt: attempt.ownerReceipt,
     owner_event_id: attempt.ownerEventId,
@@ -178,17 +189,14 @@ export async function recordActNotice(
     const failure = records.map(actNotice).find((notice) => notice?.key === key);
     if (!failure) throw new Error(`No terminal ledger row owns the notice ${key}`);
     let latest = find(records);
-    const ownerDelivered =
-      typeof latest?.owner_delivered === "boolean"
-        ? latest.owner_delivered
-        : latest?.state === "reported";
+    const ownerDelivered = hasOwnerNoticeReceipt(latest);
     const priorPending = latest?.delivery_pending;
     const pending = Array.isArray(priorPending)
       ? reportTargets.filter((target) => priorPending.includes(target))
       : ownerDelivered
         ? []
         : [...reportTargets];
-    if ((ownerDelivered || latest?.locally_recorded === true) && !pending.length) return;
+    if (ownerDelivered && !pending.length) return;
     if (!ownerDelivered && !pending.includes("owner")) pending.push("owner");
     const sourceRecord = latest?.notice_source;
     const noticeSource = parseNoticeSource(sourceRecord);
@@ -197,9 +205,9 @@ export async function recordActNotice(
     const previous = {
       locallyRecorded: true,
       ownerDelivered,
-      ownerReceipt: stringField(latest, "owner_receipt") || undefined,
-      ownerEventId: typeof eventId === "number" ? eventId : undefined,
-      askId: stringField(latest, "ask_id") || undefined,
+      ownerReceipt: ownerDelivered ? stringField(latest, "owner_receipt") : undefined,
+      ownerEventId: ownerDelivered && typeof eventId === "number" ? eventId : undefined,
+      askId: ownerDelivered ? stringField(latest, "ask_id") || undefined : undefined,
       noticeSource,
       pending,
     };
@@ -231,17 +239,29 @@ export async function recordActNotice(
       ...(destination && !origin && { destination_refused: destination }),
     });
     if (!origin) {
-      if (latest?.locally_recorded === true) return;
-      return save({ ...previous, pending: latest ? pending : [], errors: [] });
+      if (
+        latest?.delivery_route === "local" &&
+        Array.isArray(priorPending) &&
+        priorPending.includes("owner")
+      )
+        return;
+      return save({ ...previous, errors: [] });
     }
     let source = previous.noticeSource;
-    const parent =
-      records.findLast(({ kind, type }) => kind === "proxy" && type === "start")?.session ??
-      (await reportParent(config, ledger));
+    const knownParent = records.findLast(
+      ({ kind, type }) => kind === "proxy" && type === "start"
+    )?.session;
+    const role =
+      !config.report_to || !knownParent
+        ? await captureCommand(["envoy", "role", ownerProxyRole(config)], { timeoutMs: 30_000 })
+        : undefined;
+    const roleHolder = role?.code === 0 ? role.stdout.trim() || undefined : undefined;
+    const parent = knownParent ?? roleHolder;
     const attempt = await deliverActNotice(
       config,
       failure,
       parent,
+      roleHolder,
       async (delivery) => {
         if (corruptSource && (delivery.channel === "comment" || delivery.channel === "ask")) {
           throw new Error("The saved notice sender checkpoint is unreadable");
@@ -261,22 +281,4 @@ export async function recordActNotice(
     );
     return save({ ...attempt, noticeSource: source });
   });
-}
-
-async function reportParent(config: ReportConfig, ledger: Ledger): Promise<string | undefined> {
-  let parent: string | undefined;
-  try {
-    parent = (await ledger.readDays()).findLast(
-      ({ kind, type }) => kind === "proxy" && type === "start"
-    )?.session;
-  } catch {
-    parent = undefined;
-  }
-  if (!parent) {
-    const found = await captureCommand(["envoy", "role", ownerProxyRole(config)], {
-      timeoutMs: 30_000,
-    });
-    if (found.code === 0) parent = found.stdout.trim() || undefined;
-  }
-  return parent;
 }

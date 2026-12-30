@@ -21,14 +21,20 @@ The parent makes a facts packet and an argument packet for each item. The argume
    A deployment receipt ties the decision text to its run and environment.
    GitHub does not offer an attempt condition on the deployment write.
    The receipt records a proved attempt difference or uncertainty, and the proxy reports it once to the owner.
+   A linked Dispatch answer names the attempt or says that GitHub could not identify it.
 
 3. **Recover a stopped judge.** Give `bun "$SKILL_DIR/scripts/owner-proxy.ts" act --entry <entry-id> --recover --config <path>` to a recovery worker. It takes the original judge's process lock. It cancels an unsent intent and reads back a `sending` or `sent` intent. An `unknown` result leaves the item for the owner. A `stale_caught` row records the source receipt and the outcome of any reversal.
-   A reversal requires source evidence that the disqualifying change came before the original write.
-   When that order is unclear, keep the original receipt and report what the source could establish.
+   Before sending a GitHub write, check the stop and the current authority after the final source refresh.
+   Dismiss a stale review only when source evidence places the head change before the original review.
+   The dismissal receipt identifies the actor who dismissed that exact review.
+   A local report leaves owner delivery pending until a native receipt proves the owner received it.
 
 ## Deployment verdict
 
 Read the run, its preview and the reviewed changes it deploys. A job is identified by workflow file, job name and environment. Read the preview published for that gate (`preview` or the configured artifact). Compare the proposed changes with the contents of the diffs approved at the merged pull request heads. Check for mandatory holds before applying the rules below.
+
+After an approval, reject the original gate if it still waits and GitHub proves a different, newer run of the same job was approved.
+If the original job has passed the gate, report the newer run unless GitHub's timestamps show that run was created after the approval.
 
 | Read | Verdict |
 | --- | --- |
