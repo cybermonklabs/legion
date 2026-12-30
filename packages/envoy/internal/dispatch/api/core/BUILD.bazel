@@ -26,7 +26,6 @@ go_library(
         "agent_tokens.go",
         "agents.go",
         "agents_known.go",
-        "agents_listing.go",
         "anchors.go",
         "api_version.go",
         "approval_gate.go",

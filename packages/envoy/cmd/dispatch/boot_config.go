@@ -127,7 +127,6 @@ type bootConfig struct {
 	ConversationTreeOff bool
 	OutboxLaneWindow    int
 	SessionCopyForm     subjectnames.SessionCopyForm
-	InboxMuteEnabled    bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

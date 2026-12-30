@@ -132,7 +132,6 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
-	seedHiddenMuteMark(t, tour, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
@@ -216,14 +215,6 @@ func seedHiddenRunReport(t *testing.T, tour *testserver.RouteTour, f *testserver
 	answer.Person, answer.Session, answer.Projects = apitest.SightOutsider, outsiderSession, []string{f.Hidden.Key}
 	tour.BrokerSays(outsiderSession, answer)
 	f.RunReport = testserver.SightRunReport{Worker: worker, Outsider: testserver.TourCaller{Token: outsiderSession, Broker: caller}, Receipt: accepted, Launch: launch}
-}
-
-func seedHiddenMuteMark(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
-	t.Helper()
-	if replied := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/comments",
-		map[string]any{"body": "The control's reply on HIDDEN.", "reply_to": f.Hidden.Comment}, apitest.SightControl); replied.Code != http.StatusCreated {
-		t.Fatalf("reply to HIDDEN's remark as %s: %d %s", apitest.SightControl, replied.Code, replied.Body.String())
-	}
 }
 
 func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
