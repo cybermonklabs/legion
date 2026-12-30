@@ -22,7 +22,8 @@ const Model = "claude-scripted-1"
 
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
-// Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
+// Refuse can answer a prompt with an error before the agent takes it, and nil lets it through. It is
+// also asked, with an empty prompt, when a client wants the list of the conversations.
 // The agent takes each message only when the channel that Hang gives is closed. When Gone says so,
 // the adapter lives on and Claude Code behind it has ended.
 //
@@ -254,12 +255,16 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
 		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
-	case acp.AgentMethodSessionPrompt:
+	case acp.AgentMethodSessionPrompt, acp.AgentMethodSessionList:
 		if refuse := l.agent.Refuse; refuse != nil {
 			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
 				l.refuse(id, refusal)
 				return
 			}
+		}
+		if method == acp.AgentMethodSessionList {
+			l.reply(id, map[string]any{"sessions": []any{}})
+			return
 		}
 		l.turns.Go(func() {
 			turn := l.take("human", asked.Prompt)
