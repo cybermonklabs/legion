@@ -908,6 +908,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
+		if !callerRuleRaisesFence(p.Caller) {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
+		}
 	}
 	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)
