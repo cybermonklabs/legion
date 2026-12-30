@@ -69,6 +69,9 @@ func (w *world) judgeCall(c call, rights string) {
 			delete(r.began, read)
 			r.besideFrom = r.began[release]
 		}
+		if verb == native.RoleCallVerbClaim && over && o.body == verb {
+			delete(r.began, c.key())
+		}
 		if o != nil && now.Sub(o.at) < firstWait && !beside && !over {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
 		}
@@ -95,17 +98,18 @@ func (w *world) goesBeside(l, verb string) bool {
 		return true
 	case verb != native.RoleCallVerbRead:
 		return false
-	case o.body == native.RoleCallVerbRelease:
-		return !r.notAllowedAt.IsZero() && (time.Since(r.notAllowedAt) < firstWait || !r.readAt.After(r.notAllowedAt))
+	case o.body != native.RoleCallVerbRead && !r.notAllowedAt.IsZero() && (time.Since(r.notAllowedAt) < firstWait || !r.readAt.After(r.notAllowedAt)):
+		return true
 	}
-	return time.Since(r.supersededAt) < firstWait && o.at.Before(r.supersededAt)
+	return o.body != native.RoleCallVerbRelease && time.Since(r.supersededAt) < firstWait && o.at.Before(r.supersededAt)
 }
 
 func (w *world) placeIsOver(l, verb string) bool {
 	const read = native.RoleCallVerbRead
 	body := w.of[l].holdOpen.body
 	since, open := w.of[l].began[key(body, l, "")]
-	leaves := verb == read && body != read || verb == native.RoleCallVerbRelease && body == read
+	leaves := verb == read && body != read || verb == native.RoleCallVerbRelease && body == read ||
+		verb == native.RoleCallVerbClaim && (body == read || body == verb && w.lastSent[key(verb, l, "")].Before(w.of[l].wordAt))
 	return leaves && open && time.Since(since) >= firstWait
 }
 

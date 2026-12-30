@@ -145,6 +145,9 @@ func (k *said) learns(q request, knew uint64, number int, raw []byte) {
 		}
 		k.answered = k.answered || number == k.claims
 		if a.Result == native.RoleClaimResultHeld {
+			if number == k.claims && a.HolderEpoch > k.top {
+				k.since = len(k.words)
+			}
 			k.mine[a.HolderEpoch], k.top = true, max(k.top, a.HolderEpoch)
 		}
 	case native.RoleCallVerbRead:
