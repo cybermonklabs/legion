@@ -24,12 +24,13 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 	var earliest, removed *int
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from artifact_versions where artifact_id = $1 and number = $3),
-		       exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3),
+		       asked.indexed,
 		       (select min(version) from document_indexed_versions where artifact_id = $1),
 		       (select text from document_block_history where artifact_id = $1 and block_id = $2 and version <= $3
-		          and exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3)
+		          and asked.indexed
 		        order by version desc limit 1),
 		       `+removedAtSQL("$1", "$2")+`
+		from (select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3) as indexed) asked
 	`, artifactID, blockID, version).Scan(&read.Exists, &read.Indexed, &earliest, &read.Text, &removed); err != nil {
 		return BlockVersion{}, fmt.Errorf("read block %q of %s at version %d: %w", blockID, artifactID, version, err)
 	}
