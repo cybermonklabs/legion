@@ -1,6 +1,6 @@
-# nats-proof-leaves-the-row-of-one-machine-out: the crossing of one machine, which the hash leaves out, is not looked at.
+# nats-proof-leaves-the-row-of-one-machine-out: the crossings of a machine, which the hash leaves out, are not looked at.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_placeholder_in_the_row_of_one_machine
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/the_row_of_one_machine_twice
 --- a/packages/envoy/natslayout/graph_digest.go
 +++ b/packages/envoy/natslayout/graph_digest.go
 @@ -30,7 +30,10 @@

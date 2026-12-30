@@ -5,7 +5,6 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_placeholder_before_a_mapping
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_function_in_a_mapping
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_mapping_to_nothing
-# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_placeholder_in_the_row_of_one_machine
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_half_an_escape
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go

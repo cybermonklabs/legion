@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -137,7 +137,7 @@
+@@ -138,7 +138,7 @@
  				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
  				return "", standingAfter(append(readings, next)).err
  			}

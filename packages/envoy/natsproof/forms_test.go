@@ -122,7 +122,7 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 	const global = `mappings: {"example.project-7.global": "example.project-7.moved"}`
 	with := func(row, more string) string { return strings.TrimSuffix(row, "}") + ", " + more + "}" }
 	declared := func(name, body string) string { return lastAccount + fmt.Sprintf("  %q {\n%s  }\n", name, body) }
-	machine := natsgrant.EdgeInboxPrefix("machine-9") + ".{{account-hash()}}.>"
+	machine := natsgrant.EdgeInboxPrefix("machine-8") + ".>"
 	type row struct{ from, to, says string }
 	rows := map[string]row{
 		"a jetstream with limits":    {lastAccount, "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": jetstream`},
@@ -183,11 +183,16 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 			require.Contains(t, refusalWithoutAReading(t, replacedOnce(t, openText(t), row.from, row.to)), row.says)
 		})
 	}
-	t.Run("a placeholder in the row of one machine", func(t *testing.T) {
+	t.Run("the row of one machine twice", func(t *testing.T) {
 		t.Parallel()
-		text := inList(t, openText(t), "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
-		text = inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
-		require.Contains(t, refusalWithoutAReading(t, text), `account "JETSTREAM": an export: a subject of another form`)
+		text := openText(t)
+		for range 2 {
+			text = inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
+			text = inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
+		}
+		refused := refusalWithoutAReading(t, text)
+		require.Contains(t, refused, `account "JETSTREAM": an export: one subject twice`)
+		require.Contains(t, refused, `account "CLIENTS": an import: one row twice`)
 	})
 	_, user := testnats.User(t)
 	for name, row := range map[string]struct{ from, to string }{

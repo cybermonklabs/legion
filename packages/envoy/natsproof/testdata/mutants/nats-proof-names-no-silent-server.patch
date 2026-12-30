@@ -1,6 +1,6 @@
 # nats-proof-names-no-silent-server: the refusal does not say which server is silent.
 # package: ./natsproof/
-# must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared/one_that_does_not_answer
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
