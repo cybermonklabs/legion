@@ -33,6 +33,10 @@ func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
 
+func signalRoleTree(*child, syscall.Signal) error { return errRoleNamespacesNeedLinux }
+
+func unstoppedRoleTree(*child) ([]int, error) { return nil, errRoleNamespacesNeedLinux }
+
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }

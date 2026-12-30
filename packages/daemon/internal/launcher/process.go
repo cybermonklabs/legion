@@ -408,8 +408,12 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		endRun()
 	}
 	m.endRoleCommands(active.generation)
-	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
-		return err
+	termed := m.signalChild(active, syscall.SIGTERM)
+	if err := m.thawForStop(active); err != nil {
+		m.logf("launcher: generation %d of role %s: continue its frozen processes for its stop: %v", active.generation, m.role, err)
+	}
+	if termed != nil {
+		return termed
 	}
 	select {
 	case <-active.done:

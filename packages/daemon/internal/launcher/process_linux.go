@@ -300,3 +300,91 @@ func sweepUserNamespace(user *os.File) error {
 		time.Sleep(namespaceReapPoll)
 	}
 }
+
+func signalRoleTree(active *child, sig syscall.Signal) error {
+	active.userMu.Lock()
+	defer active.userMu.Unlock()
+	if active.user != nil {
+		return signalUserNamespace(active.user, sig)
+	}
+	var first error
+	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
+		first = fmt.Errorf("signal role-init %d: %w", active.pid, f.Err)
+	}
+	return cmp.Or(first, signalDescendants(active.pid, sig))
+}
+
+func signalUserNamespace(user *os.File, sig syscall.Signal) error {
+	var role unix.Stat_t
+	if err := unix.Fstat(int(user.Fd()), &role); err != nil {
+		return fmt.Errorf("read the role's user namespace: %w", err)
+	}
+	pids, err := procPIDs("/proc")
+	if err != nil {
+		return fmt.Errorf("list the role's processes: %w", err)
+	}
+	self := os.Getpid()
+	var first error
+	for _, pid := range pids {
+		if pid == self {
+			continue
+		}
+		in, err := inUserNamespace(pid, role)
+		if err == nil && in {
+			err = signalThroughPidfd(pid, sig, "signal", func() (bool, error) { return inUserNamespace(pid, role) })
+		}
+		first = cmp.Or(first, err)
+	}
+	return first
+}
+
+func unstoppedRoleTree(active *child) ([]int, error) {
+	active.userMu.Lock()
+	defer active.userMu.Unlock()
+	var members []int
+	if active.user != nil {
+		var role unix.Stat_t
+		if err := unix.Fstat(int(active.user.Fd()), &role); err != nil {
+			return nil, fmt.Errorf("read the role's user namespace: %w", err)
+		}
+		pids, err := procPIDs("/proc")
+		if err != nil {
+			return nil, fmt.Errorf("list the role's processes: %w", err)
+		}
+		self := os.Getpid()
+		for _, pid := range pids {
+			if pid == self {
+				continue
+			}
+			in, err := inUserNamespace(pid, role)
+			if err != nil {
+				return nil, err
+			}
+			if in {
+				members = append(members, pid)
+			}
+		}
+	} else {
+		listed, err := roleDescendants(active.pid)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, active.pid)
+		for _, process := range listed {
+			if process.live {
+				members = append(members, process.pid)
+			}
+		}
+	}
+	var running []int
+	for _, pid := range members {
+		state, _, _, ok, err := readStat("/proc", pid)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !stoppedState(state) && !exitedState(state) {
+			running = append(running, pid)
+		}
+	}
+	return running, nil
+}

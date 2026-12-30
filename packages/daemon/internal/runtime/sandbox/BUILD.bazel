@@ -16,6 +16,7 @@ go_library(
         "codex.go",
         "drift.go",
         "end_reading.go",
+        "freeze.go",
         "gateway_class.go",
         "ghcredential.go",
         "gitcache.go",
@@ -492,7 +493,7 @@ go_tagged_test(
     of = "sandbox_test",
     deadline = 60,
     services = [],
-    shards = 6,
+    shards = 7,
     tag = "sandbox_runtime_suite",
     tags = ["x86_64"],
     tools = [

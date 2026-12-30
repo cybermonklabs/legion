@@ -112,6 +112,7 @@ type workflowRuntime struct {
 	idleRuntime                                             issuePods
 	freezer                                                 runtime.Freezer
 	freezeClaims                                            func(context.Context, []string) ([]supervise.Claim, error)
+	freezeHolds                                             freezeHolds
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
