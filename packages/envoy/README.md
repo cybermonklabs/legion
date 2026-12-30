@@ -15,7 +15,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
-| `event-jobs` | `cmd/event-jobs` | the Envoy image |
+| `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-catchup` | `cmd/catchup` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |

@@ -166,6 +166,7 @@ func (m *sessionRelays) endLastTries() {
 func (m *sessionRelays) tryLastLocked(held *heldRelayAnswer) {
 	held.lastTried = true
 	again := *held.frame
+	held.frame = nil
 	m.answerAgainLocked(&again)
 }
 

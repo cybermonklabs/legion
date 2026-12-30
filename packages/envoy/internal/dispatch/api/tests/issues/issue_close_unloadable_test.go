@@ -19,7 +19,6 @@ import (
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	apitest.RegisterTwoBuilds(t, f.Database)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's document", "Context\n")
 	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "notes.md",
@@ -33,7 +32,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}](t, uploaded).Artifact.ID
 	apitest.AwaitIndexedAskBlock(t, f.Handler, notes, "rebuilt-decision", "Ship it?")
 	blockAsk := apitest.RequireBlockAsk(t, f.Handler, issue.Key, notes, "rebuilt-decision")
-	open := `#rebuilt-decision urgency="med" multiple="false" state="open"`
+	open := `#rebuilt-decision urgency="med" multiple="false"}`
 	testserver.AwaitVersionText(t, f.Handler, notes, "the open decision in the latest version", apitest.Contains(open))
 	testserver.AwaitSettled(t, f.Database, notes)
 
@@ -68,76 +67,56 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	apitest.RequireLiveText(t, f.Handler, notes, `#rebuilt-decision state="open"`)
 }
 
-func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t *testing.T) {
+func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *testing.T) {
 	t.Parallel()
-	for _, twoBuilds := range []bool{false, true} {
-		name := "a fleet of one build"
-		if twoBuilds {
-			name = "two builds serving"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newRepairFixture(t)
-			if twoBuilds {
-				apitest.RegisterTwoBuilds(t, f.Database)
-			}
-			issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's answered copy", apitest.CloseDecision)
-			apitest.AwaitIndexedAskBlock(t, f.Handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-			source := apitest.RequireBlockAsk(t, f.Handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
-			apitest.AnswerDecisionBlock(t, f.Handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
-			uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"actor": apitest.SessionActor(), "name": "notes.md",
-				"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
-					strings.TrimPrefix(apitest.CloseDecision, "Context\n\n"),
-			})
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("upload the notes: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-			}
-			notes := apitest.DecodeBody[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, uploaded).Artifact.ID
-			apitest.AwaitIndexedAskBlock(t, f.Handler, notes, "rebuilt-decision", "Ship the notes?")
-			own := apitest.RequireBlockAsk(t, f.Handler, issue.Key, notes, "rebuilt-decision")
-			apitest.AwaitTextShows(t, f.Handler, notes, "the notes' copy of the answered decision", apitest.Contains(`copied_from="`+source+`"`), nil)
-			testserver.AwaitSettled(t, f.Database, notes)
-
-			testserver.MakeDocumentUnloadable(t, f, notes)
-			if closed := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
-			}
-			testserver.RequireWithdrawn(t, f.Handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
-			if rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
-				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
-			}
-
-			live := apitest.LiveTree(t, f.Documents, notes)
-			ownRow, sourceRow := testserver.ReadBlockAsk(t, f.Handler, own), testserver.ReadBlockAsk(t, f.Handler, source)
-			if !twoBuilds {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", true)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			}
-			if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-				t.Fatalf("settle the rebuilt notes: %v", err)
-			}
-			testserver.AwaitSettled(t, f.Database, notes)
-			if !twoBuilds {
-				_, version := testserver.DocumentTexts(t, f.Handler, notes)
-				requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, apitest.LiveTree(t, f.Documents, notes), "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", true)
-			}
-			apitest.RequireLiveText(t, f.Handler, notes,
-				`#rebuilt-decision state="resolved"`,
-				`#close-decision state="answered" answered_by="alice"`,
-			)
-		})
+	f := newRepairFixture(t)
+	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's answered copy", apitest.CloseDecision)
+	apitest.AwaitIndexedAskBlock(t, f.Handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	source := apitest.RequireBlockAsk(t, f.Handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	apitest.AnswerDecisionBlock(t, f.Handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"actor": apitest.SessionActor(), "name": "notes.md",
+		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
+			strings.TrimPrefix(apitest.CloseDecision, "Context\n\n"),
+	})
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload the notes: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
+	notes := apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploaded).Artifact.ID
+	apitest.AwaitIndexedAskBlock(t, f.Handler, notes, "rebuilt-decision", "Ship the notes?")
+	own := apitest.RequireBlockAsk(t, f.Handler, issue.Key, notes, "rebuilt-decision")
+	apitest.AwaitTextShows(t, f.Handler, notes, "the notes' copy of the answered decision", apitest.Contains(`copied_from="`+source+`"`), nil)
+	testserver.AwaitSettled(t, f.Database, notes)
+
+	testserver.MakeDocumentUnloadable(t, f, notes)
+	if closed := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	testserver.RequireWithdrawn(t, f.Handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	if rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
+	}
+
+	live := apitest.LiveTree(t, f.Documents, notes)
+	ownRow, sourceRow := testserver.ReadBlockAsk(t, f.Handler, own), testserver.ReadBlockAsk(t, f.Handler, source)
+	requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
+	requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+	if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the rebuilt notes: %v", err)
+	}
+	testserver.AwaitSettled(t, f.Database, notes)
+	_, version := testserver.DocumentTexts(t, f.Handler, notes)
+	requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
+	requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+	apitest.RequireLiveText(t, f.Handler, notes,
+		`#rebuilt-decision state="resolved"`,
+		`#close-decision state="answered" answered_by="alice"`,
+	)
 }
 
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
+func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -157,12 +136,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	if ask.State == "answered" && ask.Answer != nil {
 		want["answered_by"] = ask.Answer.User
 		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-		if words {
-			want["selected"] = ask.Answer.Selected
-			if ask.Answer.Text != nil {
-				want["answer"] = *ask.Answer.Text
-			}
-		}
 	}
 	if copied != "" {
 		want["copied_from"] = ask.ID

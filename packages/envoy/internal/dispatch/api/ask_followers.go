@@ -78,7 +78,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sessionID, ok := core.FollowerPathSession(w, r, follow)
+	sessionID, ok := s.FollowerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -90,6 +90,13 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func unfollowRefusal(followed bool) error {
+	if followed {
+		return nil
+	}
+	return core.Errorf(apicode.FollowerNotFound, "session does not follow this ask")
 }
 
 func (s *server) writeAskFollower(
@@ -133,11 +140,13 @@ func (s *server) writeAskFollower(
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	if !changed {
-		if !follow {
-			core.WriteError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+	if !follow {
+		if err := unfollowRefusal(changed); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return false
 		}
+	}
+	if !changed {
 		if !s.readFollowerBack(w, r, tx, readBack) {
 			return false
 		}
