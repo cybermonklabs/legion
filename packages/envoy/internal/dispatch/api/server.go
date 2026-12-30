@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -255,7 +256,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var envoyClient *envoy.Client
+	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
 		if input.EnvoyAccountTokenFile != "" {
@@ -273,7 +274,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		envoyClient = envoy.New(envoyURL, options...)
+		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -309,7 +310,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
+		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
@@ -1331,6 +1332,11 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	return status
+}
+
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1560,7 +1566,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	}
 	if !core.ActorNamesWriter(supplied) {
 		sent := core.RequestSessionSent(r)
-		core.WarnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}

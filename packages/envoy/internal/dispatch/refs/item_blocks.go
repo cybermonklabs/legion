@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -817,7 +818,7 @@ func (i ItemIndexing) SettlingForms() ItemIndexing {
 // reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
 // asks for it, with SettlingForms, where it queues no such reconciliation because it would change
 // none of the references the write's read of the item found: an answer to an ask whose question
-// still cites what it cited (docs' planAskPartsCounted). The index's settle is then the write's,
+// still cites what it cited (asks' queueAnswer). The index's settle is then the write's,
 // and a row an older build left in that queue is settled as that reconciliation would settle it.
 func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 	i.settleGrammar = true
@@ -859,9 +860,8 @@ type raisedItem struct {
 // it answers, or a part of the ask it was asked under. The list's validator stands on that
 // watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
-// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
-// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// restoreWordings) write an item's blocks with no event and no row of those tables, so without
+// block-index reconciliation (IndexOwedItemBlocks) and a re-index under this build's grammar
+// (ReindexOwed, ReindexScopeSource) write an item's blocks with no event and no row of those tables, so without
 // this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
 // next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
 // so a list kept at the old watermark is read again from the marked rows (api's
@@ -1335,11 +1335,11 @@ func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, typ
 // an external URL, write none. next's blocks are top-level, apart and in body order, and located
 // is in offset order, so blockPairs' innermost holder is the one block holding each start.
 func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Located) []blockPair {
-	nodes := make([]model.ArtifactBlock, len(next))
+	nodes := make([]pmdoc.BlockOffset, len(next))
 	for index, block := range next {
-		nodes[index] = model.ArtifactBlock{ID: ids[index], From: block.From, To: block.To}
+		nodes[index] = pmdoc.BlockOffset{ID: ids[index], From: block.From, To: block.To}
 	}
-	return blockPairs(nodes, located, nil)
+	return blockPairs(everyBlock(nodes), located, nil)
 }
 
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
@@ -1503,14 +1503,12 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // calls, this package's block-index statements, the drain's settle and the stamp - take no lock of
 // their own: they rest on the lock that caller took, which that table does not drive.
 //
-// Six writers take no owner lock, in four exceptions, and cost this one nothing:
+// Five writers take no owner lock, in three exceptions, and cost this one nothing:
 // cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
 // api's writeBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
-// docs' restoreWordings runs once at boot under the copy locks alone (RestoreDecidedWordings) and
-// refuses its restoration when the rows moved under it; and RebuildAll raises the owed markers of
-// every comment, message and ask so the index re-derives them, and writes no item row and no
-// other column of a state row. Every other writer holds the owner this takes, by taking it
-// itself or through the lock its caller took.
+// and RebuildAll raises the owed markers of every comment, message and ask so the index
+// re-derives them, and writes no item row and no other column of a state row. Every other writer
+// holds the owner this takes, by taking it itself or through the lock its caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
 // store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,

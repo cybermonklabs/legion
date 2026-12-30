@@ -116,6 +116,8 @@ var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
 const PremortemConvertRouteForTest = premortemConvertRoute
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
@@ -162,6 +164,8 @@ type RouteLayerForTest = routeLayer
 
 var ServeAtCutForTest = serveAtCut
 
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
+
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
 }
@@ -193,6 +197,8 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
+
+var ServerReadEventRowsForTest = (*server).ReadEventRows
 
 var ServerReadEventsForTest = (*server).ReadEvents
 

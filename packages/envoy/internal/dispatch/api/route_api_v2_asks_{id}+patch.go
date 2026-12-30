@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,10 +28,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
 			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
 			"let it read.",
-		Handler:  (&server{Server: s}).editAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
+		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editAskV2Input{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.AskWriteV2{}},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskWriteV2{}},
 		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
