@@ -19,7 +19,7 @@ from collections.abc import Callable
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _explain, _stage
+from incremental_watch import _explain, _library, _stage
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -768,9 +768,7 @@ def test_c_code_of_the_stage_and_of_its_fork_is_named_once(
     made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
     loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
     (one,) = stages(f"import ctypes; {loads}\n" + textwrap.dedent(FORKS).format(loads))
-    assert one["unheard"] == [
-        "C code that was loaded can have read files, and nobody hears it: made"
-    ]
+    assert one["unheard"] == [_library.OWN_CALLS.format(made)]
 
 
 def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
