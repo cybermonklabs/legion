@@ -92,6 +92,7 @@ type ciHistorySelection struct {
 	since        string
 	until        string
 	includeSteps bool
+	maxBytes     int
 }
 
 func newCIHistoryCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -106,7 +107,7 @@ func newCIHistoryCommand(stdout, stderr io.Writer) *cobra.Command {
 		Example: "  legion ci-history example/project 123456 123457/2\n" +
 			"  legion ci-history example/project --workflow .github/workflows/ci.yaml --since 2026-01-01T00:00:00Z --until 2026-01-02T00:00:00Z",
 	}
-	var selection ciHistorySelection
+	selection := ciHistorySelection{maxBytes: ciHistoryMaxBytes}
 	flags := cmd.Flags()
 	flags.StringVar(&selection.workflow, "workflow", "", "workflow path within the repository")
 	flags.StringVar(&selection.since, "since", "", "include runs created on or after this RFC 3339 time")
@@ -281,13 +282,13 @@ func (s ciHistorySelection) query(ctx context.Context, query string, params ...s
 	cmd := exec.CommandContext(ctx, "tq", append(args, "-")...)
 	cmd.Stdin = strings.NewReader(query)
 	procgroup.Configure(cmd)
-	var out ciHistoryBuffer
+	out := ciHistoryBuffer{maxBytes: s.maxBytes}
 	var diagnostic ciHistoryDiagnostic
 	cmd.Stdout = &out
 	cmd.Stderr = &diagnostic
 	err := procgroup.Run(cmd, procgroup.NoReaper)
 	if out.tooLarge {
-		return nil, fmt.Errorf("%w (%d MiB); use a smaller selection", errCIHistoryTooLarge, ciHistoryMaxBytes>>20)
+		return nil, fmt.Errorf("%w (%d MiB); use a smaller selection", errCIHistoryTooLarge, s.maxBytes>>20)
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
@@ -311,11 +312,12 @@ func (b *ciHistoryDiagnostic) Write(p []byte) (int, error) {
 
 type ciHistoryBuffer struct {
 	data     bytes.Buffer
+	maxBytes int
 	tooLarge bool
 }
 
 func (b *ciHistoryBuffer) Write(p []byte) (int, error) {
-	if len(p) > ciHistoryMaxBytes-b.data.Len() {
+	if len(p) > b.maxBytes-b.data.Len() {
 		b.tooLarge = true
 		return 0, errCIHistoryTooLarge
 	}

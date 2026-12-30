@@ -299,6 +299,72 @@ done`)
 	}
 }
 
+func TestCIHistorySplitsOversizedBatchesByRun(t *testing.T) {
+	// Not parallel: the command uses the test's PATH.
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "reads")
+	t.Setenv("PATH", dir)
+	t.Setenv("CI_HISTORY_SPLIT_TRACE", trace)
+	writeCIHistoryFixture(t, filepath.Join(dir, "tq"), `
+for arg do
+    case "$arg" in runs=*) pairs=${arg#runs=}; break ;; esac
+done
+printf '%s\n' "$pairs" >> "$CI_HISTORY_SPLIT_TRACE"
+case "$pairs" in
+    '[(41,0),(41,2),(42,1),(42,2),(43,0),(44,0)]') ids='41 42 43 44' ;;
+    '[(41,0),(41,2),(42,1),(42,2)]') ids='41 42' ;;
+    '[(43,0),(44,0)]') ids='43 44' ;;
+    '[(41,0),(41,2)]') ids=41 ;;
+    '[(42,1),(42,2)]') ids=42 ;;
+    '[(43,0)]') ids=43 ;;
+    '[(44,0)]') ids=44 ;;
+    *) printf 'unexpected history selection: %s\n' "$pairs" >&2; exit 2 ;;
+esac
+for id in $ids; do
+    for attempt in 1 2; do
+        printf '{"run_id":%s,"run_attempt":%s,"status":"completed"}\n' "$id" "$attempt"
+        printf '{"run_id":%s,"run_attempt":%s,"job_id":12,"status":"completed","steps_read":1,"steps":[]}\n' "$id" "$attempt"
+    done
+done`)
+
+	selection := ciHistorySelection{maxBytes: 384}
+	if err := selection.prepare([]string{"sample/ci", "44", "41/2", "43", "42/2", "41", "42/1"}); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := runCIHistory(t.Context(), selection, &out, &stderr); err != nil {
+		t.Fatalf("survey did not recover from the byte limit: %v; stdout = %s; stderr = %s", err, out.String(), stderr.String())
+	}
+	dec := json.NewDecoder(&out)
+	for _, id := range []uint64{41, 42, 43, 44} {
+		for _, attempt := range []uint32{1, 2} {
+			for _, jobID := range []uint64{0, 12} {
+				var row ciHistoryRow
+				if err := dec.Decode(&row); err != nil {
+					t.Fatalf("run %d attempt %d job %d: %v", id, attempt, jobID, err)
+				}
+				if row.RunID != id || row.Attempt != attempt || row.JobID != jobID || row.Coverage != "STORED" {
+					t.Fatalf("run %d attempt %d job %d: got %#v", id, attempt, jobID, row)
+				}
+			}
+		}
+	}
+	if dec.More() {
+		t.Fatal("extra rows after the last expected run")
+	}
+	const wantReads = `[(41,0),(41,2),(42,1),(42,2),(43,0),(44,0)]
+[(41,0),(41,2),(42,1),(42,2)]
+[(41,0),(41,2)]
+[(42,1),(42,2)]
+[(43,0),(44,0)]
+[(43,0)]
+[(44,0)]
+`
+	if got, err := os.ReadFile(trace); err != nil || string(got) != wantReads {
+		t.Errorf("store reads = %q, %v; want %q", got, err, wantReads)
+	}
+}
+
 func writeCIHistoryFixture(t *testing.T, path, script string) {
 	t.Helper()
 	if err := execfile.Write(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
