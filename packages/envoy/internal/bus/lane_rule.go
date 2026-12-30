@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// BrokerWakeInbox is the reply prefix shared by broker wake publishers and their grant.
+const BrokerWakeInbox = "_INBOX_envoy._broker_wake"
+
 // The reasons LaneMessageRefusal gives, the first that applies to a message being its answer.
 const (
 	// LaneRefusedHeaderBlock is a raw header block not in the form JetStream reads: a line that does
