@@ -481,7 +481,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // comes before legion_reader's read or refusal. A read that fails is reported, and the other reads
 // still run.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
+	phaseStart := time.Now()
+	phase := func(name string) { t.Logf("PHASE\t%s\t%.3f", name, time.Since(phaseStart).Seconds()) }
+	t.Cleanup(func() { phase("cleanup") })
 	store := migratedStore(t)
+	phase("migratedStore")
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
@@ -498,10 +502,12 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 			t.Fatalf("the migrations made %v, which lacks events.%s", tables, want)
 		}
 	}
+	phase("tables")
 	arguments, problems := sampleArguments(t, store)
 	for _, problem := range problems {
 		t.Error(problem)
 	}
+	phase("sampleArguments")
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
 		count, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), read+" FORMAT TabSeparated")
@@ -520,6 +526,14 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
 	}
+	phase("loop")
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("probe: flush logs: %v", err)
+	}
+	for _, row := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT user, extract(query, 'FROM events[.]([a-z0-9_]+)'), type, query_duration_ms, ProfileEvents['QueryAnalysisMicroseconds'], ProfileEvents['QueryPlanBuildMicroseconds'], ProfileEvents['OSCPUVirtualTimeMicroseconds'], ProfileEvents['RealTimeMicroseconds'], ProfileEvents['OSCPUWaitMicroseconds'] FROM system.query_log WHERE type != 'QueryStart' AND query LIKE 'SELECT count() FROM events.%' AND event_time >= now() - 900 ORDER BY event_time_microseconds"), "\n") {
+		t.Logf("QLOG\t%s", row)
+	}
+	phase("qlog")
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.limits_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
 	}
@@ -529,6 +543,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "DROP VIEW events.limits_control"); err != nil {
 		t.Fatalf("control: drop events.limits_control: %v", err)
 	}
+	phase("limits_control")
 	settings := "SELECT getSetting('max_execution_time'), getSetting('max_threads'), getSetting('max_memory_usage'), getSetting('max_bytes_to_read'), getSetting('max_result_rows'), getSetting('read_overflow_mode'), getSetting('result_overflow_mode'), getSetting('timeout_overflow_mode')"
 	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t200000000\t100000\tthrow\tthrow\tthrow"; got != want {
 		t.Errorf("legion_dispatch_reader's limits are %q, want %q", got, want)
@@ -586,6 +601,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	} else if !telemetry.IsCode(err, constraintViolation) {
 		t.Errorf("legion_dispatch_reader setting max_threads to 0 = %v, want exception %d or an answer of at most 2 threads", err, constraintViolation)
 	}
+	phase("end")
 }
 
 func TestStoreIngestionAndSchemaLogin(t *testing.T) {
