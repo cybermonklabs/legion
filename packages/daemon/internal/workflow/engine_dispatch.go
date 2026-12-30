@@ -223,7 +223,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		actor := parkStopActor(fact)
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), actor != record.StopActorUnnamed, stopSeq(fact), actor, kept...)
+		holds := actor != record.StopActorUnnamed || fact.PersonActor != ""
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), holds, stopSeq(fact), actor, kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -333,7 +334,7 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 
 func parkStopActor(fact intake.DispatchIssue) string {
 	switch {
-	case fact.PersonActor != "":
+	case fact.PersonActor != "" && stopSeq(fact) > 0:
 		return record.StopActorOf("user", fact.PersonActor, false)
 	case controllerStatusWrite(fact):
 		return record.StopActorController
