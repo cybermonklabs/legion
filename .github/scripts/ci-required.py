@@ -114,6 +114,16 @@ def is_design_source(path, package):
                                   not stem.endswith(('.test', '.spec', '.e2e')))
 
 
+def has_design_source(paths):
+    if not paths:
+        return False
+    result = subprocess.run(['git', '-c', 'core.excludesFile=/dev/null', 'check-ignore', '--no-index', '-z', '--stdin'],
+                            input=b''.join(os.fsencode(path) + b'\0' for path in paths), stdout=subprocess.PIPE)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.stdout.count(b'\0') < len(paths)
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -124,6 +134,7 @@ def changed_inputs(base, head):
     after, paths = tree_files(head)
     packages, modules, native = set(), set(), set()
     script_tests = set()
+    design_sources = set()
     entries = False
     build_changed = False
     fields = iter(files.split('\0')[:-1])
@@ -138,7 +149,7 @@ def changed_inputs(base, head):
         build_changed |= boundary
         if (path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
                      'scripts/check-biome-design.sh', 'MODULE.bazel') or
-                (parents[0] == 'scripts/biome-design' and path.endswith('.grit'))):
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
@@ -150,7 +161,7 @@ def changed_inputs(base, head):
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
             if tree is after and path in paths and is_design_source(path, package):
-                script_tests.add('check_biome_design')
+                design_sources.add(path)
             if (path == 'packages/daemon/internal/daemon/dispatch_broker_live_test.go' or
                     (package == parents[0] == 'packages/daemon/internal/dispatch' and
                      path.endswith('.go') and not path.endswith('_test.go'))):
@@ -165,6 +176,8 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
+    if has_design_source(design_sources):
+        script_tests.add('check_biome_design')
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, script_tests)
 

@@ -32,7 +32,7 @@ bun_script_test(
         "//packages/dispatch:design_lint_sources",
         "//packages/proof-editor:design_lint_sources",
         "@design_lint_base//:base",
-    ] + glob(["biome-design/*.grit"]),
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
     tools = [
@@ -54,7 +54,7 @@ bun_script_test(
         "//:.gitignore",
         "//:biome.design.jsonc",
         "//bazel/sh:test-lib.sh",
-    ] + glob(["biome-design/*.grit"]),
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     tools = [
         "git",
