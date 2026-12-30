@@ -68,7 +68,7 @@ func TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits(t *testing.T
 	}
 	var hasForkRepair bool
 	if err := pool.QueryRow(ctx, `
-		select ci_fork_repair->>'repo' = lower($2) and ci_fork_repair->>'sha' = head_sha
+		select lower(ci_fork_repair->>'repo') = lower($2) and ci_fork_repair->>'sha' = head_sha
 			and ci_fork_repair->>'pull_id' = pull_request_id::text and ci_fork_repair->>'only_fork' = 'true'
 		from pull_request_heads where repo = $1 and number = 22415
 	`, parentRepo, forkRepo).Scan(&hasForkRepair); err != nil || !hasForkRepair {

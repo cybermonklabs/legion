@@ -1564,7 +1564,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		lay("pull_request_id", "case when excluded.pull_request_id > 0 then excluded.pull_request_id else stored.pull_request_id end")
 	layingCI := `case when (` + applies + ` or not stored.found)
 		and excluded.ci_fork_repo <> '' and excluded.pull_request_id > 0
-		then jsonb_build_object('repo', lower(excluded.ci_fork_repo), 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
+		then jsonb_build_object('repo', excluded.ci_fork_repo, 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
 			'pull_id', excluded.pull_request_id, 'only_fork',
 			not stored.found or ` + compare.otherPull + ` or coalesce(
 				stored.ci_fork_repair->>'pull_id' = excluded.pull_request_id::text
@@ -3406,7 +3406,7 @@ func (a *Attributor) freshPullRequestHead(
 ) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
-		if !read.foreignURL && !mode.owedRead && a.servesWindow(repoFull) {
+		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 		}
 		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, read.head.unreadMarks, now))
@@ -3415,7 +3415,7 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
-	head.windowAttributionPending = !read.foreignURL && !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
+	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
 	written, err := upsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head)
 	if err != nil {
@@ -3440,7 +3440,6 @@ func (a *Attributor) freshPullRequestHead(
 type headRead struct {
 	head                 PullRequestHead
 	refusal              error
-	foreignURL           bool
 	headRepo             string
 	commitReadRefused    bool
 	commitReadUnanswered bool
@@ -3467,7 +3466,6 @@ func (a *Attributor) readPullRequestHead(
 		return headRead{}, false, err
 	}
 	foreignURL := stored.own != "" && stored.readVia == "" && !ownPullRequest
-	refused.foreignURL = foreignURL
 	tokenOwner, tokenRepo := owner, repo
 	if stored.readVia != "" {
 		if tokenOwner, tokenRepo, err = refs.SplitGitHubRepo(stored.readVia); err != nil {
@@ -3547,7 +3545,6 @@ func (a *Attributor) readPullRequestHead(
 	return headRead{
 		head:                 head,
 		headRepo:             read.headRepo,
-		foreignURL:           foreignURL,
 		locked:               payload.Locked,
 		baseArchived:         payload.Base.Repo.Archived,
 		commitReadRefused:    attributed.commitReadRefused,

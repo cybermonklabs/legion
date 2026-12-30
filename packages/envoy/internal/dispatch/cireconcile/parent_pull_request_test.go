@@ -195,8 +195,10 @@ func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T)
 		h.seedHead(parent, row.pull.number, row.pull.sha, "open", h.databaseTime(time.Hour))
 		h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`, parent, row.pull.number, row.headRepo, row.headID)
 		if row.onlyFork {
+			// storedCIForkRepair keeps the fork's name as the read-through spelled it, here GitHub's
+			// spelling, so the pass reads GitHub and the record under that spelling.
 			h.exec(`update pull_request_heads set pull_request_id = $3,
-					ci_fork_repair = jsonb_build_object('repo', lower($4), 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true)
+					ci_fork_repair = jsonb_build_object('repo', $4::text, 'sha', head_sha, 'pull_id', $3::bigint, 'only_fork', true)
 				where repo = $1 and number = $2`, parent, row.pull.number, row.pull.number, row.headRepo)
 		}
 	}

@@ -87,13 +87,16 @@ const onlyCIForkRepair = `(` + matchedCIForkRepair + ` and h.ci_fork_repair->>'o
 
 // CIOrdinaryRecordRepo selects the fork for a row known only from a fork's commit read-through.
 // An independent parent webhook restores the parent as the ordinary CI record repository.
+// ci_fork_repair keeps the fork's name as its writer spelled it, the key main stored that row
+// under, so the CI record and GitHub's name are found as main found them; every comparison of it
+// ignores case.
 const CIOrdinaryRecordRepo = `(case when h.read_via is null and ` + onlyCIForkRepair + `
 	then h.ci_fork_repair->>'repo' else h.repo end)`
 
 const storedCIForkRepair = `
 	update pull_request_heads h
 	set ci_fork_repair = jsonb_build_object(
-		'repo', lower($3), 'sha', $4::text, 'pull_id', $5::bigint,
+		'repo', $3::text, 'sha', $4::text, 'pull_id', $5::bigint,
 		'only_fork', $6::boolean or coalesce(h.ci_fork_repair->>'pull_id' = $5::bigint::text
 			and h.ci_fork_repair->>'only_fork' = 'true', false))
 	where h.repo = $1 and h.number = $2 and h.head_sha = $4 and h.pull_request_id = $5
@@ -102,7 +105,7 @@ const storedCIForkRepair = `
 const automaticCIRepairScope = `(
 	(lower(asked.record_repo) = lower(coalesce(h.read_via, h.repo))
 		and (h.read_via is not null or ` + onlyCIForkRepair + ` is not true))
-	or (` + matchedCIForkRepair + ` and h.ci_fork_repair->>'repo' = lower(asked.record_repo))
+	or (` + matchedCIForkRepair + ` and lower(h.ci_fork_repair->>'repo') = lower(asked.record_repo))
 )`
 
 func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCIWholeRead) error {
