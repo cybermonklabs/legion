@@ -179,20 +179,19 @@ func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Act
 	candidates := `select p.n, m.*
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
-			select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
+			select m.id, m.issue_key, m.body, m.target, m.in_reply_to, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
 			where m.id ` + lowerBound + ` p.low::uuid and m.id <= p.high::uuid` + scoped +
 		args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string { return access.MessageClause("m", bound) }) + `
 			order by m.id limit ` + prefixLimit + `
-		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)`
+		) m (id, issue_key, body, target, in_reply_to, edited_at, deleted_at, deleted_by)`
 	threads, columns := "", `, null::text, null::text, false`
 	if !viewer.Conversations.Every {
 		session := ""
 		if viewer.Conversations.Session != "" {
 			session = args.param(viewer.Conversations.Session)
 		}
-		threads, columns = conversationSQL(`select distinct m.id, m.issue_key, m.target, m.in_reply_to
-			from candidates c join messages m on m.id = c.id`, "c.id", session)
+		threads, columns = conversationSQL(`select distinct id, issue_key, target, in_reply_to from candidates`, "c.id", session)
 		threads = `, ` + threads
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
