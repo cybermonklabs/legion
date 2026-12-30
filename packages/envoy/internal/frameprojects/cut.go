@@ -324,7 +324,7 @@ var errListEntry = errors.New("an entry of a list is no object")
 
 func (r Reader) keepOwnDelivery(kind string, payload map[string]json.RawMessage) (bool, error) {
 	shown := maps.Clone(payload)
-	changed, err := r.hideDeliveries(kind, payload)
+	changed, err := HideDeliveries(kind, payload, func(session, _ string) bool { return session != "" && session == r.Session })
 	if err != nil || !changed {
 		return false, err
 	}
@@ -335,19 +335,22 @@ func (r Reader) keepOwnDelivery(kind string, payload map[string]json.RawMessage)
 	return true, nil
 }
 
-func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) (bool, error) {
+// HideDeliveries takes out of the payload of a comment's or a message's event which sessions its deliveries reached, what a
+// delivery says of its session, and whom it was kept from, and reports whether that changed payload. It leaves in what sees
+// answers for: a delivery's session and target, or a session that the post was kept from with no target.
+func HideDeliveries(kind string, payload map[string]json.RawMessage, sees func(session, target string) bool) (bool, error) {
 	switch {
 	case kind == "message.delivery" || kind == messageAccepted || kind == "message.withdrawn":
-		return r.hideDelivery(payload, `""`), nil
+		return hideDelivery(payload, `""`, sees), nil
 	case kind == "comment.delivery":
-		return r.hideDelivery(payload, `null`), nil
+		return hideDelivery(payload, `null`, sees), nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
 	changed := false
 	for _, member := range [...]string{"suppressed_route_session_id", "suppressed_route"} {
 		session, addressed := strings.CutPrefix(roleframe.JSONText(payload[member]), "session:")
-		if session != "" && session != r.Session && (addressed || member != "suppressed_route") {
+		if session != "" && !sees(session, "") && (addressed || member != "suppressed_route") {
 			delete(payload, member)
 			changed = true
 		}
@@ -357,7 +360,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if err := json.Unmarshal(raw, &authors); err != nil {
 			return false, err
 		}
-		kept := slices.DeleteFunc(authors, func(session string) bool { return session != r.Session })
+		kept := slices.DeleteFunc(authors, func(session string) bool { return !sees(session, "") })
 		if len(kept) != len(authors) {
 			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
@@ -367,17 +370,17 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	if strings.HasPrefix(kind, "message.") {
 		none = `""`
 	}
-	deliveriesHidden, err := r.hideEach(payload, "deliveries", none, func(map[string]json.RawMessage) bool { return true })
+	deliveriesHidden, err := hideEach(payload, "deliveries", none, sees, func(map[string]json.RawMessage) bool { return true })
 	if err != nil {
 		return false, err
 	}
-	mentionsHidden, err := r.hideEach(payload, "mentions", `null`, func(mention map[string]json.RawMessage) bool {
+	mentionsHidden, err := hideEach(payload, "mentions", `null`, sees, func(mention map[string]json.RawMessage) bool {
 		return strings.HasPrefix(roleframe.JSONText(mention["target"]), "role:")
 	})
 	return changed || deliveriesHidden || mentionsHidden, err
 }
 
-func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string, holds func(map[string]json.RawMessage) bool) (bool, error) {
+func hideEach(payload map[string]json.RawMessage, field, none string, sees func(session, target string) bool, holds func(map[string]json.RawMessage) bool) (bool, error) {
 	raw := payload[field]
 	if raw == nil {
 		return false, nil
@@ -395,7 +398,7 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 		if entry == nil {
 			return false, errListEntry
 		}
-		if !holds(entry) || !r.hideDelivery(entry, none) {
+		if !holds(entry) || !hideDelivery(entry, none, sees) {
 			continue
 		}
 		if entries[index], err = contracts.EncodeInStoredOrder(raw, entry); err != nil {
@@ -409,8 +412,8 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 	return changed, nil
 }
 
-func (r Reader) hideDelivery(delivery map[string]json.RawMessage, none string) bool {
-	if session := roleframe.JSONText(delivery["session_id"]); session != "" && session == r.Session {
+func hideDelivery(delivery map[string]json.RawMessage, none string, sees func(session, target string) bool) bool {
+	if sees(roleframe.JSONText(delivery["session_id"]), roleframe.JSONText(delivery["target"])) {
 		return false
 	}
 	changed := false

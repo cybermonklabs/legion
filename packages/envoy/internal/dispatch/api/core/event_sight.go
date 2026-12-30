@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 var projectOwnEvents = map[string]bool{
@@ -36,9 +38,12 @@ var followerEvents = map[string]bool{
 	"subscription.removed":          true,
 }
 
+const approvalFollowersKey = "approval_followers"
+
 var (
-	askSessionsMember     = []byte(`"ask_sessions"`)
-	suppressedRouteMember = []byte(`"suppressed_route_session_id"`)
+	approvalFollowersMember = []byte(`"` + approvalFollowersKey + `"`)
+	askSessionsMember       = []byte(`"ask_sessions"`)
+	suppressedRouteMember   = []byte(`"suppressed_route_session_id"`)
 )
 
 var errEventPayloadNotJSON = errors.New("the payload is no JSON text")
@@ -174,7 +179,11 @@ func (names *eventNames) add(event model.Event) error {
 	if err != nil {
 		return err
 	}
-	names.holders = append(names.holders, holders...)
+	reached, err := deliverySessions(event.Type, payload)
+	if err != nil {
+		return err
+	}
+	names.holders = append(append(names.holders, holders...), reached...)
 	followers, err := eventFollowersOf(event.Type, payload)
 	if err != nil {
 		return err
@@ -239,6 +248,52 @@ func eventHolders(kind string, payload json.RawMessage) ([]string, error) {
 		sessions = append(sessions, holder.Session)
 	}
 	return slices.DeleteFunc(sessions, func(session string) bool { return session == "" }), nil
+}
+
+var postEvents = []string{"comment.", "suggestion.", "message."}
+
+func deliverySessions(kind string, payload json.RawMessage) ([]string, error) {
+	ofPost := slices.ContainsFunc(postEvents, func(prefix string) bool { return strings.HasPrefix(kind, prefix) })
+	if !ofPost && !bytes.Contains(payload, approvalFollowersMember) {
+		return nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return nil, err
+	}
+	var sessions []string
+	_, err := hideDeliverySessions(kind, fields, func(session string) bool {
+		sessions = append(sessions, session)
+		return true
+	})
+	return sessions, err
+}
+
+func hideDeliverySessions(kind string, fields map[string]json.RawMessage, sees func(session string) bool) (bool, error) {
+	changed, err := frameprojects.HideDeliveries(kind, fields, func(session, target string) bool {
+		if addressed, named := strings.CutPrefix(target, "session:"); named && session == "" {
+			session = addressed
+		}
+		return session == "" || sees(session)
+	})
+	if err != nil {
+		return false, err
+	}
+	raw, present := fields[approvalFollowersKey]
+	if !present {
+		return changed, nil
+	}
+	var followers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &followers); err != nil {
+		return false, err
+	}
+	count := len(followers)
+	maps.DeleteFunc(followers, func(session string, _ json.RawMessage) bool { return !sees(session) })
+	if len(followers) == count {
+		return changed, nil
+	}
+	fields[approvalFollowersKey], err = json.Marshal(followers)
+	return true, err
 }
 
 func eventResults(kind string, payload json.RawMessage) ([]string, error) {
@@ -393,7 +448,7 @@ func (sight EventSight) projectFields(event model.Event, payload json.RawMessage
 	}
 	changed := false
 	for _, hide := range [...]func(model.Event, json.RawMessage, map[string]json.RawMessage) (bool, error){
-		sight.hideFollowers, sight.hideReplyQuote, sight.hideRecordedIssue, sight.hideHolders, sight.hidePullRequests,
+		sight.hideFollowers, sight.hideDeliveries, sight.hideReplyQuote, sight.hideRecordedIssue, sight.hideHolders, sight.hidePullRequests,
 		sight.hideCheckResults, sight.hidePriorities,
 	} {
 		hidden, err := hide(event, payload, fields)
@@ -440,6 +495,10 @@ func (sight EventSight) hideFollowers(event model.Event, payload json.RawMessage
 		changed = true
 	}
 	return changed, err
+}
+
+func (sight EventSight) hideDeliveries(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
+	return hideDeliverySessions(event.Type, fields, sight.seesAgent)
 }
 
 func (sight EventSight) findsFollower(event int64, ask, session string) bool {
