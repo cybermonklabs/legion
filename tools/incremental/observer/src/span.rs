@@ -103,8 +103,10 @@ pub enum Item {
     Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
-    /// The work named a path below the root by its whole path, so it knows where the root is.
-    Whole,
+    /// The work named a path below the root by its whole path, or asked for the current directory there, so it knows where
+    /// the root is. With the real path of the program that did it (`/proc/<thread>/exe`): a client can know what some
+    /// programs do with it ([`crate::Seen::knows_root`]).
+    Whole(String),
 }
 
 /// What is at the end of a path, with its content.
