@@ -68,6 +68,12 @@ type rhrRun struct {
 	puts                 []rhrPut
 }
 
+// The check's six negative controls are `-overlay` builds of the daemon package, handed to the script as `DRIVER`.
+// A daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication must fail mode `owed` at the done that follows the repaired stop.
+// The end control cuts both paths that queue an end's publication: `putClaim` in `internal/store/claims.go`, which queues one where a claim leaves its role, and the trigger function `issues_status_moves_claims_over`, which queues one in the store itself when the person's done marks the issue's claims over.
+// The trigger's current body is the `create or replace` in `internal/store/migrations/20261228174929_open_check_claims_over.up.sql`, so the overlay replaces that file; an overlay of the first body alone, in `20261225235304_claims_over.up.sql`, leaves the later body in place.
+// A control that cuts `putClaim` alone passes mode `owed`, since the trigger still queues the done's publication, so it proves nothing.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	fixtureenv.Live(t)
