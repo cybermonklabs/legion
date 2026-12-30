@@ -168,7 +168,16 @@ func TestAWriteOfADeliveryAndARunOfItsPullRequestDoNotDeadlock(t *testing.T) {
 		{name: "an attribution pass", hold: holdsRun, linked: true, write: func(ctx context.Context, _ *itemProtectionRig, pool *store.Pool) error {
 			moved, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100)
 			if err == nil && moved == 0 {
-				err = errors.New("the pass moved no row")
+				var state string
+				if readErr := pool.QueryRow(ctx, `select jsonb_pretty(jsonb_build_object(
+					'deliveries', (select jsonb_agg(to_jsonb(d)) from delivery_pull_requests d),
+					'heads', (select jsonb_agg(to_jsonb(h)) from pull_request_heads h),
+					'links', (select jsonb_agg(to_jsonb(l)) from issue_external_links l),
+					'projects', (select jsonb_agg(jsonb_build_object('key', p.key, 'repo', p.default_repo)) from projects p),
+					'ids', (select jsonb_agg(to_jsonb(i)) from project_repository_ids i)))`).Scan(&state); readErr != nil {
+					return readErr
+				}
+				err = errors.New("the pass moved no row PROBE " + state)
 			}
 			return err
 		}},
