@@ -468,6 +468,33 @@ func (r *issueReconcileRig) receive(t *testing.T, event intake.DispatchIssue) {
 	r.settle(t, deliveredID(event))
 }
 
+// receiveStopNotice stores the notice Dispatch writes into the log of each open descendant of a parked
+// issue (stop.reached, by the parked issue at its status event bySeq), then hands it to the issue
+// worker as its notification. The worker's custody write holds the descendant at that event
+// (applyStopReached, HoldStopSeq), and only a todo after it clears the stop (record.TodoClearsHold).
+func (r *issueReconcileRig) receiveStopNotice(t *testing.T, key, by string, bySeq int64) {
+	t.Helper()
+	r.client.mu.Lock()
+	at := slices.IndexFunc(r.client.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		r.client.mu.Unlock()
+		t.Fatalf("the stand-in Dispatch shows no %s", key)
+	}
+	r.client.listed[at].LastSeq++
+	seq := r.client.listed[at].LastSeq
+	if r.client.logs == nil {
+		r.client.logs = map[string][]json.RawMessage{}
+	}
+	r.client.logs[key] = append(r.client.logs[key], issueEvent(key, seq, intake.StopReachedEventType, aPerson,
+		map[string]any{"by": by, "by_seq": bySeq, "cause": "backlog"}))
+	r.client.mu.Unlock()
+	hint := intake.IssueHint{Issue: key, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
+	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {
+		t.Fatalf("the issue worker's reconcile of the stop notice %+v: %v", hint, err)
+	}
+	r.settle(t, fmt.Sprintf("stop-notice:%s:%d", key, seq))
+}
+
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -842,7 +869,11 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: child,
 				Status: "in_progress", Rank: "C", Parent: new(reconcileRunning), HandedOver: true, LastSeq: 1})
 			rig.client.mu.Unlock()
-			rig.receive(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+			parked := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
+			rig.receive(t, parked)
+			// Dispatch writes its notice of the root's stop into the open child's log; the worker holds the
+			// child at that event, so only a todo after it may clear the stop.
+			rig.receiveStopNotice(t, child, reconcileRunning, parked.Seq)
 			if key == child {
 				rig.receive(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }))
 			}
