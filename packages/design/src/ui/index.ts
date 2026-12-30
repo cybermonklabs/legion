@@ -34,7 +34,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { type BarSize, CONTROL_ROW } from "./control-size";
+export { type BarSize, CONTROL_GAP, CONTROL_ROW } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -170,7 +170,6 @@ export {
   type ToolbarButtonProps,
   type ToolbarButtonTone,
   ToolbarGlyph,
-  type ToolbarGlyphCount,
   type ToolbarGlyphValue,
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";

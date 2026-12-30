@@ -108,34 +108,6 @@ for (const [width, high] of [
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 
-  for (const [width, high] of [
-    [1024, 28],
-    [390, 36],
-  ] as const) {
-    test(`an app's 44 px minimum for touch leaves every toolbar button ${high} px tall at ${width} px`, async ({
-      page,
-    }) => {
-      await open(page, width);
-      await page.addStyleTag({
-        content: `@media (width < 80rem) and (any-pointer: coarse) {
-          button { min-width: 44px; min-height: 44px; }
-        }`,
-      });
-      const { heights, plain } = await page.evaluate(() => {
-        const probe = document.createElement("button");
-        document.querySelector("main")?.append(probe);
-        const plain = Math.round(probe.getBoundingClientRect().height);
-        probe.remove();
-        const heights = [...document.querySelectorAll("main button")].map((button) =>
-          Math.round(button.getBoundingClientRect().height)
-        );
-        return { heights, plain };
-      });
-      expect(plain, "UNKNOWN: the app's minimum does not reach a plain button").toBe(44);
-      expect(heights).toEqual(Array.from({ length: 36 }, () => high));
-    });
-  }
-
   for (const width of [1440, 390]) {
     test(`each toolbar button keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);

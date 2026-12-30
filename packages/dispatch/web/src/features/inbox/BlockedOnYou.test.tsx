@@ -88,10 +88,6 @@ test("a request whose time cannot be read still counts, and the control's age co
   expect(blockedOnYouText(needsYou([], [unreadable], "alice"))).toBe("Blocked on you: 1 item");
 });
 
-test("a thousand waiting items are named with a separator", () => {
-  expect(blockedOnYouText({ count: 1000, oldest: undefined })).toBe("Blocked on you: 1,000 items");
-});
-
 test("an expired credential request is neither counted nor the oldest", () => {
   const pending = {
     ...request("record-1", new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()),

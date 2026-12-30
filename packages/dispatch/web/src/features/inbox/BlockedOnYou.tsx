@@ -25,7 +25,7 @@ export interface NeedsYou {
 export function blockedOnYouText(needs: NeedsYou | undefined): string {
   if (needs === undefined) return "Blocked on you";
   const { count, oldest } = needs;
-  const items = `${count.toLocaleString("en-US")} ${count === 1 ? "item" : "items"}`;
+  const items = `${count} ${count === 1 ? "item" : "items"}`;
   return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
 }
 

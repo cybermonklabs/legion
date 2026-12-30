@@ -1,10 +1,10 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
-import { heldEnter } from "./held-enter";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
@@ -91,10 +91,7 @@ export function PressButton({
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (heldEnter(event)) event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >

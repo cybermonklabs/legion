@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 import { BAR_FACE, type BarSize, CHOSEN_EDGE } from "./control-size";
-import { heldEnter } from "./held-enter";
+import { pressOnce } from "./press-once";
 
 export interface Segment<Value extends string = string> {
   readonly count?: number;
@@ -43,10 +43,7 @@ export function SegmentedControl<Value extends string>({
       {...props}
       aria-label={label}
       className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
-      onKeyDown={(event) => {
-        onKeyDown?.(event);
-        if (heldEnter(event)) event.preventDefault();
-      }}
+      onKeyDown={pressOnce(onKeyDown)}
     >
       {parts.map((part) => {
         const chosen = part.value === value;

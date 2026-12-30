@@ -15,6 +15,8 @@ export const BAR_FACE: Readonly<Record<BarSize, string>> = {
 
 export const CHOSEN_EDGE = "forced-colors:border-3 forced-colors:border-[Highlight]";
 
-export const CONTROL_ROW = "flex flex-nowrap items-center gap-2 md:any-pointer-coarse:gap-4";
+export const CONTROL_GAP = "gap-2 md:any-pointer-coarse:gap-4";
+
+export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
 export const CHOICE = `${CONTROL_TARGET} inline-flex min-h-9 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-sm wrap-anywhere text-text md:min-h-7`;

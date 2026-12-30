@@ -24,10 +24,10 @@ import {
   ComboboxTrigger,
 } from "../ui/Combobox";
 import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
-import { heldEnter } from "../ui/held-enter";
 import { Icon } from "../ui/Icon";
 import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
+import { pressOnce } from "../ui/press-once";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import {
   type ActionValue,
@@ -433,9 +433,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
         className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE} hover:border-danger`}
         data-design-focus=""
         onClick={value.onRetry}
-        onKeyDown={(event) => {
-          if (heldEnter(event)) event.preventDefault();
-        }}
+        onKeyDown={pressOnce()}
         title={tooltips ? reason : undefined}
         type="button"
       >
@@ -456,9 +454,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
       }`}
       data-design-focus=""
       onClick={value.onToggle}
-      onKeyDown={(event) => {
-        if (heldEnter(event)) event.preventDefault();
-      }}
+      onKeyDown={pressOnce()}
       title={tooltips ? hint : undefined}
       type="button"
     >
