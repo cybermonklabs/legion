@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  The `envoy` skill no longer tells an agent to drop a message only because its `id` came before. If
-  the conversation does not show that the work was done, the agent first checks what was done, then does
-  only what is missing.
+  The `envoy` skill no longer tells an agent to drop a delivery whose `id` came before, or not to act
+  again on a comment or message that it has acted on. It still says which text is the newest.
 time: 2026-12-30T04:10:00Z
 custom:
   Issue: INFRA-8612
