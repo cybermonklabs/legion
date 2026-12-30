@@ -129,8 +129,8 @@ func (h *Hub) TurnStarted(turn, message string) {
 	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
 }
 
-// Message adds a message that went into the conversation, and who wrote it. The program does not send
-// it itself before the next start. A message that goes in again, for a new try, is added once.
+// Message adds a message that went into the conversation, and who wrote it, which is empty when the
+// launcher does not know. The program does not send the message itself before the next start. A message that goes in again, for a new try, is added once.
 func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -140,10 +140,16 @@ func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.told[message] = true
 	for _, block := range blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
-			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block,
-			Meta: metaOf(legionacp.KeyActingFor, actor),
+			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block, Meta: writtenBy(actor),
 		})
 	}
+}
+
+func writtenBy(actor string) acp.Meta {
+	if actor == "" {
+		return nil
+	}
+	return metaOf(legionacp.KeyActingFor, actor)
 }
 
 // TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did
@@ -167,7 +173,8 @@ func (h *Hub) ProgramState(state string, since time.Time) {
 	h.say(legionacp.ProgramState{SessionUpdate: legionacp.UpdateProgramState, State: state, Since: since.UTC()})
 }
 
-// Close adds the end of the session as the last line. Each connection closes when its client has it.
+// Close adds the end of the session as the last line. Each connection closes when its client has it, or
+// when the client takes nothing for a second.
 func (h *Hub) Close(reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

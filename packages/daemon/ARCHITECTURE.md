@@ -60,6 +60,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
   Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
   The lines are in unlinked files, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when it takes nothing for 30 seconds.
+  At the end of the run a client that still takes lines has 5 seconds for the rest, and one that takes nothing for a second loses its connection.
   The hub keeps the newest 128 MiB of them, on the disk with the role's journal.
   When that disk is full, it drops all but the newest quarter, and a line that still finds no room is lost and its number stays free: the agent goes on.
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.

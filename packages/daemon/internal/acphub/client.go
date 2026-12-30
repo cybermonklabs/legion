@@ -20,6 +20,7 @@ import (
 
 const (
 	takeTimeout = 30 * time.Second
+	takeStep    = time.Second
 	largestLine = 10 << 20
 	liveBytes   = 64 << 10
 	mostAnswers = 64
@@ -341,18 +342,27 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 }
 
 func (c *client) send(data []byte) error {
-	for len(data) > 0 {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(takeTimeout)); err != nil {
+	for idle := time.Duration(0); len(data) > 0; {
+		if err := c.conn.SetWriteDeadline(time.Now().Add(takeStep)); err != nil {
 			return err
 		}
 		written, err := c.conn.Write(data)
-		if err != nil && written == 0 {
-			return fmt.Errorf("it took nothing for %v: %w", takeTimeout, err)
-		}
 		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return err
 		}
-		data = data[written:]
+		if data = data[written:]; written > 0 {
+			idle = 0
+			continue
+		}
+		if idle += takeStep; idle >= takeTimeout || c.hub.ended() {
+			return fmt.Errorf("it took nothing for %v: %w", idle, err)
+		}
 	}
 	return nil
+}
+
+func (h *Hub) ended() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
 }

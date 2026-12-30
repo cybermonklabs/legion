@@ -105,7 +105,8 @@ func told(t *testing.T, params json.RawMessage) string {
 				Text string `json:"text"`
 			} `json:"content"`
 			Meta struct {
-				Turn string `json:"dev.theorem.legion/turn"`
+				Turn  string `json:"dev.theorem.legion/turn"`
+				Actor string `json:"dev.theorem.legion/actingFor"`
 			} `json:"_meta"`
 		} `json:"update"`
 	}
@@ -114,6 +115,9 @@ func told(t *testing.T, params json.RawMessage) string {
 	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
+		if update.Meta.Actor != "" {
+			return "in from " + update.Meta.Actor + ": " + update.Content.Text
+		}
 		return "in: " + update.Content.Text
 	case "agent_message_chunk":
 		return "out: " + update.Content.Text
@@ -341,7 +345,12 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		third := r.view("watch")
 		wantLines(t, third.earlier()[:3], "in: Do it.", "out: Done.", "in: Go on.")
 
-		killed := r.turn("m-3", "Go on again.").next().(launcherwire.TurnStarted).Turn
+		third.mu.Lock()
+		if again := strings.Join(third.lines, "\n"); !strings.Contains(again, "in from legion: A turn of yours was interrupted") {
+			t.Errorf("the client has the lines\n%s\nwant the launcher's own message with its writer", again)
+		}
+		third.mu.Unlock()
+		killed := r.running()
 		r.dies()
 		if lines := r.view("watch").earlier(); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, killed) }) {
 			t.Fatalf("the client has the lines\n%s\nwant none of the turn %s, whose start they do not have", strings.Join(lines, "\n"), killed)

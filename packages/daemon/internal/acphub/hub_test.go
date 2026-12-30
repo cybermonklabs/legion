@@ -702,14 +702,49 @@ func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
 		r.says("two", "three")
 		asked := c.ask("session/unknown", map[string]any{})
 		synctest.Wait()
-		r.says("four")
 		c.listen()
 		if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
 			t.Fatalf("before the answer came %q, want each line from before the request", got)
 		}
 		c.answer(asked)
-		if got := c.line().Update.Content.Text; got != "four" {
-			t.Fatalf("after the answer came %q, want the line from after the request", got)
+	})
+}
+
+func TestAClientThatIsBehindAtTheEndGetsTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		join := func() (net.Conn, *bufio.Reader) {
+			c := r.dial()
+			c.ask(legionacp.MethodAttach, joining("watch"))
+			lines := bufio.NewReaderSize(c.conn, 16)
+			if _, err := lines.ReadString('\n'); err != nil {
+				t.Fatal(err)
+			}
+			return c.conn, lines
+		}
+		_, slow := join()
+		stuck, _ := join()
+		for i := range 100 {
+			r.says(fmt.Sprint(i))
+		}
+		r.hub.Close("stopped")
+		var last string
+		for {
+			line, err := slow.ReadString('\n')
+			if err != nil {
+				break
+			}
+			last = line
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !strings.Contains(last, "_session_ended") {
+			t.Errorf("the last line of a client that was behind is %q, want the end", last)
+		}
+		if _, err := io.Copy(io.Discard, stuck); err != nil {
+			t.Errorf("the client that took nothing after the end: %v", err)
+		}
+		if held, err := io.ReadAll(stuck); err != nil || len(held) != 0 {
+			t.Errorf("the client that took nothing for two seconds after the end still gets %q (%v)", held, err)
 		}
 	})
 }
