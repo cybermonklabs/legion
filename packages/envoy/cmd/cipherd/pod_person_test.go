@@ -119,6 +119,11 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 		API: workerAPI, Audience: personPodAudience, Namespaces: []string{"engineering"},
 		NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
 		LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+		Protection: []podperson.ProtectionPin{
+			{Policy: podperson.ResourcePin{Name: "launch", UID: "launch-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "launch-binding", UID: "launch-binding-uid", Generation: 2}},
+			{Policy: podperson.ResourcePin{Name: "session", UID: "session-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "session-binding", UID: "session-binding-uid", Generation: 2}},
+			{Policy: podperson.ResourcePin{Name: "streams", UID: "streams-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "streams-binding", UID: "streams-binding-uid", Generation: 2}},
+		},
 	}})
 	if err != nil {
 		t.Fatal(err)
