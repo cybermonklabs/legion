@@ -144,3 +144,8 @@ func controllerRuleFaults(routes []core.ApiRoute) []string {
 	}
 	return faults
 }
+
+func namesControllerRule(p core.Policy) bool {
+	return callerRuleAlternative(p.Caller) == core.ControllerRuleForAPI ||
+		slices.ContainsFunc(p.Authorities, func(rule core.AuthorityRuleForAPI) bool { return rule.Alternative == core.ControllerRuleForAPI })
+}
