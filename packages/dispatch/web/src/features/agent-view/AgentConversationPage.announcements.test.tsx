@@ -360,6 +360,33 @@ test("a question that waits for the person is said once when it appears, and its
   expect(heard()).toEqual([QUESTION]);
 });
 
+test("an older plugin's ask call, which has no kind, is said when the page draws it as a question", async () => {
+  await liveView();
+  const heard = listen();
+  live({
+    kind: "message",
+    message: {
+      at: 2_000,
+      id: "m-ask-old",
+      parts: [
+        {
+          argsText: JSON.stringify({
+            html: '<form><label>Which file first? <input name="file" /></label></form>',
+          }),
+          toolCallId: "ask-old",
+          toolName: "ask",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+    },
+    seq: 2,
+    v: 1,
+  });
+  await screen.findByText("Question from the agent");
+  expect(heard()).toEqual([QUESTION]);
+});
+
 test("the first load says nothing for the plan, the ended subagents, the running turn and the waiting question it finds, and a later change is still said", async () => {
   renderViews();
   const heard = listen();

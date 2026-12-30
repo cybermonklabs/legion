@@ -118,7 +118,7 @@ import {
 } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
+import { askQuestionOf } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
@@ -147,13 +147,11 @@ const ToolCall = ({
 }: ToolCallMessagePartProps & Pick<ToolThreadPart, "title" | "images">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const replies = useContext(ThreadTakesReplies);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
+  const streaming = useAuiState((state) => state.message.status?.type === "running");
+  const answered = result !== undefined;
   const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
+    () => askQuestionOf(toolName, argsText, answered, streaming),
+    [toolName, argsText, answered, streaming]
   );
   const failed = isError === true;
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);

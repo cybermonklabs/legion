@@ -10,6 +10,7 @@ import { firstWords } from "./ActivityPills";
 import { currentEntry } from "./activity";
 import type { AgentConversation } from "./conversation";
 import { useLiveViews } from "./live-views";
+import { askQuestionOf } from "./native-question";
 import type { AgentStreamStatus } from "./useAgentStream";
 
 export const ANNOUNCE_GAP_MS = 1_500;
@@ -51,12 +52,16 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
     message.role !== "assistant" || historyMessages?.has(message.id) === true
       ? []
       : message.parts.flatMap((part) => {
-          if (part.type !== "tool-call" || readAgentStreamToolKind(part.kind) !== "question") {
-            return [];
+          if (part.type !== "tool-call") return [];
+          const answered = results[part.toolCallId] !== undefined;
+          if (readAgentStreamToolKind(part.kind) !== "question") {
+            const streaming = message.streaming === true;
+            const drawn = askQuestionOf(part.toolName, part.argsText, answered, streaming);
+            return drawn === undefined ? [] : [part.toolCallId];
           }
           const status = readAgentStreamToolStatus(part.status) ?? "in_progress";
           const waits = status === "pending" || status === "in_progress";
-          return waits && results[part.toolCallId] === undefined ? [part.toolCallId] : [];
+          return waits && !answered ? [part.toolCallId] : [];
         })
   );
 }
