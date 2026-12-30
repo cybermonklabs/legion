@@ -68,10 +68,16 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	if err := os.WriteFile(role, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, home := range map[string]string{
+	homes := map[string]string{
 		"claude-code": "CLAUDE_CONFIG_DIR=" + filepath.Join(state, "claude"),
 		"codex":       "CODEX_HOME=" + filepath.Join(state, "codex"),
-	} {
+	}
+	offered := newRig(t).hello.AgentPrograms
+	if len(offered) != len(homes) {
+		t.Errorf("the hello names the agent programs %q, and this test starts %d", offered, len(homes))
+	}
+	for _, name := range offered {
+		home := homes[name]
 		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
 			Program: name, Role: "tester", RoleTextFile: role,
 		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir)

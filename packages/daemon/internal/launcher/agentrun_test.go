@@ -1,20 +1,11 @@
 package launcher
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
-
-func TestTheLauncherSaysWhichAgentProgramsItRunsItself(t *testing.T) {
-	t.Parallel()
-	hello := newRig(t).hello
-	if want := []string{"claude-code", "codex"}; !slices.Equal(hello.AgentPrograms, want) {
-		t.Errorf("the hello names the agent programs %q, want %q", hello.AgentPrograms, want)
-	}
-}
 
 func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	t.Parallel()

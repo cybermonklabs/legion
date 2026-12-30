@@ -19,6 +19,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -77,12 +78,20 @@ type pod struct {
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
 	t.Helper()
+	p := newPod(t, dispatch, func(*hub) {})
+	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+	return p
+}
+
+// newPod does not wait for the agent to be registered.
+func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
+	change(p.hub)
 	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
-	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
 	return p
 }
 
@@ -240,6 +249,23 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	slices.Sort(saved)
 	slices.Sort(p.sent)
 	require.Equal(t, p.sent, saved)
+}
+
+func TestAnAgentWithoutSteeringIsNotListed(t *testing.T) {
+	p := newPod(t, http.NotFoundHandler(), func(h *hub) { h.noSteering = true })
+	testwait.Eventually(t, "the program to try three times", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.greeted > 2
+	})
+	require.Empty(t, p.registered(t).SessionID, "the agent is listed as one that gets messages")
+	p.killProgram(t)
+	said := strings.Count(p.program.Output.String(), acpclient.ErrNoSteering.Error())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, []int{p.greeted - 1, p.greeted}, said, "the log says why once for each connection")
+	require.Empty(t, p.joins)
+	require.Zero(t, p.turns)
 }
 
 func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
