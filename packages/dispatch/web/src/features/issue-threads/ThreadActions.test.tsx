@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -22,6 +23,7 @@ import type {
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
@@ -273,7 +275,9 @@ function drawPane(client: DispatchQueryClient) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <PaneWithActions thread={PANE_THREAD} />
+        <main tabIndex={-1}>
+          <PaneWithActions thread={PANE_THREAD} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -328,6 +332,141 @@ test("a read that shows what a stopped Accept left open takes its line away, and
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(turn).toHaveFocus();
 });
+
+const paneFocus = () => {
+  const focused = document.activeElement;
+  return {
+    control: focused?.getAttribute("aria-label") ?? focused?.textContent ?? "",
+    inPane: focused?.closest("[data-inbox-thread]") !== null,
+  };
+};
+
+test("Enter on an Accept that is refused leaves the focus in the thread, and a second Enter decides nothing", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: REJECTED });
+  const accept = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    const pressed = await screen.findByRole("button", { name: "Accept suggestion" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent(DECIDED_WORDS);
+    await act(afterFrameAndTasks);
+    expect(pressed.isConnected).toBe(false);
+    expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+    await user.keyboard("{Enter}");
+    expect(accept).toHaveBeenCalledTimes(1);
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test("Enter on the Retry of a failed Resolve leaves the focus in the thread when it lands", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const resolved = { ...ROOT, resolved: true };
+  const read = spyOn(api, "getComment").mockResolvedValue(READ);
+  const resolve = spyOn(api, "resolveComment").mockRejectedValueOnce(
+    new ApiError(409, { error: "The comment changed." })
+  );
+  resolve.mockImplementation(async () => {
+    read.mockResolvedValue({ ...READ, comment: resolved });
+    return resolved;
+  });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Reopen" });
+    await act(afterFrameAndTasks);
+    expect(retry.isConnected).toBe(false);
+    expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test("Enter on Resolve puts the focus on the Reopen that takes its place", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const resolved = { ...ROOT, resolved: true };
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: resolved });
+  spyOn(api, "resolveComment").mockResolvedValue(resolved);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    const pressed = await screen.findByRole("button", { name: "Resolve" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    const reopen = await screen.findByRole("button", { name: "Reopen" });
+    await act(afterFrameAndTasks);
+    expect(reopen).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test("a refused Accept whose next read fails keeps the thread, its warning and the reply being written", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  drawPane(client);
+  const accept = await screen.findByRole("button", { name: "Accept suggestion" });
+  const reply = screen.getByRole("textbox", { name: "Reply" });
+  await user.click(accept);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await act(afterFrameAndTasks);
+  expect(screen.queryByText("Could not load this thread.")).toBeNull();
+  expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
+  expect(reply).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+  const failed = "Could not refresh this thread. Showing what was last loaded.";
+  expect(screen.getByText(failed)).toBeVisible();
+  read.mockResolvedValue({ ...READ, comment: REJECTED });
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByText(failed)).toBeNull());
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(reply.isConnected).toBe(true);
+});
+
+test.each(["Pin", "Retry"])(
+  "another person closes and reopens the issue while the focus is on %s: the focus stays in the thread",
+  async (name) => {
+    const user = userEvent.setup();
+    const client = seeded(ROOT, { closed_at: null });
+    spyOn(api, "getComment").mockResolvedValue(READ);
+    spyOn(api, "resolveComment").mockRejectedValue(
+      new ApiError(409, { error: "The comment changed." })
+    );
+    const issueRead = (closed_at: string | null) =>
+      act(() => {
+        client.setQueryData(issueQuery(ISSUE).queryKey, { closed_at } as IssueDetails);
+      });
+    drawPane(client);
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    await screen.findByRole("button", { name: "Retry" });
+    const pin = screen.getByRole("button", { name: "Pin" });
+    const turn = pin.closest<HTMLElement>("[data-inbox-thread-turn]");
+    act(() => screen.getByRole("button", { name }).focus());
+    issueRead("2026-12-30T11:00:00Z");
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    const kept = name === "Pin" ? pin : turn;
+    expect(kept).toHaveFocus();
+    issueRead(null);
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeVisible();
+    expect(kept).toHaveFocus();
+  }
+);
 
 test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
   const client = seeded(ANCHORED, { closed_at: null });
