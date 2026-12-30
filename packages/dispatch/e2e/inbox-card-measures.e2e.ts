@@ -5,15 +5,18 @@
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
  *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
- *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height and
- *  the link under them over 40 px; the question keeps at least half the card's width at each width the two layouts
- *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
- *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
- *  landed.
- *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
- *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
- *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
- *  On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px strip. */
+ *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height
+ *  and the link under them over 40 px; a title of 160 characters keeps at least half the head, over one line of
+ *  controls, in the reading pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside a
+ *  title that leaves it the room, with no owner and with no priority too; the question keeps at least half the card's
+ *  width at each width the two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its
+ *  first drawing and the settled one, after a load and a reload, also when the decision block's own wording answers
+ *  after the document's own text has landed.
+ *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main
+ *  807a53ea179 on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an
+ *  approval request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d,
+ *  2026-12-30). On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px
+ *  strip. */
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createAsk,
@@ -27,9 +30,11 @@ import {
 import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { indexedBlockAsk } from "./editor";
+import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
@@ -563,6 +568,7 @@ for (const { link, reach, where, windows } of [
 
 const LONG_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
+const SHORT_TITLE = "Lease mirror";
 
 interface TitledItem extends Item {
   readonly assigns: boolean;
@@ -685,8 +691,177 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
   });
 }
 
+interface TitledHead {
+  readonly controlsUnderTitle: boolean;
+  readonly head: number;
+  readonly kindName: string;
+  readonly kindTooltip: string | null;
+  readonly kindWord: boolean;
+  readonly room: number;
+  readonly title: number;
+  readonly titleLines: number;
+  readonly wordNeeds: number;
+}
+
+function readTitledHead(card: Locator): Promise<TitledHead> {
+  return card.evaluate((frame) => {
+    const part = (selector: string): HTMLElement => {
+      const found = frame.querySelector<HTMLElement>(`[data-ask-card-head] ${selector}`);
+      if (found === null) throw new Error(`the head draws no ${selector}`);
+      return found;
+    };
+    const box = (node: Element) => node.getBoundingClientRect();
+    const title = part("[data-card-issue-title]");
+    const head = title.closest("[data-pane-head-line]") ?? title.closest("[data-ask-card-head]");
+    if (head === null) throw new Error("the title stands in no head");
+    const kind = part("[data-ask-kind]");
+    const word = part("[data-ask-kind-word]");
+    const controls = part("[data-ask-head-controls]");
+    const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
+      control.checkVisibility()
+    );
+    const words = document.createRange();
+    words.selectNodeContents(word);
+    const wordNeeds =
+      words.getBoundingClientRect().width + Number.parseFloat(getComputedStyle(kind).columnGap);
+    const kindWord = box(word).width > 1.5;
+    const titleBox = box(title);
+    return {
+      controlsUnderTitle: drawn.every((control) => box(control).top >= titleBox.bottom),
+      head: box(head).width,
+      kindName: word.textContent ?? "",
+      kindTooltip: kind.getAttribute("title"),
+      kindWord,
+      room: titleBox.width + (kindWord ? wordNeeds : 0),
+      title: titleBox.width,
+      titleLines: Math.round(
+        titleBox.height / Number.parseFloat(getComputedStyle(title).lineHeight)
+      ),
+      wordNeeds,
+    };
+  });
+}
+
+function expectTitledHead(
+  read: TitledHead,
+  line: ControlsLine,
+  { assigns, at: item }: TitledItem,
+  {
+    assign,
+    at,
+    controlLines,
+    numbers,
+  }: { assign: string; at: string; controlLines: number; numbers: Record<string, number> }
+): void {
+  const where = `${at}, ${item}`;
+  const half = read.head / 2;
+  numbers[`head ${where}`] = Math.round(read.head);
+  numbers[`title ${where}`] = Math.round(read.title);
+  numbers[`percent ${where}`] = Math.round((100 * read.title) / read.head);
+  expect
+    .soft(Math.round(read.title), `${where}: the title against half the head`)
+    .toBeGreaterThanOrEqual(Math.floor(half));
+  expect
+    .soft(
+      {
+        assign: line.assign,
+        clear: line.clear,
+        controlLines: line.lines,
+        controlsUnderTitle: read.controlsUnderTitle,
+        titleLines: read.titleLines,
+      },
+      `${where}: the title's one line, the controls' lines under it, and where Assign to me stands`
+    )
+    .toEqual({
+      assign: assigns ? [assign] : [],
+      clear: true,
+      controlLines,
+      controlsUnderTitle: true,
+      titleLines: 1,
+    });
+  const spare = read.room - read.wordNeeds - half;
+  if (Math.abs(spare) > 1) {
+    expect
+      .soft(read.kindWord, `${where}: the kind's word is drawn where half the head stays free`)
+      .toBe(spare > 0);
+  }
+  if (!read.kindWord) {
+    expect.soft(read.kindTooltip, `${where}: the glyph's tooltip`).toBe(read.kindName);
+  }
+}
+
+const TITLE_WIDTHS = [1024, 1146, 1440, 1920, 2560] as const;
+
+// SLOW(>=2s): ten items seeded, each opened once and read at five widths.
+test("a long title keeps at least half the head, with every control on one line under it, in the reading pane from 1024 to 2560 px", async ({
+  page,
+}, testInfo) => {
+  const items = await seedLongTitles();
+  const numbers: Record<string, number> = {};
+  try {
+    for (const item of items) {
+      const card = await openItem(page, item, "/?assignee=everyone");
+      for (const width of TITLE_WIDTHS) {
+        await page.setViewportSize({ height: 900, width });
+        await frames(page, 4);
+        const assign = item.dismisses && width === 1024 ? "More" : "head";
+        const read = await readTitledHead(card);
+        const line = await readControlsLine(card);
+        const at = `${width} px`;
+        expectTitledHead(read, line, item, { assign, at, controlLines: 1, numbers });
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "title");
+  }
+});
+
+// SLOW(>=2s): twelve items seeded and read in the drawer at three widths.
+test("in the drawer a long title keeps at least half the head and its kind is a named glyph, a short title keeps the kind's word, and Assign to me stands in More", async ({
+  page,
+}, testInfo) => {
+  const items = (await seedLongTitles()).filter(
+    ({ assigns, dismisses, snoozes }) => assigns || !dismisses || !snoozes
+  );
+  const short = await seedTitled(SHORT_TITLE, { owned: false, priority: 1, urgency: "high" });
+  const numbers: Record<string, number> = {};
+  await page.addInitScript(() =>
+    window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+  );
+  try {
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/agents");
+      await openInboxDrawer(page);
+      const cardOf = async (item: TitledItem) => {
+        const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
+        await card.scrollIntoViewIfNeeded();
+        await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
+        await frames(page, 4);
+        return card;
+      };
+      for (const item of items) {
+        const card = await cardOf(item);
+        const read = await readTitledHead(card);
+        const at = `the drawer at ${width} px`;
+        const line = await readControlsLine(card);
+        const controlLines = width === 390 && item.dismisses && item.snoozes ? 2 : 1;
+        expectTitledHead(read, line, item, { assign: "More", at, controlLines, numbers });
+      }
+      for (const item of short) {
+        const card = await cardOf(item);
+        const at = `the drawer at ${width} px, ${item.at} with a short title`;
+        await expect.soft(card.locator("[data-card-issue-title]"), at).toHaveText(SHORT_TITLE);
+        expect.soft((await readTitledHead(card)).kindWord, `${at}: the kind's word`).toBe(true);
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "drawer");
+  }
+});
+
 // SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
-test("in an issue's Threads tab the controls of an unowned question's head stand clear of each other on one line with Pin, and Assign to me among them only where it fits", async ({
+test("in an issue's Threads tab the controls of an unowned question's head stand clear of each other on one line with Pin, Assign to me among them only where it fits, and the kind keeps its word", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -710,6 +885,8 @@ test("in an issue's Threads tab the controls of an unowned question's head stand
         expect
           .soft({ assigns, clear, lines }, `${at}: the head's line of ${names.join(", ")}`)
           .toEqual({ assigns: [assign], clear: true, lines: 1 });
+        const word = await card.locator("[data-ask-kind-word]").boundingBox();
+        expect.soft(word?.width ?? 0, `${at}: the kind's word`).toBeGreaterThan(1.5);
       }
     } finally {
       await context.close();
