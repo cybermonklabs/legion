@@ -83,8 +83,16 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	case goingtools.CreatePlain:
 		shown.Item = change.project
 		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
-		if made["assignee"] == nil {
-			made["assignee"] = lookups.Person.ID
+		named, err := json.Marshal(made["assignee"])
+		if err != nil {
+			return Observation{}, err
+		}
+		if string(named) == "null" {
+			person, err := json.Marshal(lookups.Person.ID)
+			if err != nil {
+				return Observation{}, err
+			}
+			made["assignee"] = json.RawMessage(person)
 		}
 		after = made
 	case goingtools.Link:
