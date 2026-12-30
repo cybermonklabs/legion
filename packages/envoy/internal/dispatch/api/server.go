@@ -2261,8 +2261,7 @@ func actScopes(credential *model.Credential) []string {
 // notes that session on the request's access-log line, so call it only where its answer becomes
 // the request's actor: a probe whose answer may be discarded calls resolveBearerSession, which
 // decides alone and notes nothing, and notes the session it returns on the branch that proceeds
-// as it. A caller gate before the keyed layer notes nothing (resolveRecordedActor,
-// resolveRequestWriter): the handler notes the session when it runs.
+// as it.
 func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.resolveBearerSession(r, authenticated, supplied)
 	if err == nil {
