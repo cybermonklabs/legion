@@ -204,11 +204,11 @@ class WorkflowTest(unittest.TestCase):
         import yaml
         workflows = SCRIPT.parents[1] / 'workflows'
         jobs = yaml.safe_load((workflows / 'ci.yaml').read_text())['jobs']
-        self.assertEqual(jobs['ci']['permissions'], {'contents': 'read', 'actions': 'read'})
+        self.assertEqual(jobs['ci']['permissions'], {'contents': 'read', 'id-token': 'write', 'actions': 'read'})
         self.assertNotIn('permissions', jobs['package-part'])
         self.assertNotIn('permissions', jobs['prepare-packages'])
         full = yaml.safe_load((workflows / 'ci-full.yaml').read_text())['jobs']
-        self.assertEqual(full['larger']['permissions'], {'contents': 'read', 'actions': 'read'})
+        self.assertEqual(full['larger']['permissions'], {'contents': 'read', 'id-token': 'write', 'actions': 'read'})
         steps = [step for step in jobs['ci']['steps'] if step.get('name') == 'Check earlier attempts of this run for failed tests']
         self.assertEqual(len(steps), 1)
         self.assertIn("github.run_attempt != '1'", steps[0]['if'])

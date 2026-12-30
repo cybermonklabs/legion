@@ -12,10 +12,6 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ArtifactKindForTest = artifactKind
-
-const AskOwnerForTransitionQueryForTest = askOwnerForTransitionQuery
-
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
 
 const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
@@ -120,13 +116,7 @@ func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenAppr
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }
 
-func NewThreadPageForTest(f ThreadPageFieldsForTest) *ThreadPage {
-	return &ThreadPage{limit: f.Limit}
-}
-
 const NoRequirementsGapForTest = NoRequirementsGap
-
-var NoSetterRecordedForTest = NoSetterRecorded
 
 var OneFileOfEachKindForTest = oneFileOfEachKind
 
@@ -162,19 +152,11 @@ const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
 type ProjectResolverForTest = ProjectResolver
 
-func PutChangesNothingForTest[T any](sent, current T, setter PutSetter, caller string) bool {
-	return PutChangesNothing[T](sent, current, setter, caller)
-}
-
-type PutSetterForTest = PutSetter
-
-var QueueLocalSettingForTest = QueueLocalSetting
+var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
 var ReadJSONBodyForTest = ReadJSONBody
-
-var ReaderArtifactAsksQueryOpenForTest = readerArtifactAsksQueryOpen
 
 type ReasoningEndForTest = ReasoningEnd
 
@@ -183,6 +165,8 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 var RelatedRecordRetryableForTest = relatedRecordRetryable
 
 func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
+
+const ReplyChainQueryForTest = ReplyChainQuery
 
 var RequestSessionForTest = RequestSession
 
@@ -210,14 +194,13 @@ const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeo
 
 const ServerTransactionBoundForTest = ServerTransactionBound
 
-var SetByForTest = SetBy
-
 var SocketRouteForTest = SocketRoute
 
-type ThreadPageFieldsForTest struct {
-	Limit int
-}
+type StatusChangeRefusalForTest = StatusChangeRefusal
 
+const TestHookTimeoutForTest = testHookTimeout
+
+type TestHookWaitForTest = TestHookWait
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
@@ -228,10 +211,10 @@ var V2BodyArmForTest = V2BodyArm
 
 func V2BodyForTest[T any](r *http.Request) T { return V2Body[T](r) }
 
-func V2QueryForTest[T any](r *http.Request) T { return V2Query[T](r) }
-
 func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
 var V2UploadForTest = v2Upload
+
+var ArtifactKindForTest = artifactKind

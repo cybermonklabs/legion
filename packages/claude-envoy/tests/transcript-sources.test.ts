@@ -3,9 +3,11 @@ import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
+import pane from "../../contracts/fixtures/claude-pane/argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   readSessionHandoff,
@@ -50,6 +52,7 @@ interface ClaudeRecording {
 
 interface Launch {
   readonly argv?: readonly string[]
+  readonly bridged?: string
   readonly pluginData?: string
   readonly pod?: string
 }
@@ -63,7 +66,7 @@ async function claudeHome(name: string) {
 
   const begin = async (
     start: ClaudeStart,
-    { argv, pluginData = join(home, "data"), pod }: Launch = {},
+    { argv, bridged, pluginData = join(home, "data"), pod }: Launch = {},
   ): Promise<void> => {
     const transcript = transcriptOf(start.session_id)
     const rows = transcripts[start.session_id] ?? []
@@ -80,6 +83,7 @@ async function claudeHome(name: string) {
       {
         ...env,
         CLAUDE_PLUGIN_DATA: pluginData,
+        ...(bridged === undefined ? {} : { [pane.bridgeSessionVariable]: bridged }),
         ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       },
       argv,
@@ -136,6 +140,26 @@ test.each(["2.1.311", "2.1.358"])(
     await expectStated(await serve(branch.session_id), branch.session_id, chain)
   },
 )
+
+test("the session that Legion's bridge started is known, and one that its agent starts there is not", async () => {
+  const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first, other] = starts
+  const statedOf = (session: string) =>
+    statedSources(readKeptSourcesSync(transcriptOf(session)), session)
+  const own = { argv: pane.fresh.slice(1), bridged: first.session_id }
+
+  await begin(first, own)
+  expect(statedOf(first.session_id)).toEqual(NONE)
+  expect(existsSync(transcriptOf(first.session_id).replace(/\.jsonl$/, pane.sourcesSuffix))).toBe(
+    true,
+  )
+
+  await begin({ ...first, source: "resume" }, { ...own, argv: pane.resumed.slice(1) })
+  expect(statedOf(first.session_id)).toEqual(NONE)
+
+  await begin({ ...other, rows: 0, source: "startup" }, own)
+  expect(statedOf(other.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+})
 
 test("a Claude Code fork whose parent nothing names, or whose parent this plugin did not see begin, cannot tell", async () => {
   const { begin, serve, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
@@ -459,6 +483,7 @@ async function claudePlace(place: ClaudePlace): Promise<TranscriptSources> {
       claudeSources({
         claudeSession: session,
         configDir,
+        inPane: false,
         kept,
         launch: () => launch,
         previous: servedAs(session === NEW ? place.served : undefined),
@@ -501,6 +526,7 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
       configDir: config,
       kept: undefined,
       launch: () => ({ line }),
+      inPane: false,
       previous: { kind: "nothing" },
       readUntil: Number.POSITIVE_INFINITY,
       source,
@@ -663,8 +689,10 @@ test("the server searches for a list until the transcript stands beside it, and 
   expect(server(NEW, NEW)).toEqual(NONE)
 
   await keep(two, false, [OTHER])
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(two, [OWN_ROW])
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   await writeRows(three, [OWN_ROW])
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
@@ -683,6 +711,7 @@ test("a row of a cloud session counts in a file that took the transcript's place
   await rename(`${transcript}.new`, transcript)
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await rm(transcript)
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(transcript, [OWN_ROW])
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
@@ -737,6 +766,7 @@ test.each<[string, string, ServedBefore, readonly string[], readonly object[], r
       claudeSources({
         claudeSession: NEW,
         configDir,
+        inPane: false,
         kept: undefined,
         launch: () => claude(...options),
         previous,
@@ -760,6 +790,7 @@ test("a transcript that moved to another folder is read beside its new place, an
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
+  await nextTurn()
   expect(served(first.session_id, first.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeFile(there, await readFile(moved, "utf8"))
   expect(claudeTranscriptSources(config)(first.session_id, first.session_id)).toEqual(
@@ -898,6 +929,55 @@ test.each(["complete", "incomplete"] as const)(
   },
 )
 
+test("an equal start syncs an entry that another hook has not made durable yet", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  const entry = keptOf(transcript)
+  const syncing = Promise.withResolvers<void>()
+  const secondSyncing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let syncs = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await realOpen(...args)
+    if (args[0] !== entry) return handle
+    const datasync = handle.datasync.bind(handle)
+    handle.datasync = async () => {
+      syncs += 1
+      if (syncs === 1) syncing.resolve()
+      else secondSyncing.resolve()
+      await release.promise
+      await datasync()
+    }
+    return handle
+  })
+  const start = () =>
+    keepTranscriptSources({
+      session: "one",
+      sources: async () => ({ complete: true, sessions: [] }),
+      transcript,
+    })
+  const first = start()
+  let second: Promise<void> | undefined
+  try {
+    await settled("the first hook to append its entry and reach datasync", syncing.promise)
+    second = start().then(() => writeRows(transcript, [OWN_ROW]))
+    await settled(
+      "the equal hook to reach datasync or return",
+      Promise.race([secondSyncing.promise, second]),
+    )
+    expect(existsSync(transcript)).toBe(false)
+    release.resolve()
+    await settled("both hooks to finish with the first words", Promise.all([first, second]))
+    expect(syncs).toBe(2)
+    expect(readKeptSourcesSync(transcript)).toEqual({ complete: true, sessions: ["one"] })
+    expect(await readFile(transcript, "utf8")).toContain('"uuid":"own"')
+  } finally {
+    release.resolve()
+    await Promise.allSettled([first, second])
+    opens.mockRestore()
+  }
+})
+
 test("a source-file datasync failure reaches the hook's existing warning path", async () => {
   const transcript = join(temporary(), "one.jsonl")
   const entry = keptOf(transcript)
@@ -980,14 +1060,47 @@ test("a list whose last line was cut off names what it holds, and is not whole",
   })
 })
 
-test("a kept list that cannot be read is no statement that nothing is missing", async () => {
+test("a list that a pod's launcher marked is not whole, whatever a later start proves", async () => {
+  const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first] = starts
+  const id = first.session_id
+  await begin(first, { argv: first.argv.slice(1) })
+  const fixture = resolve(
+    import.meta.dir,
+    "../../contracts/fixtures/claude-pane/moved-sources.ndjson",
+  )
+  const marked = (await readFile(fixture, "utf8")).replaceAll(
+    "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c",
+    id,
+  )
+  const sessions = ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"]
+  const stated = () => claudeTranscriptSources(config)(id, id)
+  const file = transcriptOf(id).replace(/\.jsonl$/, pane.sourcesSuffix)
+
+  const whole = marked.split("\n").slice(0, 2)
+  await writeFile(file, `${whole.join("\n")}\n`)
+  expect(stated()).toEqual({ kind: "sessions", sessions })
+
+  await writeFile(file, marked)
+  expect(stated()).toEqual({ kind: "incomplete", sessions })
+
+  await begin({ ...first, source: "resume" }, { argv: pane.resumed.slice(1), bridged: id })
+  expect(stated()).toEqual({ kind: "incomplete", sessions })
+})
+
+test("a kept list that is empty or cannot be read is no statement that nothing is missing", async () => {
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [{ argv, ...first }] = starts
   await begin({ argv, ...first }, { argv: argv.slice(1) })
   const stated = () => claudeTranscriptSources(config)(first.session_id, first.session_id)
   expect(stated()).toEqual({ kind: "none" })
 
-  await writeFile(keptOf(transcriptOf(first.session_id)), '{"complete":true,"sess')
+  for (const text of ['{"complete":true,"sess', "", "\n\n\n"]) {
+    await writeFile(keptOf(transcriptOf(first.session_id)), text)
+    expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
+  }
+
+  await begin({ ...first, argv, source: "resume" }, { argv: ["--resume", first.session_id] })
   expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
 })
 

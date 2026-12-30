@@ -104,6 +104,10 @@ type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
 
+type optionalOwnerClosedAtPayload interface {
+	TakesOwnerClosedAt() bool
+}
+
 type ownerEligibilityPayload interface {
 	WithEligibility(unmet []string) any
 }
@@ -124,6 +128,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		return fmt.Errorf("event broker required")
 	}
 	if _, err := eventOwnerKey(e); err != nil {
+		return err
+	}
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
 		return err
 	}
 	if logins != nil {
@@ -171,15 +178,18 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
-		ownerRevision := store.ProjectRankRevisionOf("$3")
+		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
-			ownerRevision = store.IssueRankRevisionOf("$1")
+			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
 	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
-	takesClosedAt = takesClosedAt && e.Type == "issue.closed"
+	if takesClosedAt && e.Type != "issue.closed" {
+		stamped, ok := e.Payload.(optionalOwnerClosedAtPayload)
+		takesClosedAt = ok && stamped.TakesOwnerClosedAt()
+	}
 	if takesClosedAt {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
@@ -439,7 +449,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case "project.updated":
-		return rankOrderOnly(e.Payload)
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -464,6 +474,8 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e.Payload) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		return !nodeChangedByPerson(e.Payload)
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
@@ -508,6 +520,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}
@@ -532,6 +546,20 @@ func quietAskResolution(payload any) bool {
 	case map[string]any:
 		quiet, _ := resolution["quiet"].(bool)
 		return quiet
+	default:
+		return false
+	}
+}
+
+func nodeChangedByPerson(payload any) bool {
+	switch changed := payload.(type) {
+	case model.NodeChangedEventPayload:
+		return changed.ByPerson
+	case *model.NodeChangedEventPayload:
+		return changed != nil && changed.ByPerson
+	case map[string]any:
+		byPerson, _ := changed["by_person"].(bool)
+		return byPerson
 	default:
 		return false
 	}
@@ -590,16 +618,16 @@ func rankCaused(payload any) bool {
 	}
 }
 
-func rankOrderOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.ProjectRankOrderEventPayload:
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		return len(names) == 1 && names[0] == model.ProjectRankOrderField
-	default:
-		return false
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
 	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {
