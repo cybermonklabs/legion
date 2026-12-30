@@ -8,7 +8,9 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 
 The live proof of role-holder publication with real role sessions: after each start of a role and each end of a claim, Dispatch's whole set of an issue's role sessions by session (`GET /api/v2/issues/<key>/role-holder-session-set`) names each session that holds a role, and no other.
 One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v1/issues/<key>/role-holders` answers the fold of the set, so the fold cannot name such a live set.
-Each step compares the whole set with what the daemon's own operator listing says is live for the issue at that moment, and reads the fold against the set it folds: for each role the set names, the holder whose claim works the role's step, else the one recorded last, and no other session.
+Each step that waits for the set to settle compares the whole set with what the daemon's own operator listing says is live for the issue at that moment.
+That comparison also reads the fold against the set it folds: for each role the set names, the holder the published `works_step` names, else the one recorded last, else the greater session, and no other session.
+The steps that wait for a session to leave the set read the set alone, and the step that runs an old outbox row reads neither.
 Every failed comparison prints `CHECK FAILED:`; the run ends non-zero naming every one.
 
 Every role session is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's local runtime (`internal/daemon/localruntime_live_test.go`), with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
@@ -20,8 +22,8 @@ What stands in: each seeded claim's model endpoint, one HTTP stand-in per claim,
 A role-holder PUT is the daemon's publication, `PUT /api/v2/issues/<key>/role-holder-session-set`: the proxy records each one with its issue and the fault it answered it with, and mode `""`'s restart counts the ones Dispatch's access log records.
 The model endpoint has no part in registering, readying, stopping or restarting a claim.
 The start of each seeded claim is held at the runtime until the step that drives it opens it (`rhrGatedRuntime`), as a Sandbox launch waits out its pod; the process that starts then is the real one, and it registers and readies by itself.
-In mode `""` the runtime also holds the start of every hashed task claim (`task-<hex>`) on the last of the fifty issues, until step 1d opens it.
-Mode `landed`'s same-session relaunch holds its claim's start again, for the retry, and opens it once it has read the set the held start leaves.
+In mode `""` the runtime also holds the start of every hashed task claim (`task-` and 24 hex digits) on the last of the fifty issues; step 1d lets go the one start it reads, and no other.
+Mode `landed`'s same-session relaunch holds its claim's start again, for the retry, waits until that start is held, and opens it once it has read the set the held start leaves.
 
 `RH_MODE` picks the run:
 
