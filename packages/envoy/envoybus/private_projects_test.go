@@ -107,7 +107,7 @@ func (h privateProjectsHub) writerAt(t *testing.T, name, url string) *envoybus.P
 func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock) *envoybus.PrivateProjects {
 	t.Helper()
 	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, func(string) (string, bool) { return "", false },
-		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true}, bus.WithClock(timers))
+		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar}, bus.WithClock(timers))
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)

@@ -142,30 +142,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	})
 
 	t.Run("FIFO written once and closed connects publisher, relay and intake", func(t *testing.T) {
-		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-		writeErr := make(chan error, 1)
-		go func() {
-			f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-			if err != nil {
-				writeErr <- err
-				return
-			}
-			_, err = f.WriteString(seedA + "\n")
-			closeErr := f.Close()
-			if err == nil {
-				err = closeErr
-			}
-			writeErr <- err
-		}()
-		t.Cleanup(func() {
-			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				_ = r.Close()
-			}
-		})
-
+		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
 		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": fifoPath})
 		type bootResult struct {
 			boot bootConfig
@@ -177,9 +154,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			resolved <- bootResult{boot: boot, err: err}
 		}()
 		res := testwait.Receive(t, "resolveBootConfig to read the seed FIFO once", resolved)
-		if err := testwait.Receive(t, "FIFO writer to finish", writeErr); err != nil {
-			t.Fatalf("write seed to FIFO: %v", err)
-		}
+		written()
 		if res.err != nil {
 			t.Fatalf("resolveBootConfig over FIFO: %v", res.err)
 		}
@@ -194,38 +169,14 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		seedA, pubA := testnats.User(t)
 		natsURL := testnats.StartNkeyAuthorized(t, pubA)
 		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
-		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-		writeErr := make(chan error, 1)
-		go func() {
-			f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-			if err != nil {
-				writeErr <- err
-				return
-			}
-			_, err = f.WriteString(seedA + "\n")
-			closeErr := f.Close()
-			if err == nil {
-				err = closeErr
-			}
-			writeErr <- err
-		}()
-		t.Cleanup(func() {
-			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				_ = r.Close()
-			}
-		})
+		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
 		database := storetest.Open(t)
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
 			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
 		})
-		if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
-			t.Fatalf("write the seed to the FIFO: %v", err)
-		}
+		written()
 		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
@@ -280,4 +231,33 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			return fmt.Sprintf("completion marker: %v", err), err == nil
 		})
 	})
+}
+
+func fifoWrittenOnce(t *testing.T, contents string) (path string, written func()) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "seed.fifo")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			wrote <- err
+			return
+		}
+		_, err = f.WriteString(contents)
+		wrote <- errors.Join(err, f.Close())
+	}()
+	t.Cleanup(func() {
+		if r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = r.Close()
+		}
+	})
+	return path, func() {
+		t.Helper()
+		if err := testwait.Receive(t, "the FIFO's one write", wrote); err != nil {
+			t.Fatalf("write the FIFO: %v", err)
+		}
+	}
 }

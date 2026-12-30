@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"maps"
 	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -208,7 +205,12 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		},
 	}
 
-	maps.Copy(cases, taggedFileSettingCases)
+	for name, tagged := range taggedFileSettingCases {
+		if _, found := cases[name]; found {
+			t.Fatalf("duplicate file setting case for %s", name)
+		}
+		cases[name] = tagged
+	}
 
 	var rows []setting
 	for _, row := range settings() {
@@ -437,30 +439,7 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	})
 
 	t.Run("FIFO read once", func(t *testing.T) {
-		fifoPath := filepath.Join(t.TempDir(), "seed.fifo")
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-		writeErr := make(chan error, 1)
-		go func() {
-			f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-			if err != nil {
-				writeErr <- err
-				return
-			}
-			_, err = f.WriteString(seed + "\n")
-			closeErr := f.Close()
-			if err == nil {
-				err = closeErr
-			}
-			writeErr <- err
-		}()
-		t.Cleanup(func() {
-			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				_ = r.Close()
-			}
-		})
-
+		fifoPath, written := fifoWrittenOnce(t, seed+"\n")
 		type result struct {
 			code   int
 			stdout string
@@ -473,9 +452,7 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 			done <- result{code: code, stdout: stdout.String(), stderr: stderr.String()}
 		}()
 		res := testwait.Receive(t, "redeliver-webhooks to read the FIFO once and finish the sweep", done)
-		if err := testwait.Receive(t, "FIFO writer to finish", writeErr); err != nil {
-			t.Fatalf("write seed to FIFO: %v", err)
-		}
+		written()
 		if res.code != 0 {
 			t.Fatalf("redeliver-webhooks over FIFO: exit %d, stdout %q, stderr %q; want 0", res.code, res.stdout, res.stderr)
 		}

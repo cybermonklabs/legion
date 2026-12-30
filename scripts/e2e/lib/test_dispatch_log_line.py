@@ -1,9 +1,9 @@
 """dispatch_log_line over the lines Dispatch has written: testdata/dispatch-log/text.stderr and
-head.stderr, the stderr of two local starts of Dispatch (slog's text lines, as this tree's server
-writes them, and the lines of a build that logs through logging.NewCloudHandler), slog-json.stderr
-(text.stderr's two access lines and head.stderr's dev sign-in warning, each line's record written
-through slog.NewJSONHandler; lib/dispatch-log-line.test.ts reads all three and says how). The near
-misses are those lib/dispatch-log-line.test.ts holds both TypeScript readers to."""
+head.stderr, the stderr of two local starts of Dispatch (one through slog's text handler and one
+through logging.NewCloudHandler), and slog-json.stderr (text.stderr's two access lines and
+head.stderr's dev sign-in warning, each line's record written through slog.NewJSONHandler;
+lib/dispatch-log-line.test.ts reads all three and says how). The near misses are those
+lib/dispatch-log-line.test.ts holds both TypeScript readers to."""
 
 import json
 import pathlib

@@ -317,7 +317,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		t.Parallel()
 		server, seed, _ := outboxInboxServer(t, machine, false)
 		hold := testnats.StartHandshakeHold(t, server.URL())
-		credential, _, err := natscred.FromEnvironment(testnats.SeedOnly(seed))
+		credential, _, err := natscred.EnvironmentCredential(testnats.SeedOnly(seed)).Option()
 		if err != nil {
 			t.Fatal(err)
 		}

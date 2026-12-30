@@ -181,7 +181,7 @@ func blankFileSettings(env settingValues) []string {
 			continue
 		}
 		for _, name := range names {
-			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+			if env.blank(name) {
 				blank = append(blank, name)
 			}
 		}
@@ -189,7 +189,7 @@ func blankFileSettings(env settingValues) []string {
 	return blank
 }
 
-func blankFileSetting(name string) error {
+func blankFileSetting(name string) *settingFileError {
 	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
 }
 
@@ -349,7 +349,12 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func fileSetting(env settingValues, name string) (value, variable string, err error) {
+func (values settingValues) blank(name string) bool {
+	value, set := values.lookup(name)
+	return set && strings.TrimSpace(value) == ""
+}
+
+func fileSetting(env settingValues, name string) (value, variable string, err *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)

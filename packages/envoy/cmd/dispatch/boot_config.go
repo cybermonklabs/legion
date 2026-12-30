@@ -73,6 +73,7 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSCredential                natscred.Credential
+	NATSSeedRead                  bool
 	NATSReplicas                  int
 	MachineID                     string
 	BlockIndexTestWake            bool
