@@ -5,6 +5,7 @@ package docs
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,5 +122,42 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // it counts the block work of the whole process (pmdoc.CountBlockWorkForTest).
+func TestABatchOfHeaderEditsReadsEachTableBackOnce(t *testing.T) {
+	const lead = "Before.\n\n"
+	edited := "| One | Two | Three | Four |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n"
+	tree, err := parseInput(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	var ops []model.EditOp
+	want := []int{len(lead + edited), len(lead + edited)}
+	for _, heading := range []string{"One", "Two", "Three", "Four"} {
+		ops = append(ops, model.EditOp{Op: "replace", Find: heading, With: heading + " changed"})
+		edited = strings.Replace(edited, heading, heading+" changed", 1)
+		want = append(want, len(lead+edited), len(lead+edited))
+	}
+	var counted []int
+	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counted = append(counted, bytes) }))
+
+	batch, err := applyOperations(tree, ops)
+	if err == nil {
+		batch, err = settleBatchTree(batch)
+	}
+
+	if err != nil {
+		t.Fatalf("edit the header: %v", err)
+	}
+	slices.Sort(counted)
+	if !slices.Equal(counted, want) {
+		t.Errorf("%d edits of a table's header did %v bytes of block work, want the render and the parse of each of its %d states once, %v",
+			len(ops), counted, len(ops)+1, want)
+	}
+	if stored, err := renderTree(batch.tree); err != nil || stored != edited {
+		t.Errorf("the batch leaves %q (%v), want %q", stored, err, edited)
 	}
 }

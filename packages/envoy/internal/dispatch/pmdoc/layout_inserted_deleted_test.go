@@ -224,7 +224,7 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		tally.countDocument()
 		for _, change := range blockChangesOf(t, doc, mint) {
 			name := corpus.name + ": " + change.name
-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, change.next, change.runs)
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, change.next, change.runs)
 			tally.count(change.kind, false, ok)
 			if ok {
 				continue
@@ -279,7 +279,7 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 			t.Fatalf("%s: the old render is not one Splice continues", row.name)
 		}
 		change := newBlockChanger(row.doc, "deleted", "block 1 deleted").keep(1).remove().done()
-		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+		if assertSpliceIsWhole(t, row.name, markdown, offsets, layout, row.doc, change.next, change.runs) {
 			t.Errorf("%s: Splice of %v answered a rendering, want it to decline (%s)", row.name, change.runs, row.guard)
 		}
 		if guard := spliceGuardOf(row.doc, layout, change); guard != row.guard {
