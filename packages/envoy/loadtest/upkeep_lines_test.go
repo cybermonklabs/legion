@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeUpkeepLog(t *testing.T, path string, lines ...string) string {
@@ -109,5 +110,41 @@ func TestUpkeepLinesRecordsTheStatementsStartedAndTheRebuildsEnded(t *testing.T)
 		t.Errorf("the rebuilds are %+v, want the acme issue graph's, completed", s.Rebuilds)
 	case s.Gauge.State != "read" || s.Gauge.At != "2026-12-22T10:21:00Z" || s.Gauge.Reading["busy_cores"] != "2" || s.Gauge.Reading["current_cores"] != "48":
 		t.Errorf("the gauge is %+v, want read at the cleanup's start with its busy and current cores", s.Gauge)
+	}
+}
+
+// TestTheCoveragePassesOfARunAreReadAroundItsMeasuredHour reads each pass that counts its repairs once,
+// from JSON and logfmt logs, and sums them at the start and the end of the hour. A pass line without the
+// count is none, and a record made before the passes were read says nothing of them.
+func TestTheCoveragePassesOfARunAreReadAroundItsMeasuredHour(t *testing.T) {
+	dir := t.TempDir()
+	pass := func(at, repaired string) string {
+		return `{"time":"2026-12-30T` + at + `Z","level":"INFO","msg":"dispatch embedqueue: coverage pass","identity":"m","repaired":` + repaired + `}`
+	}
+	first := writeUpkeepLog(t, filepath.Join(dir, "a", "final-metrics-worker-1.log"), pass("09:50:00", "40"), pass("10:10:00", "2"),
+		`{"time":"2026-12-30T10:11:00Z","level":"WARN","msg":"dispatch embedqueue: coverage pass left other identities' vectors and dead rows in place","vectors":7}`)
+	again := writeUpkeepLog(t, filepath.Join(dir, "b", "final-metrics-worker-1.log"), pass("10:10:00", "2"),
+		`time=2026-12-30T10:20:00Z level=INFO msg="dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage" repaired=1`,
+		pass("11:00:00", "9"))
+	s, err := summarizeUpkeep([]string{first, again})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.CoveragePasses) != 4 {
+		t.Fatalf("the logs hold the passes %+v, want four", s.CoveragePasses)
+	}
+	hour := reportWindow{From: time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)}
+	h := upkeepInHour(&shapeIndexUpkeep{InBuild: true, Passes: s.CoveragePasses}, hour)
+	if want := (shapeRepairs{AtStart: 40, InHour: 3, AtEnd: 43, Passes: 2}); h.Repairs == nil || *h.Repairs != want {
+		t.Errorf("the hour's repairs are %+v, want %+v", h.Repairs, want)
+	}
+	if !strings.Contains(h.Says, "repaired 40 issues' hashes at the hour's start and 43 at its end") || !strings.Contains(h.Says, shapeRepairsMean) {
+		t.Errorf("the hour says %q, want both numbers and what they mean", h.Says)
+	}
+	if h := upkeepInHour(&shapeIndexUpkeep{InBuild: true, Passes: []coveragePass{}}, hour); h.Repairs == nil || h.Repairs.AtEnd != 0 || strings.Contains(h.Says, shapeRepairsMean) {
+		t.Errorf("an hour with no pass says %q of %+v, want 0 and no meaning", h.Says, h.Repairs)
+	}
+	if h := upkeepInHour(&shapeIndexUpkeep{InBuild: true}, hour); h.Repairs != nil || strings.Contains(h.Says, "coverage passes") {
+		t.Errorf("a record made before the passes were read says %q", h.Says)
 	}
 }

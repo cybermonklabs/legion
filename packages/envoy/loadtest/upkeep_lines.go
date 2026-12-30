@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,6 +20,7 @@ const (
 	upkeepNoGaugeLine    = "dispatch: index upkeep has no gauge; it starts no rebuild"
 	upkeepGaugeFailing   = "dispatch: database gauge failing"
 	upkeepStatementBuild = "rebuild"
+	coveragePassLine     = "dispatch embedqueue: coverage pass"
 )
 
 var upkeepGaugeFields = []string{"busy_cores", "statement_cores", "current_cores", "newest_sample", "sample_age", "free_bytes", "reserve_bytes", "growable_bytes"}
@@ -46,6 +48,14 @@ type upkeepGauge struct {
 	failingAt    time.Time
 }
 
+// coveragePass is one pass of the server's embedding queue over what the copy holds. Repaired counts the
+// issues whose stored hash was not that of their present text, each settled or queued to be embedded.
+type coveragePass struct {
+	At       time.Time `json:"at"`
+	Pod      string    `json:"pod"`
+	Repaired int64     `json:"repaired"`
+}
+
 type upkeepSummary struct {
 	Logs             int                        `json:"logs"`
 	Pods             []string                   `json:"pods"`
@@ -56,6 +66,7 @@ type upkeepSummary struct {
 	Refused          map[string]*upkeepRefusals `json:"refused"`
 	NoGaugePods      []string                   `json:"no_gauge_pods"`
 	Gauge            upkeepGauge                `json:"gauge"`
+	CoveragePasses   []coveragePass             `json:"coverage_passes"`
 }
 
 func upkeepPodOf(path string) string {
@@ -76,6 +87,12 @@ func addPod(pods []string, pod string) []string {
 }
 
 func (s *upkeepSummary) take(pod string, at time.Time, f map[string]string) {
+	if strings.HasPrefix(f["msg"], coveragePassLine) {
+		if repaired, err := strconv.ParseInt(f["repaired"], 10, 64); err == nil {
+			s.CoveragePasses = append(s.CoveragePasses, coveragePass{At: at, Pod: pod, Repaired: repaired})
+		}
+		return
+	}
 	statement := upkeepStatement{At: at, Pod: pod, Table: f["table"], Statement: f["statement"], Index: f["index"], Outcome: f["outcome"]}
 	switch f["msg"] {
 	case upkeepLoopLine:
@@ -123,7 +140,7 @@ func (s *upkeepSummary) take(pod string, at time.Time, f map[string]string) {
 
 func summarizeUpkeep(logs []string) (upkeepSummary, error) {
 	s := upkeepSummary{Logs: len(logs), Pods: []string{}, LoopStartedPods: []string{}, Started: []upkeepStatement{}, Rebuilds: []upkeepStatement{},
-		Refused: map[string]*upkeepRefusals{}, NoGaugePods: []string{}}
+		Refused: map[string]*upkeepRefusals{}, NoGaugePods: []string{}, CoveragePasses: []coveragePass{}}
 	seen := map[string]bool{}
 	for _, path := range logs {
 		pod := upkeepPodOf(path)
@@ -137,7 +154,7 @@ func summarizeUpkeep(logs []string) (upkeepSummary, error) {
 		for sc.Scan() {
 			line := sc.Text()
 			key := pod + "\x00" + line
-			if (!strings.Contains(line, "index upkeep") && !strings.Contains(line, upkeepGaugeFailing)) || seen[key] {
+			if (!strings.Contains(line, "index upkeep") && !strings.Contains(line, upkeepGaugeFailing) && !strings.Contains(line, coveragePassLine)) || seen[key] {
 				continue
 			}
 			fields, ok := serverLineFields(line)
@@ -164,6 +181,7 @@ func summarizeUpkeep(logs []string) (upkeepSummary, error) {
 	byTime := func(a, b upkeepStatement) int { return a.At.Compare(b.At) }
 	slices.SortStableFunc(s.Started, byTime)
 	slices.SortStableFunc(s.Rebuilds, byTime)
+	slices.SortStableFunc(s.CoveragePasses, func(a, b coveragePass) int { return a.At.Compare(b.At) })
 	switch {
 	case !s.Gauge.failingAt.IsZero() && (s.Gauge.At == nil || s.Gauge.failingAt.After(*s.Gauge.At)):
 		s.Gauge.State, s.Gauge.At, s.Gauge.Reading = "failing", nil, nil
@@ -187,7 +205,8 @@ lines and the last one's fields; no_gauge_pods, each pod that logged "`+upkeepNo
 and gauge, its last state: read (at and reading, the gauge's fields of the last started or refused line that
 carries them, `+strings.Join(upkeepGaugeFields, ", ")+`), failing (failing_since, the last
 "`+upkeepGaugeFailing+`" line's last_good_at, else its first_pass_at, and last_error) where that line is
-later than the last reading, else never_read. A log line is JSON or logfmt with its own time.`)
+later than the last reading, else never_read; and coverage_passes, each "`+coveragePassLine+`"
+line that counts what it repaired (at, pod, repaired), in time order. A log line is JSON or logfmt with its own time.`)
 	out := fs.String("out", "", "the summary's file (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
