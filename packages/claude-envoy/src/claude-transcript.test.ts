@@ -376,6 +376,67 @@ test("a catch-up handed a transcript-only row a restore keeps sends it once to a
   })
 })
 
+test("a teammate's message shows its words under the teammate who sent it, as a card, after a reload, with no rendering saved, and the mod's own copy of it claims no kind", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const mailbox = native("mailbox", null, {
+    attachment: {
+      messages: [{ from: "researcher", text: "The survey is done." }],
+      type: "teammate_mailbox",
+    },
+    type: "attachment",
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(mailbox)}\n`)
+  const shown = [text("Claude Code teammate researcher:"), text("The survey is done.")]
+
+  const live = liveView(configDir)
+  live.record({
+    at: AT,
+    door: "delivery",
+    kind: "append",
+    message: {
+      content: [text('<teammate-message teammate_id="researcher">The survey is done.')],
+      name: "teammate_mailbox",
+      type: "attachment",
+    },
+    origin: { kind: "engine" },
+    uuid: "mailbox",
+  })
+  expect(live.drawn("e:mailbox")).not.toHaveProperty("eventKind")
+
+  const reloaded = liveView(configDir)
+  await reloaded.restore()
+  expect(reloaded.replayed().map(({ eventKind, id, parts }) => [id, parts, eventKind])).toEqual([
+    ["e:mailbox", shown, undefined],
+  ])
+})
+
+test("a teammate mailbox of several senders names each, and each message keeps its sender's name before its words", () => {
+  const row = claudeTimelineRow(
+    native("mailbox", null, {
+      attachment: {
+        messages: [
+          { from: "researcher", text: "The survey is done." },
+          { from: "tester", text: "The tests pass." },
+          { from: "not a name\nat all", text: "Unnamed words." },
+          { from: "tester", text: "" },
+        ],
+        type: "teammate_mailbox",
+      },
+      type: "attachment",
+    }),
+    SESSION,
+  )
+  expect(row?.event).toEqual({
+    content: "researcher: The survey is done.\n\ntester: The tests pass.\n\nUnnamed words.",
+    id: "mailbox",
+    origin: "Claude Code teammate researcher, tester",
+    role: "event",
+    timestamp: AT,
+  })
+})
+
 for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
   test(`a transcript-only row ${carrier} sent does not go out again on a catch-up`, async () => {
     const configDir = temp()
