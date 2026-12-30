@@ -96,11 +96,11 @@ for path in (CI, MAIN_CACHE):
     doc = yaml.safe_load((root / path).read_text())
     for job, settings in doc["jobs"].items():
         for step in settings.get("steps") or []:
-            if TAILNET_SECRET in str(step) and step.get("name") not in TAILNET_STEPS:
+            if TAILNET_SECRET in str(step).upper() and step.get("name") not in TAILNET_STEPS:
                 problems.append(f"{path}: job {job}'s step {label(step)} names {TAILNET_SECRET}, which Bazel would publish")
-        if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}):
+        if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}).upper():
             problems.append(f"{path}: job {job} names {TAILNET_SECRET} outside its steps, which Bazel would publish")
-    if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}):
+    if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}).upper():
         problems.append(f"{path}: the workflow names {TAILNET_SECRET} outside its jobs, which Bazel would publish")
 if problems:
     for problem in problems:
