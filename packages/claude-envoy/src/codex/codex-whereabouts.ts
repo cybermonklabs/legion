@@ -307,7 +307,8 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
   }
 
   const answerOf = async (look: Look, unread: readonly string[]): Promise<Whereabouts> => {
-    const { given, waiting, taken } = look
+    const { waiting, taken } = look
+    const given = look.given.filter(({ thread }) => thread === look.thread && look.before === Infinity)
     const isSame = (trace: Trace): boolean => isSameMessage(trace.identity, look.identity)
     const isShown = (trace: Trace): boolean => trace.isShown === true
     const withFile = [...taken, ...waiting].find(isShown)
