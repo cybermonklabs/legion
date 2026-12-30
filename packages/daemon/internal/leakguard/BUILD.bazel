@@ -90,6 +90,7 @@ go_test(
         "credentials_test.go",
         "curl_hook_test.go",
         "errors_test.go",
+        "gh_kept_test.go",
         "gh_test.go",
         "install_fork_test.go",
         "install_scratch_test.go",

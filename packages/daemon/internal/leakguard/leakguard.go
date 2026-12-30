@@ -108,6 +108,7 @@ func (g *Guard) Text(ctx context.Context, req TextRequest) error {
 	}
 	return g.shared(ctx, what, child{
 		argv:  modeArgv(check.path, "check-public-text", "-"),
+		env:   check.env(),
 		stdin: strings.NewReader(req.Text),
 	})
 }

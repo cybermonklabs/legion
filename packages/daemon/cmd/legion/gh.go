@@ -134,6 +134,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays
 	var buffered []byte
+	var checkedFiles []*os.File
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args))
 	if mode != ghVersionCall {
 		go ghRelayRoots()
@@ -163,7 +164,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			guardCtx, cancel = context.WithDeadline(beforeGh, deadline)
 			defer cancel()
 		}
-		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{Args: args, Stdin: os.Stdin})
+		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{Args: args, FileArguments: target.FileArguments, Stdin: os.Stdin})
+		defer answer.Close()
 		call.readGuardFile()
 		call.guardRan(err)
 		if status, ok := signalled(beforeGh); ok {
@@ -174,6 +176,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		buffered = answer.Stdin
+		if answer.Args != nil {
+			args = answer.Args
+		}
+		checkedFiles = answer.Files
 	}
 	var childEnv []string
 	if mode == ghVisibilityCall {
@@ -212,7 +218,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, stderr, call)
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()

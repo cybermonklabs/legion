@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -1085,6 +1086,88 @@ func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 				t.Errorf("TargetOf(%q) at gh %s = %v, want no refusal", tc.argv, version, err)
 			case tc.refuse != "" && (err == nil || !strings.Contains(err.Error(), tc.refuse)):
 				t.Errorf("TargetOf(%q) at gh %s = %v, want a refusal containing %q", tc.argv, version, err, tc.refuse)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfRefusesAGistItCannotKeepFromItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		saved := savedGhHelpOf(t, version)
+		help := func(path []string) (string, error) {
+			if slices.Equal(path, []string{"gist", "new"}) {
+				path = []string{"gist", "create"}
+			}
+			return saved(path)
+		}
+		for _, argv := range [][]string{
+			{"gist", "create", "notes.md"},
+			{"gist", "new", "notes.md", "--desc", "notes"},
+			{"gist", "create", "-"},
+		} {
+			if _, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), "`gh gist create` posts files to a gist") {
+				t.Errorf("TargetOf(%q) at gh %s = %v, want gist create refused at the route, as the shared check refuses it", argv, version, err)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfKeepsTheKeyFileGhSends(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv []string
+			want []leakguard.GhFileArgument
+		}{
+			{[]string{"repo", "deploy-key", "add", "key.pub", "-R", "acme/widgets", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 3, Path: "key.pub", Option: "<key-file>"}}},
+			{[]string{"-R", "acme/widgets", "repo", "deploy-key", "add", "--allow-write", "keys/deploy.pub"}, []leakguard.GhFileArgument{{Index: 6, Path: "keys/deploy.pub", Option: "<key-file>"}}},
+			{[]string{"repo", "deploy-key", "add", "-", "-R", "acme/widgets"}, nil},
+			{[]string{"ssh-key", "add", "id.pub", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 2, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"ssh-key", "add", "--type", "signing", "id.pub"}, []leakguard.GhFileArgument{{Index: 4, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "key.asc"}, []leakguard.GhFileArgument{{Index: 2, Path: "key.asc", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "--title", "a key"}, nil},
+		} {
+			target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil || !slices.Equal(target.FileArguments, tc.want) {
+				t.Errorf("TargetOf(%q) at gh %s = %+v, %v; want the file arguments %+v: gh reads the key file at its path, as the shared check does", tc.argv, version, target.FileArguments, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfKeepsTheOptionFilesGhSends(t *testing.T) {
+	t.Parallel()
+	type kept = leakguard.GhFileArgument
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv []string
+			want []kept
+		}{
+			{[]string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file", "body.md"}, []kept{{Index: 7, Path: "body.md", Option: "--body-file"}}},
+			{[]string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file=body.md"}, []kept{{Index: 6, Path: "body.md", Option: "--body-file"}}},
+			{[]string{"-R", "acme/widgets", "pr", "comment", "1", "-F", "body.md"}, []kept{{Index: 6, Path: "body.md", Option: "--body-file"}}},
+			{[]string{"pr", "create", "-R", "acme/widgets", "--title", "a title", "--body-file", "-"}, nil},
+			{[]string{"api", "repos/acme/widgets/dispatches", "-F", "payload=@payload.json", "-F", "event_type=run"}, []kept{{Index: 3, Path: "payload.json", Option: "--field"}}},
+			{[]string{"api", "repos/acme/widgets/dispatches", "-F", "payload=@-"}, nil},
+			{[]string{"api", "repos/acme/widgets/issues", "--input", "issue.json"}, []kept{{Index: 3, Path: "issue.json", Option: "--input"}}},
+			{[]string{"api", "repos/acme/widgets/issues", "--input", "-"}, nil},
+			{[]string{"secret", "set", "-R", "acme/widgets", "-f", "secrets.env"}, []kept{{Index: 5, Path: "secrets.env", Option: "--env-file"}}},
+			{[]string{"issue", "create", "-R", "acme/widgets", "--recover", "recover.json"}, []kept{{Index: 5, Path: "recover.json", Option: "--recover"}}},
+			{[]string{"release", "create", "v1", "build.tgz#Linux build", "-R", "acme/widgets", "--notes-file", "notes.md"},
+				[]kept{{Index: 7, Path: "notes.md", Option: "--notes-file"}, {Index: 3, Path: "build.tgz", Asset: true}}},
+		} {
+			target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil || !slices.Equal(target.FileArguments, tc.want) {
+				t.Errorf("TargetOf(%q) at gh %s = %+v, %v; want the file arguments %+v: legion gh keeps each file gh reads and sends, as the shared check reads it", tc.argv, version, target.FileArguments, err, tc.want)
+				continue
+			}
+			for _, file := range target.FileArguments {
+				if word := tc.argv[file.Index]; file.Asset && !strings.HasPrefix(word, file.Path) || !file.Asset && !strings.HasSuffix(word, file.Path) {
+					t.Errorf("TargetOf(%q) at gh %s names argument %d, %q, for the file %s, which that argument does not hold where legion gh puts the kept copy", tc.argv, version, file.Index, word, file.Path)
+				}
 			}
 		}
 	}

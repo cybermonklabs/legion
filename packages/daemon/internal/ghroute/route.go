@@ -23,6 +23,7 @@ type Target struct {
 	Repo          string
 	Command       []string
 	WritesNothing bool
+	FileArguments []leakguard.GhFileArgument
 	RewrittenArgs []string
 	PrintsOnly    bool
 	Watches       bool
@@ -30,6 +31,46 @@ type Target struct {
 
 func printsOnly(command []string) Target {
 	return Target{Command: command, PrintsOnly: true}
+}
+
+// fileOptions are the options whose value names a file gh reads and sends: the value itself, or
+// for --field the path after name=@. The shared check reads the file at that path too.
+var fileOptions = map[string]bool{
+	"body-file": true, "notes-file": true, "input": true, "from-file": true, "field": true,
+	"env-file": true, "recover": true,
+}
+
+func fileOptionPath(name, value string) string {
+	if name != "field" {
+		return value
+	}
+	_, path, ok := strings.Cut(value, "=")
+	if !ok {
+		return ""
+	}
+	if path, ok = strings.CutPrefix(path, "@"); !ok {
+		return ""
+	}
+	return path
+}
+
+func (p *ghArgs) recordFileOption(name, value string, index int) {
+	if !fileOptions[name] {
+		return
+	}
+	if path := fileOptionPath(name, value); path != "" && path != "-" {
+		p.files = append(p.files, leakguard.GhFileArgument{Index: index, Path: path, Option: "--" + name})
+	}
+}
+
+var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
+
+func releaseAsset(word string, index int) leakguard.GhFileArgument {
+	path, _, _ := strings.Cut(word, "#")
+	if path == "" {
+		path = word
+	}
+	return leakguard.GhFileArgument{Index: index, Path: path, Asset: true}
 }
 
 func CallerToken(env map[string]string) string {
@@ -150,8 +191,23 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err != nil {
 		return unrouted(err)
 	}
+	if releaseAssetCommands[strings.Join(cmd.path, " ")] {
+		for k := 1; k < len(parsed.positionals); k++ {
+			parsed.files = append(parsed.files, releaseAsset(parsed.positionals[k], parsed.positionalAt[k]))
+		}
+	} else if placed, ok := cmd.slotsFor(len(parsed.positionals)); ok && !cmd.isAPI() {
+		for k, slot := range placed {
+			if at := slices.IndexFunc(slot.args, func(arg ghArg) bool { return arg.kind.kind == "file" }); at >= 0 && parsed.positionals[k] != "" && parsed.positionals[k] != "-" {
+				parsed.files = append(parsed.files, leakguard.GhFileArgument{Index: parsed.positionalAt[k], Path: parsed.positionals[k], Option: "<" + slot.args[at].name + ">"})
+			}
+		}
+	}
+	for i := range parsed.files {
+		parsed.files[i].Index += len(argv) - len(rest)
+	}
 	return Target{
-		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, WritesNothing: reads, Watches: watches,
+		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, WritesNothing: reads,
+		FileArguments: parsed.files, Watches: watches,
 	}, nil
 }
 
@@ -207,10 +263,12 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 }
 
 type ghArgs struct {
-	positionals []string
-	values      map[string][]string
-	booleans    map[string]bool
-	help        bool
+	positionals  []string
+	positionalAt []int
+	values       map[string][]string
+	files        []leakguard.GhFileArgument
+	booleans     map[string]bool
+	help         bool
 }
 
 func (c *ghCommand) parse(args []string) (ghArgs, error) {
@@ -230,6 +288,9 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				rest = nil
 			} else if c.passthrough && len(rest) > 1 {
 				rest = rest[:1]
+			}
+			for k := range rest {
+				parsed.positionalAt = append(parsed.positionalAt, i+1+k)
 			}
 			parsed.positionals = append(parsed.positionals, rest...)
 			return parsed, nil
@@ -258,6 +319,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				if err := parsed.set(name, flag, value, arg, api); err != nil {
 					return ghArgs{}, err
 				}
+				parsed.recordFileOption(name, value, i)
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			for shorts := arg[1:]; shorts != ""; {
@@ -294,10 +356,12 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 					if err := parsed.set(name, flag, value, arg, api); err != nil {
 						return ghArgs{}, err
 					}
+					parsed.recordFileOption(name, value, i)
 				}
 				shorts = rest
 			}
 		default:
+			parsed.positionalAt = append(parsed.positionalAt, i)
 			parsed.positionals = append(parsed.positionals, arg)
 		}
 	}
@@ -482,6 +546,7 @@ var refusedCommands = map[string]string{
 	"auth switch":    "makes another account's token the one the gh directory sends, which the daemon alone decides",
 	"auth setup-git": "writes git's global configuration, which the git `legion gh` runs never reads; a pane's git authenticates through `legion git-credential`, which the runtime sets",
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
+	"gist create":    "posts files to a gist, and nothing of ours goes in a gist; the shared public leak check refuses it too",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
 
