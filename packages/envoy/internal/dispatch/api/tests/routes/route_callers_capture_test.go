@@ -478,13 +478,6 @@ func (run *callerRun) Take(got callerAnswer) (callerReply, bool) {
 	return want.Reply(), true
 }
 
-func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
-	return func(caller string) (callerAnswer, bool) {
-		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects, caller}]
-		return answer, ok
-	}
-}
-
 func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Request) callerReply {
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
