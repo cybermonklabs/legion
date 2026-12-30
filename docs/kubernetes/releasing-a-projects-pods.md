@@ -103,14 +103,14 @@ The release does five things, in this order:
    The bound is `--bound`, or the daemon's `pod_update_grace_minutes` (30 minutes by default), one moment for every pod, counted from the release's start, and at it the release cuts each turn that still runs.
 
 4. As each pod's wait ends, it reads that pod's workspace one last time and stops its role processes.
-   When that last read finds no role process other than the reviewer's running, as when the asked role's process ended during the wait, the line of a pod that a shim was asked to read earlier keeps what that read found.
+   When that last read finds no role process other than the reviewer's running, as when the asked role's process ended during the wait, the line of a pod whose shim counted its work earlier keeps that count.
    It waits until the database holds each of the pod's claims queued, which the release's end leaves with its session kept and the release's mark set (`claims.release_stopped`), or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.
    A role in a turn is stopped at once: the release's end cuts the turn off and keeps its task for the claim's next start, so the release does not wait for the turn.
    It reads each claim from the database, not from the daemon's memory, so a claim whose end the database did not take keeps the pod from being deleted, and the pod is left.
    A claim that failed meanwhile, or that another end left queued first, holds no process, so the release does not wait for it, and its line names how it ended.
-   A pod that no shim was asked to read is read through its launcher now, once its claims are stopped (step 2), and that read is its last.
-   That is a pod where no role process ran at any read, or only the reviewer's did, and one whose launcher-run role ended before the last read.
-   A pod whose launcher refused the last read is read through it again at this point too.
+   Once the claims of a pod are stopped (step 2), its launcher reads it in two cases, and that read is its last.
+   In the first, no role process other than the reviewer's ran at the last read, and no shim has counted the pod's work.
+   In the second, its launcher refused the last read.
    Then it deletes the pod's Sandbox, with the pod and its disk.
    A kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) is a volume claim the Sandbox owns, so it goes with the Sandbox too, as at a suspension of the issue (`SuspendIssue`).
 

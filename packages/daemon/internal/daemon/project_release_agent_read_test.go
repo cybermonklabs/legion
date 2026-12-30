@@ -115,3 +115,38 @@ func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunThatEndedAfterItsFirs
 		})
 	}
 }
+
+func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunThatEndedWhileItsLauncherWasAway(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-210"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: "ses_agent",
+		State: supervise.StateReady, Locator: workingPane(token), ActivityAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-210", Kind: runtime.ProjectSandboxIssue,
+		Issue: issue, Tree: issue, PodUID: "uid-210", ConfiguredImage: true}},
+		readErr:         fmt.Errorf("%s has no connection to ask over", token),
+		launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Count: 2}}}}
+	var once sync.Once
+	pods.onRead = func() {
+		once.Do(func() {
+			ended, _ := sup.Machine(token)
+			if err := ended.Handle(t.Context(), supervise.RequestExit{Claim: token, Generation: 1, Session: "ses_agent",
+				Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
+				t.Errorf("the exit of the agent answered %v and left it %s, want it no longer running", err, ended.View().State)
+			}
+		})
+	}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, answerAtOnce(sup))}, "legion-legion-legion-210")
+	if len(line.Asked) != 0 {
+		t.Fatalf("the line of the pod is %s, want nobody asked: its one agent had ended", lineJSON(line))
+	}
+	if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 2 {
+		t.Errorf("the line of the pod is %s, want deleted_lost with the 2 commits its launcher counted after the stop", lineJSON(line))
+	}
+}

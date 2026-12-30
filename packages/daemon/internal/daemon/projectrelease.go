@@ -237,12 +237,12 @@ const (
 )
 
 type releasePod struct {
-	line     int
-	sandbox  runtime.ProjectSandbox
-	stop     []store.ProjectReleaseClaim
-	class    podClass
-	nudge    chan struct{}
-	roleRead bool
+	line        int
+	sandbox     runtime.ProjectSandbox
+	stop        []store.ProjectReleaseClaim
+	class       podClass
+	nudge       chan struct{}
+	roleCounted bool
 }
 
 type releaseRead struct {

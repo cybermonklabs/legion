@@ -119,7 +119,7 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releaseRead) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
-	pod.roleRead = pod.roleRead || read.read && !read.launcher
+	pod.roleCounted = pod.roleCounted || read.read && !read.launcher && read.refusal == ""
 	writeRead(&run.result.Sandboxes[pod.line], read)
 }
 
@@ -395,7 +395,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
-	if !last.read && (last.agent || !pod.roleRead) {
+	if !last.read && (last.agent || !pod.roleCounted) {
 		last = r.launcherRead(ctx, pod.sandbox.Issue)
 	}
 	authorized, unsettled := false, ""
