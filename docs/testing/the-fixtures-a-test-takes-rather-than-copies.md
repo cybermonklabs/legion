@@ -257,7 +257,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
-  It runs in the checkout `scratchDispatchOptions.root` names, else the one `LEGION_E2E_REPO_ROOT` (`testbuild.RootEnv`) names, else four directories above the working directory, and serves that checkout's web files.
+  It runs in the checkout `scratchDispatchOptions.root` names, else the one `LEGION_E2E_REPO_ROOT` (`testbuild.RootEnv`) names, else four directories above the working directory, and by default serves that checkout's web files.
   `docs/testing/a-database-a-go-test-creates.md` says which binary and database it takes: `testbuild.EnvoyBinary`'s `./cmd/dispatch` on a copy of the template database, or an explicit `scratchDispatchOptions.binary` on an empty one.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.
