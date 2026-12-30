@@ -238,7 +238,7 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		}
 		op.updates = [][]byte{parked}
 		op.capRebuild = capRebuildNone
-		return service.recordLiveOperation(joined, &op, preloadedAgent, renderedTree{}, false, publishedRendering{})
+		return service.recordLiveOperation(joined, &op, preloadedAgent, &pmdoc.RenderedDocument{}, false, publishedRendering{})
 	})
 	if !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the folded cap fallback with one parked item returned %v, want ErrDocumentTooLarge", err)
