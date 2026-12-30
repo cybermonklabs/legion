@@ -389,7 +389,7 @@ const (
 func FollowersOfUnchecked(ids string) string {
 	return `
 		select f.ask_id::text, f.session_id, f.since
-		from ask_followers f
+		from ` + FollowersUnchecked + ` f
 		where f.ask_id = any(` + ids + `)
 		order by f.ask_id, f.since, f.session_id`
 }
