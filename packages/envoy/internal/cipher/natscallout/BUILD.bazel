@@ -9,11 +9,15 @@ GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 
 # keep
 POSTGRES = [
+    "TestACommitThatStandsStillRefusesNoSignIn",
     "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs",
+    "TestASignInPastTheBoundOnThoseThatWaitGivesUpAsSoonAsAQuestionDoes",
     "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+    "TestSignInsThatWaitForACommitHoldUpNobodyElse",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
 
@@ -164,6 +168,7 @@ go_library(
         "size.go",
         "stored_path.go",
         "tokens.go",
+        "turn.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -173,6 +178,7 @@ go_library(
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
@@ -256,6 +262,7 @@ go_test(
         "session_list_test.go",
         "session_move_test.go",
         "session_path_test.go",
+        "shared_commit_test.go",
         "size_cluster_test.go",
         "size_test.go",
         "stepdown_test.go",
