@@ -1428,7 +1428,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 // connection's connect has a second of its own. A drop holds a connection while the server holds
 // its login, so a statement whose wait had no bound waited for four such drops past the connect
 // end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
+// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool and
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within

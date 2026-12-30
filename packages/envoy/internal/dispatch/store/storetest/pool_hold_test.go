@@ -67,14 +67,27 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 	}
 }
 
+// poolHoldTimeout is the -test.timeout of the child that runs
+// TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool. Its Margin is a quarter of it,
+// 5 s (testwait.Margin), so the child's connect end is 15 s after the child starts, the drops'
+// logins are held until (Margin/2 + hangGuardPastEnd)/2 = 2.5 s past that end, and the row's
+// give-up is Margin/2 = 2.5 s past it: the child's row ends by about 17.5 s.
+const poolHoldTimeout = 20 * time.Second
+
+// TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool holds every login of the admin
+// pool until past the connect end. In the shared binary that end is most of the binary's run away,
+// so the row runs in a child of its own with a short -test.timeout (poolHoldTimeout). The child's
+// admin pool names the child's pid (adminApplicationName), so the hold reaches no login of this
+// binary's.
 func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing.T) {
 	if os.Getenv(poolHoldEnv) == "" {
-		t.Skip(poolHoldEnv + " is not set: this row holds the admin pool's logins for most of the binary's run")
+		runPoolHoldChild(t)
+		return
 	}
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
 	if !bounded {
-		t.Skip("the row needs a -timeout: without one no connect has an end")
+		t.Fatal("the row runs with no -test.timeout, so no connect has an end")
 	}
 	ctx := context.Background()
 	slots := int(shared.admin.Config().MaxConns)
@@ -126,6 +139,9 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		return fmt.Sprintf("%d of %d connections being made", stat.ConstructingConns(), slots), int(stat.ConstructingConns()) >= slots
 	})
 	t.Logf("%d drops wait on logins held %s from %s; the connect end is in %s", slots, hold.Round(time.Second), time.Now().UTC().Format(time.RFC3339), time.Until(end).Round(time.Second))
+	if left := time.Until(end); left <= 5*time.Second {
+		t.Fatalf("the drops filled the admin pool only %s before the connect end; want more than 5 s, or a statement that fails at once would pass the bound check below", left.Round(time.Millisecond))
+	}
 
 	failed := make(chan string, 1)
 	done := make(chan struct{})
@@ -156,6 +172,25 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		case <-done:
 		case <-guard.C:
 		}
+	}
+}
+
+// runPoolHoldChild runs TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool in a child
+// of this binary with poolHoldEnv set and a -test.timeout of poolHoldTimeout. It fails unless the
+// child exits 0 and reports the row as passed.
+func runPoolHoldChild(t *testing.T) {
+	t.Parallel()
+	ready(t)
+	ctx := testwait.Context(t)
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout="+poolHoldTimeout.String(), "-test.v")
+	child.Env = append(os.Environ(), poolHoldEnv+"=1")
+	var output bytes.Buffer
+	child.Stdout, child.Stderr = &output, &output
+	if err := child.Run(); err != nil {
+		t.Fatalf("the child exited %v: a test's admin statement did not end by its connect end while drops held the admin pool:\n%s", err, &output)
+	}
+	if !strings.Contains(output.String(), "--- PASS: "+t.Name()+" (") {
+		t.Fatalf("the child did not report the row as passed, so no drop held the pool and no statement waited:\n%s", &output)
 	}
 }
 
