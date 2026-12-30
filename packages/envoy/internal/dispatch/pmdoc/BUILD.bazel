@@ -204,6 +204,7 @@ go_test(
     name = "pmdoc_test",
     size = "medium",  # keep
     srcs = [
+        "agree_with_readback_test.go",
         "alignment_capped20000_test.go",
         "alignment_corpus_test.go",
         "alignment_cost_test.go",
@@ -330,6 +331,7 @@ go_test(
         "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",
+        "readback_hooks_test.go",
         "readback_test.go",
         "reading_chain_test.go",
         "reading_id_choice_test.go",

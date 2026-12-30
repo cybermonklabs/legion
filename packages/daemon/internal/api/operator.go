@@ -192,6 +192,10 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	if req.Task != "" && m.TakesTasksByCommand() {
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+supervise.ErrTaskByCommand.Error()+". This request launched no agent and sent no task.")
+		return
+	}
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
 	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		if errors.Is(err, supervise.ErrStepLeft) {
