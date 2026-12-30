@@ -13085,8 +13085,14 @@ describe("executeDispatchTool", () => {
     created_at: "2026-10-01T12:00:00Z",
     payload: { artifact_id: "artifact-42", version: 3, kind: "person", carries_version: null },
   };
+  const carryReviewedAt = "2026-10-03T09:00:00.123456Z";
+  const sourceChangesRequested = {
+    ...priorApproval,
+    type: "artifact.changes_requested",
+    created_at: carryReviewedAt,
+  };
 
-  test.each([
+  const carryFixtures = [
     {
       name: "an earlier approval corroborates the recorded reason",
       payload: { reason: historicalCarryReason },
@@ -13136,6 +13142,46 @@ describe("executeDispatchTool", () => {
       line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
     },
     {
+      name: "a request for changes supersedes the source approval before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        sourceChangesRequested,
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a request for changes supersedes the source approval after the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, seq: 103 },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the source is approved again before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...sourceChangesRequested, seq: 100 },
+        { ...priorApproval, created_at: carryReviewedAt },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "another actor requests changes on the source before the carry",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 100, created_at: carryReviewedAt },
+        { ...sourceChangesRequested, actor: { kind: "user", id: "bob" } },
+      ],
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
       name: "the matching approval was recorded after this review",
       payload: { reason: historicalCarryReason },
       approval: undefined,
@@ -13164,10 +13210,16 @@ describe("executeDispatchTool", () => {
       otherEvents: [priorApproval],
       line: "Approval: approved v4 by alice at 2026-10-03T09:00:00.123456Z",
     },
-  ])(
-    "doc-read preserves historical approval provenance when $name",
-    async ({ payload, approval, reviewCarry, otherEvents, line }) => {
-      const cut = "2026-10-03T09:00:00.123456Z";
+  ];
+
+  test.each(
+    carryFixtures.flatMap((fixture) =>
+      (["current", "historical"] as const).map((mode) => ({ ...fixture, mode }))
+    )
+  )(
+    "doc-read preserves historical approval provenance on $mode reads when $name",
+    async ({ payload, approval, reviewCarry, otherEvents, line, mode }) => {
+      const cut = carryReviewedAt;
       const answer = (body: unknown) =>
         Response.json(body, { headers: { [DISPATCH_AS_OF_HEADER]: cut } });
       const selectedEvent = {
@@ -13219,22 +13271,20 @@ describe("executeDispatchTool", () => {
         if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
         throw new Error(`unexpected request: ${pathname}`);
       };
-      for (const as_of of [cut, undefined]) {
-        const result = await executeDispatchTool({
-          tool: "dispatch_doc_read",
-          args:
-            as_of === undefined
-              ? { issue: "DSP-42", version: 4 }
-              : { issue: "DSP-42", version: 4, as_of },
-          cwd: "/workspace",
-          host: "omp",
-          config,
-          env: {},
-          exec: repoExec("owner/repo"),
-          fetchImpl: fetchImpl as typeof fetch,
-        });
-        expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
-      }
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args:
+          mode === "historical"
+            ? { issue: "DSP-42", version: 4, as_of: cut }
+            : { issue: "DSP-42", version: 4 },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
     }
   );
 

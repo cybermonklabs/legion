@@ -410,9 +410,10 @@ export async function docReadCommand(
   };
 }
 
-interface EarlierApproval {
+interface EarlierReview {
   readonly version: number;
   readonly actor: Pick<Actor, "kind" | "id">;
+  readonly state: string;
 }
 
 // Match the complete reason forms recognized by the artifact_reviews_carries_version migration.
@@ -430,23 +431,22 @@ const legacyCarryReason = new RegExp(
   "s"
 );
 
+// The caller supplies the document's earlier reviews newest first.
 function corroboratedLegacyCarry(
   version: number,
   reason: string | null | undefined,
-  actor: EarlierApproval["actor"],
-  earlierApprovals: readonly EarlierApproval[]
+  actor: EarlierReview["actor"],
+  earlierReviews: readonly EarlierReview[]
 ): number | undefined {
   const namedVersion = legacyCarryReason.exec(reason ?? "")?.[1];
   if (namedVersion === undefined || !actor?.kind || !actor.id) return undefined;
   const origin = Number(namedVersion);
   if (origin >= version) return undefined;
-  const corroborated = earlierApprovals.some(
-    (approval) =>
-      approval.version === origin &&
-      approval.actor?.kind === actor.kind &&
-      approval.actor.id === actor.id
+  const latest = earlierReviews.find(
+    (review) =>
+      review.version === origin && review.actor?.kind === actor.kind && review.actor.id === actor.id
   );
-  return corroborated ? origin : undefined;
+  return latest?.state === "approved" ? origin : undefined;
 }
 
 async function recordedVersionReview(
@@ -462,23 +462,23 @@ async function recordedVersionReview(
     const review = reviews[index];
     if (review?.state !== "approved" || review.carries_version !== undefined) return review;
     // The server lists reviews newest first in docs.ReviewOrder.
-    const earlierApprovals = reviews
+    const earlierReviews = reviews
       .slice(index + 1)
-      .filter((earlier) => earlier.artifact_id === artifact.id && earlier.state === "approved");
+      .filter((earlier) => earlier.artifact_id === artifact.id);
     return {
       ...review,
       carries_version: corroboratedLegacyCarry(
         version,
         review.reason,
         review.actor,
-        earlierApprovals
+        earlierReviews
       ),
     };
   }
 
   const pageSize = 200;
   const snapshotReview = artifact.approval;
-  const earlierApprovals: (EarlierApproval & { readonly seq: number })[] = [];
+  const earlierReviews: (EarlierReview & { readonly seq: number })[] = [];
   let after = 0;
   let review: VersionApprovalReview | undefined;
   while (true) {
@@ -491,9 +491,15 @@ async function recordedVersionReview(
         continue;
       const { payload } = event;
       if (payload.artifact_id !== artifact.id || typeof payload.version !== "number") continue;
+      const state = event.type === "artifact.approved" ? "approved" : "changes_requested";
       if (payload.version !== version) {
-        if (event.type === "artifact.approved" && payload.version < version) {
-          earlierApprovals.push({ version: payload.version, actor: event.actor, seq: event.seq });
+        if (payload.version < version) {
+          earlierReviews.push({
+            version: payload.version,
+            actor: event.actor,
+            seq: event.seq,
+            state,
+          });
         }
         continue;
       }
@@ -506,17 +512,17 @@ async function recordedVersionReview(
       review = {
         ...payload,
         carries_version:
-          recordedCarry === undefined && event.type === "artifact.approved"
+          recordedCarry === undefined && state === "approved"
             ? corroboratedLegacyCarry(
                 version,
                 payload.reason,
                 event.actor,
-                earlierApprovals.filter((earlier) => earlier.seq < event.seq)
+                earlierReviews.filter((earlier) => earlier.seq < event.seq).reverse()
               )
             : recordedCarry,
         actor: event.actor,
         created_at: event.created_at,
-        state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+        state,
       };
     }
     const last = page.at(-1);
