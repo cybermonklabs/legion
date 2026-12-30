@@ -280,7 +280,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			page, arguments, err := core.EventPageForTest(ctx, core.IssueOwnerForTest(key), options)
+			page, arguments, err := core.EventPageForTest(core.IssueOwnerForTest(key), options)
 			if err != nil {
 				return err
 			}

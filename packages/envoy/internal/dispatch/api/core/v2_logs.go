@@ -149,7 +149,7 @@ func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (O
 	}, nil
 }
 
-func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
+func OwnerEventsPage(owner Owner, read OwnerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
 	var arguments []any
 	argument := func(value any) string {
 		arguments = append(arguments, value)
@@ -174,10 +174,6 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := ChildEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
 		` limit ` + argument(read.Page.Limit) + ` offset ` + argument(read.Page.Offset)
@@ -185,7 +181,7 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 }
 
 func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
-	selection, where, arguments, counted, err := OwnerEventsPage(ctx, owner, read)
+	selection, where, arguments, counted, err := OwnerEventsPage(owner, read)
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

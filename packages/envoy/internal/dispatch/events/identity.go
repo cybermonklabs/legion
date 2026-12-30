@@ -56,6 +56,8 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
+const askOwnEvents = `e.id = any(array(select found.id from public.dispatch_ask_event_keys(array[a.id::text]) found))`
+
 func AskOpenedEventIDSQL(ctx context.Context) string {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return `(select min(e.id)
@@ -65,15 +67,12 @@ func AskOpenedEventIDSQL(ctx context.Context) string {
 	}
 	return `(select min(e.id)
 		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id' = a.id::text
-		group by e.payload->>'id')`
+		where ` + askOwnEvents + `)`
 }
 
 const AskOpenedEventExistsSQL = `exists (select 1
 		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id' = a.id::text)`
+		where ` + askOwnEvents + `)`
 
 const openedEventIDsStatement = `
 		select e.payload->>'id', min(e.id)
