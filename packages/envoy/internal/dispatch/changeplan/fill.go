@@ -82,6 +82,7 @@ type filler struct {
 	operation goingapi.Operation
 	request   Request
 	said      string
+	latest    []string
 	page      going.Page
 	asks      chooser
 	path      map[string]string
@@ -93,13 +94,14 @@ type filler struct {
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
 	words, said, _ := request.whole()
+	latest := issueKeys(request.Words)
 	request.Words = words
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "write": operation.Description})
 	if err != nil {
 		return agentwire.PlanChange{}, "", err
 	}
-	f := &filler{ctx: ctx, source: source, catalogue: catalogue, operation: operation, request: request, said: said, page: page,
+	f := &filler{ctx: ctx, source: source, catalogue: catalogue, operation: operation, request: request, said: said, latest: latest, page: page,
 		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, body: map[string]any{}, issues: map[string]*Issue{}}
 	return f.fill()
 }
@@ -308,6 +310,13 @@ func singular(collection string) string {
 
 func memberWords(name string) string { return strings.ReplaceAll(name, "_", " ") }
 
+func either(names []string) string {
+	if last := len(names) - 1; last > 0 {
+		return strings.Join(names[:last], ", ") + " or " + names[last]
+	}
+	return strings.Join(names, "")
+}
+
 func (f *filler) version() string {
 	segments := strings.Split(f.operation.Pattern, "/")
 	return strings.Join(segments[:min(3, len(segments))], "/")
@@ -442,8 +451,9 @@ func (f *filler) named(s *slot) ([]string, error) {
 		}
 		var named []string
 		for _, project := range f.projects {
-			if nearWord(f.said, project) {
-				named = append(named, project)
+			key, name, _ := strings.Cut(project, " ")
+			if nearWord(f.said, key) || name != "" && strings.Contains(strings.ToLower(f.said), strings.ToLower(name)) {
+				named = append(named, key)
 			}
 		}
 		return named, nil
@@ -467,7 +477,7 @@ func (f *filler) describeIssues(s *slot) error {
 		}
 		if !found {
 			delete(s.options, key)
-			if slices.Contains(issueKeys(f.request.Words), key) {
+			if slices.Contains(f.latest, key) {
 				s.unfound = append(s.unfound, key)
 			}
 			continue
@@ -758,7 +768,7 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	}
 	if field.kind == fillChoice {
-		return ask("Which %s should it have: %s? I need it to %s.", memberWords(field.name), listed(slices.Sorted(maps.Keys(field.options))), f.says())
+		return ask("Which %s should it have: %s? I need it to %s.", memberWords(field.name), either(slices.Sorted(maps.Keys(field.options))), f.says())
 	}
 	return ask("What should its %s be? I need it to %s.", memberWords(field.name), f.says())
 }

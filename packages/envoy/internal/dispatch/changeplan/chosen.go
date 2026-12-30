@@ -50,8 +50,9 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			if outcome.Proposal == nil {
 				continue
 			}
+			before := len(changes)
 			for _, change := range outcome.Proposal.Changes {
-				moved, err := shifted(change, len(changes))
+				moved, err := shifted(change, before)
 				if err != nil {
 					return Outcome{}, err
 				}
