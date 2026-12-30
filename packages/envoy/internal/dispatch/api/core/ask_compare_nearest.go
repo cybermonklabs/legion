@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
@@ -26,6 +28,30 @@ var _ compare.Finder = NearestAsks{}
 
 // NewNearestAsks returns a NearestAsks that reads the store of server and embeds with its embedder.
 func NewNearestAsks(server *Server) NearestAsks { return NearestAsks{server: server} }
+
+// NearestLimit is how many reads of the nearest questions a server process runs at one time. Each
+// reads every stored vector of its project, so many beside each other slow the creates of questions.
+const NearestLimit = 2
+
+// NearestWait is how long a read waits for its turn. A read that began later would leave the model
+// too little of the comparison's time, and would hold up the reads behind it for nothing.
+const NearestWait = 3 * time.Second
+
+// NearestTurn waits up to NearestWait for one of the NearestLimit turns, and gives it back when done
+// is called. It fails with compare.ErrBusy where no turn came free, and with the error of ctx where
+// that ended first.
+func (s *Server) NearestTurn(ctx context.Context) (done func(), err error) {
+	s.NearestTurnsOnce.Do(func() { s.NearestTurns = semaphore.NewWeighted(NearestLimit) })
+	waiting, stop := s.Clock().WithTimeout(ctx, NearestWait)
+	defer stop()
+	if err := s.NearestTurns.Acquire(waiting, 1); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, compare.ErrBusy
+	}
+	return func() { s.NearestTurns.Release(1) }, nil
+}
 
 var errNoEmbedder = errors.New("find the nearest answered questions: the server has no embedder")
 
@@ -89,6 +115,11 @@ func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought) ([]stri
 	if err != nil {
 		return nil, fmt.Errorf("embed the new question: %w", err)
 	}
+	done, err := s.NearestTurn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("wait to read the nearest answered questions: %w", err)
+	}
+	defer done()
 	tx, err := s.BeginSearchScan(ctx, nearestAsksScan, s.StatementBound())
 	if err != nil {
 		return nil, fmt.Errorf("begin the read of the nearest answered questions: %w", err)

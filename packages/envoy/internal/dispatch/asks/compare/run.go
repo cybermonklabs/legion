@@ -112,7 +112,11 @@ func (c *Comparisons) compare(ctx context.Context, q New, started time.Time) fin
 	earlier, err := c.nearest(ctx, q, started)
 	found.searchMS = c.since(from)
 	if err != nil {
-		found.ending = c.failed(ctx, q.ID, reasonSearch, err)
+		reason := reasonSearch
+		if errors.Is(err, ErrBusy) {
+			reason = reasonTime
+		}
+		found.ending = c.failed(ctx, q.ID, reason, err)
 		return found
 	}
 	if len(earlier) == 0 {
