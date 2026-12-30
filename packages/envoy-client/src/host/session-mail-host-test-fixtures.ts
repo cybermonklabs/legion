@@ -224,7 +224,9 @@ export class ReplyRoute {
     const otherFetch = globalThis.fetch;
     globalThis.fetch = Object.assign(
       keyedLayer((input: string | URL | Request, init?: RequestInit) =>
-        this.#answer(new Request(input, init))
+        this.#answer(
+          input instanceof Request ? new Request(input, init) : new Request(input.toString(), init)
+        )
       ),
       { preconnect: otherFetch.preconnect }
     ) as typeof fetch;
