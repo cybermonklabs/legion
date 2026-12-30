@@ -124,6 +124,9 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	}
 	w.mu.Lock()
 	epoch := w.epoch
+	if state.Msgs > 0 && !w.stream.IsZero() && state.Created.Equal(w.stream) && (w.seenEpoch != epoch || state.LastSeq > w.seenLastSeq) {
+		w.seenEpoch, w.seenLastSeq = epoch, state.LastSeq
+	}
 	for {
 		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
 		switch {
@@ -152,6 +155,15 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		}
 		w.mu.Lock()
 	}
+}
+
+// Behind reports whether the copy may lack a record of its bucket, as far as the watcher knows
+// without a read: it does not follow the bucket, or the newest stream read of WaitCaughtUp found a
+// record that the copy has not applied.
+func (w *Watcher) Behind() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return !w.following || w.seenEpoch == w.epoch && w.applied < w.seenLastSeq
 }
 
 func (w *Watcher) wakeApplied() {

@@ -382,7 +382,8 @@ func GithubCICopyDedupeKey(delivery string) string {
 // delivery has one (githubCICopyToken). Its payload is body: the listener stores the signed body
 // whole where a session follows the delivery or a full stream refuses the fields, and otherwise the
 // fields of it that Dispatch reads (githubbody.ProjectCICopy), which Dispatch reads as it reads a
-// whole body; for a follower that its registry view missed, it stores the whole body beside them. Its dedupe key
+// whole body; for a follower that registered before its registry view applied the registration, it
+// stores the whole body beside them. Its dedupe key
 // distinguishes it from the normalized envelope of the same delivery.
 func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)

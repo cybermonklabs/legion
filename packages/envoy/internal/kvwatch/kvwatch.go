@@ -89,6 +89,10 @@ type Watcher struct {
 	incompleteRuns  int
 	incompleteErr   error
 
+	// seenEpoch and seenLastSeq are the epoch and the last sequence of the newest stream read that
+	// WaitCaughtUp made of the bucket while it held records, for Behind.
+	seenEpoch, seenLastSeq uint64
+
 	completedOnce   bool
 	following       bool
 	staleSince      time.Time

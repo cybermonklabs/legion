@@ -312,8 +312,9 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 
 // A registered follower of the repository's CI subjects reads a merge group's head commit, which the
 // fields Dispatch reads leave out, and a delivery nobody follows is stored as those fields. The
-// listener's registry view decides which copy is stored first; where it misses a follower that the
-// caught-up registry names, the whole body is stored beside the fields for the follower.
+// listener's registry view decides which copy is stored; where a follower registered before the
+// view applied it and the caught-up registry names it, the whole body is stored beside the fields
+// for the follower.
 func TestARegisteredCIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
 	t.Parallel()
 	const (

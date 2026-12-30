@@ -516,9 +516,10 @@ func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Pu
 	gate.open(routes)
 }
 
-// ciFollowerView answers whether a ci follower matches a CI delivery's subject, or its former
+// ciFollowerView answers whether a ci follower may match a CI delivery's subject, or its former
 // name, as the caught-up lookup the webhook gives session references matches them, from the
-// registry's own view: the webhook stores the whole body for such a delivery, and adds no read.
+// registry's own view, and true where that view cannot rule one out: the webhook stores the whole
+// body for such a delivery, and adds no read.
 func ciFollowerView(registry *store.Registry, renames ghrename.Renames) func(string) bool {
 	return func(subject string) bool { return registry.Interested(subject, renames.FormerTopic(subject)) }
 }

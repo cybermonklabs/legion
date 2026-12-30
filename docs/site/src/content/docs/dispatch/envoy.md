@@ -110,12 +110,12 @@ which case it sends nothing.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
-A session that follows the delivery's `ci` subject receives GitHub's whole body: the listener stores the whole body in place of the members where its own view of the session registry holds the follower, and beside them where only the caught-up registry does, under one dedupe key, which Dispatch applies once.
+A session that follows the delivery's `ci` subject receives GitHub's whole body: the listener stores the whole body in place of the members where its own view of the session registry holds the follower or cannot rule one out, as while that view does not follow the registry. Only where a follower registered before that view applied the registration, and the caught-up registry names it, does the listener store the whole body beside the members, under one dedupe key, which Dispatch applies once.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
 A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 When a full stream refuses the members, the listener stores the whole body in their place, or its marker where the whole body is past that payload, and answers 503 only when that is refused too.
-Where the stream holds the members of a followed delivery but refuses its whole body, the follower receives the members and the listener answers 200; before copies held only the members, that stream refused the copy, unless an earlier attempt had stored it, and the listener answered 503.
+Where the stream holds the members of such a delivery but refuses its whole body, the listener answers 503 and refers the follower to nothing, so that GitHub's redelivery can refer it to the whole body.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.

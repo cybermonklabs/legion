@@ -174,10 +174,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			}, line.published)
-		// Where the copy holds only the fields Dispatch reads, the listener tries to store the whole
-		// body before an answer that is not a success, so that the redelivery finds the copy the
-		// listener stored before copies held only the fields.
-		w = stored.wholeOnFailure(answer, w)
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored {
 			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {

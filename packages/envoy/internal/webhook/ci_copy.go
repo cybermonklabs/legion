@@ -62,25 +62,17 @@ type ciCopy struct {
 	store             storedCIPublisher
 	delivery, receipt contracts.Envelope
 	copyID, receiptID string
-	// fieldsID is the message ID of a copy that holds only the fields Dispatch reads. fields is
-	// true where the stored copy is such a copy, and followed where the listener tells followers of
-	// copies. whole stores the copy as the listener stored it before copies held only those fields,
-	// until it is stored or a full stream refuses it, and names it in a receipt.
-	fieldsID         string
-	fields, followed bool
-	whole            func(context.Context) (contracts.Envelope, error)
+	// fields is true where the stored copy holds only the fields Dispatch reads. whole then stores
+	// GitHub's whole body as a second copy, for a follower that registered before the listener's
+	// registry view applied the registration, and names it in a receipt.
+	fields bool
+	whole  func(context.Context) (contracts.Envelope, error)
 }
 
-// ciWholeOnFailureWait bounds the store of the whole body before an answer that is not a success.
-// It has its own bound, since the failure can be that the delivery's own time ran out.
-const ciWholeOnFailureWait = 2 * time.Second
-
-// wholeBeforeFailure stores the whole body through whole, on a context of its own bound.
-func wholeBeforeFailure(ctx context.Context, whole func(context.Context) (contracts.Envelope, error)) {
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciWholeOnFailureWait)
-	defer cancel()
-	_, _ = whole(bounded)
-}
+// ciWholeAfterUnansweredWait bounds the store of the whole body after a publish of the fields that
+// the stream did not answer. It has a bound of its own, since that publish can have spent the
+// delivery's time.
+const ciWholeAfterUnansweredWait = 2 * time.Second
 
 // ciCopyFieldsID sets the message ID of a copy that holds only the fields Dispatch reads apart
 // from the ID of the whole body or its marker, which is the ID it had before. So a copy stored
@@ -107,9 +99,11 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	}
 	// Dispatch reads only some fields of a delivery, and a session that follows it reads GitHub's
 	// whole body. The listener's own registry view answers without a read whether such a follower
-	// may be registered. Where it may, or where there is no view but there are followers to tell,
-	// the copy is the whole body; otherwise it is the fields Dispatch reads. tellCIFollowers asks
-	// the caught-up registry, and stores the whole body for a follower that the view missed.
+	// may be registered, and answers that one may where it cannot rule one out. Where one may, or
+	// where there is no view but there are followers to tell, the copy is the whole body, as before
+	// copies held only the fields; otherwise it is the fields Dispatch reads. tellCIFollowers asks
+	// the caught-up registry, and stores the whole body for a follower that registered before the
+	// view applied the registration.
 	fields := o.ciFollowerView != nil && !o.ciFollowerView(delivery.Topic) || o.ciFollowerView == nil && o.ciSessionFollowers == nil
 	if fields {
 		projected, err := githubbody.ProjectCICopy(input.Event, raw)
@@ -166,12 +160,23 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	var sequence uint64
 	if fields {
 		sequence, err = store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, ciWebhookStoreKey(secret, item.DedupeKey+ciCopyFieldsID), observe(sizes[0]))
-		if (errors.Is(err, bus.ErrStreamFull) || errors.Is(err, bus.ErrTooLarge)) && !errors.Is(err, bus.ErrUnacknowledged) {
+		switch {
+		case (errors.Is(err, bus.ErrStreamFull) || errors.Is(err, bus.ErrTooLarge)) && !errors.Is(err, bus.ErrUnacknowledged):
 			// A whole body too large to publish is stored as its marker, and the marker can fit
 			// a stream too full for the fields. So answer as the whole body's copy would: store
 			// it, or its marker where it is too large, and answer 503 only where that is refused.
 			fields = false
 			sequence, err = storeWhole(ctx)
+		case err != nil && bus.PublishUnanswered(err) && o.ciFollowerView != nil && o.ciFollowerView(delivery.Topic):
+			// The stream did not answer the publish of the fields, so it may hold them, and the view
+			// now names a follower. Before copies held only the fields, the stream could hold the
+			// whole body of such an attempt, and a redelivery found it as a duplicate even in a full
+			// stream. So store the whole body now, under the message ID it had then and within a
+			// bound of its own, and answer as for that copy: 503 only where it is refused.
+			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciWholeAfterUnansweredWait)
+			fields = false
+			sequence, err = storeWhole(bounded)
+			cancel()
 		}
 	} else {
 		sequence, err = storeWhole(ctx)
@@ -181,84 +186,30 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		o.refreshAfterFailedCopy(ctx)
 		return failed(err, item.Topic)
 	}
-	receiptInput := input
-	receiptInput.EventID, receiptInput.TraceID = id.New(), id.New()
-	var done, refused bool
-	var wholeReceipt contracts.Envelope
-	whole := func(ctx context.Context) (contracts.Envelope, error) {
-		if done || refused {
-			if refused {
-				return contracts.Envelope{}, bus.ErrStreamFull
-			}
-			return wholeReceipt, nil
-		}
-		sequence, err := storeWhole(ctx)
-		if err != nil {
-			refused = errors.Is(err, bus.ErrStreamFull) && !errors.Is(err, bus.ErrUnacknowledged)
-			return contracts.Envelope{}, err
-		}
-		if wholeReceipt, err = contracts.GitHubCIReceiptForCopy(receiptInput, sequence, epoch); err == nil {
-			done = true
-		}
-		return wholeReceipt, err
-	}
-	// A refusal after the fields were stored is answered 503, so GitHub redelivers the delivery.
-	// Store the whole body first, as for any other answer that is not a success (wholeOnFailure).
-	refuse := func(err error, topic string) (*ciCopy, *refusal) {
-		if fields && o.ciSessionFollowers != nil {
-			wholeBeforeFailure(ctx, whole)
-		}
-		return failed(err, topic)
-	}
 	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
 		if err == nil {
 			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
 		}
-		return refuse(err, item.Topic)
+		return failed(err, item.Topic)
 	}
-	receipt, err := contracts.GitHubCIReceiptForCopy(receiptInput, sequence, epoch)
+	input.EventID, input.TraceID = id.New(), id.New()
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
 	if err != nil {
-		return refuse(err, item.Topic)
+		return failed(err, item.Topic)
 	}
 	receiptID := ciWebhookStoreKey(secret, receipt.DedupeKey)
 	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
 	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, receiptID, resultOnly(publishedResult)); err != nil {
-		return refuse(err, dispatchReceipt.Topic)
+		return failed(err, dispatchReceipt.Topic)
 	}
-	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID,
-		fieldsID: ciWebhookStoreKey(secret, item.DedupeKey+ciCopyFieldsID), fields: fields, followed: o.ciSessionFollowers != nil, whole: whole}, nil
-}
-
-// wholeOnFailure answers through w. Where the stored copy holds only the fields Dispatch reads, the
-// listener tells followers of copies, and the answer is not a success, it first tries to store
-// GitHub's whole body as the listener stored it before copies held only the fields, within
-// ciWholeOnFailureWait. Where that store succeeds, a redelivery of the delivery finds the copy, as
-// it found it before, so a follower that the registry names by then reads the whole body.
-func (c *ciCopy) wholeOnFailure(ctx context.Context, w http.ResponseWriter) http.ResponseWriter {
-	if c == nil || !c.fields || !c.followed {
-		return w
+	whole := func(ctx context.Context) (contracts.Envelope, error) {
+		sequence, err := storeWhole(ctx)
+		if err != nil {
+			return contracts.Envelope{}, err
+		}
+		return contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
 	}
-	return &ciWholeOnFailure{ResponseWriter: w, ctx: ctx, copied: c}
-}
-
-type ciWholeOnFailure struct {
-	http.ResponseWriter
-	ctx      context.Context
-	copied   *ciCopy
-	answered bool
-}
-
-func (w *ciWholeOnFailure) WriteHeader(status int) {
-	if !w.answered && status >= http.StatusMultipleChoices {
-		wholeBeforeFailure(w.ctx, w.copied.whole)
-	}
-	w.answered = true
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *ciWholeOnFailure) Write(b []byte) (int, error) {
-	w.answered = true
-	return w.ResponseWriter.Write(b)
+	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID, fields: fields, whole: whole}, nil
 }
 
 func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {
@@ -278,36 +229,30 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 	if !followed {
 		return true
 	}
-	copied, referenceID := stored.receipt, stored.copyID
+	copied := stored.receipt
 	if stored.fields {
-		// The stored copy holds only the fields Dispatch reads, and the follower reads GitHub's
-		// whole body. So store the whole body as the listener stored it before copies held only
-		// the fields, under the message ID it had then, and refer the follower to it. That is a
+		// The view found no follower when the listener stored only the fields Dispatch reads, and
+		// the caught-up registry names one: it registered before the view applied the registration.
+		// The follower reads GitHub's whole body, so store it as a second copy, under the message ID
+		// it had before copies held only the fields, and refer the follower only to it. Where the
+		// stream refuses it, answer 503 as the listener answered a refused copy before, with no
+		// reference to the fields: a host drops a second reference to the same delivery, so a
+		// reference to the fields would keep the follower from the whole body. That store is a
 		// write: the lookup above stays the one read for the delivery's followers.
 		whole, err := stored.whole(ctx)
-		switch {
-		case err == nil:
-			copied = whole
-		case errors.Is(err, bus.ErrStreamFull) && !errors.Is(err, bus.ErrUnacknowledged):
-			// A stream too full for the whole body refused it on every attempt before this one
-			// whose store of it ran (wholeOnFailure). Where all of them did, the listener before
-			// copies held only the fields stored no copy and answered 503, so GitHub was asked for a
-			// redelivery and the follower received nothing. Here the follower receives the fields,
-			// and the answer is 200. The reference to the fields has a message ID of its own, so a
-			// later attempt that stores the whole body can still refer the follower to it.
-			referenceID = stored.fieldsID
-		default:
+		if err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, contracts.GitHubCICopyReferenceStreamSubject(stored.delivery.Topic)})
 			return false
 		}
+		copied = whole
 	}
 	reference := contracts.GitHubCICopyReference(stored.delivery, copied)
-	if _, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, referenceID, resultOnly(publishedResult)); err != nil {
+	if _, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult)); err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, reference.Topic})
 		return false
 	}
-	if _, err = stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
+	if _, err = stored.store.PublishStoredEachWithin(ctx, copied, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, copied.Topic})
 		return false
 	}
 	return true
@@ -337,11 +282,12 @@ func WithCISessionFollowers(match func(context.Context, string) (bool, error)) G
 }
 
 // WithCIFollowerView names the listener's own view of the session registry: whether a registered
-// ci follower may match a CI delivery's subject, answered without a read. The copy of a delivery it
-// may match is GitHub's whole body, and of any other the fields Dispatch reads where the stream has
-// room for them; where the caught-up
-// registry then finds a follower, the listener stores the whole body for it as well. Without a
-// view, a listener that tells followers stores the whole body.
+// ci follower may match a CI delivery's subject, answered without a read, and true where the view
+// cannot rule one out. The copy of a delivery it may match is GitHub's whole body, as before copies
+// held only the fields Dispatch reads, and of any other those fields, or the whole body where the
+// stream has no room for them. Where the caught-up registry then names a follower that registered
+// before the view applied the registration, the listener stores the whole body for it as a second
+// copy. Without a view, a listener that tells followers stores the whole body.
 func WithCIFollowerView(follows func(subject string) bool) GitHubOption {
 	return func(o *githubOptions) { o.ciFollowerView = follows }
 }
