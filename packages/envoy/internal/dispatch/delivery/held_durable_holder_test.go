@@ -13,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecorded(t *testing.T) {
@@ -199,7 +200,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				t.Fatal(err)
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error { return DeletePullRequest(ctx, pool, deliveryRepo, 42) }
+			return func(ctx context.Context) error {
+				_, err := DeletePullRequest(ctx, pool, DeliverySettings{}, deliveryRepo, 42, time.Now().Add(time.Hour))
+				return err
+			}
 		}, mergedRows},
 		{"the end of a person's GitHub connection", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)
@@ -212,7 +216,8 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			Payload: settlementPayload(deliveryRepo, 7, "h1")}), `select case when unread then 'unread' else 'read' end from pull_request_window_checks`},
 		{"a parked event of the merge window", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				return err
 			}
 		}, `select count(*)::text from merge_window_event_gaps`},
 		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -302,6 +307,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 			t.Parallel()
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
+			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 			natsClient := intakeTestClient(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseRead := sync.OnceFunc(func() { close(release) })
@@ -351,7 +357,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 			var info *natsgo.ConsumerInfo
 			waitFor(t, func() bool {
 				var err error
-				info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+				info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 				return err == nil && (logged(left) != 0 || logged(stopped) > 1 || info.NumAckPending == 0)
 			}, func() string { return "the event's handling never ended: " + consumerState(natsClient) })
 			if logged(left) != 1 || logged(stopped) != 1 || info.NumAckPending != 1 || info.NumRedelivered != 0 {

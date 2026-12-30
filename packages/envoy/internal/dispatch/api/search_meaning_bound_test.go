@@ -401,7 +401,9 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	}
 }
 
-// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds. The test
+// races the meaning statement's bound alone: the keyword fallback's takes a value past any run
+// (searchFallbackBudget), so beside the package's other tests a slow keyword read is not a timeout.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
@@ -409,6 +411,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -674,7 +677,7 @@ func (b *backendStatements) statements() []backendStatement {
 
 var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 
-func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+func unboundedBecause(seen []backendStatement, at int, apart, timeLeft bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
 	missing := slices.Clone(settings)
@@ -702,7 +705,11 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool {
+					return setting == wanted || timeLeft && statementTimeoutWithin(setting, wanted)
+				})
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -711,6 +718,18 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	left, isTimeout := strings.CutPrefix(setting, prefix)
+	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
+	if !isTimeout || !wantsTimeout {
+		return false
+	}
+	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
+	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
+	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 type refusingQueryEmbedder struct {
@@ -771,9 +790,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len(searchStatementsByKinds)
-	texts := map[string]string{}
+	texts, keywordTexts := map[string]string{}, map[string]bool{}
 	want := 0
 	for set := range searchKinds(sets) {
+		keywordTexts[set.statements().keyword] = true
 		fields := set.statements().fields()
 		want += len(fields)
 		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
@@ -924,6 +944,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			seen := on.statements.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
+			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
@@ -936,7 +957,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
+				if why := unboundedBecause(seen, at, false, opensWithTimeLeft, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					coveredMu.Lock()
@@ -1331,6 +1352,25 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
 	})
 	return pid, answer
+}
+
+func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *statementTrace, mark int,
+	meaning, keyword string, hedged bool, answered <-chan *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
+	if early != nil {
+		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+	}
+	if hedged {
+		testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
+			return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
+		})
+	}
+	var cancelled bool
+	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
+	}
 }
 
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,

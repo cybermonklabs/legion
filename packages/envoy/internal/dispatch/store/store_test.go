@@ -61,7 +61,20 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
+}
+
+func letSitIdle(t testing.TB, s *Store) *Store {
+	t.Helper()
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the test's pool without the idle limit: %v", err)
+	}
+	s.Pool.pool.Close()
+	s.Pool.pool = pool
+	return s
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
@@ -252,7 +265,6 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
 	}
 
-	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
 		t.Fatalf("open without %s: %v", poolSizeParam, err)
@@ -308,18 +320,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
-	read, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the unapplied migrations: %v", err)
-	}
-	unapplied, err := UnappliedRequiredMigrations(ctx, read)
-	_ = read.Rollback(ctx)
-	if err != nil {
-		t.Fatalf("read the unapplied migrations: %v", err)
-	}
-	if len(unapplied) != 0 {
-		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
-	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -345,6 +345,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
+		"doc_room_state",
 		"asks",
 		"comments",
 		"messages",
@@ -389,12 +390,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_search",
 		"search_term_queue",
 		"search_items",
-		"search_items_fill",
 		"search_items_queue",
 		"handoffs",
 		"post_body_history",
 		"issue_sessions",
-		"issue_sessions_fill",
 		"merge_bot_groups",
 		"merge_bot_outcomes",
 		"merge_bot_queue_reads",
@@ -404,6 +403,25 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from pg_tables
 		where schemaname = current_schema()
 	`, expectedTables)
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select tablename
+		from pg_tables
+		where schemaname = current_schema()
+	`, []string{
+		"session_titles_backfill",
+		"document_search_backfill",
+		"issue_sessions_fill",
+		"embeddings_project_key_backfill",
+		"search_coverage_filled",
+		"issue_resolved_fill",
+		"search_items_fill",
+		"priority_members_fill",
+		"priority_members_fields_fill",
+		"priority_members_order_fill",
+		"parent_status_fix",
+		"broker_revocations",
+		"access_events_scrubbed",
+	})
 
 	expectedIndexes := []string{
 		"issue_external_links_url",
@@ -478,8 +496,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_person_words_published",
+		"person_answers_page",
 		"events_delivery_receipts",
 		"events_backlog_moves",
+		"doc_room_state_removed_at",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
 		"merge_bot_groups_pass_at",
@@ -635,7 +655,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
 		"issue_sessions_pkey",
-		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname
@@ -756,17 +775,16 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
-// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
-// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
-// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
-// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
-// here, which firstLockNames leaves out.
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
+// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts, in statement forms the
+// patterns do not read. truncate … cascade is a form they read, and it locks ACCESS EXCLUSIVE each
+// table whose foreign key references the table it empties, others here, which firstLockNames leaves
+// out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text)"
 	for name, tc := range map[string]struct{ first, second, missed string }{
 		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
-		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
 		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
 		"truncate cascade": {
 			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
@@ -786,7 +804,7 @@ func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 }
 
 // The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
-// a table the migration alters; a partition and an inheritance child of a table the migration
+// a table the migration alters or whose policy it changes; a partition and an inheritance child of a table the migration
 // alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
 // table behind an index it drops or alters, which no statement of it names; the table a dropped
 // table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
@@ -813,6 +831,10 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 		"a table the migration alters": {
 			first:  things,
 			second: "alter table things add column note text",
+		},
+		"a table whose policy the migration makes": {
+			first:  things,
+			second: "create policy things_visible on things using (true)",
 		},
 		"a partition of the table the migration alters": {
 			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",
@@ -969,15 +991,17 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
 	}
+	store := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
+		testwait.Returns(t, "every connection of the isolated pool and its separate pools to come back, so they close", store.Pool.Close)
 	})
-	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
+	return store
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
@@ -1002,6 +1026,18 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	return conn
+}
+
+// rowsReadOf answers how many rows of table the transaction tx has read so far, by a scan of the
+// table or fetched through an index: pg_stat_xact_user_tables counts a transaction's own reads
+// before any flush.
+func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (read int64) {
+	t.Helper()
+	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
+		from pg_stat_xact_user_tables where relid = to_regclass('public.' || $1)`, table).Scan(&read); err != nil {
+		t.Fatalf("read how many rows of %s the transaction has read: %v", table, err)
+	}
+	return read
 }
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
@@ -1607,7 +1643,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
 }
 
 // copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
@@ -2676,7 +2712,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 
 // TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
 // transaction, after its schema migration (20261222194300) committed in a transaction of its own,
-// a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
+// a read of legion_current under a 100 ms lock_timeout answers, the rows as they stood before
 // the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
 // that moved and the field seen once alike. Control: the two files' statements in one transaction,
 // as the one migration they replace ran them, hold the read past its timeout, behind the schema
@@ -2736,19 +2772,19 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 				t.Fatalf("begin the read: %v", err)
 			}
 			defer read.Rollback(ctx)
-			if _, err := read.Exec(ctx, `set local statement_timeout = 100`); err != nil {
-				t.Fatalf("bound the read: %v", err)
+			if _, err := read.Exec(ctx, `set local lock_timeout = 100`); err != nil {
+				t.Fatalf("bound the read's lock waits: %v", err)
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
 			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled):
-				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms timeout", rows, err)
+			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return
 			case err != nil || rows != 2:
-				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows within 100 ms", rows, err)
+				t.Fatalf("the read beside the open fill answered %d rows, %v, want both rows, held by no lock", rows, err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit the fill: %v", err)

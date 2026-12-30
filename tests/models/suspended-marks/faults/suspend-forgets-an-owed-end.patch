@@ -1,0 +1,12 @@
+The owner suspends an agent while the end of its last mark is owed.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -176,7 +176,7 @@
+   pure def suspend(x: World, p: str): World = {
+     val s = sessionOf(p)
+     val r = x.records.get(s)
+-    if (not(isIdle(x, p)) or not(isAtRest(r)) or x.signed.get(s) == 0) x
++    if (not(isIdle(x, p)) or r.st != "running" or x.signed.get(s) == 0) x
+     else setRecord({ ...x, told: x.told.exclude(Set(s)) }, s,
+       { ...r, st: "suspending", id: 0, mail: NO_ANSWER, roles: NO_ANSWER, isOver: false })
+   }

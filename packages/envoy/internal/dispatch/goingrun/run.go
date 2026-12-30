@@ -26,10 +26,13 @@ const (
 	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
-	// Read paths use the same window as the sweep, based on the newest run of the conversation.
+	// Read paths use the same window as the sweep: seven days after the conversation's last saved
+	// turn, the newest words or result of any of its runs.
+	keptRun = `greatest(r.created_at, r.finished_at, (select max(greatest(c.created_at, c.finished_at)) from going_runs c
+		  where c.conversation_id = r.conversation_id))
+		> now() - make_interval(secs => `
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
-		greatest(r.created_at, (select max(c.created_at) from going_runs c where c.conversation_id = r.conversation_id))
-		> now() - make_interval(secs => $3)`
+		` + keptRun + `$3)`
 )
 
 var (
@@ -172,6 +175,23 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	return written, nil
 }
 
+// MoveGrant makes grant the credential reference the run acts with from now on, in place of the
+// one that started it: the person's approval of its plan, from another sign-in of theirs, moves it.
+func MoveGrant(ctx context.Context, tx pgx.Tx, id string, grant Grant) error {
+	tag, err := tx.Exec(ctx, `
+		update going_run_grants
+		set kind = $2, login = $3, generation = $4, expires_at = $5, token_id = $6::uuid, granted_at = now()
+		where run_id = $1::uuid and login = $3
+	`, id, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+	if err != nil {
+		return fmt.Errorf("move the run's grant: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("move the run's grant: the run holds no grant of that person")
+	}
+	return nil
+}
+
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
@@ -183,13 +203,7 @@ func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Conte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
 		return nil, err
 	}
-	var hints *Context
-	if chip != nil {
-		if err := json.Unmarshal(chip, &hints); err != nil {
-			return nil, fmt.Errorf("decode run context: %w", err)
-		}
-	}
-	return hints, nil
+	return DecodeContext(chip)
 }
 
 const runColumns = `r.id::text, coalesce(r.conversation_id, r.id)::text, r.continues::text, r.words,

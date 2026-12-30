@@ -75,7 +75,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	newer := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT",
-		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", versions.Since, versions.Since-1))
+		fmt.Sprintf(`typed block "plan_task" does not declare attribute "issue"; the version declares schema version %d, and this build reads schema version %d and below`, versions.Since, versions.Since-1))
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-issue.json", read.Body.Bytes(), sameVersionRead)
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-issue-newer-content.json", newer.Body.Bytes(), func(fixture, answer []byte) bool {
 		var a, b any
@@ -127,7 +127,7 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
-		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
+		fmt.Sprintf(`typed block "plan_task" does not declare attribute "pull_request"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
@@ -163,6 +163,13 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
+	// The reader is the build just before attests became creatable: it reads attests but cannot
+	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreReader)
 	reader, stopReader := versionBlocksProcess(t, database)
 	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
@@ -181,6 +188,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 
 	stopReader()
+	restoreReader()
 	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +197,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT",
-		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
+		fmt.Sprintf(`typed block "plan_task" does not declare attribute "attests"; the version declares schema version %d, and this build reads schema version %d and below`, attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
@@ -286,4 +294,14 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
+}
+
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
 }

@@ -39,6 +39,7 @@ type checkStatePullRequest struct {
 	isFormer  bool
 	rowRepo   string
 	wholeRead string
+	wholeAsks int64
 }
 
 type checkStateCI struct {
@@ -64,7 +65,13 @@ type prExpiry struct {
 }
 
 type ciWholeReads struct {
-	ask, clear []checkStatePRRow
+	ask   []checkStatePRRow
+	clear []checkStateAnsweredRead
+}
+
+type checkStateAnsweredRead struct {
+	checkStatePRRow
+	asks int64
 }
 
 type checkStatesRead struct {
@@ -234,7 +241,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
 		switch {
 		case settled && pr.wholeRead == head.sha:
-			whole.clear = append(whole.clear, row)
+			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.wholeAsks})
 		case !settled && needsRead && pr.wholeRead != head.sha:
 			whole.ask = append(whole.ask, row)
 		}
@@ -402,6 +409,11 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key := range record.TrimmedSuites() {
+		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+			head.HeldSuites[id] = true
+		}
+	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {

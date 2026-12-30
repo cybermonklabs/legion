@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,12 +42,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if cause != "" {
 		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
-	loadedHead, err := s.persistence.Head(ctx, artifactID)
+	var judged historyHead
+	err = whileLoading(ctx, func() error {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "a stored document's head", func(ctx context.Context) (err error) {
+			judged, err = s.persistence.historyHead(ctx, artifactID)
+			return err
+		}))
+	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
 	var validationErr error
-	loaded, err := s.persistence.Load(ctx, artifactID)
+	loaded, err := s.loadForWrite(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err
@@ -54,7 +61,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
 	default:
 		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
-		loadedHead = loaded.Version
+		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
 	}
 	if validationErr == nil {
 		latest, err := savedVersionNumber(ctx, tx, artifactID)
@@ -162,9 +169,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
 
-	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, loadedHead, seed)
+	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
+		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()

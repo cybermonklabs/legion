@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -416,6 +418,32 @@ func ownForm(t *testing.T) func(subject string, err error) string {
 	}
 }
 
+// TestAReaperStopsAtItsCapOfReads holds a round over a session with more new messages than the reads
+// it may spend on one subject. Two reads find the newest message and the first new one, which leaves
+// the count one short of the cap, and it is bounded. The round's clock stands still, so its time limit
+// does not end it.
+func TestAReaperStopsAtItsCapOfReads(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_mail_past_the_cap"
+	client := setupNATS(t)
+	clock := clocktest.New(time.Now().Add(-time.Second))
+	var logs logtest.Buffer
+	registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	registerInSession(t, registry, sessionID)
+	stream := client.JS()
+	for range reapStoredMessageCap + 10 {
+		if _, err := stream.PublishAsync(contracts.LegacyAgentSubject(sessionID), []byte("{}")); err != nil {
+			t.Fatalf("store a new message: %v", err)
+		}
+	}
+	testwait.Receive(t, "the new messages to be stored", stream.PublishAsyncComplete())
+	clock.Advance(3 * time.Minute)
+	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
+		t.Fatalf("the round reaped %d records, want the one past the horizon", reaped)
+	}
+	requireStoredCount(t, &logs, sessionID, reapStoredMessageCap-1, true)
+}
+
 func registerInSession(t *testing.T, registry *SessionRegistry, sessionID string) {
 	t.Helper()
 	if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
@@ -625,7 +653,13 @@ func requireReaperUnreadableMetrics(t *testing.T, registry *metrics.Registry, wr
 				fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", count),
 			}
 		}
+		for _, series := range bus.ClientUnreadableSeries(writer) {
+			if series.Writer != writer && series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the configured stream/writer series %q", samples, want)
 		}

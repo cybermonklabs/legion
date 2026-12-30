@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -54,14 +55,11 @@ const (
 	searchHitRankChars     = 65536
 	searchEmbedTimeout     = 3 * time.Second
 	searchEmbedWaitReserve = 1700 * time.Millisecond
+	searchEmbedBudget      = 900 * time.Millisecond
 	searchMeaningFloor     = 0.25
 	headlineOptions        = "MaxWords=24, MinWords=12, MaxFragments=1"
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
-
-func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
-}
 
 type searchProjectScope int
 
@@ -107,68 +105,6 @@ const (
 	searchUntil
 )
 
-func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
-	issue := `
-  select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         i.title as issue_title, i.status as issue_status,
-         null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-  union all
-  select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ` + rank("i.search") + `
-    from q, unnest(q.own_keys) as named(key), issues i
-   where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
-	document := searchDocumentKeywordLegIn(rank, projects, window)
-	commentLeg := func(from, vector, match string) string {
-		return `
-  select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, c.created_at),
-         false, ` + rank(vector) + `
-    from ` + from + `
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where ` + match + ` and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
-	}
-	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
-	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
-		"\n  union all" + commentLeg(`(select c.*, `+
-		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
-                   from comments c where `+projectStatus+` offset 0) c`,
-		"c.visible_search", "c.visible_search @@ q.tsq")
-	ask := `
-  select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
-         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, ` + rank("k.search") + `
-    from asks k
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
-	message := `
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
-}
-
 func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string, extra ...string) string {
 	selected := make([]string, 0, len(arms))
 	for index, arm := range arms {
@@ -213,20 +149,6 @@ func searchWrittenFilter(written string, window searchWindow) string {
 	return filter
 }
 
-func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects searchProjectScope, window searchWindow) string {
-	return `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, v.created_at),
-         false, ` + rank("v.search") + `
-    from document_search v
-    join artifacts a on a.id = v.artifact_id
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq and ` + projects.ofReadable("p.key") +
-		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
-}
-
 func searchKeywordRank(searchColumn string) string {
 	return "ts_rank_cd(" + searchColumn + ", q.tsq, 32)"
 }
@@ -264,16 +186,16 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
+      when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
-  ) txt on true
+  offset 0) txt on true
 `
 
 const (
-	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
-         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+	searchHeadlineSQL       = `ts_headline('english', src.text, q.tsq, 'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || `
+	searchHeadlineSelectSQL = searchHeadlineSQL + `$5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
        src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
@@ -289,15 +211,31 @@ const (
 `
 )
 
-const searchPartsSelectSQL = `case when ` + searchPartsGateSQL + `
+var searchPartsSelectSQL = searchPartsSelect("$5")
+
+func searchPartsSelect(options string) string {
+	return `case when ` + searchPartsGateSQL + `
             then ts_headline('english',
                              regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g'),
                              (select q.tsq from q),
-                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || $5)
+                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || ` + options + `)
        end as headline_parts,
        case when ` + searchPartsGateSQL + `
             then regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g')
        end as text_parts`
+}
+
+var searchSourceWindowSQL = fmt.Sprintf(`  -- Cut a window around the first term, or from the head of the source.
+  left join lateral (
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, %d)) as text,
+           source_start.window_start
+  offset 0) src on true
+`, pmdoc.SearchWindowChars)
 
 const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
        and p.text ~ '[[:alnum:]][.:/][[:alnum:]]'
@@ -344,21 +282,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
-	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
-  -- query's first term, or the text's head. It is selected beside the headline as well, so the
-  -- scan has the very text ts_headline read and can set the headline back into it
-  -- (pmdoc.SearchSnippet).
-  left join lateral (
-    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
-             else 1 end as window_start
-  ) source_start on true
-  left join lateral (
-    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
-           source_start.window_start
-  ) src on true
-%[3]s
-%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+	return fmt.Sprintf(`%[1]s%[2]s%[3]s%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -382,11 +306,11 @@ func searchSnippetLaterals(texts string, seen int) string {
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where %[2]s
+     where %[5]s
      order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), %[6]d))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars)
+`, texts, searchSourceWindowSQL, searchOriginLateralWithPlans(seen), searchSentinelLateralSQL, visibleBlock, searchHitRankChars)
 }
 
 func searchPresentPageAndTail(seen int) string {
@@ -485,11 +409,6 @@ func searchReadable(project string) string {
 
 func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
-}
-
-func searchJoinedReadableOrNone(project string) string {
-	return searchPlanNeutral(`(` + project + ` is null or ` +
-		access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer") + `)`)
 }
 
 func searchPlanNeutral(test string) string {
@@ -712,7 +631,9 @@ func searchParam(number int) string {
 }
 
 var (
-	searchRowKinds   = refs.KindsOf("issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage))
+	searchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+
+	searchRowKinds   = refs.KindsOf(searchRowNodeKinds...)
 	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
 )
 
@@ -820,6 +741,199 @@ func searchFailed(ctx context.Context, err error) error {
 	}
 }
 
+func (s *server) searchSpan(ctx context.Context) time.Duration {
+	meaning, fallback := s.searchBounds(ctx)
+	return meaning + fallback
+}
+
+func (s *server) startSearch(ctx context.Context, parameters searchParameters) (searchParameters, error) {
+	if parameters.clock == nil {
+		parameters.clock = s.clock()
+	}
+	if !parameters.deadline.IsZero() {
+		return parameters, nil
+	}
+	if _, atCut := asof.CutFrom(ctx); !atCut && parameters.versions == nil {
+		if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+			return parameters, err
+		}
+	}
+	now := parameters.clock.Now()
+	if deadline, set := ctx.Deadline(); set {
+		parameters.deadline = now.Add(time.Until(deadline))
+	} else {
+		parameters.deadline = now.Add(s.searchSpan(ctx))
+	}
+	return parameters, nil
+}
+
+var errSearchDeadlinePassed = errors.New("the search's deadline passed before the read was sent")
+
+// searchAfterPageBound is the least time the reads after a search's page have, from the moment the
+// page is there: a page that is ready is answered, however little of the deadline its stages left.
+const searchAfterPageBound = 5 * time.Second
+
+type searchReads struct {
+	pool     *store.Pool
+	tx       pgx.Tx
+	deadline time.Time
+	clock    clock.Clock
+}
+
+func (s *server) searchReads(parameters searchParameters) searchReads {
+	return searchReads{pool: s.deps.Store.Pool, deadline: parameters.deadline, clock: parameters.boundClock()}
+}
+
+func (r searchReads) left() time.Duration {
+	return r.deadline.Sub(r.clock.Now())
+}
+
+func (r searchReads) afterPage() searchReads {
+	if own := r.clock.Now().Add(searchAfterPageBound); own.After(r.deadline) {
+		r.deadline = own
+	}
+	return r
+}
+
+func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.BatchResults, error) {
+	if r.tx == nil {
+		left := r.left()
+		if left < time.Millisecond {
+			return nil, errSearchDeadlinePassed
+		}
+		return asof.SendBoundedRead(ctx, r.pool, left, sql, args...)
+	}
+	batch := &pgx.Batch{}
+	if err := r.queueBound(batch); err != nil {
+		return nil, err
+	}
+	batch.Queue(sql, args...)
+	results := r.tx.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return results, nil
+}
+
+func (r searchReads) queueBound(batch *pgx.Batch) error {
+	left := r.left()
+	if left < time.Millisecond {
+		return errSearchDeadlinePassed
+	}
+	batch.Queue(`select set_config('statement_timeout', $1, true)`, strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
+	return nil
+}
+
+// openSnapshot begins a read-only snapshot under a statement_timeout of what is left of the reads'
+// bound and reads the caller's access again in it. The reads it answers run in that snapshot until
+// their end gives the connection back.
+func (s *server) openSnapshot(ctx context.Context, reads searchReads) (searchReads, model.Viewer, error) {
+	left := reads.left()
+	if left < time.Millisecond {
+		return reads, model.Viewer{}, errSearchDeadlinePassed
+	}
+	tx, err := s.beginSearchScan(ctx, nil, left)
+	if err != nil {
+		return reads, model.Viewer{}, err
+	}
+	reads.tx = tx
+	_, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		reads.end(ctx)
+		return reads, model.Viewer{}, err
+	}
+	return reads, viewer, nil
+}
+
+func (r searchReads) end(ctx context.Context) {
+	if r.tx != nil {
+		_ = r.tx.Rollback(context.WithoutCancel(ctx))
+	}
+}
+
+func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	results, err := r.send(ctx, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return &searchReadRows{Rows: rows, results: results}, nil
+}
+
+func (r searchReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	results, err := r.send(ctx, sql, args)
+	if err != nil {
+		return searchReadRow{err: err}
+	}
+	return searchReadRow{row: results.QueryRow(), results: results}
+}
+
+type searchReadRows struct {
+	pgx.Rows
+	results pgx.BatchResults
+}
+
+func (r *searchReadRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	r.Close()
+	return false
+}
+
+func (r *searchReadRows) Scan(dest ...any) error {
+	err := r.Rows.Scan(dest...)
+	if err != nil {
+		r.Close()
+	}
+	return err
+}
+
+func (r *searchReadRows) Close() {
+	r.Rows.Close()
+	_ = r.results.Close()
+}
+
+type searchReadRow struct {
+	row     pgx.Row
+	results pgx.BatchResults
+	err     error
+}
+
+func (r searchReadRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	err := r.row.Scan(dest...)
+	if closed := r.results.Close(); err == nil {
+		err = closed
+	}
+	return err
+}
+
+func (s *server) searchRefusal(ctx context.Context, span time.Duration, err error) error {
+	if errors.Is(err, errSearchDeadlinePassed) {
+		return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(span))
+	}
+	if !errors.Is(err, errSearchTimedOut) {
+		err = searchFailed(ctx, searchEndedAt(err, span))
+	}
+	if !errors.Is(err, errSearchTimedOut) {
+		return err
+	}
+	bound := s.statementBound()
+	var ended *endedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.bound
+	}
+	return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
+
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
 	return s.beginSearchScan(ctx, searchMeaningScan, bound)
@@ -854,6 +968,8 @@ const (
 	searchCountWorkMemReset = `set local work_mem to default`
 )
 
+var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
 	settings = append(settings, store.StatementTimeoutSetting(bound))
@@ -863,7 +979,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.Begin(ctx)
+		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 		if err != nil {
 			return nil, err
 		}
@@ -875,7 +991,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		return nil, err
 	}
@@ -946,64 +1062,9 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
-	label := ""
-	if !scope.joined() {
-		label = "\n     and " + searchLabelReadable("e.project_key", true)
-	}
-	ask := searchMeaningCandidates("meaning_ask", `
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
-     and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
-     and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
-	message := searchMeaningCandidates("meaning_message", `
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from messages m where m.id = `+windowItemUUID+` limit 1) m on true
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+label+`
-     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
+	ask := searchMeaningAskArm(scope, window, seen)
+	message := searchMeaningMessageArm(scope, window, seen)
 	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
-}
-
-func searchMeaningCandidates(name, selection, distance, depth string) string {
-	walk, full := name+"_walk", name+"_walk_full"
-	return walk + ` as materialized (` + selection + `
-   order by ` + distance + `
-   limit ` + depth + `
-),
-` + full + ` as materialized (
-  select case when n = ` + depth + ` then true else n = (
-    select count(*) from (` + selection + `
-     limit walked.n + 1
-    ) exact_scope
-  ) end as complete
-    from (select count(*) as n from ` + walk + `) walked
-),
-` + name + `_candidates as (
-  select * from ` + walk + ` where (select complete from ` + full + `)
-  union all
-(select scored.* from (` + selection + `
-     and not (select complete from ` + full + `)
-     offset 0
-  ) scored
-   order by scored.distance + 0
-   limit ` + depth + `)
-),
-`
 }
 
 func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -1036,7 +1097,16 @@ var (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
+	searchMeaningAskProjection = `meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
 	searchMeaningMessageProjection = `meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
          window_id, covers,
@@ -1047,23 +1117,6 @@ var (
 ),
 `
 )
-
-func searchMeaningAskProjectionWhere(extra string) string {
-	return `meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10` + extra + `
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-}
-
-var searchMeaningAskOwnerRule = `
-     and (owner_project is not null or issue_key is not null or ` +
-	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
 	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
@@ -1153,9 +1206,9 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string)
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
 	if own.kind == searchCommentKind {
-		visibleText = ` and not case when ` + searchStatusProjectFilterSQL(searchViewer) + ` then exists (
+		visibleText = ` and not case when ` + refs.ViewerHidesProjectsSQL(searchViewer) + ` then exists (
        select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
-         and ` + searchStatusCommentAuthorSQL("comment_source.author") + `
+         and ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
      ) else false end`
 	}
 	seen := func(alias string) string {
@@ -1220,89 +1273,6 @@ func extraLegColumns(alias string, extra []string) string {
 		columns.WriteString(", " + alias + "." + name)
 	}
 	return columns.String()
-}
-
-func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	if scope.joined() {
-		return searchMeaningIssueArmJoined(scope, window, seen)
-	}
-	unfiltered := searchUnfiltered(window)
-	return searchMeaningCandidates("meaning_issue", `
-  select e.id as issue_key, e.embedding <=> $9::vector as distance
-    from embeddings e
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
-     and `+searchLabelReadable("e.project_key", false)+`
-     and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
-		`meaning_issue_unlabelled as materialized (
-  select e.id as issue_key, e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id
-   where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
-     and ` + searchReadable("i.project_key") + `
-     and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
-     and (select ` + unfiltered + ` from q)
-     and not (select complete from meaning_issue_walk_full)
-   order by (e.embedding <=> $9::vector) + 0
-   limit $7
-),
-meaning_issue_nearest as (
-  select issue_key, distance from (
-    select issue_key, distance from meaning_issue_candidates
-    union all
-    select issue_key, distance from meaning_issue_unlabelled
-  ) nearest
-   order by distance
-   limit $7
-),
-` + searchMeaningCandidates("meaning_issue_filtered", `
-  select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
-		`meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         i.title as issue_title, i.status as issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + searchMeaningSimilarity + ` as r
-    from meaning_issue_nearest
-    join issues i on i.key = meaning_issue_nearest.issue_key
-   where ` + searchMeaningSimilarity + ` >= $10
-     and ` + searchReadable("i.project_key") + `
-  union all
-  select 'issue', 'meaning', issue_key, null::uuid, null::uuid, issue_key, null::text,
-         null::text, null::text[],
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, ` + searchMeaningSimilarity + `
-    from meaning_issue_filtered_candidates where ` + searchMeaningSimilarity + ` >= $10
-),
-`
-}
-
-func searchUnfiltered(window searchWindow) string {
-	test := `q.status_filter = '' and q.author_filter = '' and q.updated_since is null`
-	if window == searchUntil {
-		test += ` and q.updated_to is null`
-	}
-	return test
-}
-
-func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_issue", `
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
 
 func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int) string {
@@ -1483,15 +1453,20 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
+	parameters, err := s.startSearch(r.Context(), parameters)
+	if err != nil {
+		s.writeHandlerError(w, r, s.searchRefusal(r.Context(), s.searchSpan(r.Context()), err))
+		return
+	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time(), parameters.deadline.Sub(parameters.clock.Now()))
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, r, s.searchRefusal(r.Context(), s.searchSpan(r.Context()), err))
 			return
 		}
 		parameters.versions = &versions
@@ -1526,81 +1501,40 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
-	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	span := s.searchSpan(ctx)
+	parameters, err := s.startSearch(ctx, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
+	}
+	reads := s.searchReads(parameters)
+	engine, err := readSearchEngine(asof.WithoutCut(ctx), reads, parameters.text)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	parameters.engine = &engine
+	parameters.engine, parameters.display = &engine, true
 	response, err := s.runSearch(ctx, origin, parameters)
-	if errors.Is(err, errSearchTimedOut) {
-		bound := s.statementBound()
-		var ended *endedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.bound
-		}
-		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
-	response.SearchID = trace.recordID()
-	if len(response.Results) == 0 {
-		return response, nil
-	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		step := trace.start(searchStepAsksAtCut)
-		err := s.searchAsksAtTheCut(ctx, response.Results, parameters.trees)
-		step.endWith(ctx, err)
-		if err != nil {
-			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	started := time.Now()
-	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, parameters.who, response.Results, parameters.trees)
-	step.endWith(ctx, err)
-	if err != nil {
-		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, err
-	}
-	response.TookMS += time.Since(started).Milliseconds()
+	response.SearchID = searchTraceOf(ctx).recordID()
 	return response, nil
 }
 
-func (s *server) readSearchDisplay(ctx context.Context, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
-	reader := s.readDisplayTrees(ctx, trees)
-	if s.beforeSearchAskStates != nil {
-		if err := s.beforeSearchAskStates(ctx); err != nil {
-			return err
-		}
-	}
-	nameSearchHitDocuments(results)
-	if err := s.attachAskStates(ctx, s.deps.Store.Pool, who, results, reader); err != nil {
-		return err
-	}
-	if err := attachItemAuthors(ctx, s.deps.Store.Pool, who, results); err != nil {
-		return err
-	}
-	reader.resolve()
-	return nil
-}
-
-func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
+func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	if !origin.Valid() {
 		return displaymodel.SearchResponse{}, errSearchWithoutOrigin
 	}
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	if parameters.clock == nil {
-		parameters.clock = s.clock()
+	parameters, err := s.startSearch(ctx, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
 	if trace == nil {
@@ -1612,10 +1546,26 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}()
 	}
 	trace.take(origin, parameters)
+	response, err := s.runSearchStages(ctx, trace, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	started := time.Now()
+	if err := s.readAfterPage(ctx, s.searchReads(parameters).afterPage(), parameters, response.Results); err != nil {
+		err = searchFailed(ctx, searchEndedAt(err, s.searchSpan(ctx)))
+		trace.fail(ctx, err)
+		return displaymodel.SearchResponse{}, err
+	}
+	response.TookMS += time.Since(started).Milliseconds()
+	return response, nil
+}
+
+func (s *server) runSearchStages(ctx context.Context, trace *searchTrace, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
+	reads := s.searchReads(parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
-		read, err := s.prepareSearchOfThePresent(ctx)
+		read, err := s.searchRead(ctx, reads)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
@@ -1624,7 +1574,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.engine == nil {
-			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.text)
+			engine, err := readSearchEngine(ctx, reads, parameters.text)
 			if err != nil {
 				return displaymodel.SearchResponse{}, err
 			}
@@ -1642,7 +1592,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			nodes = parameters.engine.nodes
 		} else {
 			var lexemes bool
-			err = s.deps.Store.Pool.QueryRow(ctx,
+			err = reads.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				parameters.text, parameters.queryReading().words).Scan(&nodes, &lexemes)
 			parameters.stopWordsOnly = !lexemes
@@ -1697,7 +1647,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			defer slots.release()
 			var embedding *queryEmbedding
 			if parameters.versions == nil {
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
+				embedding = s.startQueryEmbedding(ctx, parameters)
 				defer embedding.finish()
 			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
@@ -1727,12 +1677,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if parameters.missingIndexes != 0 && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
-	step = trace.start(searchStepPostMarks)
-	err = s.stampSearchPostMarks(ctx, response.Results)
-	step.endWith(ctx, err)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
 	return response, nil
 }
 
@@ -1759,14 +1703,15 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
 	trace := searchTraceOf(ctx)
-	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
+	trace.endStatement(ctx, searchFailed(ctx, err))
+	fallback := trace.start(searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
-	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
+	if fallbackErr != nil || len(response.Results) == 0 {
 		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
@@ -1838,7 +1783,8 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
 	trace := searchTraceOf(ctx)
-	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
+	trace.endStatement(ctx, searchFailed(ctx, err))
+	fallback := trace.start(searchStepKeywordFallback)
 	keyword := <-read
 	fallback.end(keyword.outcome)
 	trace.noteMeaningTimeout()
@@ -1857,59 +1803,6 @@ type hedgedKeywordRead struct {
 	response displaymodel.SearchResponse
 	err      error
 	outcome  string
-}
-
-func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
-	var comments, messages []string
-	for _, result := range results {
-		switch result.Kind {
-		case "comment":
-			comments = append(comments, result.ID)
-		case "message":
-			messages = append(messages, result.ID)
-		}
-	}
-	if len(comments) == 0 && len(messages) == 0 {
-		return nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
-		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)`, comments, messages)
-	if err != nil {
-		return fmt.Errorf("read the marks of the search's posts: %w", err)
-	}
-	defer rows.Close()
-	type postMarks struct {
-		editedAt, deletedAt *time.Time
-		deletedBy           *model.Actor
-	}
-	marked := make(map[[2]string]postMarks)
-	for rows.Next() {
-		var kind, id string
-		var editedAt, deletedAt *time.Time
-		var deletedBy []byte
-		if err := rows.Scan(&kind, &id, &editedAt, &deletedAt, &deletedBy); err != nil {
-			return fmt.Errorf("scan the marks of a search's post: %w", err)
-		}
-		marks := postMarks{editedAt: editedAt}
-		if marks.deletedAt, marks.deletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return fmt.Errorf("the %s %s: %w", kind, id, err)
-		}
-		marked[[2]string{kind, id}] = marks
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the marks of the search's posts: %w", err)
-	}
-	for index := range results {
-		if marks, found := marked[[2]string{results[index].Kind, results[index].ID}]; found {
-			results[index].EditedAt = marks.editedAt
-			results[index].DeletedAt, results[index].DeletedBy = marks.deletedAt, marks.deletedBy
-		}
-	}
-	return nil
 }
 
 func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
@@ -1972,7 +1865,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2006,7 +1899,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	boundClock := parameters.boundClock()
+	deadline := boundClock.Now().Add(bound)
+	tx, err := s.beginMeaningRead(ctx, parameters, deadline.Sub(boundClock.Now()))
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2017,6 +1912,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	identity := s.deps.Embedder.Identity()
 	var statement, shape string
 	if parameters.versions != nil {
 		statement, shape = meaningStatementAtACut(parameters)
@@ -2039,7 +1935,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
-		read, err = readBM25(ctx, tx, parameters, bound)
+		read, err = readBM25By(ctx, tx, parameters, deadline)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -2050,31 +1946,36 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	vector, waited, err := embedding.collect(read.deadline.Add(-searchEmbedWaitReserve))
-	if err != nil {
+	vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+	meaning := err == nil
+	if !meaning {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
 	} else {
-		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
-		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
-	}
-	if waited {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-		}
+		searchTraceOf(ctx).noteVectorSet(identity)
+		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
 	}
 	if parameters.versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
+	}
+	if waited {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+	}
+	if meaning && s.meaningStatementBound > 0 {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.meaningStatementBound)); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
+	rows.Close()
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2114,16 +2015,29 @@ func meaningStatementAtACut(parameters searchParameters) (statement, shape strin
 }
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchRowsWithDocuments(rows, q, limit, offset, trees, nil)
+}
+
+type searchSnippetRead struct {
+	headline, source, headlineParts, textParts *string
+	start, stop                                string
+	pairFree                                   bool
+	windowStart                                int
+	originText                                 *string
+	originPieces                               []string
+}
+
+type searchDocumentDisplay struct {
+	index int
+	read  searchSnippetRead
+}
+
+func scanSearchRowsWithDocuments(rows pgx.Rows, q string, limit, offset int, trees bool, documents *[]searchDocumentDisplay) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, headline, source *string
-		var start, stop string
-		var pairFree bool
-		var windowStart int
-		var originText *string
-		var originPieces []string
-		var headlineParts, textParts *string
+		var kind, ownerKind, id *string
+		var display searchSnippetRead
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2148,16 +2062,16 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&blockID,
 			&matchBlockID,
 			&rank,
-			&headline,
-			&source,
-			&start,
-			&stop,
-			&pairFree,
-			&windowStart,
-			&originText,
-			&originPieces,
-			&headlineParts,
-			&textParts,
+			&display.headline,
+			&display.source,
+			&display.start,
+			&display.stop,
+			&display.pairFree,
+			&display.windowStart,
+			&display.originText,
+			&display.originPieces,
+			&display.headlineParts,
+			&display.textParts,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -2181,35 +2095,11 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
-		headlineText := deref(headline)
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
-		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
-			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
-				headlineText = parts
-			}
-		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
-		result.Snippet = markSnippet(snippet.Markdown, start, stop)
-		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
+		documentSource := result.Kind == "document" || result.Kind == "issue" && deref(display.originText) != deref(ownerTitle)
+		if documents != nil && documentSource && strings.Contains(deref(display.originText), savedPlanTaskOpener) {
+			*documents = append(*documents, searchDocumentDisplay{index: len(response.Results), read: display})
+		} else {
+			display.draw(&result, trees)
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
@@ -2220,19 +2110,147 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 	return response, nil
 }
 
+func (read searchSnippetRead) draw(result *displaymodel.SearchResult, trees bool) {
+	headline := deref(read.headline)
+	mode := texttrees.ModeOfKind(result.Kind)
+	source := deref(read.source)
+	setBackInto := source
+	if !read.pairFree {
+		setBackInto = ""
+	}
+	if read.headlineParts != nil && read.textParts != nil && read.pairFree && strings.Contains(*read.headlineParts, read.start) {
+		if parts, ok := pmdoc.PartsHeadline(*read.headlineParts, *read.textParts, setBackInto, read.start, read.stop); ok {
+			headline = parts
+		}
+	}
+	snippet := pmdoc.SearchSnippet(headline, setBackInto, read.start, read.stop, mode)
+	result.Snippet = markSnippet(snippet.Markdown, read.start, read.stop)
+	if !trees {
+		return
+	}
+	var tree json.RawMessage
+	var eligible []int
+	var err error
+	if result.Kind == "ask" && read.originText != nil && read.originPieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, source, read.start, read.stop, mode,
+			pmdoc.SearchSource{Text: deref(read.originText), WindowStart: read.windowStart, Pieces: read.originPieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
+		tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, read.start, read.stop, mode), nil
+	}
+	result.SnippetTree = displaymodel.DisplayTree(tree)
+	result.SnippetTreeTaskComments = eligible
+}
+
+type searchSnippetQuery struct {
+	term    string
+	tsquery *string
+}
+
+func (s *server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.Rows, parameters searchParameters, snippet searchSnippetQuery) (displaymodel.SearchResponse, error) {
+	var documents []searchDocumentDisplay
+	response, err := scanSearchRowsWithDocuments(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, &documents)
+	if err != nil || len(documents) == 0 {
+		return response, err
+	}
+	rows.Close()
+	reads := s.searchReads(parameters).afterPage()
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	} else {
+		reads.tx = tx
+	}
+	ctx = asof.WithoutCut(ctx)
+	sources := make([]string, len(documents))
+	for i, document := range documents {
+		sources[i] = deref(document.read.originText)
+	}
+	projected, err := s.visiblePlanMarkdowns(ctx, reads, sources)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	var changedTexts []string
+	var changedResults []int
+	for i, document := range documents {
+		if projected[i] == sources[i] {
+			if !strings.Contains(deref(document.read.source), pmdoc.TaskFormComment) {
+				document.read.originText = nil
+			}
+			document.read.draw(&response.Results[document.index], parameters.trees)
+		} else {
+			changedTexts = append(changedTexts, projected[i])
+			changedResults = append(changedResults, document.index)
+		}
+	}
+	if len(changedTexts) != 0 {
+		if err := drawProjectedSearchSnippets(ctx, reads, parameters, snippet, changedTexts, changedResults, response.Results); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
+	return response, nil
+}
+
+var projectedSearchSnippetSQL = `
+with q as (select coalesce($5::tsquery, websearch_to_tsquery('english', ` + searchWebsearchText + `)) as tsq, $2::text as term),
+p as (
+  select txt.pos, ` + searchHeadlineSQL + `$4) as headline, src.text,
+         sel.start_sel, sel.stop_sel, sel.is_free, src.window_start
+    from unnest($3::text[]) with ordinality txt(text, pos) cross join q
+` + searchSourceWindowSQL + searchSentinelLateralSQL + `
+)
+select p.headline, p.text, p.start_sel, p.stop_sel, p.is_free, p.window_start, ` + searchPartsSelect("$4") + `
+  from p order by p.pos`
+
+func drawProjectedSearchSnippets(ctx context.Context, q store.Queryer, parameters searchParameters, snippet searchSnippetQuery, texts []string, positions []int, results []displaymodel.SearchResult) error {
+	rows, err := q.Query(ctx, projectedSearchSnippetSQL, parameters.text, snippet.term, texts, headlineOptions, snippet.tsquery)
+	if err != nil {
+		return fmt.Errorf("read projected search headlines: %w", err)
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		if i == len(positions) {
+			return errors.New("read more projected search headlines than documents")
+		}
+		read := searchSnippetRead{originText: &texts[i]}
+		if err := rows.Scan(&read.headline, &read.source, &read.start, &read.stop, &read.pairFree, &read.windowStart,
+			&read.headlineParts, &read.textParts); err != nil {
+			return fmt.Errorf("read a projected search headline: %w", err)
+		}
+		read.draw(&results[positions[i]], parameters.trees)
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read projected search headlines: %w", err)
+	}
+	if i != len(positions) {
+		return errors.New("read fewer projected search headlines than documents")
+	}
+	return nil
+}
+
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"
 
+const hedgeCallFailedLine = "dispatch: a query embedding's call to the hedge deployment failed"
+
 func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
-	step := searchTraceOf(ctx).start(searchStepEmbed)
-	vector, reason, err := s.embedQueryBounded(ctx, q)
-	step.endEmbedding(reason)
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepEmbed)
+	calls := trace.embedCalls()
+	vector, reason, err := s.embedQueryBounded(embed.WithCallLog(ctx, calls), q)
+	step.endEmbedding(reason, calls)
 	return vector, err
 }
 
 func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, string, error) {
 	bounded, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
-	vectors, err := s.deps.Embedder.Embed(bounded, []string{q}, embed.InputQuery)
+	vectors, err := embed.FirstOf(s.queryEmbedders()...).Embed(bounded, []string{q}, embed.InputQuery)
 	if err == nil && len(vectors) != 1 {
 		err = fmt.Errorf("embed: embedder returned %d vectors for 1 query text", len(vectors))
 	}
@@ -2243,11 +2261,39 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 	return vectors[0], reason, nil
 }
 
+func (s *server) queryEmbedders() []embed.Embedder {
+	if s.deps.HedgeEmbedder == nil {
+		return []embed.Embedder{s.deps.Embedder, s.deps.Embedder}
+	}
+	return []embed.Embedder{s.deps.Embedder, queryHedge{s}}
+}
+
+type queryHedge struct{ s *server }
+
+func (h queryHedge) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	hedge := h.s.deps.HedgeEmbedder
+	vectors, err := hedge.Embed(ctx, texts, inputType)
+	switch {
+	case err == nil:
+		h.s.hedgeFailing.Store(false)
+	case ctx.Err() == nil && h.s.hedgeFailing.CompareAndSwap(false, true):
+		h.s.log().Warn(hedgeCallFailedLine, "identity", hedge.Identity(), "error", err)
+	}
+	return vectors, err
+}
+
+func (h queryHedge) Identity() string     { return h.s.deps.HedgeEmbedder.Identity() }
+func (h queryHedge) Limits() embed.Limits { return h.s.deps.HedgeEmbedder.Limits() }
+
 type queryEmbedding struct {
 	trace    *searchTrace
 	step     int
+	calls    *embed.CallLog
 	cancel   context.CancelFunc
 	search   context.Context
+	clock    clock.Clock
+	started  time.Time
+	budget   time.Duration
 	done     chan struct{}
 	vector   []float32
 	reason   string
@@ -2257,18 +2303,28 @@ type queryEmbedding struct {
 	panicked any
 }
 
-func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedding {
+func (s *server) startQueryEmbedding(ctx context.Context, parameters searchParameters) *queryEmbedding {
 	trace := searchTraceOf(ctx)
-	embedding := &queryEmbedding{trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx}
-	ctx, embedding.cancel = context.WithCancel(ctx)
+	embedding := &queryEmbedding{
+		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
+		clock: s.clock(), started: s.clock().Now(),
+	}
+	if !parameters.waitForMeaning {
+		embedding.budget = s.queryEmbedBudget()
+	}
+	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
 	go func() {
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
-		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, q)
+		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.text)
 		embedding.us = time.Since(started).Microseconds()
 	}()
 	return embedding
+}
+
+func (s *server) queryEmbedBudget() time.Duration {
+	return cmp.Or(s.embedBudget, searchEmbedBudget)
 }
 
 func readyEmbedding(vector []float32) *queryEmbedding {
@@ -2285,24 +2341,41 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	case <-e.done:
 	default:
 		waited = true
-		timer := time.NewTimer(time.Until(deadline))
+		bound := time.NewTimer(time.Until(deadline))
+		var budget clock.Timer
+		var budgetEnded <-chan time.Time
+		if e.budget > 0 {
+			budget = e.clock.NewTimerAt(e.started.Add(e.budget))
+			budgetEnded = budget.C()
+		}
+		var ran string
 		select {
 		case <-e.done:
-		case <-timer.C:
+		case <-bound.C:
+			ran = fmt.Sprintf("before %s of the search's bound was left", searchEmbedWaitReserve)
+		case <-budgetEnded:
+			ran = fmt.Sprintf("within the search's %s for it", e.budget)
+		}
+		bound.Stop()
+		if budget != nil {
+			budget.Stop()
+		}
+		select {
+		case <-e.done:
+		default:
 			e.cancel()
 			<-e.done
 			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
 				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
-				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
+				err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
 			}
 		}
-		timer.Stop()
 	}
 	e.cancel()
 	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, waited, e.err
+	return e.vector, waited, cmp.Or(err, e.err)
 }
 
 func (e *queryEmbedding) unavailable() bool {
@@ -2332,7 +2405,7 @@ func (e *queryEmbedding) record() {
 	if e.panicked != nil {
 		panic(e.panicked)
 	}
-	e.trace.fillEmbedding(e.step, e.us, e.reason)
+	e.trace.fillEmbedding(e.step, e.us, e.reason, e.calls)
 }
 
 func firstTerm(query string) string {

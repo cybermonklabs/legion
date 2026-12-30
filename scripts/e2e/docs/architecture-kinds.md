@@ -123,7 +123,7 @@ git --git-dir="$(git rev-parse --git-common-dir)" archive <base commit> packages
 go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 mkdir "$TMPDIR/<list notes>"
 for note in .dispatch/architecture/*.md; do
-  sed -E '/^depends_on: \{/{s/: (build|runtime)([,}])/\2/g;s/^depends_on: \{(.*)\}$/depends_on: [\1]/;}' \
+  sed -E 's/^depends_on: \{\}$/depends_on: []/;/^depends_on:$/,/^[^ ]*:/s/^  ([a-z0-9-]+): (build|runtime)$/  - \1/' \
     "$note" >"$TMPDIR/<list notes>/${note##*/}"
 done
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" ARCHITECTURE_KINDS_E2E_NOTES="$TMPDIR/<list notes>" \

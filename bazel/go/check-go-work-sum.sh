@@ -3,6 +3,30 @@ set -euo pipefail
 
 skeleton=$1
 worker_drops=$2
+
+cache=${LEGION_GO_PROXY:?the graph tool declares the module cache}
+if ! marker=$(readlink -e "$cache/legion-module-cache"); then
+  printf 'check-go-work-sum: no module cache marker in %s\n' "$cache" >&2
+  exit 2
+fi
+cache=${marker%/*}
+modcache=${GOMODCACHE:?the tool wrapper provides a private module cache}
+mkdir -p "$modcache/cache/download"
+if [ -d "$cache/cache/download" ]; then
+  cp -rs -- "$cache/cache/download/." "$modcache/cache/download/"
+  chmod -R u+w -- "$modcache/cache/download"
+  (cd "$cache/cache/download" && find . -type f ! -name '*.zip' -print0 |
+    xargs -0 -r cp --remove-destination --parents -t "$modcache/cache/download")
+fi
+find "$cache" -mindepth 1 \( -path "$cache/cache" -prune -o -type d -name '*@v*' -print0 -prune \) \
+  > "$TEST_TMPDIR/cached-module-dirs"
+while IFS= read -r -d '' dir; do
+  destination=$modcache/${dir#"$cache/"}
+  mkdir -p -- "${destination%/*}"
+  ln -sT -- "$dir" "$destination"
+done < "$TEST_TMPDIR/cached-module-dirs"
+export GOPROXY=off
+
 root=$TEST_TMPDIR/workspace
 worker=$TEST_TMPDIR/worker-workspace
 mkdir -p "$root" "$worker"
@@ -44,7 +68,7 @@ done
 check_download() {
   local dir=$1 name=$2
   if ! (cd "$dir" && go mod download all); then
-    printf 'go.work.sum (%s): go mod download all could not finish with the declared proxy\n' "$name" >&2
+    printf 'go.work.sum (%s): go mod download all could not finish with the declared module cache\n' "$name" >&2
     return 1
   fi
   if ! cmp -s -- go.work.sum "$dir/go.work.sum"; then
@@ -65,7 +89,7 @@ for dir in "${uses[@]}"; do
   fi
 done
 if ! (cd "$root" && go work sync); then
-  echo 'go.work: go work sync could not finish with the declared proxy' >&2
+  echo 'go.work: go work sync could not finish with the declared module cache' >&2
   exit 1
 fi
 for dir in "${uses[@]}"; do

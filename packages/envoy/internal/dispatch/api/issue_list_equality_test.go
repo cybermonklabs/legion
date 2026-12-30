@@ -92,8 +92,15 @@ const mainIssueSummaryHead = `
 	       count(a.id) filter (where i.closed_at is null),
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
-	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at,
+	       ` + mainListingCancelledCloseSequence + `
 	from issues i`
+
+const mainListingCancelledCloseSequence = `coalesce((select e.seq from events e
+	where i.status = 'done' and e.issue_key = i.key
+	  and e.payload @> '{"close":{"disposition":"cancelled"}}'::jsonb
+	  and e.seq = (select max(c.seq) from events c
+	               where c.issue_key = i.key and c.type = 'issue.closed' and c.seq <= i.last_seq)), 0)`
 
 const mainIssueSummaryTail = `
 	left join asks a on a.issue_key = i.key and a.state = 'open'
@@ -155,6 +162,18 @@ const mainProjectList = `
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	var cancelledSeq int64
+	if err := fixture.database.Pool.QueryRow(t.Context(), `
+		with closed as (
+			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done'
+			returning key, last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
+		from closed returning seq`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", fixture.closed, cancelledSeq, err)
+	}
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
 	for _, listing := range []struct {
 		name     string
@@ -198,6 +217,110 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
+func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project, priority = "WITNESS", "listing-witness"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
+	blocker := asOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
+	closeTestIssue(t, handler, blocker.Key)
+	recordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
+	waiter := asOfIssue(t, handler, map[string]any{
+		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
+	})
+	var cancelledSeq int64
+	if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`,
+		blocker.Key).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("read the cancelled close of %s: sequence %d, error %v", blocker.Key, cancelledSeq, err)
+	}
+
+	assertPage := func(t *testing.T, eligible bool, unmet []string) {
+		t.Helper()
+		page := readPriorityPageAnswer(t, handler, "/api/v1/issues?advances="+priority+"&limit=2")
+		if len(page.Issues) != 2 || page.Total != 2 {
+			t.Fatalf("priority page answers %d issues of %d, want 2 of 2", len(page.Issues), page.Total)
+		}
+		closed, found := listedRow(page.Issues, blocker.Key)
+		if !found || closed.CancelledCloseSeq != cancelledSeq {
+			t.Fatalf("%s present=%t with cancelled_close_seq=%d, want %d", blocker.Key, found, closed.CancelledCloseSeq, cancelledSeq)
+		}
+		dependent, found := listedRow(page.Issues, waiter.Key)
+		if !found || !slices.Equal(dependent.BlockedBy, []string{blocker.Key}) {
+			t.Fatalf("%s present=%t with blocked_by=%v, want [%s]", waiter.Key, found, dependent.BlockedBy, blocker.Key)
+		}
+		target := "/api/v2/issues?advances=" + priority
+		items := decodeV2IssueListPage(t, wantStatus(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)).Items
+		at := slices.IndexFunc(items, func(item v2IssueListTestItem) bool { return item.Key == waiter.Key })
+		if at < 0 {
+			t.Fatalf("GET %s lists no %s", target, waiter.Key)
+		}
+		if got := items[at].IssueEligibility; got.Eligible == nil || *got.Eligible != eligible || !slices.Equal(got.UnmetBlockers, unmet) {
+			t.Fatalf("GET %s answers %s with eligibility %+v, want eligible=%t, unmet_blockers=%v", target, waiter.Key, got, eligible, unmet)
+		}
+	}
+	t.Run("the done-only rule", func(t *testing.T) { assertPage(t, true, []string{}) })
+	enablePlannedBlockerDelivery(t, database)
+	t.Run("the planned delivery rule", func(t *testing.T) { assertPage(t, false, []string{blocker.Key}) })
+
+	path := "/api/v2/issues/" + blocker.Key + "?exclude=artifacts"
+	read := decodeBody[model.Issue](t, wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if read.CancelledCloseSeq != cancelledSeq {
+		t.Errorf("GET %s answers cancelled_close_seq=%d, want %d", path, read.CancelledCloseSeq, cancelledSeq)
+	}
+}
+
+func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project = "CANCELS"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	const cancelled, ordinary, reopened = "cancelled", "ordinary", "reopened"
+	want := map[string]int64{}
+	for _, history := range [][]string{
+		{cancelled},
+		{ordinary},
+		{cancelled, reopened},
+		{cancelled, reopened, ordinary},
+		{ordinary, reopened, cancelled},
+		{cancelled, reopened, cancelled},
+	} {
+		key := asOfIssue(t, handler, map[string]any{"project": project, "title": strings.Join(history, ", then ")}).Key
+		for _, step := range history {
+			if step == reopened {
+				moveTestIssue(t, handler, key, "todo", "alice")
+				continue
+			}
+			closeTestIssue(t, handler, key)
+			if step == cancelled {
+				recordCloseDisposition(t, database, key, model.IssueCloseCancelled)
+			}
+		}
+		want[key] = 0
+		if history[len(history)-1] == cancelled {
+			var last int64
+			if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`, key).Scan(&last); err != nil || last <= 0 {
+				t.Fatalf("read the last close of %s: sequence %d, error %v", key, last, err)
+			}
+			want[key] = last
+		}
+	}
+	check := func(form string, issues []displaymodel.IssueSummary) {
+		t.Helper()
+		if len(issues) != len(want) {
+			t.Fatalf("%s answers %d issues, want %d", form, len(issues), len(want))
+		}
+		for _, issue := range issues {
+			if issue.CancelledCloseSeq != want[issue.Key] {
+				t.Errorf("%s: %s (%s) has cancelled_close_seq=%d, want %d", form, issue.Key, issue.Title, issue.CancelledCloseSeq, want[issue.Key])
+			}
+		}
+	}
+	path := "/api/v1/issues?project=" + project
+	check("the whole list", decodeBody[[]displaymodel.IssueSummary](t, wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)))
+	check("a page", readPriorityPageAnswer(t, handler, path+"&limit=10").Issues)
+}
+
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
@@ -228,6 +351,98 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
 	return speedStatement{}
+}
+
+func frozenSummaryTargets(row *issueSummaryRow, leading ...any) []any {
+	return slices.DeleteFunc(row.targets(leading...), func(target any) bool {
+		return target == &row.issue.CancelledCloseSeq
+	})
+}
+
+func isMainListingText(statement string) bool {
+	switch statement {
+	case main8d354c25Listing, main8d354c25PagedListing, main8d354c25PinnedListing, main8d354c25PinnedPagedListing:
+		return true
+	}
+	return false
+}
+
+func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total, inPage := 0, true
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	actors := make(actorDecodeCache)
+	var row issueSummaryRow
+	var leading []any
+	if paged {
+		leading = []any{&total, &inPage}
+	}
+	targets := frozenSummaryTargets(&row, leading...)
+	for rows.Next() {
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if !inPage {
+			continue
+		}
+		issue, err := row.resolveWith(actors)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !paged {
+		total = len(issues)
+	}
+	summaries := make([]*displaymodel.IssueSummary, len(issues))
+	for i := range issues {
+		summaries[i] = &issues[i]
+	}
+	return issues, total, fillHistoricalSummaryFields(ctx, s.deps.Store, summaries)
+}
+
+func fillHistoricalSummaryFields(ctx context.Context, database *store.Store, issues []*displaymodel.IssueSummary) error {
+	if len(issues) == 0 {
+		return nil
+	}
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	rows, err := database.Pool.Query(ctx, `select i.key, `+mainListingCancelledCloseSequence+`
+		from unnest($1::text[]) with ordinality listed(key, position)
+		join issues i on i.key = listed.key order by listed.position`, keys)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	read := 0
+	for ; rows.Next(); read++ {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			return err
+		}
+		if read >= len(issues) || issues[read].Key != key {
+			return fmt.Errorf("the added fields' oracle returned an unexpected key %s at row %d", key, read+1)
+		}
+		issues[read].CancelledCloseSeq = seq
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if read != len(issues) {
+		return fmt.Errorf("the added fields' oracle read %d of %d issues", read, len(issues))
+	}
+	return nil
 }
 
 func priorityListingArguments(t *testing.T, sent []any) []any {

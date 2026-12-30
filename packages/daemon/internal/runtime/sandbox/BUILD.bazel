@@ -3,6 +3,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
 # gazelle:build_tags sandbox_retained_role_init
+# gazelle:build_tags sandbox_runtime_suite
 
 go_library(
     name = "sandbox",
@@ -63,7 +64,6 @@ go_library(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/redact",
@@ -165,6 +165,7 @@ go_test(
         "install_test.go",
         "issue_suspend_test.go",
         "issueworkdisk_test.go",
+        "keeper_start_test.go",
         "kept_launch_test.go",
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",
@@ -177,6 +178,7 @@ go_test(
         "launch_bound_test.go",
         "launch_credential_test.go",
         "launch_failing_cache_test.go",
+        "launch_replacement_reads_nothing_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_rebind_test.go",
@@ -238,6 +240,7 @@ go_test(
         "probe_test.go",
         "probe_virtual_test.go",
         "prober_test.go",
+        "production_workspace_replacement_test.go",
         "project_release_test.go",
         "reap_guard_test.go",
         "refresh_overtaken_test.go",
@@ -254,6 +257,7 @@ go_test(
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
+        "rolesession_omp_test.go",
         "schema_test.go",
         "session_fault_test.go",
         "session_store_test.go",
@@ -263,7 +267,9 @@ go_test(
         "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "suite_test.go",
         "suspend_unconnected_test.go",
+        "task_launch_recovery_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
         "uv_link_mode_uv_test.go",
@@ -337,6 +343,7 @@ go_test(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -471,6 +478,23 @@ go_tagged_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "sandbox_runtime_suite",
+    tags = ["x86_64"],
     tools = [
         "git",
         "jj",

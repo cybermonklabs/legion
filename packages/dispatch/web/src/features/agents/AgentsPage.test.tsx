@@ -26,6 +26,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -915,6 +916,43 @@ test("a bound session without a machine label shows its pod telemetry", async ()
     expect(line.querySelector("[data-pod-spend]")?.textContent).toBe("spend $804.28");
     expect(line.querySelector("[data-pod-logs]")?.getAttribute("href")).toBe(row.logs_url);
     expect(card(region, "Planner").querySelector("[data-agent-pod]")).toBe(null);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pod whose disk use is not measured shows ? against its disk's limit", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "" };
+  const row: AgentPodRow = {
+    cpu_cores: 0.4,
+    cpu_limit_cores: 4,
+    disk_bytes: null,
+    disk_limit_bytes: 50 * 2 ** 30,
+    last_turn_at: null,
+    logs_url: null,
+    measured_at: "2026-12-22T17:01:00Z",
+    memory_bytes: 692_527_104,
+    memory_limit_bytes: 16 * 2 ** 30,
+    pod: "example-pod-a",
+    restarts: 0,
+    session_id: pod.session_id,
+    spend_read_at: null,
+    spend_usd: null,
+    state: "running",
+    turns_read_at: null,
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod], pods: [row] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const line = await waitFor(() => {
+      const found = card(region, "Reviewer").querySelector("[data-agent-pod]");
+      if (found === null) throw new Error("no pod line yet");
+      return found;
+    });
+
+    expect(line.querySelector("[data-pod-disk]")?.textContent).toBe("disk ?/50.0 GiB");
   } finally {
     page.view.unmount();
     page.restore();
@@ -2015,9 +2053,9 @@ for (const [name, session, read, headline, retries] of [
       const target = card(await screen.findByRole("region", { name: "Agents" }), session);
       await expand(user, target, session);
       await within(target).findByText(wholeText(headline));
-      expect(within(target).queryAllByRole("button", { name: "Use BTW instead" })).toHaveLength(
-        retries
-      );
+      expect(
+        within(target).queryAllByRole("button", { name: /^(Send again as BTW|Use BTW instead)$/ })
+      ).toHaveLength(retries);
     } finally {
       page.view.unmount();
       page.restore();
@@ -2329,14 +2367,14 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     const cleared = within(planner).getByText(/^Cleared/);
     expect(cleared.querySelector("time")?.getAttribute("datetime")).toBe("2026-09-14T02:00:00Z");
     await releaseReads();
-    const showAnyway = within(planner).getByRole("button", { name: "Show anyway" });
+    const showAnyway = within(planner).getByRole("button", { name: "Show anyway", pressed: false });
 
     await user.click(showAnyway);
     const conversation = within(planner).getByRole("list", { name: "Conversation with Planner" });
     await expect(within(conversation).findByText("Second question")).resolves.toBeTruthy();
     expect(within(planner).getByRole("button", { name: "Show 1 older" })).toBeTruthy();
     expect(page.putAgentState).toHaveBeenCalledTimes(1);
-    await user.click(within(planner).getByRole("button", { name: "Hide again" }));
+    await user.click(within(planner).getByRole("button", { name: "Hide again", pressed: true }));
     expect(within(planner).queryByText("Second question")).not.toBeInTheDocument();
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
   } finally {
@@ -2362,10 +2400,12 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
+    expect(clear).not.toHaveAttribute("aria-busy");
     await pressHeld(user, clear, {
       name: "Clear conversation",
       sent: () => page.putAgentState.mock.calls.length,
     });
+    expect(clear).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => {
       answer.resolve();
@@ -3192,7 +3232,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.click(planner);
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
-    await user.click(restore);
+    expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,8 +96,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
+		said = append(said, row.Reason)
 		before, after := row.Before, row.After
 		err := reader.releaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -111,7 +115,49 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		if row.Created != "" {
+			keys = append(keys, row.Created)
+		}
+	}
+	titles, err := reader.visibleTitles(r.Context(), keys)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	for _, key := range keys {
+		if _, visible := titles[key]; !visible {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		}
+	}
+	written, err := goingRowWords(plan.Rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	hides, err := reader.namesHidden(r.Context(), "", append(said, written...))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	lost, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	without := planWithoutWords(&plan)
+	if slices.Contains(hides, true) || lost && (plan.Summary != without.Summary || !slices.EqualFunc(plan.Rows, without.Rows, sameRowWords)) {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
 	return true
+}
+
+func sameRowWords(a, b goingplan.Row) bool {
+	return a.Reason == b.Reason && goingplan.SameValue(a.Arguments, b.Arguments) &&
+		goingplan.SameValue(a.Before, b.Before) && goingplan.SameValue(a.After, b.After)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +175,14 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
+	hidden, err := s.hidesRunWords(r.Context(), person, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var plan *goingplan.Plan
-	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
+	err = s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input, hidden)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -144,6 +195,9 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if hidden {
+			plan = planWithoutWords(plan)
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }
@@ -166,7 +220,7 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput, lost bool) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -176,7 +230,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	login := model.CanonicalLogin(person.ID)
-	state, until, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
 	}
@@ -190,10 +244,23 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil || !caller.actor.SameAs(person) {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
+	if lost && input.Decision != "reject" {
+		return nil, errorf(apicode.GoingPlanSourceLost,
+			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
+	if input.Decision != "reject" && !s.worksRuns() {
+		return nil, errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
+			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
+			"once both are set")
+	}
+	_, err = readGoingGrant(ctx, tx, id, true)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, errorf(apicode.GoingPlanChanged, "this run no longer holds the credential it acts with; ask again")
+	case err != nil:
+		return nil, err
+	}
+	caller := goingBarCaller(model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, id)
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
@@ -219,10 +286,15 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
 		return nil, err
 	}
-	if next.State == "approved" {
+	moved := next.State == "approved"
+	if moved {
 		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
 			approver_generation = $4, approver_expires_at = $5
 			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.kind, signIn.generation, signIn.expires); err != nil {
+			return nil, err
+		}
+		if err := goingrun.MoveGrant(ctx, tx, id, goingrun.Grant{Kind: signIn.kind, Login: signIn.login,
+			Generation: signIn.generation, Expires: signIn.expires, Token: signIn.token}); err != nil {
 			return nil, err
 		}
 	}
@@ -247,8 +319,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
+	if moved {
+		if _, err := readGoingGrant(ctx, tx, id, true); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
@@ -271,14 +345,21 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership)
-		var ended goingGrantEnded
-		if errors.As(err, &ended) || errors.Is(err, identity.ErrSignInUnavailable) {
-			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
+		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+			return endedSignInRefusal(err, "your sign-in ended")
 		}
-		return err
 	}
 	return nil
+}
+
+// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
+// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
+// failed, which says nothing about the credential, so a retry has to run it again.
+func endedSignInRefusal(err error, message string) error {
+	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+		return errorf(apicode.GoingPlanChanged, "%s", message)
+	}
+	return err
 }
 
 func goingRowRefusal(code, message string) json.RawMessage {

@@ -159,8 +159,13 @@ func Logins(ctx context.Context, q store.Queryer) ([]string, error) {
 	return logins, nil
 }
 
-func DeleteForLogin(ctx context.Context, q store.Queryer, login string) error {
-	rows, err := q.Query(ctx, `delete from push_subscriptions where login = $1`, login)
+// DeleteOfEndedSessions deletes the login's subscriptions that a session of an earlier generation
+// stored, and keeps those of a sign-in made since the sessions ended.
+func DeleteOfEndedSessions(ctx context.Context, q store.Queryer, login string) error {
+	rows, err := q.Query(ctx, `
+		delete from push_subscriptions s using user_sessions u
+		where s.login = $1 and u.login = s.login and s.session_generation < u.generation
+	`, login)
 	if err == nil {
 		rows.Close()
 		err = rows.Err()

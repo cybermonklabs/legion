@@ -15,8 +15,8 @@ import {
   watchScrolls,
 } from "../../__tests__/scroll-box";
 import { tableFilterActive } from "../../theme/classes";
-import { primaryButtonBg } from "../../theme/shell-classes";
 import type { BarActionProps } from "../BarAction";
+import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
@@ -77,7 +77,7 @@ const SORT: DisplayMenuSection = {
   value: "newest",
 };
 
-const ICON = <svg aria-hidden="true" />;
+const ICON = "funnel";
 
 const PLACEHOLDER = "Issue, title, question or author";
 
@@ -124,7 +124,7 @@ function Bar({
           remove: () => setOn((left) => left.filter((other) => other !== label)),
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: setDisplayOpen,
@@ -1809,9 +1809,13 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     const panel = screen.getByRole("dialog", { name: "Options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
-    expect(row().contains(panel)).toBe(false);
-    expectSameElements(Array.from(row().children), [bar]);
+    expect(view.container.contains(panel)).toBe(false);
+    expectSameElements(
+      Array.from(row().children).filter(
+        (each) => !each.matches("[data-base-ui-focus-guard], span[aria-owns]")
+      ),
+      [bar]
+    );
     const line = panel.lastElementChild;
     expect(line).not.toBeNull();
     expect(document.querySelectorAll('[data-control="control-row"]')).toHaveLength(1);
@@ -1896,7 +1900,7 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
     const main = screen.getByRole("button", { name: "Create" });
     const options = screen.getByRole("button", { name: "Options" });
     expectSameElements(within(row()).getAllByRole("button"), [options, main]);
-    expect(main).toHaveClass(primaryButtonBg);
+    expect(main).toHaveClass("bg-primary");
     expect(main).toHaveTextContent(/^$/);
     await user.click(main);
     expect(onPress).toHaveBeenCalledTimes(1);

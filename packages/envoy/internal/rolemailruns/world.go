@@ -200,10 +200,15 @@ type present struct {
 	noLease       bool
 	unsure        bool
 	barred        bool
+	shut          bool
 	toldToClaim   bool
 	claimedAsTold time.Time
 	lost          bool
 	askMode       string
+	askAt         time.Time
+	wordAt        time.Time
+	twiceAt       time.Time
+	isUp          bool
 	claimMode     string
 	askSent       bool
 	heldSinceAsk  bool
@@ -212,10 +217,14 @@ type present struct {
 	mayPend       bool
 	mayBar        bool
 	mayHearAgain  bool
+	lostAgain     bool
+	named, lostTo string
 	toldNewer     bool
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
+	notAllowedAt  time.Time
+	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent
@@ -267,6 +276,7 @@ func (w *world) Named(l string) Role {
 
 type at struct {
 	call string
+	when time.Duration
 	due  At
 	can  map[string]bool
 }
@@ -293,7 +303,7 @@ func (w *world) fault(kind, l string) *at {
 	key := strings.TrimSpace(kind + " " + l)
 	w.count[key]++
 	n := w.count[key]
-	a := &at{call: fmt.Sprintf("%s %d", key, n), can: map[string]bool{}}
+	a := &at{call: fmt.Sprintf("%s %d", key, n), when: time.Since(w.begin), can: map[string]bool{}}
 	w.went = append(w.went, a)
 	if key == w.run.Stuck {
 		a.due = At{Call: key, Fault: Fault{Name: "request_lost"}}
@@ -467,13 +477,15 @@ func (o *Outside) letGo(l string, handBack bool) {
 	} else {
 		client.Release(w.Named(l))
 	}
+	w.gaveUp(l)
 }
 
 func (w *world) givesUp(l string, handBack bool) {
 	w.moves(l)
+	w.hostSpeaks(l)
 	if handBack {
 		w.of[l].asks++
-		w.of[l].barred = false
+		w.of[l].barred, w.of[l].shut = false, false
 	}
 	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
@@ -481,6 +493,20 @@ func (w *world) givesUp(l string, handBack bool) {
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
 	w.judgeGoes(l)
+}
+
+func (w *world) gaveUp(l string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.of[l].isUp = !w.of[l].wanted
+}
+
+func (w *world) hostSpeaks(l string) {
+	r, now := w.of[l], time.Now()
+	if r.wordAt.Equal(now) {
+		r.twiceAt = now
+	}
+	r.wordAt, r.isUp = now, false
 }
 
 func (w *world) breakConnection() {

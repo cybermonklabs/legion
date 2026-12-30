@@ -28,6 +28,7 @@ const (
 	goingGrantTokenRevoked    = "TOKEN_REVOKED"
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
+	goingGrantSourceLost      = "SOURCE_LOST"
 )
 
 type goingGrantEnded struct {
@@ -46,6 +47,8 @@ func (e goingGrantEnded) Error() string {
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
+	case goingGrantSourceLost:
+		return "SOURCE_LOST: the person this run acts for can no longer see something it read"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }
@@ -142,17 +145,9 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 }
 
 func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (resolvedCaller, error) {
-	lock := ""
-	if hold {
-		lock = " for share"
-	}
-	var grant goingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
-		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
+	grant, err := readGoingGrant(ctx, q, run, hold)
+	if err != nil {
+		return resolvedCaller{}, err
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
@@ -167,13 +162,33 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 			return resolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
-	case goingGrantHeader:
-	default:
-		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
+		return s.goingTokenCaller(ctx, q, grant, run, goingShareLock(hold))
 	}
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
 	return goingBarCaller(person, true, run), nil
+}
+
+func readGoingGrant(ctx context.Context, q queryer, run string, hold bool) (goingGrant, error) {
+	var grant goingGrant
+	if err := q.QueryRow(ctx, `
+		select kind, login, generation, expires_at, token_id::text
+		from going_run_grants
+		where run_id = $1::uuid
+	`+goingShareLock(hold), run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+		return goingGrant{}, fmt.Errorf("read the run's grant: %w", err)
+	}
+	switch grant.kind {
+	case goingGrantSignIn, goingGrantIAP, goingGrantToken, goingGrantHeader:
+		return grant, nil
+	}
+	return goingGrant{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
+}
+
+func goingShareLock(hold bool) string {
+	if hold {
+		return " for share"
+	}
+	return ""
 }
 
 func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool, check goingMembershipCheck) error {
@@ -252,37 +267,29 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	var owner, name string
-	var scopes, projects []string
-	var revokedAt *time.Time
-	var expired bool
+	token := identity.KeptToken{ID: *grant.token}
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
 			select owner, name, scopes, projects, revoked_at, expires_at
 			from agent_tokens
 			where id = $1::uuid`+lock+`
 		)
-		select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
+		select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
 		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	if err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's agent token: %w", err)
 	}
-	if revokedAt != nil || model.CanonicalLogin(owner) != grant.login {
+	if token.Revoked || model.CanonicalLogin(token.Owner) != grant.login {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	if expired {
+	if token.Expired {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenExpired}
 	}
-	person := model.Actor{
-		Kind:       "user",
-		ID:         grant.login,
-		Credential: &model.Credential{Scopes: scopes, Projects: projects, TokenID: *grant.token, TokenName: name},
-		Proven:     true,
-	}
+	person := model.Actor{Kind: "user", ID: grant.login, Credential: personalTokenCredential(token), Proven: true}
 	return goingBarCaller(person, true, run), nil
 }
 

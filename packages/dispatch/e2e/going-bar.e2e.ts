@@ -28,6 +28,20 @@ async function seed(): Promise<Fixture> {
   return { documentSlug: document.artifact.slug, firstKey: first.key, secondKey: second.key };
 }
 
+async function boxWords(page: Page): Promise<string> {
+  const answer = await page.request.get("/api/v1/going/capability");
+  const said = (await answer.json()) as {
+    readonly answer?: { readonly configured?: boolean };
+    readonly can_answer?: boolean;
+    readonly can_change?: boolean;
+  };
+  const asks = said.can_answer === true && said.answer?.configured === true;
+  const changes = said.can_change === true;
+  if (asks && changes) return "Search, ask, or say what to change";
+  if (changes) return "Search, or say what to change";
+  return asks ? "Search, or ask" : "Search";
+}
+
 function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });
 }
@@ -119,7 +133,7 @@ test("slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone", async 
         page.getByRole("combobox", { name: "Search" }),
         `${opened} opens one box for everything, not a list of its own`
       )
-      .toHaveAttribute("placeholder", "Search Dispatch");
+      .toHaveAttribute("placeholder", await boxWords(page));
   }
 
   try {
@@ -175,8 +189,8 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await expect(page.getByRole("checkbox", { name: `Select ${fixture.secondKey}` })).toBeChecked();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect
-      .soft(scope(page), "with two issues selected, those two")
-      .toHaveText(new RegExp(`${fixture.firstKey}[\\s\\S]*${fixture.secondKey}`));
+      .soft(scope(page), "with two issues selected, the project: a run cannot carry them")
+      .toHaveText(/Acting on the project CORE/);
     await closeBar(page);
 
     await page.goto("/agents");
@@ -190,8 +204,8 @@ test("the chip names what the bar will act on, and nothing where the page names 
   }
 });
 
-// SLOW(>=2s): three issues and a document seeded, then the bar's scope read on the table and Board.
-test("the bar acts on the issues the table has selected, and leaving the table clears them @phone", async ({
+// SLOW(>=2s): three issues and a document seeded, then the bar's scope read with ticks on the table and on Board.
+test("with issues ticked the bar names their project, and leaving the table clears the ticks @phone", async ({
   browser,
 }) => {
   const fixture = await seed();
@@ -209,9 +223,10 @@ test("the bar acts on the issues the table has selected, and leaving the table c
     await expect(page.getByRole("checkbox", { name: `Select ${third.key}` })).toBeChecked();
 
     await openBar(page, [`${await modKey(page)}+k`]);
-    await expect(scope(page)).toHaveText(
-      new RegExp(`${fixture.firstKey}[\\s\\S]*${fixture.secondKey}[\\s\\S]*${third.key}`)
-    );
+    await expect(
+      scope(page),
+      "a run cannot carry ticked issues, so the bar names the project"
+    ).toHaveText(/Acting on the project CORE/);
     await closeBar(page);
 
     await page.getByRole("button", { name: "Board", exact: true }).click();

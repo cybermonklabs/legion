@@ -21,6 +21,7 @@ type analyzedNode struct {
 	Relationship     string         `json:"Parent Relationship,omitempty"`
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
+	Alias            string         `json:"Alias,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
@@ -111,7 +112,7 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 			if node.NodeType == "Recursive Union" {
 				t.Errorf("%s walks its issues' parents, whose values issue_resolved holds:\n%s", read.name, text)
 			}
-			if !slices.Contains(joinTypes, node.NodeType) {
+			if !slices.Contains(joinTypes, node.NodeType) || node.Loops == 0 {
 				continue
 			}
 			joins++
@@ -160,34 +161,54 @@ func TestABlockReadsOpenAsksThroughTheirIndex(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestABlockReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
+func TestABlockReadsCancelledClosesThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueListFixture(t)
+	plan := planWithoutSeqScans(t, fixture.database, issueFactsQuery, fixture.keys)
+	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan, "events_cancelled_close", "a run", explaintest.CondOptional)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
 	parked := []string{fixture.keys[4], fixture.keys[5]}
 	for _, key := range parked {
 		moveTestIssue(t, fixture.handler, key, "backlog", "alice")
 	}
+	generic := newForcedPlan(t, fixture.database, "force_generic_plan")
 	for _, block := range []struct {
-		name  string
-		moved bool
-		loops float64
+		name    string
+		moved   bool
+		generic bool
+		loops   float64
 	}{
-		{"a block that does not ask for the move", false, 0},
-		{"a block that asks for the move", true, float64(len(parked))},
+		{"a block that does not ask for the move", false, false, 0},
+		{"a block that asks for the move", true, false, float64(len(parked))},
+		{"a generic block that does not ask for the move", false, true, 0},
+		{"a generic block that asks for the move", true, true, float64(len(parked))},
 	} {
-		plan, text := analyzePlan(t, fixture.database, issueRowsQuery, fixture.keys, block.moved)
+		var plan analyzedNode
+		var text string
+		arguments := []any{fixture.keys, block.moved}
+		if block.generic {
+			reading := generic.explainPlanted(t, speedStatement{sql: issueRowsQuery, arguments: arguments})
+			plan, text = reading.top, reading.plan
+		} else {
+			plan, text = analyzePlan(t, fixture.database, issueRowsQuery, arguments...)
+		}
 		reads, loops := 0, 0.0
 		for _, node := range plan.everyNode() {
-			if node.RelationName == "events" {
+			if node.isBacklogMoveRead() {
 				reads++
 				loops += node.Loops
 			}
 		}
-		if reads == 0 && block.moved {
-			t.Fatalf("%s holds no read of events in its plan, so the plan cannot say whether the gate holds:\n%s", block.name, text)
+		if reads == 0 && (block.moved || block.generic) {
+			t.Fatalf("%s holds no backlog-move read of events in its plan, so the plan cannot say whether the gate holds:\n%s", block.name, text)
 		}
 		if loops != block.loops {
-			t.Errorf("%s reads events over %.0f loops, want %.0f:\n%s", block.name, loops, block.loops, text)
+			t.Errorf("%s reads move events over %.0f loops, want %.0f:\n%s", block.name, loops, block.loops, text)
 		}
 	}
 }
@@ -224,7 +245,7 @@ func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
 	}
 	const levels = 3
 	plan, text := analyzePlan(t, database, bound,
-		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "")
+		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "", cut.Time())
 	walks := 0
 	for _, node := range plan.everyNode() {
 		if node.SubplanName != "CTE advances_spread" {

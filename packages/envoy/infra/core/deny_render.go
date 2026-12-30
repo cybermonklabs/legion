@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 // The pod-template annotations a component that reloads its servers takes from a render
@@ -38,82 +39,117 @@ const (
 const HeldRenderMarker = "# envoy-infra held render: each static writer holds its held grant until the release render"
 
 // ConfUser is one user of an auth.conf as nats-server reads it: the account whose users list holds
-// it, "" for the top-level authorization block, the name the comment line before it gives it (else
-// its user, else its nkey), its nkey, "" for a user with none, and its publish and subscribe
-// permissions, each nil when absent. The deny digest and the reads do not read NKey; the snapshot
-// comparison finds by it the input each entry was rendered from.
+// it, "" for the top-level authorization block, the name the comment line before it gives it (else its
+// nkey), its nkey, and its publish and subscribe permissions, each nil when absent. The deny digest and
+// the reads do not read NKey; the snapshot comparison finds by it the input each entry was rendered from.
 type ConfUser struct {
 	Account, Name, NKey string
 	Publish, Subscribe  *Rules
 }
 
-// ConfUsers reads every user of authConf with nats-server's configuration parser: the users of
-// authorization.users, then those of each accounts.<name>.users, the accounts in sorted order and
-// each list's users in the text's order. Each permission is normalized from the three forms
-// nats-server takes, a subject, a list of subjects, or a map of allow and deny, each of those a
-// subject or a list; an absent permission is nil. The deny digest, the reads and the snapshot
-// comparison take their users from it alone.
+// ConfUsers reads every user of authConf, a file that Render wrote: the users of authorization.users,
+// then those of each accounts.<name>.users, the accounts in sorted order and each list's users in the
+// text's order. An absent permission is nil. The deny digest, the reads and the snapshot comparison take
+// their users from it alone, so it must read what nats-server does. It takes a text that
+// natslayout.PrepareConf takes, and in it only the keys that Render writes, each in its own spelling:
+// nats-server reads other names for some of them, such as sub for subscribe, and keeps either of two
+// that it finds.
 func ConfUsers(authConf []byte) ([]ConfUser, error) {
-	parsed, err := conf.ParseWithChecks(string(authConf))
-	if err != nil {
-		return nil, fmt.Errorf("auth.conf: %w", err)
-	}
-	return confUsers(parsed, strings.Split(string(authConf), "\n"))
+	read, err := readConf(authConf)
+	return read.users, err
 }
 
-func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
-	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
+// HasCallout is whether authConf, a file that ConfUsers takes, holds an auth callout.
+func HasCallout(authConf []byte) (bool, error) {
+	read, err := readConf(authConf)
+	return read.callout != nil, err
+}
+
+type renderedConf struct {
+	users             []ConfUser
+	callout, metadata map[string]any
+	noAuthUser        string
+}
+
+func readConf(authConf []byte) (renderedConf, error) {
+	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{})
 	if err != nil {
-		return nil, err
+		return renderedConf{}, fmt.Errorf("auth.conf: %w", err)
 	}
-	accounts, ok := plain(confValue(parsed, "accounts")).(map[string]any)
-	if confValue(parsed, "accounts") != nil && !ok {
-		return nil, fmt.Errorf("auth.conf: accounts is no map of accounts")
+	parsed, err := conf.ParseWithChecks(string(prepared))
+	if err != nil {
+		return renderedConf{}, fmt.Errorf("auth.conf: %w", err)
+	}
+	return parsedConf(parsed, strings.Split(string(prepared), "\n"))
+}
+
+func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
+	top, err := confBlock(parsed, "its top level", "authorization", "accounts", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata")
+	if err != nil {
+		return renderedConf{}, err
+	}
+	var read renderedConf
+	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
+		return renderedConf{}, err
+	}
+	noAuthUser, ok := plain(top["no_auth_user"]).(string)
+	if top["no_auth_user"] != nil && !ok {
+		return renderedConf{}, fmt.Errorf("auth.conf: no_auth_user is no text")
+	}
+	read.noAuthUser = noAuthUser
+	authorization, err := confBlock(top["authorization"], "authorization", "users", "auth_callout", "timeout")
+	if err != nil {
+		return renderedConf{}, err
+	}
+	if read.callout, err = confBlock(authorization["auth_callout"], "authorization.auth_callout", "issuer", "auth_users", "xkey", "account"); err != nil {
+		return renderedConf{}, err
+	}
+	if read.users, err = confUserList(authorization["users"], "", "authorization.users", lines); err != nil {
+		return renderedConf{}, err
+	}
+	accounts, ok := plain(top["accounts"]).(map[string]any)
+	if top["accounts"] != nil && !ok {
+		return renderedConf{}, fmt.Errorf("auth.conf: accounts is no block")
 	}
 	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		account, err := confUserList(accounts[name], name, "accounts."+name, lines)
+		account, err := confBlock(accounts[name], "accounts."+name, "jetstream", "users", "exports", "imports")
+		if err != nil {
+			return renderedConf{}, err
+		}
+		users, err := confUserList(account["users"], name, "accounts."+name+".users", lines)
+		if err != nil {
+			return renderedConf{}, err
+		}
+		read.users = append(read.users, users...)
+	}
+	return read, nil
+}
+
+func confUserList(value any, account, path string, lines []string) ([]ConfUser, error) {
+	list, ok := plain(value).([]any)
+	if value != nil && !ok {
+		return nil, fmt.Errorf("auth.conf: %s is no list", path)
+	}
+	users := make([]ConfUser, 0, len(list))
+	for i, entry := range list {
+		at := fmt.Sprintf("%s[%d]", path, i)
+		user, err := confBlock(entry, at, "nkey", "permissions", "allowed_connection_types")
 		if err != nil {
 			return nil, err
 		}
-		users = append(users, account...)
-	}
-	return users, nil
-}
-
-func confUserList(block any, account, path string, lines []string) ([]ConfUser, error) {
-	if block == nil {
-		return nil, nil
-	}
-	fields, ok := plain(block).(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("auth.conf: %s is no block", path)
-	}
-	list := confValue(fields, "users")
-	if list == nil {
-		return nil, nil
-	}
-	entries, ok := plain(list).([]any)
-	if !ok {
-		return nil, fmt.Errorf("auth.conf: %s.users is no list", path)
-	}
-	users := make([]ConfUser, 0, len(entries))
-	for i, entry := range entries {
-		user, ok := plain(entry).(map[string]any)
+		nkey, ok := plain(user["nkey"]).(string)
 		if !ok {
-			return nil, fmt.Errorf("auth.conf: %s.users[%d] is no user", path, i)
+			return nil, fmt.Errorf("auth.conf: %s holds no nkey", at)
 		}
-		where := fmt.Sprintf("%s.users[%d]", path, i)
-		u := ConfUser{Account: account, Name: confUserName(user, lines)}
-		u.NKey, _ = plain(confValue(user, "nkey")).(string)
-		permissions, ok := plain(confValue(user, "permissions")).(map[string]any)
-		if confValue(user, "permissions") != nil && !ok {
-			return nil, fmt.Errorf("auth.conf: %s.permissions is no map", where)
-		}
-		var err error
-		if u.Publish, err = confRules(confValue(permissions, "publish"), where+".permissions.publish"); err != nil {
+		permissions, err := confBlock(user["permissions"], at+".permissions", "publish", "subscribe")
+		if err != nil {
 			return nil, err
 		}
-		if u.Subscribe, err = confRules(confValue(permissions, "subscribe"), where+".permissions.subscribe"); err != nil {
+		u := ConfUser{Account: account, Name: confUserName(user, nkey, lines), NKey: nkey}
+		if u.Publish, err = confRules(permissions["publish"], at+".permissions.publish"); err != nil {
+			return nil, err
+		}
+		if u.Subscribe, err = confRules(permissions["subscribe"], at+".permissions.subscribe"); err != nil {
 			return nil, err
 		}
 		users = append(users, u)
@@ -121,7 +157,7 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 	return users, nil
 }
 
-func confUserName(user map[string]any, lines []string) string {
+func confUserName(user map[string]any, nkey string, lines []string) string {
 	first := 0
 	for _, value := range user {
 		if line, ok := value.(interface{ Line() int }); ok && (first == 0 || line.Line() < first) {
@@ -138,63 +174,54 @@ func confUserName(user map[string]any, lines []string) string {
 		}
 		break
 	}
-	for _, key := range []string{"user", "nkey"} {
-		if name, ok := plain(confValue(user, key)).(string); ok {
-			return name
-		}
-	}
-	return ""
+	return nkey
 }
 
 func confRules(value any, path string) (*Rules, error) {
 	if value == nil {
 		return nil, nil
 	}
-	if fields, ok := plain(value).(map[string]any); ok {
-		allow, err := confSubjects(confValue(fields, "allow"), path+".allow")
-		if err != nil {
-			return nil, err
-		}
-		deny, err := confSubjects(confValue(fields, "deny"), path+".deny")
-		if err != nil {
-			return nil, err
-		}
-		return &Rules{Allow: allow, Deny: deny}, nil
-	}
-	allow, err := confSubjects(value, path)
+	fields, err := confBlock(value, path, "allow", "deny")
 	if err != nil {
 		return nil, err
 	}
-	return &Rules{Allow: allow}, nil
+	var rules Rules
+	if rules.Allow, err = confStrings(fields["allow"], path+".allow"); err != nil {
+		return nil, err
+	}
+	if rules.Deny, err = confStrings(fields["deny"], path+".deny"); err != nil {
+		return nil, err
+	}
+	return &rules, nil
 }
 
-func confSubjects(value any, path string) ([]string, error) {
-	switch value := plain(value).(type) {
-	case nil:
-		return nil, nil
-	case string:
-		return []string{value}, nil
-	case []any:
-		subjects := make([]string, 0, len(value))
-		for i, entry := range value {
-			subject, ok := plain(entry).(string)
-			if !ok {
-				return nil, fmt.Errorf("auth.conf: %s[%d] is no subject", path, i)
-			}
-			subjects = append(subjects, subject)
-		}
-		return subjects, nil
+func confStrings(value any, path string) ([]string, error) {
+	list, ok := plain(value).([]any)
+	if value != nil && !ok {
+		return nil, fmt.Errorf("auth.conf: %s is no list", path)
 	}
-	return nil, fmt.Errorf("auth.conf: %s is neither a subject nor a list of subjects", path)
+	var texts []string
+	for i, entry := range list {
+		text, ok := plain(entry).(string)
+		if !ok {
+			return nil, fmt.Errorf("auth.conf: %s[%d] is no text", path, i)
+		}
+		texts = append(texts, text)
+	}
+	return texts, nil
 }
 
-func confValue(fields map[string]any, key string) any {
-	for name, value := range fields {
-		if strings.EqualFold(name, key) {
-			return value
+func confBlock(value any, path string, known ...string) (map[string]any, error) {
+	fields, ok := plain(value).(map[string]any)
+	if value != nil && !ok {
+		return nil, fmt.Errorf("auth.conf: %s is no block", path)
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if !slices.Contains(known, key) {
+			return nil, fmt.Errorf("auth.conf: %s holds the key %s, which no render writes", path, key)
 		}
 	}
-	return nil
+	return fields, nil
 }
 
 func plain(value any) any {

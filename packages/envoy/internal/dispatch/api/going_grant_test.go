@@ -61,11 +61,19 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if err := w.server.confirmGoingSignInOn(broken, pool, grant); err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a read that failed: %v, want the fault itself and not an ended sign-in", err)
 	}
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+	path, _ := w.propose(t, "Rename the ferry timetable", e4Rename(t, issue, "Approved ferry timetable"))
+	plan := w.readPlan(t, path)
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
+	}
+	refusal = nil
+	if _, err := w.server.keepGoingReview(ctx, goingCallTime, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
+		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil || !found || generation != session.Generation {

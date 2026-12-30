@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Undo of a command-bar run no longer stops at a change whose reversal Dispatch refuses for good, such as putting back a blocker that would make issues wait on each other in a loop. It keeps that change, says why, and goes on to reverse the older changes; pressing Undo again gives the same answer. A refusal that can pass by itself, such as a contended rank, an ended sign-in or a server fault, still stops the Undo so that it can be tried again; a contended write now answers 500, as a server fault does, so a retry under the same idempotency key tries it again instead of getting the stored refusal."
+time: 2026-12-29T07:03:34Z
+custom:
+  Issue: INFRA-1588

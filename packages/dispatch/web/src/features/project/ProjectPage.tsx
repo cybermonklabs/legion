@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
@@ -27,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
+import { PlanDrawingPage, PlannedNewIssues } from "../going/page/Planned";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -225,13 +227,9 @@ export function ProjectPage(): ReactNode {
               role="alert"
             >
               Could not check for an architecture.
-              <button
-                className="font-medium underline"
-                onClick={() => void sources.refetch()}
-                type="button"
-              >
+              <Button onClick={() => void sources.refetch()} variant="link">
                 Retry
-              </button>
+              </Button>
             </span>
           ) : null}
         </div>
@@ -301,19 +299,22 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "issues" ? (
-          issueView === "list" ? (
-            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
-              <IssuesTable key={route.project} listing={{ project: route.project }} />
-            </Suspense>
-          ) : (
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              openedBy={boardPress}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
+          <PlanDrawingPage>
+            <PlannedNewIssues project={route.project} />
+            {issueView === "list" ? (
+              <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+                <IssuesTable key={route.project} listing={{ project: route.project }} />
+              </Suspense>
+            ) : (
+              <IssueBoard
+                key={route.project}
+                lanes={lanes}
+                openedBy={boardPress}
+                project={route.project}
+                showEdges={showEdges}
+              />
+            )}
+          </PlanDrawingPage>
         ) : null}
       </div>
       <div

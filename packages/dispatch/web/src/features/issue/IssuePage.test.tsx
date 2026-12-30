@@ -56,6 +56,8 @@ import * as conversationTurns from "../conversation/ConversationTurns";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
+import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import {
   COMMIT,
@@ -870,7 +872,12 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     const subscribed = await openSubscribedAgents(1);
     expect(within(subscribed).getByText("via notifications.dispatch.>")).toBeDefined();
     const unsubscribeButton = within(subscribed).getByRole("button", { name: "Unsubscribe" });
-    expect(unsubscribeButton).toHaveProperty("disabled", true);
+    expect(unsubscribeButton).toHaveAttribute("aria-disabled", "true");
+    expect(unsubscribeButton).toHaveAccessibleDescription(
+      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
+    );
+    await userEvent.click(unsubscribeButton);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
@@ -1221,16 +1228,14 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
   }
 });
 
-test("IssuePage unsubscribes an agent after confirming the dialog", async () => {
+test("IssuePage requests an agent's unsubscribe after confirming the dialog, and keeps the agent, marked", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  let currentSubscribers = [subscriber("0123456789abcdef", "Planner (live)")];
+  let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
   api.getIssueSubscribers = async () => currentSubscribers;
-  const unsubscribeCalls: [string, string][] = [];
-  api.unsubscribeIssueSession = async (key, sessionId) => {
-    unsubscribeCalls.push([key, sessionId]);
-    currentSubscribers = [];
-  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
+    currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
+  });
   const view = renderIssuePage();
 
   try {
@@ -1241,12 +1246,17 @@ test("IssuePage unsubscribes an agent after confirming the dialog", async () => 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
-    await waitFor(() => expect(unsubscribeCalls).toEqual([["CORE-1", "0123456789abcdef"]]));
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
+      expect(unsubscribe.mock.calls.map(([key, session]) => [key, session])).toEqual([
+        ["CORE-1", "0123456789abcdef"],
+      ])
     );
+    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
+    expect(within(subscribed).getByText("Planner (live)")).toBeVisible();
+    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -1254,10 +1264,7 @@ test("IssuePage unsubscribes an agent after confirming the dialog", async () => 
 test("IssuePage cancels an unsubscribe confirmation without calling the mutation", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
-  let unsubscribeCalled = false;
-  api.unsubscribeIssueSession = async () => {
-    unsubscribeCalled = true;
-  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
   const view = renderIssuePage();
 
   try {
@@ -1267,10 +1274,11 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(unsubscribeCalled).toBe(false);
+    expect(unsubscribe).not.toHaveBeenCalled();
     expect(within(subscribed).getByText("Planner (live)")).toBeDefined();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -4460,5 +4468,40 @@ test("a tab put back where the reader left it is the page's own move", async () 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("the issue page draws a waiting plan's changes under its header, and its new children on the Children tab", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({
+    ...issue,
+    children: [],
+  });
+  const view = renderIssuePage("/issues/CORE-1");
+  const plan = changePlan([
+    planRow(0, { issue: "CORE-1", item: "CORE-1" }),
+    planRow(1, {
+      after: { parent: "CORE-1", title: "Parse footnotes" },
+      class: "create_plain",
+      issue: undefined,
+      item: "CORE",
+    }),
+  ]);
+  try {
+    await screen.findByRole("heading", { level: 1, name: stubbedIssue.title });
+    act(() => {
+      setPagePlan({ plan, runId: "run-1", ticks: {} });
+    });
+    const drawn = await screen.findByTestId("going-planned");
+    expect(drawn).toHaveTextContent("P1");
+    expect(screen.queryByTestId("going-planned-new")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: /Children/u }));
+    expect(await screen.findByTestId("going-planned-new")).toHaveTextContent("Parse footnotes");
+  } finally {
+    act(() => {
+      resetPagePlan();
+    });
+    view.unmount();
+    restore();
   }
 });

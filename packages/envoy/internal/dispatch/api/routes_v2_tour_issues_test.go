@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -96,6 +97,24 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+				token, _ := tour.continuedPageToken(t, "/issues", first)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "page_token": {token}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
@@ -126,6 +145,38 @@ func issuesTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+				token, _ := tour.continuedPageToken(t, "/projects/{key}/issues", first)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "page_token": {token}},
+					As:    alice,
+				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
@@ -316,7 +367,7 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				return tourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.subscribeToIssue(t, issue.Key)}, As: alice}
@@ -333,6 +384,29 @@ func issuesTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				repo := tour.architectureRepo(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, repo)
+				tour.github.answer(http.MethodGet, "/repos/"+repo+"/commits/"+shaOne, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]string{"sha": shaOne})
+				})
+				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main"}))
+				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
+				return tourRequest{
+					Path: map[string]string{"id": later.ID},
+					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
 	}
 }
 
@@ -343,6 +417,30 @@ func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 		t.Fatalf("read the project of %s: %v", issue.Key, err)
 	}
 	return project
+}
+
+func (tour *routeTour) issueIn(t *testing.T, project string) tourIssue {
+	t.Helper()
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "A second toured issue", "spec": "# Spec\n\nAnother passage the tour reads.", "force": true,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue in %s: %d %s", project, created.Code, created.Body.String())
+	}
+	issue := decodeBody[tourIssue](t, created)
+	awaitSettled(t, tour.database, issue.Document)
+	return issue
+}
+
+func (tour *routeTour) continuedPageToken(t *testing.T, pattern string, first tourRequest) (string, uuid.UUID) {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodGet, pattern)
+	resp := tour.send(t, route, first, "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("first page of %s: answered %d %s, want 200", pattern, resp.Code, resp.Body.String())
+	}
+	_, token := nextLinkOf(t, resp)
+	return token.Encode(), token.ID
 }
 
 func (tour *routeTour) legionState(t *testing.T, issue tourIssue) {
@@ -663,4 +761,17 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 			t.Fatalf("the refused retractions appended %d events, want none", after-events)
 		}
 	})
+}
+
+const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The tour records a result against [the link text](https://example.com) of a check.\n" +
+	":::\n"
+
+func decodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
 }

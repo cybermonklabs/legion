@@ -4,12 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
-// AbsentField is one member that a past-time answer of a route can leave out, because the
-// records at the cut cannot give it. Pointer is an RFC 6901 JSON Pointer into the answer, in
-// which a segment * stands for every member of an array. Reason says why the records cannot
-// give the member.
+// AbsentField is absent.Field, which a route's policy names without importing asof.
 //
 // Each route of kind answers states its list on its own declaration (the AbsentFields of package
 // api's routeDecl, or of its routeRow for a /api/v2 row with a read class of its own), from the
@@ -28,7 +27,8 @@ import (
 // review with no event (DocumentFields), the place of an anchored block, and of the blocks that
 // the text route gives, the anchored counts and the ids of a table's rows and cells, which the
 // block routes leave out too (BlockFields), whether a result counts where that depends on the
-// current deploy or workflow (not_counted, ReasonResultQualification), and the rewrite of each ask
+// current deploy or workflow (not_counted, ReasonResultQualification), the repository that a
+// check's issue resolved to (ReasonCheckRepository), and the rewrite of each ask
 // (AskFields, ReasonRewrite). The list's snippet tree of a search result is in a search route's
 // list for an ask hit alone (SearchFields); the comment beside that list says why. A route
 // that the plan lists with no field states an empty list. A past-time answer names a member in
@@ -37,10 +37,9 @@ import (
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (ReasonPullRequest).
-type AbsentField struct {
-	Pointer string
-	Reason  string
-}
+//
+//go:fix inline
+type AbsentField = absent.Field
 
 // Reasons a past-time answer can leave out a field.
 const (
@@ -110,19 +109,20 @@ const (
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
 		"A past-time answer reads none of that current state."
-	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonThreadMarks    = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	ReasonPriorityRank   = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonCommandBarRuns = "going_runs and going_plans keep only the present state of each command-bar run, so no record gives a plan that waited at the cut."
 )
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.
 func IssueListingFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{prefix + "/route_status", ReasonLiveness},
-		{prefix + "/route_holder", ReasonLiveness},
-		{prefix + "/route_status_reason", ReasonLiveness},
-		{prefix + "/claim_liveness", ReasonLiveness},
-		{prefix + "/components/ids", ReasonComponents},
-		{prefix + "/components/unknown", ReasonComponents},
+		{Pointer: prefix + "/route_status", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness},
+		{Pointer: prefix + "/claim_liveness", Reason: ReasonLiveness},
+		{Pointer: prefix + "/components/ids", Reason: ReasonComponents},
+		{Pointer: prefix + "/components/unknown", Reason: ReasonComponents},
 	}
 }
 
@@ -130,21 +130,16 @@ func IssueListingFields(prefix string) []AbsentField {
 // events lose their body, as attachPostMarks marks them.
 func EventLogFields() []AbsentField {
 	return []AbsentField{
-		{"/*/payload/referenced_by_count", ReasonGraph},
-		{"/*/payload/revision", ReasonParts},
-		{"/*/payload/options/*/id", ReasonParts},
-		{"/*/payload/answer/id", ReasonParts},
-		{"/*/payload/body", reasonBody},
+		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: "/*/payload/revision", Reason: ReasonParts},
+		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
+		{Pointer: "/*/payload/body", Reason: reasonBody},
 	}
 }
 
-// UndatedCommentAttempt is the members of a comment's delivery attempt that a past-time answer
-// leaves out where no receipt or reply event at the cut dates the attempt (reasonDeliveryState):
-// the state, the members that a send writes with it, and the delivery mode and session that a
-// send resolves with no event.
 func UndatedCommentAttempt() []string { return slices.Clone(undatedCommentAttempt) }
 
-// UndatedMessageAttempt is UndatedCommentAttempt for a message's delivery attempt.
 func UndatedMessageAttempt() []string { return slices.Clone(undatedMessageAttempt) }
 
 var (
@@ -164,8 +159,8 @@ var (
 // (CommentAnchorBlocksNotGivenStatement).
 func CommentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
-		AbsentField{prefix + "/anchor/orphaned", reasonAnchorOrphaned},
-		AbsentField{prefix + "/anchor/block_id", ReasonAnchorBlockID})
+		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
+		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
 }
 
 // MessageFields are the fields of an issue message at prefix, with the block that the reply names
@@ -176,13 +171,13 @@ func MessageFields(prefix string) []AbsentField {
 
 func postFields(prefix string, attempt []string) []AbsentField {
 	fields := []AbsentField{
-		{prefix + "/body", reasonBody},
-		{prefix + "/reply_block/text", reasonReplyBlock},
-		{prefix + "/reply_block/removed", reasonReplyBlock},
-		{prefix + "/reply_block/text_tree", reasonReplyBlock},
+		{Pointer: prefix + "/body", Reason: reasonBody},
+		{Pointer: prefix + "/reply_block/text", Reason: reasonReplyBlock},
+		{Pointer: prefix + "/reply_block/removed", Reason: reasonReplyBlock},
+		{Pointer: prefix + "/reply_block/text_tree", Reason: reasonReplyBlock},
 	}
 	for _, member := range attempt {
-		fields = append(fields, AbsentField{prefix + "/deliveries/*/" + member, reasonDeliveryState})
+		fields = append(fields, AbsentField{Pointer: prefix + "/deliveries/*/" + member, Reason: reasonDeliveryState})
 	}
 	return fields
 }
@@ -193,14 +188,14 @@ func postFields(prefix string, attempt []string) []AbsentField {
 // (ReasonRewrite).
 func AskFields(prefix string) []AbsentField {
 	return append([]AbsentField{
-		{prefix + "/referenced_by_count", ReasonGraph},
-		{prefix + "/revision", ReasonParts},
-		{prefix + "/options/*/id", ReasonParts},
-		{prefix + "/answer/id", ReasonParts},
-		{prefix + "/waiting_on_person", ReasonProjectDefault},
-		{prefix + "/approval/documents", ReasonMigrationFill},
-		{prefix + "/anchor/block_id", ReasonAnchorBlockID},
-		{prefix + "/rewrite", ReasonRewrite},
+		{Pointer: prefix + "/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/waiting_on_person", Reason: ReasonProjectDefault},
+		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
+		{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID},
+		{Pointer: prefix + "/rewrite", Reason: ReasonRewrite},
 	}, AskWordingFields(prefix)...)
 }
 
@@ -211,11 +206,11 @@ func AskFields(prefix string) []AbsentField {
 // members of the option, so they go out with the options. Not in the plan's list.
 func AskWordingFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{prefix + "/question", ReasonAskWording},
-		{prefix + "/options", ReasonAskWording},
-		{prefix + "/multiple", ReasonAskWording},
-		{prefix + "/urgency", ReasonAskWording},
-		{prefix + "/question_tree", ReasonAskWording},
+		{Pointer: prefix + "/question", Reason: ReasonAskWording},
+		{Pointer: prefix + "/options", Reason: ReasonAskWording},
+		{Pointer: prefix + "/multiple", Reason: ReasonAskWording},
+		{Pointer: prefix + "/urgency", Reason: ReasonAskWording},
+		{Pointer: prefix + "/question_tree", Reason: ReasonAskWording},
 	}
 }
 
@@ -224,9 +219,9 @@ func AskWordingFields(prefix string) []AbsentField {
 // status, and a past-time answer gives no status.
 func RouteReachFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{prefix + "/route_status", ReasonLiveness},
-		{prefix + "/route_holder", ReasonLiveness},
-		{prefix + "/route_status_reason", ReasonLiveness},
+		{Pointer: prefix + "/route_status", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness},
 	}
 }
 
@@ -235,9 +230,9 @@ func RouteReachFields(prefix string) []AbsentField {
 // which the fill at boot pinned with no event at a time that no record gives.
 func DocumentFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{prefix + "/approval/documents", ReasonMigrationFill},
-		{prefix + "/approval/content_sha256", reasonReviewHashFill},
-		{prefix + "/approval/content_sha256_source", reasonReviewHashFill},
+		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
+		{Pointer: prefix + "/approval/content_sha256", Reason: reasonReviewHashFill},
+		{Pointer: prefix + "/approval/content_sha256_source", Reason: reasonReviewHashFill},
 	}
 }
 
@@ -245,12 +240,12 @@ func DocumentFields(prefix string) []AbsentField {
 // blocks the text route gives.
 func BlockFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{prefix + "/token", ReasonNoEvent},
-		{prefix + "/embedding", ReasonNoEvent},
-		{prefix + "/id", reasonUntypedBlockID},
-		{prefix + "/table/rows/*/id", reasonUntypedBlockID},
-		{prefix + "/table/rows/*/cells/*/id", reasonUntypedBlockID},
-		{prefix + "/references", ReasonGraph},
+		{Pointer: prefix + "/token", Reason: ReasonNoEvent},
+		{Pointer: prefix + "/embedding", Reason: ReasonNoEvent},
+		{Pointer: prefix + "/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
+		{Pointer: prefix + "/references", Reason: ReasonGraph},
 	}
 }
 
@@ -263,10 +258,10 @@ func BlockFields(prefix string) []AbsentField {
 // snippet tree, and not the snippet.
 func SearchFields() []AbsentField {
 	return []AbsentField{
-		{"/results/*/href", ReasonGraph},
-		{"/results/*/snippet", ReasonAskWording},
-		{"/results/*/snippet_tree", ReasonAskWording},
-		{"/results/*/snippet_tree_task_comments", ReasonAskWording},
+		{Pointer: "/results/*/href", Reason: ReasonGraph},
+		{Pointer: "/results/*/snippet", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree", Reason: ReasonAskWording},
+		{Pointer: "/results/*/snippet_tree_task_comments", Reason: ReasonAskWording},
 	}
 }
 

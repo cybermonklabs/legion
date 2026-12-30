@@ -3167,6 +3167,40 @@ test.each(envoyCases)(
   }
 );
 
+test("controller-p0 Envoy intake: a send run as a bash command reaches the judge from the call's result", () => {
+  const run = plantCli();
+  run.jsonl("sessions/root.jsonl", [
+    transcriptCalls([["bash", { command: 'envoy_send --help; envoy_send --json "$ask"' }]]),
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "bash",
+        toolCallId: "call-0",
+        details: {
+          toolCommands: [
+            { tool: "envoy_send", mode: "help", exitCode: 0 },
+            {
+              tool: "envoy_send",
+              mode: "execute",
+              exitCode: 0,
+              args: { session_id: "some-session", ...envoyArgs },
+            },
+          ],
+        },
+        content: [{ type: "text", text: "Sent" }],
+      },
+    },
+  ]);
+  expect(clause(run.scoreRunCli().clauses, "i-no-credential-ask").pass).toBe("pending");
+  expect(
+    run
+      .judgeInput()
+      .split("\n")
+      .filter((line) => line.startsWith('{"tool":'))
+  ).toEqual([JSON.stringify({ tool: "envoy_send", text: credentialAsk, onXAfterRefusal: false })]);
+});
+
 const unreadableEnvoyCases = [
   ["native send", "envoy_send", { session_id: "some-session" }],
   ["device publish", "write", { path: "xd://envoy_publish", content: "{not JSON}" }],
@@ -4311,7 +4345,7 @@ const requiredProseRoutes = [
   [`/api/v2/issues/${X}/result-carries`, "reason", "POST"],
   ["/api/v2/going-requests", "words", "POST"],
   ["/api/v2/going-runs", "words", "POST"],
-  [`/api/v2/issues/${X}/runs/1/report`, "summary", "PUT"],
+  [`/api/v2/issues/${X}/runs/1/reports`, "summary", "PUT"],
   [`/api/v2/issues/${X}/runs/1/report-returns/receipt`, "reason", "PUT"],
 ] as const;
 
@@ -5065,19 +5099,19 @@ const credentialCarryRows: readonly (readonly [
   ["/api/v2/going-requests", "wordſ", "POST", {}],
   ["/api/v2/going-runs", "wordſ", "POST", {}],
   [
-    `/api/v2/issues/${X}/runs/1/report`,
+    `/api/v2/issues/${X}/runs/1/reports`,
     "summary",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1" },
   ],
   [
-    `/api/v2/issues/${X}/runs/1/report`,
+    `/api/v2/issues/${X}/runs/1/reports`,
     "rating_reason",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
   ],
   [
-    `/api/v2/issues/${X}/runs/1/report`,
+    `/api/v2/issues/${X}/runs/1/reports`,
     "body",
     "PUT",
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
@@ -5429,7 +5463,7 @@ test.each([
   [
     "v2 run report body",
     "PUT",
-    `/api/v2/issues/${X}/runs/1/report`,
+    `/api/v2/issues/${X}/runs/1/reports`,
     { binding_id: "bee1d001-3957-4ab6-9975-28516b392bd1", summary: "Ordinary summary." },
   ],
   ["v1 handoff body", "POST", `/api/v1/issues/${X}/handoffs/implement`, {}],

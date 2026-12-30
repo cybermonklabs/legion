@@ -30,6 +30,7 @@
     "typecheck": "bun x --no-install tsgo --noEmit"
   },
   "devDependencies": {
+    "@legion/dispatch-client": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/pi-shared": "workspace:*",
     "@legion/test-fixtures": "workspace:*",

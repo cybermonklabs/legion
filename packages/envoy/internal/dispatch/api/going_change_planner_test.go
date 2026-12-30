@@ -76,7 +76,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 				t.Errorf("read the options of %s: %v", id, err)
 			}
 			answer.Choice = script.picks[id]
-			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open"} {
+			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open", "same"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
 				}
@@ -256,12 +256,12 @@ func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
 	}
 }
 
-func TestCommandBarAnswersNoQuestion(t *testing.T) {
+func TestCommandBarFilesNoNewIssueYet(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, "")
-	path := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
+	path := w.ask(t, goingRunInput{Words: "the ferry ramp sticks in frost", Line: "file"})
 	w.reaches(t, path, "done")
 	if got := w.replies(t, path); got != changeOnlyReply {
 		t.Fatalf("reply = %q, want %q", got, changeOnlyReply)
@@ -287,6 +287,39 @@ func (w commandWitness) requireRowsDone(t *testing.T, run goingRunWithPlan, coun
 		if row.State != "done" || row.Reason != "" {
 			t.Fatalf("change %d is %s: %s", row.Number+1, row.State, row.Reason)
 		}
+	}
+}
+
+func TestAFaultWhileAPlanIsApprovedIsNotAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, plant, lift string }{
+		{"before the review", `update going_run_grants set kind = 'unreadable'`, `update going_run_grants set kind = 'sign_in'`},
+		{"after the review", `create function spoil_grant() returns trigger language plpgsql as $$
+			begin
+				update going_run_grants set kind = 'unreadable' where run_id = new.id;
+				return new;
+			end $$;
+			create trigger spoil_grant after update on going_runs for each row execute function spoil_grant()`,
+			`drop trigger spoil_grant on going_runs`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")
+			path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
+			plan := w.reaches(t, path, "waiting").Plan
+			seedExec(t, w.db, "let the grant hold a kind no server reads", `alter table going_run_grants drop constraint going_run_grants_kind_check`)
+			seedExec(t, w.db, "plant the fault", tc.plant)
+			refused := w.review(t, path, *plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve while the grant cannot be read", refused, http.StatusInternalServerError)
+			if strings.Contains(refused.Body.String(), "sign-in") || strings.Contains(refused.Body.String(), "credential") {
+				t.Fatalf("a fault reads as an ended sign-in: %s", refused.Body)
+			}
+			seedExec(t, w.db, "lift the fault", tc.lift)
+			w.approve(t, path)
+			w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
+		})
 	}
 }
 

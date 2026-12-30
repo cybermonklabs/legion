@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,21 +33,18 @@ const (
 const (
 	ReviewKindPerson      = "person"
 	ReviewKindPlanReview  = "plan_review"
-	ReviewKindParentOwner = "parent_owner"
+	ReviewKindParentOwner = reviewbasis.ParentOwner
 )
 
 // ReviewKinds are the kinds that may be recorded on an artifact review.
 var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
 
-const recordedParentApprovalSQL = `(kind = '` + ReviewKindParentOwner + `' and actor->>'kind' = 'session' and actor->>'id' <> ''
-	and actor->>'proven' = 'true' and state = 'approved' and carries_version is null and parent_issue_key is not null)`
-
-const currentParentSQL = `parent_issue_key = (select i.parent_key from artifacts a join issues i on i.key = a.issue_key
-	where a.id = artifact_reviews.artifact_id)`
+const recordedParentApprovalSQL = reviewbasis.RecordedParentApprovalSQL
+const currentParentSQL = reviewbasis.CurrentParentSQL
 
 // CurrentReviewAuthoritySQL leaves historical parent reviews in the review list but excludes them
 // from reads of standing approvals after the issue moves to another parent.
-const CurrentReviewAuthoritySQL = `(kind <> '` + ReviewKindParentOwner + `' or (` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `))`
+const CurrentReviewAuthoritySQL = reviewbasis.CurrentReviewAuthoritySQL
 
 // HistoricalDesignReviewSQL preserves a requirement to run checks once approved, even after the
 // approval can no longer authorize new work.
@@ -54,20 +52,31 @@ const HistoricalDesignReviewSQL = `((kind = '` + ReviewKindPerson + `' and actor
 	and state = 'approved') or ` + recordedParentApprovalSQL + `)`
 
 // DesignReviewAuthoritySQL selects reviews that can decide a design version.
-const DesignReviewAuthoritySQL = `(
+const DesignReviewAuthoritySQL = designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and " + currentParentSQL + "))"
+
+const designPersonReviewSQL = `(
 	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
-		and state in ('approved', 'changes_requested')) or
-	(` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `)
-)`
+		and state in ('approved', 'changes_requested'))`
 
 // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
 func StandingDesignVersionSQL(artifactID string) string {
+	return standingDesignVersionSQL(artifactID, "", DesignReviewAuthoritySQL)
+}
+
+// StandingDesignVersionAtSQL reads the standing approval through an owner event sequence.
+func StandingDesignVersionAtSQL(artifactID, sequence, parent string) string {
+	authority := designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and parent_issue_key = " + parent + "))"
+	return standingDesignVersionSQL(artifactID, "and (event_seq is null or event_seq <= "+sequence+")", authority)
+}
+
+func standingDesignVersionSQL(artifactID, cutoff, authority string) string {
 	return `
 		select version
 		from (
 			select distinct on (version) version, state
 			from artifact_reviews
-			where artifact_id = ` + artifactID + ` and ` + DesignReviewAuthoritySQL + `
+			where artifact_id = ` + artifactID + ` and ` + authority + `
+				` + cutoff + `
 			order by version, ` + ReviewOrder + `
 		) latest
 		where state = 'approved'
@@ -92,7 +101,7 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // an order by names the output column ReviewColumns selects, `id::text`, which orders the same
 // and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
 // whole. Every read that orders by it selects from artifact_reviews under that name.
-const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_reviews.id desc`
+const ReviewOrder = reviewbasis.ReviewOrder
 
 // ScanReview decodes one ReviewColumns row.
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
@@ -219,7 +228,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	b.Queue("record the sequence of "+eventType, `
-		update artifact_reviews set event_seq = (select seq from events where id = `+store.LatestEventID+`)
+		update artifact_reviews
+		set event_seq = (select seq from events where id = `+store.LatestEventID+`),
+		    recorded_at = clock_timestamp()
 		where id = $1
 	`, id).Exec(func(pgconn.CommandTag) error {
 		seq := int64(event.Seq)

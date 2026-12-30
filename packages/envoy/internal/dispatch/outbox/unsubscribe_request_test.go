@@ -6,10 +6,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func unsubscribeEvent(typ string, actor model.Actor, more map[string]any) model.Event {
@@ -30,13 +30,13 @@ func sentOfEvent(t *testing.T, rig *roleRig, id int64) []contracts.Envelope {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	var sent []contracts.Envelope
 	for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read message %d: %v", seq, err)
 		}
@@ -135,7 +135,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 				return
 			}
 
-			chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+			chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 			if err != nil || len(chosen) != 1 {
 				t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
 			}

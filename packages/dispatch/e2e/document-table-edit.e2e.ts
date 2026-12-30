@@ -448,7 +448,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
 
   await tableChord(page);
   await page.keyboard.press("ArrowDown");
-  await expect(item(tableMenu(page), "Add row below")).toHaveAttribute("data-active", "");
+  await expect(item(tableMenu(page), "Add row below")).toHaveAttribute("data-highlighted", "");
   await page.keyboard.press("Enter");
   const added = add(rows, 3, emptyCells(3));
   await expectGrid(page, added);
@@ -458,7 +458,7 @@ test("table menu: keyboard add and delete, Escape, header promotion and minimum 
   await tableChord(page);
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
-  await expect(item(tableMenu(page), "Delete row")).toHaveAttribute("data-active", "");
+  await expect(item(tableMenu(page), "Delete row")).toHaveAttribute("data-highlighted", "");
   await page.keyboard.press("Enter");
   await expectGrid(page, rows);
   await expectSaved(page, document, specWithTable(rows, alignment));

@@ -16,7 +16,8 @@ import (
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns once ctx ends: a pass of the outbox that stops waits for its answer,
+// and nothing but ctx can end it.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -41,11 +42,25 @@ type Request struct {
 	Deadline func() time.Time
 }
 
-// Projects lists the project of an item and the project of the child issue that it is about, for
+// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
+// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
+// plan names its owner there.
+func SecondIssue(payload any) (key string, told bool) {
+	fields, _ := payload.(map[string]any)
+	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
+		if value, has := fields[field]; has {
+			key, _ := value.(string)
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// Projects lists the project of an item and the project of the second issue that it tells of, for
 // Request. Each may be empty.
-func Projects(own, childKey string) []string {
-	child, _ := contracts.IssueProject(childKey)
-	named := slices.DeleteFunc([]string{own, child}, func(project string) bool { return project == "" })
+func Projects(own, secondKey string) []string {
+	second, _ := contracts.IssueProject(secondKey)
+	named := slices.DeleteFunc([]string{own, second}, func(project string) bool { return project == "" })
 	slices.Sort(named)
 	return slices.Compact(named)
 }
@@ -182,12 +197,23 @@ var plainWords = map[string]string{
 	recipientRefused:      "the session that held the role could not take it",
 }
 
+const unexplained = "Envoy could not take it"
+
+// ownSentences are what Words says of each reason that it knows, and of none.
+var ownSentences = func() map[string]bool {
+	own := map[string]bool{unexplained: true}
+	for reason, plain := range plainWords {
+		own[withReason(plain, reason)] = true
+	}
+	return own
+}()
+
 // Words says what a reason means, as the end of a sentence whose "it" is the message: "it is too large
 // for Envoy (`too_large`)". A reason that it does not know stands alone. Its "expired" is that of an
 // expiry notice, which knows that no session took the copy; that of an Answer knows less (TellAnswer).
 func Words(reason string) string {
 	if reason == "" {
-		return "Envoy could not take it"
+		return unexplained
 	}
 	if plain, known := plainWords[reason]; known {
 		return withReason(plain, reason)
@@ -220,6 +246,9 @@ type Account struct {
 	Arrival Arrival
 	// Why ends the comment's sentence about the end of the send, as Words does.
 	Why string
+	// Own says that the whole of Why is Dispatch's own sentence. A text of Envoy or of the listener can
+	// hold the role's name, so a comment that must not name the role leaves out each Why without it.
+	Own bool
 }
 
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by
@@ -253,7 +282,7 @@ func TellAnswer(kept string, answer Answer) Account {
 	case recipientRefused:
 		return Tell("", last)
 	default:
-		return Account{Failure: UnconfirmedCause, Arrival: MayHaveArrived, Why: last}
+		return Account{Failure: UnconfirmedCause, Arrival: MayHaveArrived, Why: last, Own: ownSentences[last]}
 	}
 }
 
@@ -271,17 +300,17 @@ func TellExpiry(forwardUnconfirmed bool) Account {
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
 // Failure.
 func Tell(kept, last string) Account {
-	told := Account{Failure: last, Arrival: NotDelivered, Why: last}
+	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
 	if mayHaveArrived(kept) {
-		told = Account{Failure: kept, Arrival: MayHaveArrived, Why: last + ", but an earlier try may have arrived"}
+		told.Failure, told.Arrival, told.Why = kept, MayHaveArrived, last+", but an earlier try may have arrived"
 	}
 	switch {
 	case last == UnreadCause:
-		told.Arrival, told.Why = NoReadRecorded, withReason("no session confirmed it in time", expired)
+		told.Arrival, told.Why, told.Own = NoReadRecorded, withReason("no session confirmed it in time", expired), true
 	case last == UnconfirmedCause:
-		told.Arrival, told.Why = MayHaveArrived, Words(MaybeStored)
+		told.Arrival, told.Why, told.Own = MayHaveArrived, Words(MaybeStored), true
 	case mayHaveArrived(last):
-		told.Arrival, told.Why = MayHaveArrived, plainWords[MaybeStored]
+		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
 }

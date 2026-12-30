@@ -35,6 +35,7 @@ type IssueSummary struct {
 	CreatedAt            time.Time           `json:"created_at"`
 	UpdatedAt            time.Time           `json:"updated_at"`
 	ClosedAt             *time.Time          `json:"closed_at"`
+	CancelledCloseSeq    int64               `json:"cancelled_close_seq,omitempty"`
 	LastSeq              int                 `json:"last_seq"`
 	RankRevision         *int64              `json:"rank_revision,omitempty"`
 	PrimaryArtifactID    string              `json:"primary_artifact_id"`
