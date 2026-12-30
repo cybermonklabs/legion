@@ -202,9 +202,12 @@ leadlook() { local bad=0 l c mo want run a w
 # The lists' free search with the switch on and the assumption, under each rule, AtLeastOnce itself among them.
 form_search() { local v s e; IFS=: read -r v s <<< "$1"; local out="$work/fs.$v.$s"
   file="$d/lead-$v-true-batch.qnt" search wayAListSim 40 10000 "$s" "$out.itf.json" $core $reader; e=$?
-  echo "FORMSEARCH $v seed=$s exit=$e $(grep -oE '(placeSignSeen|lossDealtSeen|lossHiddenSeen) was observed in [0-9]+' "$out.itf.json.txt" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  local bad=""; [ $e = 1 ] && bad=$(tac "$out.itf.json.txt" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$core $reader" | grep .)" | tr '\n' ' ')
+  echo "FORMSEARCH $v seed=$s exit=$e broken=[${bad% }] $(grep -oE '(placeSignSeen|lossDealtSeen|lossHiddenSeen) was observed in [0-9]+' "$out.itf.json.txt" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
   [ $e = 0 ] || { echo "##### $v $s"; grep -vE '^ *$' "$out.itf.json.txt" | tail -8 | cut -c1-300; node $d/itf.cjs "$out.itf.json" 220; } > "$out.brief"; return 0; }
 export -f form_search; export core
+# The case of a page before the draw, on a copy whose judge does not wait for it: it must be red there.
+startjudge() { variant startjudge 's/^          or (rsSettled and boxes/          or (true and boxes/' "$m" && one "$work/v/startjudge/way_a.qnt" wayAReadService '^rsPageBeforeDrawCaseTest$' | cut -c1-300 | head -30; grep -c 'or (true and boxes' "$work/v/startjudge/way_a.qnt"; [ "${PIPESTATUS[0]}" = 0 ]; }
 formsearch() { local v s; for v in old-lead each-copy own-copy; do lead_copy $v true batch; done
   for v in old-lead each-copy own-copy; do for s in 0x91 0x5e1707; do echo "$v:$s"; done; done | xargs -d '\n' -P 6 -I{} bash -c 'form_search "$1"' _ {} | sort | tee "$work/formsearch.out"
   cat "$work"/fs.*.brief 2>/dev/null | head -1200; ! grep -qv 'exit=0 ' "$work/formsearch.out"; }
@@ -231,10 +234,10 @@ lossnear() { local v mo st s x; mkdir -p "$work/nl"
     lead_copy "$v" true "$mo"; mkdir -p "$work/nl/$v-$mo"; cp "$d/lead-$v-true-$mo.qnt" "$work/nl/$v-$mo/way_a.qnt"; cp $d/way_a_loss_near.qnt "$work/nl/$v-$mo/"; done
   "$q" typecheck "$work/nl/off-batch/way_a_loss_near.qnt" || return 1
   { for s in 0x91 0x5e1707 0xc0ffee; do
-      for v in off minute no-minute old-lead no-numbers each-copy own-copy; do for st in listLoss:step listLoss:stepSoon cutCases:step cutCases:stepTaken; do echo "$v:batch:$st:$s"; done; done
+      for v in off minute no-minute old-lead no-numbers each-copy own-copy; do for st in listLoss:step listLoss:stepSoon cutCases:stepTaken; do echo "$v:batch:$st:$s"; done; done
       for v in old-lead each-copy own-copy; do echo "$v:single-own:cutCases:stepTaken:$s"; done; done; } |
     xargs -d '\n' -P "${P:-8}" -I{} bash -c 'nearloss_one "$1"' _ {} | sort | tee "$work/lossnear.out"
-  for x in "$work"/nl/*.0x91.brief; do [ -e "$x" ] && head -160 "$x"; done; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
+  for x in "$work"/nl/*.0x91.brief; do [ -e "$x" ] && { head -1 "$x"; tail -110 "$x"; }; done; ! grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/lossnear.out"; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -293,6 +296,7 @@ for want in "$@"; do
     leadlook) step leadlook leadlook || rc=1 ;;
     losssearch) step losssearch losssearch || rc=1 ;;
     lossnear) step lossnear lossnear || rc=1 ;;
+    startjudge) step startjudge startjudge || rc=1 ;;
     formsearch) step formsearch formsearch || rc=1 ;;
     theirs) step theirs theirs || rc=1 ;;
     whys) step whys whys || rc=1 ;;

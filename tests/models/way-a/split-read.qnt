@@ -2327,6 +2327,10 @@ module wayAReadService {
 
   action rsLossDealt: bool =
     rsNextRound("listSign").then(wk("r1")).then(rsLossDealtWith).then(rsConfirmRecovery)
+
+  run rsPageBeforeDrawCaseTest =
+    rsNextRound("listSign").then(wk("r1")).then(rsLossDealtWith).then(rsMail("r1", "s1a", 1))
+      .expect(RSGapStart and rs.last.answer.status == "unavailable" and rs.records.get("s1").gaps == Set())
   action rsListSeen(s: str): bool = rsListOpen("r1", s, false).then(rsListWork("r1", s))
   action rsReadAgain: bool =
     rsLossDealt.then(r1Again).then(readList("r1", false)).then(rsCopy("s1")).then(rsCopy("s1")).then(rsCopy("s2"))

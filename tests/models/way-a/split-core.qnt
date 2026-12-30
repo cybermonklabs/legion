@@ -3783,8 +3783,9 @@ module wayA {
       },
       rsg' = { ...rsg, refusedWrite: rsg.refusedWrite or (above and todo != Set()),
         tells: boxes.fold(rsg.tells, (m, s) => rsTells(m, s, endedFirst.get(s), proposals.get(s), false)),
+
         wrongStart: rsg.wrongStart
-          or boxes.exists(s => not(rsStartsFit(s, endedFirst.get(s), proposals.get(s), false))),
+          or (rsSettled and boxes.exists(s => not(rsStartsFit(s, endedFirst.get(s), proposals.get(s), false)))),
         wrongNext: rsg.wrongNext or (verb == "mail" and refusal == ""
           and boxes.exists(s => not(rsNextRight(r, q, s, proposals.get(s)))
             or rsNextSkips(r, q, s, rs.records.get(s), proposals.get(s)))) },
