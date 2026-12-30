@@ -414,6 +414,7 @@ func TestADeleteWhoseAnswerIsLostCountsWhatItsConsumerOwedOnce(t *testing.T) {
 		id      string
 		fail    func(consumers *bus.SessionConsumers)
 		returns bool
+		settles bool
 		want    float64
 	}{
 		{name: "the server made the delete", id: "ses_owed_made", want: 1,
@@ -421,6 +422,8 @@ func TestADeleteWhoseAnswerIsLostCountsWhatItsConsumerOwedOnce(t *testing.T) {
 		{name: "the delete never reached the server", id: "ses_owed_unsent", want: 1,
 			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteSendFault(unsent) }},
 		{name: "the session registered again before the retry", id: "ses_owed_back", returns: true, want: 0,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+		{name: "the session registered again, read the message and left before the retry", id: "ses_owed_read", returns: true, settles: true, want: 0,
 			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -439,14 +442,22 @@ func TestADeleteWhoseAnswerIsLostCountsWhatItsConsumerOwedOnce(t *testing.T) {
 				return info.NumPending, info.NumPending == 1
 			})
 
-			tt.fail(consumers)
-			rig.deregister(t, tt.id, "")
-			consumers.SetDeleteAnswerFault(nil)
-			consumers.SetDeleteSendFault(nil)
-			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 0, outcomeSeries(outcomeExpired): 0})
+			leave := func() {
+				t.Helper()
+				tt.fail(consumers)
+				rig.deregister(t, tt.id, "")
+				consumers.SetDeleteAnswerFault(nil)
+				consumers.SetDeleteSendFault(nil)
+				requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 0, outcomeSeries(outcomeExpired): 0})
+			}
+			leave()
 
 			if tt.returns {
 				rig.subscribe(t, consumerRegistration(tt.id, "epoch-2"))
+			}
+			if tt.settles {
+				rig.settle(t, tt.id, 1)
+				leave()
 			}
 			for range 2 {
 				rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps)

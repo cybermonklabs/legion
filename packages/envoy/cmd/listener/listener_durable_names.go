@@ -27,11 +27,6 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 func durableInfoCounted(ctx context.Context, client *bus.Client, durable string) (info *nats.ConsumerInfo, counting bool, err error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		watched, counted := bus.WatchCounting(ctx)
-		info, err := durableInfo(watched, client, durable)
-		return info, counted.Load(), err
-	}
 	return client.ConsumerInfoCounted(bus.Stream, durable, nats.Context(ctx))
 }
 

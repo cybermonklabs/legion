@@ -226,8 +226,8 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				if end.refusal != nil || end.outcome.answer == nil || !end.outcome.createLate {
 					t.Fatalf("the registration whose create sent again brought no answer = %+v, refusal %+v; want the answer that its consumer is still starting", end.outcome, end.refusal)
 				}
-				if !starting || end.outcome.consumerStart != underWay.StartSeq {
-					t.Fatalf("the registration was told start %d with a create under way = %t at %d; want the start of the create under way", end.outcome.consumerStart, starting, underWay.StartSeq)
+				if !starting || end.outcome.answer.ConsumerStart != underWay.StartSeq {
+					t.Fatalf("the registration was told start %d with a create under way = %t at %d; want the start of the create under way", end.outcome.answer.ConsumerStart, starting, underWay.StartSeq)
 				}
 			} else {
 				if end.refusal == nil || end.outcome.answer != nil {

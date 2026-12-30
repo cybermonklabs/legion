@@ -1572,7 +1572,8 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 type requestSentKey struct{}
 
 func createUnanswered(err error) bool {
-	return sendUnanswered(err) || errors.Is(err, ErrPublishUnconfirmed)
+	var elapsed windowElapsed
+	return sendUnanswered(err) || errors.Is(err, ErrPublishUnconfirmed) || errors.As(err, &elapsed)
 }
 
 type sentCreate struct {

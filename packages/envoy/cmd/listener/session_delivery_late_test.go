@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -166,7 +167,8 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 
 type unansweredCreateRig struct {
 	*relayRig
-	fake          *clocktest.Fake
+	fake, grant   *clocktest.Fake
+	met           *metrics.Registry
 	create, looks *testnats.UnansweredRelay
 	standIn       *sessionStandIn
 	sessionID     string
@@ -186,11 +188,13 @@ func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig 
 	rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, looks.URL(), nil, []bus.ConnectOption{bus.WithClock(fake)}), url, nil)
 	delivery := rig.deps.consumers
 	rig.deps.clock, delivery.clock, rig.relays.clock = fake, fake, fake
+	met, grant := metrics.New(), clocktest.New(time.Now())
+	delivery.consumerCounts, delivery.now = newSessionConsumerCounts(met), grant.Now
 	landed := make(chan string, 1)
 	delivery.afterLand = func(id string) { landed <- id }
 	rig.relays.setOwned(true)
 	release := make(chan struct{})
-	r := &unansweredCreateRig{relayRig: rig, fake: fake, create: create, looks: looks, sessionID: sessionID, began: fake.Now(),
+	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID, began: fake.Now(),
 		let: sync.OnceFunc(func() { close(release) })}
 	t.Cleanup(r.let)
 	r.unsent = r.began.Add(delivery.createBound() - consumerCreateInfoShare)
@@ -309,6 +313,10 @@ func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T
 		return sent, sent > 1
 	})
 	requireFrames(t, r.standIn.receive(t, 1), r.item)
+	requireCounts(t, r.met, outcomeCounts{
+		consumerRestartsMetric + `{reason="lost"}`: 1, consumerRestartsMetric + `{reason="other"}`: 0,
+		consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0,
+	})
 	if sent := r.create.Sent(); sent != 2 {
 		t.Errorf("%d creates of the consumer were sent, want the lost one and one more", sent)
 	}
@@ -319,6 +327,41 @@ func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T
 	if told := r.answer.Delivery.ConsumerStart; info.Config.OptStartSeq != told {
 		t.Errorf("the relay made the consumer at %d, want %d, the start that the session was told", info.Config.OptStartSeq, told)
 	}
+}
+
+func noGrantFault(string) error {
+	return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, bus.ErrPublishDenied)
+}
+
+func TestARegistrationWhoseLookIsRefusedTheGrantIsRefusedWhileACreateIsUnderWay(t *testing.T) {
+	t.Parallel()
+	r := startUnansweredCreate(t, "ses_look_refused")
+	consumers := r.deps.consumers.consumers
+	consumers.SetInfoFault(noGrantFault)
+	r.refusedSubscribe(t, consumerRegistration(r.sessionID, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, string(refusedNoGrant))
+	if !consumers.CreateUnderWay(r.sessionID) {
+		t.Error("the refused look settled the create, which the server can still make")
+	}
+	r.requireOneCreate(t)
+}
+
+func TestARelayWhoseLookIsRefusedTheGrantEndsUntilTheNextRegistration(t *testing.T) {
+	t.Parallel()
+	r := startUnansweredCreate(t, "ses_relay_look_refused")
+	consumers := r.deps.consumers.consumers
+	look := r.unsent.Add(firstCreateLook(r.sessionID))
+	r.fake.AwaitArmedAt(t, "the first look for the consumer", look)
+	consumers.SetInfoFault(noGrantFault)
+	r.fake.Set(look)
+	if !r.relays.runs.wait(testwait.Context(t)) {
+		t.Fatalf("the relay of %s still looks for its consumer though NATS refuses the look", r.sessionID)
+	}
+	consumers.SetInfoFault(nil)
+	r.awaitMade(t)
+	r.grant.Advance(noGrantBackoff)
+	r.subscribe(t, consumerRegistration(r.sessionID, "epoch-1"))
+	requireFrames(t, r.standIn.receive(t, 1), r.item)
+	r.requireOneCreate(t)
 }
 
 func TestARegistrationIsToldTheStartOfTheCreateThatAnotherCallSent(t *testing.T) {
@@ -391,6 +434,10 @@ func TestARegistrationWhoseCreateWasCutOffIsToldThatItsConsumerIsStarting(t *tes
 func TestASessionThatEndedIsNotStartingWhileItsCreateIsUnderWay(t *testing.T) {
 	t.Parallel()
 	r := startUnansweredCreate(t, "ses_ended_with_its_create")
+	streamID, told := r.streamID(t), r.answer.Delivery.ConsumerStart
+	if floor, starting := r.relays.expiryStartFloor(r.sessionID, streamID); !starting || floor != told-1 {
+		t.Errorf("the walk takes floor %d for a live session whose create is under way, starting: %t; want %d, the sequence before the start that the session was told", floor, starting, told-1)
+	}
 	r.deregister(t, r.sessionID, "")
 	if !r.relays.runs.wait(testwait.Context(t)) {
 		t.Fatalf("the relay of %s still runs once the session ended", r.sessionID)
@@ -400,6 +447,9 @@ func TestASessionThatEndedIsNotStartingWhileItsCreateIsUnderWay(t *testing.T) {
 	}
 	if r.relays.expiryStarting(r.sessionID) {
 		t.Error("the expiry walk takes a session that ended as one whose relay is starting, because its create is under way")
+	}
+	if floor, starting := r.relays.expiryStartFloor(r.sessionID, streamID); starting {
+		t.Errorf("the walk takes floor %d from the create of a session that ended, want it to ask the server", floor)
 	}
 }
 

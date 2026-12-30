@@ -1195,6 +1195,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts a delete that found a consumer.
   When the answer to that delete is lost, the listener keeps the number in memory: its retry by name counts it once if it finds no consumer, and does not count it if the session has registered again.
+  In the fresh naming mode the listener keeps no such number, so a delete whose answer is lost there counts nothing.
 
 Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordDeregisteredFloor`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
@@ -1478,6 +1479,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
+  A create that brought no answer counts as one still being made.
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
@@ -1674,8 +1676,9 @@ The first look comes 2 to 3 s after the listener stopped to wait, at a time that
 The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
 That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
-A create that was cut off with its connection after it was sent is held to the same 60 s, and one that never left the listener is not.
+A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
 A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
+Where NATS refuses the listener that look, for want of the grant to manage consumers, a registration is refused with `no_grant`, and the relay ends until the session's next registration.
 
 This rule has two limits:
 
@@ -1693,7 +1696,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 - `redeliver`: `RestartAtFloor`, `RestartAtFloorDroppingRequests` or `RestartAtFloorDroppingUnfollowed` deleted and created a consumer with messages awaiting an acknowledgement.
   Each such restart, and each that found nothing awaiting one, writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
 
-- `lost`: a session whose relay found no consumer, and whose next registration made it again.
+- `lost`: a session whose relay found no consumer, and whose next registration, or that relay, made it again.
 
 - `repair`: `repairRegistered` made a consumer the session's entry lacked.
 

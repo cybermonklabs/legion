@@ -60,6 +60,12 @@ func (f *failedDeletes) keepOwed(sessionID string, owed uint64) {
 	f.owed[sessionID] = owed
 }
 
+func (f *failedDeletes) forgetOwed(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.owed, sessionID)
+}
+
 func (f *failedDeletes) owedOf(sessionID string) uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

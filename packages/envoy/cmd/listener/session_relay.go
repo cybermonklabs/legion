@@ -1703,11 +1703,16 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			}
 		}
 	}
-	if m.delivery.inFlight(sessionID) == nil && !m.createSettled(ctx, run) {
-		if !m.lookAgain(ctx, run) {
+	if m.delivery.inFlight(sessionID) == nil {
+		settled, err := m.createSettled(ctx, run)
+		switch {
+		case err != nil:
+			return m.restartFailed(ctx, run, err)
+		case !settled && m.lookAgain(ctx, run):
+			return bus.SessionConsumerStart{}, nil, relayMissing
+		case !settled:
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
-		return bus.SessionConsumerStart{}, nil, relayMissing
 	}
 	select {
 	case m.restarts <- struct{}{}:
@@ -1777,19 +1782,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	return m.restartFailed(ctx, run, err)
 }
 
-func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) bool {
+func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) (settled bool, refused error) {
 	consumers := m.delivery.consumers
 	if !consumers.CreateUnderWay(run.sessionID) {
-		return true
+		return true, nil
 	}
 	run.attemptedAt.Store(m.delivery.mark())
 	if run.missingUntil.IsZero() {
-		return false
+		return false, nil
 	}
 	look, cancel := clock.WithShownTimeout(m.clk(), ctx, relayCreateLookWait)
 	defer cancel()
-	_, _ = consumers.Info(look, run.sessionID)
-	return !consumers.CreateUnderWay(run.sessionID)
+	if _, err := consumers.Info(look, run.sessionID); consumerGrantRefused(err) {
+		return false, err
+	}
+	return !consumers.CreateUnderWay(run.sessionID), nil
 }
 
 func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {
@@ -1976,8 +1983,8 @@ func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
 
 const (
 	consumerRestartRedeliver = "redeliver"
-	// consumerRestartLost: a session whose relay found no consumer had it made again by its next
-	// registration (sessionConsumerCounts.registered).
+	// consumerRestartLost: a session whose relay found no consumer had it made again, by its next
+	// registration (sessionConsumerCounts.registered) or by that relay (sessionConsumerCounts.started).
 	consumerRestartLost   = "lost"
 	consumerRestartRepair = "repair"
 )
@@ -2012,7 +2019,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
-			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration or the relay made again the consumer that the relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
 		lacking: map[string]struct{}{},
 	}
@@ -2068,10 +2075,12 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
 	if c == nil {
 		return
 	}
-	c.clear(sessionID)
+	lacked := c.clear(sessionID)
 	switch {
 	case start.Created && start.Redeliver:
 		c.restarts.Inc(consumerRestartRedeliver)
+	case start.Created && lacked:
+		c.restarts.Inc(consumerRestartLost)
 	case start.Created:
 		c.restarts.Inc(metrics.Other)
 	}

@@ -162,9 +162,13 @@ func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.
 	return err
 }
 
-func errWindowElapsed(subject string) error {
-	return fmt.Errorf("bus: window elapsed before the publish to %q was flushed", subject)
+type windowElapsed struct{ subject string }
+
+func (e windowElapsed) Error() string {
+	return fmt.Sprintf("bus: window elapsed before the publish to %q was flushed", e.subject)
 }
+
+func errWindowElapsed(subject string) error { return windowElapsed{subject} }
 
 type connState struct {
 	lastError  error

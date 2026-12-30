@@ -857,8 +857,11 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	kept := m.keptStart(body.SessionID)
 	if m.consumers.CreateUnderWay(body.SessionID) {
 		look, cancelLook := clock.WithShownTimeout(m.clk(), ctx, consumerCreateGrace)
-		_, _ = m.consumers.Info(look, body.SessionID)
+		_, err := m.consumers.Info(look, body.SessionID)
 		cancelLook()
+		if consumerGrantRefused(err) {
+			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
+		}
 		if start, underWay := m.consumers.StartUnderWay(body.SessionID); underWay {
 			gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 			if err != nil {

@@ -3126,6 +3126,9 @@ func (d *listenerDeps) registerPass(
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written {
 		registered.entry = stored
 	}
+	if outcome.relayed() {
+		d.consumers.failed.forgetOwed(body.SessionID)
+	}
 	if outcome.relayed() && !outcome.creating {
 		confirmCtx, cancel := withoutCancel(locked, d.clk(), budgetEnds)
 		repair := d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, repairFloor{seq: outcome.ackFloor, created: outcome.consumerCreatedAt}, &unlock)

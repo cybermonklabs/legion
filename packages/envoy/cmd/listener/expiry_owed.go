@@ -126,8 +126,8 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 }
 
 func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
-	if creating := m.delivery.inFlight(sessionID); creating != nil {
-		return creating.start.AckFloor, true
+	if start, creating := m.expiryCreating(sessionID); creating {
+		return start.AckFloor, true
 	}
 	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
 		return 0, false

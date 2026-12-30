@@ -2513,9 +2513,11 @@ func TestADeleteOwesNoMessageThatTheServerHasStillToCount(t *testing.T) {
 			}
 			publishStored(t, owner, agent, "owed 1")
 			publishStored(t, owner, agent, "owed 2")
+			var made time.Time
 			waitUntil(t, "the consumer of "+session+" to count both messages stored for it as pending", func() (bool, string) {
-				pending := consumerInfo(t, observer, session).NumPending
-				return pending == 2, fmt.Sprintf("it counted %d", pending)
+				info := consumerInfo(t, observer, session)
+				made = info.Created
+				return info.NumPending == 2, fmt.Sprintf("it counted %d", info.NumPending)
 			})
 			read := consumerAPI("INFO", fixedName(t, session))
 			if row.listed {
@@ -2536,7 +2538,7 @@ func TestADeleteOwesNoMessageThatTheServerHasStillToCount(t *testing.T) {
 				listed = all[session]
 			}
 			deleted, err := deleteOnceBack(ctx, consumers, session, listed)
-			if want := (SessionConsumerDelete{Deleted: true, Owed: row.want}); err != nil || deleted != want {
+			if want := (SessionConsumerDelete{CreatedAt: made, Deleted: true, Owed: row.want}); err != nil || deleted != want {
 				t.Errorf("Delete = %+v, %v; want %+v", deleted, err, want)
 			}
 		})
@@ -2670,6 +2672,57 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 				t.Fatalf("the create sent next = %v with %d sent, want the consumer made by one", err, relay.Sent())
 			}
 		})
+	}
+}
+
+func TestACreateThatWasSentStaysUnderWayWhenItsWindowEndsBeforeItsFlush(t *testing.T) {
+	t.Parallel()
+	const session, pastEveryBuffer = "ses_create_sent_unflushed", 900 << 10
+	sessionConsumersOnStream(t)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+	proxy := testnats.StartProxy(t, relay.URL(), testnats.ProxySmallClientWindow())
+	client, err := Connect([]string{proxy.URL()}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	t.Cleanup(proxy.Restore)
+	consumers := sessionConsumersOn(client, 0, nil)
+	filters := []string{contracts.LegacyAgentSubject(session), "notifications.team." + strings.Repeat("t", pastEveryBuffer)}
+	_, create, err := consumers.Prepare(testwait.Context(t), session, filters, 0, 0, false)
+	if err != nil || create == nil {
+		t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
+	}
+	smallSendBuffer(t, client)
+	relay.Arm(1)
+	window := &laggingContext{Context: testwait.Context(t), deadline: time.Now().Add(time.Hour)}
+	began := make(chan time.Time, 1)
+	before := func(requestCtx context.Context) {
+		if requestCtx.Value(requestSentKey{}) == nil {
+			return
+		}
+		proxy.Freeze()
+		window.deadline = time.Now().Add(time.Second)
+		began <- window.deadline
+	}
+	client.beforeConfirmedPublish.Store(&before)
+	sending := runCall(func() (SessionConsumerStart, error) { return create.Send(window) })
+	ended, end := context.WithDeadline(testwait.Context(t), testwait.Receive(t, "the create to stand before its publish", began))
+	defer end()
+	<-ended.Done()
+	proxy.Restore()
+	start, err := sending.await(t, "the create to end")
+	var elapsed windowElapsed
+	if !errors.As(err, &elapsed) || errors.Is(err, ErrWindowEndedBeforePublish) {
+		t.Fatalf("the create whose window ended in its publish = %+v, %v; want the window's end between the publish and its flush", start, err)
+	}
+	client.beforeConfirmedPublish.Store(nil)
+	awaitSent(t, relay, 1, "the create, which no server answers")
+	if !consumers.CreateUnderWay(session) {
+		t.Fatal("no create is under way though one was sent and brought no answer")
+	}
+	if _, err := create.Send(testwait.Context(t)); !errors.Is(err, ErrSessionConsumerCreating) || relay.Sent() != 1 {
+		t.Fatalf("the next create = %v with %d creates sent; want ErrSessionConsumerCreating and one", err, relay.Sent())
 	}
 }
 
