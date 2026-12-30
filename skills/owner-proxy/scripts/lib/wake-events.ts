@@ -1,4 +1,4 @@
-import type { EventIndexRow, SourceItem } from "../kinds/registry.ts";
+import type { EventIndexRow } from "../kinds/registry.ts";
 import { observeDispatchDecision } from "./wake-hooks.ts";
 import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
@@ -68,11 +68,7 @@ async function* eventPages(
   }
 }
 
-export async function replayEvents(
-  state: WakeState,
-  readGap: () => void,
-  firstSeen: (kind: string, item: SourceItem, at: string) => string
-): Promise<number | null> {
+export async function replayEvents(state: WakeState, readGap: () => void): Promise<number | null> {
   const recorded = lastOf(state.records, "cursor");
   let cursor = typeof recorded?.cursor === "number" ? checkedId(recorded.cursor) : null;
   const { runtime } = state;
@@ -145,8 +141,7 @@ export async function replayEvents(
             ...(event.closureRead && { closure_read: event.closureRead }),
           };
           if (event.state === "waiting") {
-            const firstAt = firstSeen(scope.kind, event.item, observedAt);
-            await state.discover(scope, event.item, "event", id, firstAt);
+            await state.discover(scope, event.item, "event", id, observedAt);
           }
           const observedOwnerAnswer =
             event.state === "closed" && (await observeDispatchDecision(state, event, scope));

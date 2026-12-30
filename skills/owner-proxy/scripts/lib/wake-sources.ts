@@ -1,6 +1,7 @@
 import type { SourceItem, SourceResult } from "../kinds/registry.ts";
 import { asObject } from "./json.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
+import { configuredDispatchDecide } from "./wake-grants.ts";
 import {
   type Discovery,
   itemKey,
@@ -143,7 +144,8 @@ export function startSourceReads(state: WakeState) {
   };
   const reads: PendingSource[] = state.runtime.sources.map((scope) => {
     let waiting: Promise<SourceRead>;
-    if (legacyDispatch && DISPATCH_KINDS.some((kind) => kind === scope.kind)) {
+    const kind = DISPATCH_KINDS.find((kind) => kind === scope.kind);
+    if (kind && (legacyDispatch || configuredDispatchDecide(kind, state.runtime.config))) {
       const { promise, resolve } = Promise.withResolvers<SourceRead>();
       deferredReads.push(() => resolve(observe(scope, "waiting_read")));
       waiting = promise;
@@ -170,8 +172,6 @@ export function startSourceReads(state: WakeState) {
         }
       }
     },
-    firstSeen: (kind: string, item: SourceItem, at: string) =>
-      state.firstSourceObservation?.(kind, item, at)?.at ?? at,
     collect: () => collectSources(state, reads),
   };
 }

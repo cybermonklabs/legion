@@ -72,7 +72,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     }
   } else if (reads) {
     reads.startDeferredReads();
-    cursor = await replayEvents(state, reads.readGap, reads.firstSeen);
+    cursor = await replayEvents(state, reads.readGap);
     ({ sources, fullSources } = await reads.collect());
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);

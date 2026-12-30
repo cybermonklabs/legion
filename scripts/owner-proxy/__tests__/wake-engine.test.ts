@@ -617,7 +617,12 @@ describe("one owner-proxy wake", () => {
     expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item]);
     expect(run.calls[0]).toBe("waiting");
     expect(run.calls.slice(1).sort()).toEqual(["events:10", "full"]);
-    expect(run.notices).toEqual(["source_unreadable", "missed_event", "late_discovery"]);
+    expect(run.notices).toEqual([
+      "source_unreadable",
+      "missed_event",
+      "late_discovery",
+      "queue_wait",
+    ]);
     expect(run.records.find((entry) => entry.type === "found")?.found_by).toBe("reconcile");
   });
 

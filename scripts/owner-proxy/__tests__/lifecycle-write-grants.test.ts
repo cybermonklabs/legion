@@ -84,6 +84,7 @@ for (const [loss, kind, project] of [
           at: at(-3000),
           state: "met",
           owner_answers: 20,
+          report: "dispatch://EXAMPLE/artifact/measurement-md",
         })
       );
       await ledger.append(
@@ -94,6 +95,7 @@ for (const [loss, kind, project] of [
           session,
           at: at(-2000),
           round_id: round.id,
+          report: round.report,
           answered_at: at(-1000),
         })
       );

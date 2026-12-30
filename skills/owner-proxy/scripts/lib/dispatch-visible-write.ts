@@ -45,6 +45,7 @@ export function checkProcessCommand(cmd: readonly string[]): void {
     if (separator < 0 && (cmd[1] === "self" || cmd[1] === "request")) return;
     if (separator >= 0) {
       const child = cmd.slice(separator + 1);
+      if (cmd[1] === "--grant" && child.length === 1 && child[0] === "/bin/true") return;
       if (basename(child[0] ?? "") === "dispatch" || knownWorker(child, brokerWorkers)) return;
     }
   }
