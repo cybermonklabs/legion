@@ -61,6 +61,7 @@ go_test(
         ["fork_*.go"],
         exclude = ["*_test.go"],
     ) + [
+        "BUILD.bazel",
         "//packages/atefake/internal/fork/apierror:srcs",
         "//packages/atefake/internal/fork/apivalidation:srcs",
         "//packages/atefake/internal/fork/ateinterceptors:srcs",
