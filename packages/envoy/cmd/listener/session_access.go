@@ -209,6 +209,8 @@ const (
 	recipientAllowed
 )
 
+var errRecipientUndecided = errors.New("the listener could not decide whether the role's holder may take the message: the holder's registration records no credential or changed meanwhile")
+
 type recipientVerdict struct {
 	outcome                 recipientOutcome
 	judged                  bool

@@ -587,12 +587,15 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
-			allowed, authErr := d.delivery.recipientAllows(ctx, send.holder, send.item)
+			recipient, authErr := d.delivery.judgeRecipient(ctx, send.holder, send.item)
+			if authErr == nil && send.connectedOnly && recipient.outcome == recipientUndecided {
+				authErr = errRecipientUndecided
+			}
 			if authErr != nil {
 				send.refused(authErr)
 				return
 			}
-			if !allowed {
+			if recipient.outcome != recipientAllowed {
 				send.noHolder(roles.Resolution{State: roles.Unclaimed})
 				return
 			}

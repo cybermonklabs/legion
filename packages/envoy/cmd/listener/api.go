@@ -1717,7 +1717,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.SessionAccessView+" or "+listenerwire.StoppedMoveOwnerView, "view")
 			return
 		}
 		accept := sessionIsLive

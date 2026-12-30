@@ -12,7 +12,7 @@
  	original, err := socket.noticeOriginal(ctx, subject, stored, seq)
  	if err == nil {
  		var current string
-@@ -230,7 +227,6 @@
+@@ -237,7 +234,6 @@
  		return claimedNotice{}, fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
  	}
  	header := maps.Clone(msg.Header)
@@ -22,18 +22,13 @@
  		eventHeader: int64(bus.MessageBytes(&nats.Msg{Header: header})), noticeHeader: int64(bus.MessageBytes(msg) - len(msg.Data)),
 --- a/relay_too_large.go
 +++ b/relay_too_large.go
-@@ -46,13 +46,8 @@
- 	Cut            []string `json:"cut,omitempty"`
- }
+@@ -54,9 +54,6 @@
  
--func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
-+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, _ string, refusal *bus.MessageTooLargeError) error {
- 	frameSize := refusal.Size
--	if judgedBy != "" {
--		unnamed := bus.MessageBytes(frame)
--		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
--		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+ func (m *sessionRelays) publishTooLargeNotice(sessionID string, frame *nats.Msg, held tooLargeFrame) error {
+ 	msg, refusal := held.msg, held.refusal
+-	if held.judgedBy != "" {
+-		frame.Header.Set(bus.RelayHeaderProjects, held.judgedBy)
 -	}
+ 	frameSize := int64(bus.MessageBytes(frame))
  	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
- 	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
- 	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
+ 	message := newTooLargeMessage(msg, held.streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())

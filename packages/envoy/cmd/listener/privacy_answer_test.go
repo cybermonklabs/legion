@@ -193,6 +193,13 @@ func TestAMissingPrivacyAnswerBucketIsUnknownWhereAnOperatorMakesTheStores(t *te
 	if got := answer.current(); got != bus.PrivacyAnswerOpen || answer.unknown() != 0 {
 		t.Fatalf("with an empty bucket the answer is %q (unknown %d), want open", got, answer.unknown())
 	}
+	if err := client.JS().DeleteKeyValue(bus.PrivacyAnswerBucket); err != nil {
+		t.Fatal(err)
+	}
+	answer.refresh(t.Context())
+	if got := answer.current(); got != "" || answer.unknown() != 1 {
+		t.Fatalf("once the bucket is lost again the answer is %q (unknown %d), want unknown at once", got, answer.unknown())
+	}
 }
 
 func TestOnlyAValidOrNeverStoredPrivacyAnswerIsKnown(t *testing.T) {
