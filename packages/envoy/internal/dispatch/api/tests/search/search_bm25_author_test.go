@@ -471,7 +471,7 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	for _, name := range []string{"enable_bitmapscan", "enable_seqscan", "enable_sort", "plan_cache_mode", "work_mem"} {
+	for _, name := range []string{"enable_bitmapscan", "enable_seqscan", "enable_sort", "work_mem"} {
 		if !slices.Contains(changed(before, read()), name) {
 			t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
 		}

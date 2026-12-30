@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -166,7 +166,31 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
+	return AnswerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+}
+
+func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
+	if err != nil {
+		return nil, err
+	}
+	for index := range events {
+		if events[index].Payload, err = EventAnswerPayload(events[index]); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func EventAnswerPayload(event model.Event) (any, error) {
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return event.Payload, nil
+	}
+	payload, err := contracts.WithoutReferenceProjects(stored)
+	if err != nil {
+		return nil, fmt.Errorf("answer event %d: %w", event.ID, err)
+	}
+	return payload, nil
 }
 
 func EventsAfterIDSQL(prefix, condition string) string {
@@ -423,7 +447,7 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := loadAskDetails(ctx, s.Deps.Store.Pool, who, askPointers); err != nil {
+	if err := s.AskReads().Describe(ctx, who, askPointers); err != nil {
 		return err
 	}
 	for index := range payloads {
@@ -520,51 +544,19 @@ func (s *Server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
-			pa.project_key, pa.slug, pa.name, pa.is_primary
-		from asks a
-		left join artifacts aa on aa.id = `+inboxsql.AskAnchorArtifactID+`
-		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
-		where a.id::text = any($1)
-	`, askIDs)
+	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, askIDs)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	anchorArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	approvalArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	for rows.Next() {
-		var askID string
-		var anchor, approval nullableAskArtifactRef
-		if err := rows.Scan(
-			&askID,
-			&anchor.project, &anchor.slug, &anchor.name, &anchor.primary,
-			&approval.project, &approval.slug, &approval.name, &approval.primary,
-		); err != nil {
-			return err
-		}
-		if artifact := anchor.artifact(); artifact != nil {
-			anchorArtifacts[askID] = *artifact
-		}
-		if artifact := approval.artifact(); artifact != nil {
-			approvalArtifacts[askID] = *artifact
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	for askID, asks := range payloads {
-		anchorArtifact, anchorFound := anchorArtifacts[askID]
-		approvalArtifact, approvalFound := approvalArtifacts[askID]
 		for _, ask := range asks {
 			delete(ask.payload, "anchor_artifact")
 			delete(ask.payload, "approval_artifact")
-			if anchorFound {
-				ask.payload["anchor_artifact"] = anchorArtifact
+			if anchor := named[askID].Anchor; anchor != nil {
+				ask.payload["anchor_artifact"] = *anchor
 			}
-			if approvalFound {
-				ask.payload["approval_artifact"] = approvalArtifact
+			if request := named[askID].Request; request != nil {
+				ask.payload["approval_artifact"] = *request
 			}
 		}
 	}
