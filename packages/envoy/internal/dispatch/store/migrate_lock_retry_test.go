@@ -28,7 +28,11 @@ func withOwedTrigger() fstest.MapFS {
 func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 	t.Helper()
 	ctx := context.Background()
-	holder := connectForTest(t, ctx, store)
+	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

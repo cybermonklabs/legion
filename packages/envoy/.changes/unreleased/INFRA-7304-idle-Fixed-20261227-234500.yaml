@@ -1,14 +1,15 @@
 kind: Fixed
 body: |-
-  A Dispatch process that froze, or lost its link to Postgres, inside a transaction no longer holds
-  up other writes for as long as it stays that way. Every connection of the server now has Postgres
-  end a session that sits idle in a transaction for 15 seconds, so its locks go free and the writes
-  that wait for them go on. The request whose session was ended answers a 5xx and stores nothing,
-  and can be sent again under its `Idempotency-Key`. A pooler in front of Dispatch must pass the new
-  startup parameter `idle_in_transaction_session_timeout`: PgBouncer refuses one it does not know.
-  A transaction that waits for longer work outside Postgres, or computes the edits of a document,
-  keeps the longer limit that it sets for that. The first step of a document's edits has the 15
-  seconds.
+  A Dispatch process that froze, or lost its link to Postgres, inside a transaction no longer
+  holds up other writes for as long as it stays that way. Every connection of the server now has
+  Postgres end a session that sits idle in a transaction for 15 seconds, so its locks go free and
+  the writes that wait for them go on. The request whose session was ended answers a 5xx and
+  stores nothing, and can be sent again under its `Idempotency-Key`. A reply to a delivery whose
+  connection was lost now answers a 5xx too, where it answered that the delivery was not found. A
+  pooler in front of Dispatch must pass the new startup parameter
+  `idle_in_transaction_session_timeout`: PgBouncer refuses one it does not know. A transaction
+  that waits for longer work outside Postgres, or computes the edits of a document, keeps the
+  longer limit that it sets for that. The first step of a document's edits has the 15 seconds.
 time: 2026-12-27T23:45:00Z
 custom:
   Issue: INFRA-7304-idle

@@ -8,6 +8,9 @@ The transaction rolls back and its locks go free, so a process that freezes or l
 The next statement on the session fails with SQLSTATE `25P03`, a `5xx` for the request, which can be sent again under its `Idempotency-Key`.
 A session that waits for a lock runs a statement and is not idle.
 
+A pooler between Dispatch and Postgres must pass the startup parameter `idle_in_transaction_session_timeout`.
+PgBouncer refuses a connection that sends a startup parameter it does not know.
+
 ### Transactions that wait for other work
 
 A transaction that waits for work outside Postgres ends that work by a limit of its own, and may then sit idle for that limit plus the 15 seconds (`store.AllowIdle`, `store.AllowIdleDuring`):
@@ -18,7 +21,8 @@ A transaction that waits for work outside Postgres ends that work by a limit of 
 
 - 5 minutes for a compaction's read.
 
-The commands `census --store` and `stored-order` compute over what they read, and `issue-records` writes it out, so they have 5 minutes too.
+The commands `census --store`, `stored-order`, `issue-records` and `delivery-audit` have no limit on their work.
+Each computes over what it reads in read-only transactions, or writes it out, and its session may sit idle for 5 minutes and 15 seconds between two statements of one.
 Neither they nor a compaction's read hold a lock that a write waits for.
 
 The edits of a document have no limit on their computing.
@@ -40,7 +44,20 @@ A lock that a session holds outside a transaction, such as a document room's, ha
 On a healthy server two things can add to it: the task progress worker, whose limit is half a second, and an edit with one step that computes for longer than its limit.
 
 A process that goes on logs `dispatch: Postgres ended a session that sat idle in a transaction past its limit` with the pool, the backend's process id and the place in the code.
-The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/metrics` is another one for some pools: the log's `shared`, `lease` and `delivery relay` are `requests`, `leases` and `relay` there (`store.Pool.Stats`).
+The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
+
+| Log | `/metrics` |
+| --- | --- |
+| `shared` | `requests` |
+| `lease` | `leases` |
+| `listener` | `listen` |
+| `delivery relay` | `relay` |
+| `room appends` | `room-appends` |
+| `event horizon` | `horizon` |
+| `display tree fill` | `text-trees` |
+| `GitHub bulk GraphQL` | `github-graphql-bulk` |
+| `GitHub targeted GraphQL` | `github-graphql-targeted` |
+
 Postgres's own log names the same id beside `terminating connection due to idle-in-transaction timeout`.
 A process that stays frozen logs and counts nothing, so its sessions show in Postgres's log alone.
 Work that its own limit ends logs `dispatch: work that a transaction waits for reached its own limit` with the work, the limit and the place.

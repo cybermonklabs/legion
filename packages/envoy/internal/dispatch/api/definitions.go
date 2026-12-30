@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -186,8 +187,14 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := s.boundDefineStatements(ctx, tx, deadline); err != nil {
+	refuse := func(err error) {
+		if store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+			setKeepsKeyedFailure(ctx, false)
+		}
 		s.writeHandlerError(w, r, err)
+	}
+	if err := s.boundDefineStatements(ctx, tx, deadline); err != nil {
+		refuse(err)
 		return
 	}
 	var created time.Time
@@ -199,19 +206,19 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		returning created_at`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs,
 		writer, question, started).Scan(&created); err != nil {
-		s.writeHandlerError(w, r, err)
+		refuse(err)
 		return
 	}
 	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, defineDeployment(chosen)); err != nil {
-		s.writeHandlerError(w, r, err)
+		refuse(err)
 		return
 	}
 	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
-		s.writeHandlerError(w, r, err)
+		refuse(err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		refuse(err)
 		return
 	}
 	agent := definitionAgent{State: definitionAgentNone}

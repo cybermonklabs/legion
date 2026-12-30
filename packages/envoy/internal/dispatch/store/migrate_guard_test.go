@@ -126,7 +126,11 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
-	holder := connectForTest(t, ctx, store)
+	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the holder: %v", err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder's transaction: %v", err)

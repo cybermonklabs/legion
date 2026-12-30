@@ -31,6 +31,17 @@ var storesSitIdle bool
 // A server started from the store's connection string keeps the limit.
 func LetStoresSitIdle() { storesSitIdle = true }
 
+func idleLimit() time.Duration {
+	switch {
+	case storesSitIdle:
+		return 0
+	case raceEnabled:
+		return 4 * store.IdleTransactionTimeout
+	default:
+		return store.IdleTransactionTimeout
+	}
+}
+
 type AdvisoryHold struct {
 	PID         uint32
 	XactStart   time.Time
