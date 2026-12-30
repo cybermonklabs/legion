@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -57,7 +56,7 @@ var packageFixtures struct {
 
 func TestMain(m *testing.M) {
 	setupBiomeTool()
-	code := testwait.Run(m)
+	code := testrepo.Run(m)
 	if packageFixtures.dir != "" {
 		_ = os.RemoveAll(packageFixtures.dir)
 	}
