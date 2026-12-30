@@ -61,6 +61,7 @@ go_test(
         "rollback_cancellation_test.go",
         "run_backoff_test.go",
         "specvectors_test.go",
+        "sweep_plan_test.go",
         "templates_test.go",
     ],
     args = [

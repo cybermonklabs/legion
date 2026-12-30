@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/near-copy-checks"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/near-copy-checks"),
 		Description: fmt.Sprintf("List a project's near-copy gate answers, one row for a create the gate "+
 			"answered (an external create runs no gate and has none, and a written create whose row could not be "+
 			"written has none), recorded when the create was refused or once it "+
@@ -28,13 +29,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a "+
 			"row written before they were recorded. limit 1 to %d (default %d) and offset. "+
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
-			duplicateCandidateLimit, nearCopyChecksPageMax, nearCopyChecksPageMax),
-		Handler:  s.listNearCopyChecksV2,
-		Resource: "near-copy-checks", Kind: kindCollection, Key: "{id}",
+			core.DuplicateCandidateLimit, core.NearCopyChecksPageMax, core.NearCopyChecksPageMax),
+		Handler:  (&server{Server: s}).listNearCopyChecksV2,
+		Resource: "near-copy-checks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		TimeFields: []string{"created_at"},
 		Query:      nearCopyChecksV2Query{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[model.NearCopyCheck]{}},
-		List:       listBounds{Default: nearCopyChecksPageMax, Max: nearCopyChecksPageMax},
-		Refusals:   listRefusals(projectMissingRefusal),
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
+		List:       core.ListBoundsForAPI{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
+		Refusals:   core.ListRefusals(core.ProjectMissingRefusal),
 	}
 })
