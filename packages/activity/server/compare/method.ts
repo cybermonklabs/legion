@@ -124,6 +124,14 @@ export interface ToolWork {
   short: string | null;
 }
 
+/** Known durations before the native reader converts them to the item's millisecond numbers. */
+export interface ComparisonDurationsNs {
+  readonly open?: bigint;
+  readonly parts?: ReadonlyMap<string, bigint>;
+  readonly toolWork?: ReadonlyMap<string, bigint>;
+  readonly roleWork?: ReadonlyMap<string, bigint>;
+}
+
 /** The numbers of one window, as the experiment item route gives them, each with its source. */
 export interface WindowNumbers {
   from: number;
@@ -149,6 +157,7 @@ export interface WindowNumbers {
   tools: ToolWork;
   /** Working time by role. A role that is not listed has none. */
   roleWork: Split;
+  durationsNs?: ComparisonDurationsNs;
 }
 
 export interface Selection {
@@ -248,12 +257,8 @@ export function reasonOf(n: SourceNumber, what: string): string | null {
 }
 
 /**
- * An exact rational number n/d, with d > 0 and in lowest terms. Each measure is a quotient of whole
- * numbers (delivered proofs, milliseconds, micro-dollars), and each verdict compares these
- * quotients exactly: a difference of exactly margin x spread is "too small to tell", and periods at
- * one rate give a spread of 0. In doubles each quotient rounds, so such a tie can land on either
- * side of its boundary; a tolerance would only move that boundary. Only the answer shows each
- * number as a double (see `nearest`).
+ * An exact rational number n/d, with d > 0 and in lowest terms. The range of periods at one
+ * rate is exactly zero. The answer converts the resulting values to doubles (see `nearest`).
  */
 interface Ratio {
   n: bigint;
@@ -282,14 +287,10 @@ function exact(x: number): Ratio {
   return ratio(BigInt(m), d);
 }
 
-/**
- * A margin or hours minimum as the shortest decimal that gives back the same double.
- * Treating 1.2 as the exact value of its double would make a difference of exactly 1.2 times the
- * spread read "real". Treating 1.1 that way would make exactly 1.1 hours read as under its minimum.
- */
+/** The shortest decimal that gives back `x`, as used for durations in the item answer. */
 function decimal(x: number): Ratio {
-  const parts = /^(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x));
-  if (parts === null) throw new RangeError(`${x} is not a finite number of 0 or more.`);
+  const parts = /^(-?\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(x));
+  if (parts === null) throw new RangeError(`${x} is not a finite number.`);
   const [, whole, fraction = "", power = "0"] = parts;
   const scale = fraction.length - Number(power);
   const digits = BigInt(`${whole}${fraction}`);
@@ -314,14 +315,20 @@ const said = (v: Value) => (v.value === null ? v.reasons.join(" ") : null);
 
 /**
  * The number `what` as a measure's input: unknown, with each of its reasons (`reasonsOf`), when the route
- * gives it as null, when it is not finite, or when its source was read short (case 4); else its
- * exact value.
+ * gives it as null, when it is not finite, or when its source was read short (case 4).
  */
-function operand(n: SourceNumber, what: string): Value {
+function operand(n: SourceNumber, what: string, toRatio: (value: number) => Ratio): Value {
   const reasons = reasonsOf(n, what);
   if (reasons.length > 0 || n.value === null) return { value: null, reasons };
-  return { value: exact(n.value), reasons: null };
+  return { value: toRatio(n.value), reasons: null };
 }
+
+/** Milliseconds as a ratio, using the native count when the item reader supplies it. */
+const durationMs = (ms: number, ns?: bigint) =>
+  ns === undefined ? decimal(ms) : ratio(ns, 1_000_000n);
+
+const durationOperand = (n: SourceNumber, what: string, ns?: bigint) =>
+  operand(n, what, (ms) => durationMs(ms, ns));
 
 /**
  * The model cost of a window as the native Experiment read computed it with `canonicalCost`, or
@@ -369,12 +376,17 @@ const noPart = (part: string) => `The item route gives no time for the part ${pa
 const noWorkGiven = "The item route gives no agent work and no reason.";
 
 function operandsOf(w: WindowNumbers): Operands {
-  const work = operand(entry(w.parts, "work", { value: null, unknown: noWorkGiven }), "agent work");
+  const durations = w.durationsNs;
+  const work = durationOperand(
+    entry(w.parts, "work", { value: null, unknown: noWorkGiven }),
+    "agent work",
+    durations?.parts?.get("work")
+  );
   return {
     window: w,
-    proofs: operand(w.proofs, "delivered proofs"),
+    proofs: operand(w.proofs, "delivered proofs", exact),
     usd: costOperand(w.usd),
-    openMs: operand(w.openMs, "agent time"),
+    openMs: durationOperand(w.openMs, "agent time", durations?.open),
     work,
     workHours:
       work.value === null
@@ -443,9 +455,10 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
           over(
             part === "work"
               ? o.work
-              : operand(
+              : durationOperand(
                   entry(o.window.parts, part, { value: null, unknown: noPart(part) }),
-                  `time for the part ${part}`
+                  `time for the part ${part}`,
+                  o.window.durationsNs?.parts?.get(part)
                 ),
             o.openMs,
             noTime
@@ -455,13 +468,14 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
     ...names((w) => w.tools.ms.keys()).map(
       (tool): Share => ({
         name: `tool_share:${tool}`,
-        of: ({ window: { tools }, openMs }) =>
+        of: ({ window: { tools, durationsNs }, openMs }) =>
           over(
-            operand(
+            durationOperand(
               tools.unknown === null
                 ? { value: tools.ms.get(tool) ?? 0, unknown: null, short: tools.short }
                 : { value: null, unknown: tools.unknown, short: tools.short },
-              `tool work for the class ${tool}`
+              `tool work for the class ${tool}`,
+              durationsNs?.toolWork?.get(tool)
             ),
             openMs,
             noTime
@@ -473,9 +487,10 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
         name: `role_share:${role}`,
         of: (o) =>
           over(
-            operand(
+            durationOperand(
               entry(o.window.roleWork, role, { value: 0, unknown: null }),
-              `work for the role ${role}`
+              `work for the role ${role}`,
+              o.window.durationsNs?.roleWork?.get(role)
             ),
             o.work,
             noWork
@@ -653,14 +668,17 @@ function hoursReason(
 ): string | null {
   const smallest = d.smallestOpenHours[form][measure];
   if (smallest === undefined) return null;
+  if (!Number.isFinite(smallest) || smallest < 0)
+    throw new RangeError(`${smallest} is not a finite number of 0 or more.`);
   const least = decimal(smallest);
   const leastMs = ratio(least.n * BigInt(hourMs), least.d);
   return firstReason(input, (name, w) => {
     const open = w.openMs.value;
     if (open === null || !Number.isFinite(open))
       return `The ${name} selection's agent time is unknown: ${reasonOf(w.openMs, "agent time")}`;
-    if (!less(exact(open), leastMs)) return null;
-    return `The ${name} selection has ${hoursDown(exact(open))} hours of agent time, fewer than ${smallest}, the smallest number for ${measure} in the ${formNames[form]} form.`;
+    const openMs = durationMs(open, w.durationsNs?.open);
+    if (!less(openMs, leastMs)) return null;
+    return `The ${name} selection has ${hoursDown(openMs)} hours of agent time, fewer than ${smallest}, the smallest number for ${measure} in the ${formNames[form]} form.`;
   });
 }
 
@@ -669,7 +687,7 @@ function ruleOf(form: Form): string {
     form === "two_selections"
       ? "The spread is the larger of the two within-selection ranges over four equal periods."
       : "The spread is the range over the four equal periods of the before selection.";
-  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled shares. Comparisons with incomplete inputs or without a qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
+  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled shares. Comparisons with incomplete inputs, a spread of 0, or no qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
 }
 
 /**
@@ -797,7 +815,12 @@ function judge(
     m
   );
   const [baselineReason, comparedReason, spreadReason] = [said(a), said(b), said(spread)];
-  const reason = blocked ?? baselineReason ?? comparedReason ?? evidence.reason;
+  const reason =
+    blocked ??
+    baselineReason ??
+    comparedReason ??
+    spreadReason ??
+    (spread.value?.n === 0n ? "The spread is 0." : evidence.reason);
   const { issue_difference: delta, issue_threshold: threshold } = evidence;
   const verdict =
     reason !== null || delta === null || threshold === null
@@ -851,8 +874,7 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
     measures: [
       ...rates.map((m) => {
         const evidence = verdictEvidence(m.name, form, input, d);
-        const blocked = changed ?? (proofs === null ? null : `${proofs} ${proofDetection}`);
-        return judge(prepared, form, m, blocked, evidence);
+        return judge(prepared, form, m, changed ?? proofs, evidence);
       }),
       ...shares.map((m) =>
         judge(

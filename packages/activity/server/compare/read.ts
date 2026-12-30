@@ -2,6 +2,7 @@ import { canonicalCost } from "../../shared/canonical-cost";
 import type { IssueSamples } from "./issues";
 import {
   type Comparison,
+  type ComparisonDurationsNs,
   type ComparisonRequest,
   checkRequest,
   compare,
@@ -117,6 +118,8 @@ export interface ItemNumbers {
   };
   sources: ItemSources;
   issues?: IssueSamples;
+  /** Internal durations from a reader in this process. The item answer shows milliseconds. */
+  durationsNs?: ComparisonDurationsNs;
 }
 
 /** Reads the item route for one experiment value (`<KEY>/experiment:<id>` or `<id>`) and window. */
@@ -370,6 +373,7 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       short: sessions,
     },
     roleWork: { ms: new Map(roles), short: sessions },
+    durationsNs: answer.durationsNs,
   };
   const shown: WindowAnswer = {
     from: rfc3339(from),

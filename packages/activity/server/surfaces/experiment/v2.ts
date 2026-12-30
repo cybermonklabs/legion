@@ -92,10 +92,13 @@ function windowOfMs(from: number, to: number): ExactWindow {
  * read of its sessions (`readPeriodItems`), and the answers are kept for this request alone, so
  * the 10 windows of a comparison read 2 session populations, not 10.
  */
-function comparisonReader(model: ReadModel): ReadItem {
+export function comparisonReader(model: ReadModel): ReadItem {
   const answers = new Map<string, ItemNumbers>();
   const key = (ref: string, from: number, to: number) => `${ref} ${from} ${to}`;
-  const numbers = (facts: ItemFacts) => itemAnswer(facts, []) as unknown as ItemNumbers;
+  const numbers = (facts: ItemFacts): ItemNumbers => ({
+    ...(itemAnswer(facts, []) as unknown as ItemNumbers),
+    ...(facts.durationsNs === undefined ? {} : { durationsNs: facts.durationsNs }),
+  });
   return async (ref, from, to) => {
     const kept = answers.get(key(ref, from, to));
     if (kept !== undefined) return kept;

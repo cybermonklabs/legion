@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
+import { type Design, design as shippedDesign } from "../../compare/method";
+import { type ReadItem, readComparison } from "../../compare/read";
 import { createHandler, HttpError } from "../../http";
 import type { Model } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
@@ -10,19 +12,23 @@ import { withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
 import { routes } from "./index";
+import { mergeFactsSurface } from "./merges";
 import {
   costHour,
   day,
   experimentModel,
   hour,
   measured,
+  mergesRead,
   prepared,
+  proofMerged,
   read as readExperimentItem,
   sessionOf,
   toolHour,
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
+import { comparisonReader } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
 import { readItemFromExperimentReader, readPeriodItems } from "./v2-reader";
 
@@ -878,4 +884,312 @@ test("the v2 reader reads the cut notes whenever the read model holds them", () 
   // The read model that the production migrations build.
   using model = experimentModel();
   expect(cutNoteVerdict(model.db, seam)).toBeOneOf([noCutNotes, cutNotesRead]);
+});
+
+/**
+ * Two adjacent four-hour selections of one label, with `proofs` merged inside each: the
+ * comparison's own sample boundaries are the delivered proofs, and four hours is the period length
+ * the shipped calibration was fitted for. Each hour holds the same work unless `varying` says
+ * otherwise, which gives the four periods the same share and a spread of 0.
+ */
+function comparisonModel(
+  proofs: { baseline: number; compared: number },
+  options: { callsThrough?: number; varying?: boolean } = {}
+) {
+  const model = experimentModel();
+  withProject(model);
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [options.callsThrough ?? day.to]);
+  for (let index = 0; index < 8; index += 1) {
+    const start = day.from + index * hour;
+    workHour(model, measured, start, options.varying === true ? hour - index * 60_000 : hour);
+    toolHour(model, measured, start);
+    costHour(model, measured, start, 0.5);
+  }
+  mergesRead(model);
+  db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
+  prepared(model, mergeFactsSurface("ACME"), "g", day.to + hour);
+  let number = 1;
+  for (const [offset, count] of [
+    [0, proofs.baseline],
+    [4, proofs.compared],
+  ] as const)
+    for (let merged = 1; merged <= count; merged += 1)
+      proofMerged(model, number++, day.from + offset * hour + merged * 60_000);
+  return model;
+}
+
+const comparedLabel = "ACME/experiment:forest-exp-a";
+const changeAt = "2026-12-26T04:00:00Z";
+const adjacent = {
+  experiment: comparedLabel,
+  from: "2026-12-26T00:00:00Z",
+  to: changeAt,
+  compare_from: changeAt,
+  compare_to: "2026-12-26T08:00:00Z",
+};
+const detectionText = "Detection has not been measured for proof rates.";
+
+const compareOver = (model: Model, query: Record<string, string> = {}) =>
+  get(model, comparisonPath, { ...adjacent, ...query });
+const measureOf = (body: { measures: { measure: string }[] }, name: string) =>
+  body.measures.find((entry) => entry.measure === name) as Record<string, unknown>;
+
+test.each([
+  [19, "before and after", { change_at: changeAt }],
+  [39, "two-selection", {}],
+])(
+  "%p delivered proofs name the shortfall on each proof rate, and one more clears it",
+  async (under, form, query) => {
+    const smallest = under + 1;
+    for (const proofs of [under, smallest]) {
+      using model = comparisonModel({ baseline: proofs, compared: proofs });
+      const served = await compareOver(model, query);
+      expect([proofs, served.status]).toEqual([proofs, 200]);
+      const shortfall = `The baseline selection has ${proofs} delivered proofs, fewer than ${smallest}, the smallest number for the ${form} form.`;
+      for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+        const measure = measureOf(served.body, rate);
+        expect([proofs, rate, measure.verdict]).toEqual([proofs, rate, "not_verifiable"]);
+        // The shortfall decides the verdict; the missing detection is said where the rate is.
+        expect([proofs, rate, measure.reason, measure.detection_rate_reason]).toEqual([
+          proofs,
+          rate,
+          proofs === under ? shortfall : detectionText,
+          "The detection rate has not been measured.",
+        ]);
+      }
+      // The proof minimum is a sample rule of the proof rates alone.
+      expect(String(measureOf(served.body, "part_share:work").reason)).not.toContain(
+        "delivered proofs"
+      );
+    }
+  }
+);
+
+test("four equal periods give a spread of 0, and a difference of 0 is still not verifiable", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 });
+  const served = await compareOver(model, { change_at: changeAt });
+  const work = measureOf(served.body, "part_share:work");
+  expect([served.status, work.difference, work.spread]).toEqual([200, 0, 0]);
+  // A difference of 0 is not evidence that nothing changed, and a spread of 0 gives the
+  // difference nothing to stand against: that decides before the calibration does.
+  expect([work.verdict, work.spread_reason, work.reason]).toEqual([
+    "not_verifiable",
+    null,
+    "The spread is 0.",
+  ]);
+});
+
+test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  const served = await compareOver(model, { change_at: changeAt });
+  const work = measureOf(served.body, "part_share:work");
+  expect(work.spread).toBeGreaterThan(0);
+  expect([work.false_alarm_rate, work.detection_rate]).toEqual([4 / 19, 17 / 64]);
+  expect([work.false_alarm_rate_reason, work.detection_rate_reason]).toEqual([null, null]);
+  expect([work.verdict, work.reason]).toEqual([
+    "not_verifiable",
+    "A held-out experiment exceeded the 5% false-alarm limit.",
+  ]);
+});
+
+test("the comparison gives a share for each of the 20 parts of the split", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 });
+  const served = await compareOver(model, { change_at: changeAt });
+  const parts = [
+    "work",
+    "model_work",
+    "failed_request_in_model",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "residual_gap",
+    "unknown",
+    "build_wait",
+    "ci_wait",
+    "merge_queue_wait",
+    "person_wait",
+    "refused_model_call",
+    "failed_model_request",
+    "agent_wait",
+    "command_wait",
+    "idle",
+    "interrupted_other",
+    "cause_unknown",
+  ];
+  const given = served.body.measures
+    .map((entry: { measure: string }) => entry.measure)
+    .filter((name: string) => name.startsWith("part_share:"));
+  expect(given.sort()).toEqual(parts.map((part) => `part_share:${part}`).sort());
+  // The one part this model records carries a share of the agent time; the rest carry a reason.
+  const work = measureOf(served.body, "part_share:work");
+  expect([work.baseline_reason, work.compared_reason]).toEqual([null, null]);
+  expect(work.baseline).toBeGreaterThan(0);
+  expect(work.compared).toBeGreaterThan(0);
+  for (const part of ["ci_wait", "cause_unknown"])
+    expect([part, measureOf(served.body, `part_share:${part}`).baseline]).toEqual([part, null]);
+});
+
+test("tool use that only one selection has leaves the work share equal, and every tool share unknown", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 });
+  for (let index = 4; index < 8; index += 1)
+    model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'editor', 2000, 2)", [
+      ...measured,
+      day.from + index * hour,
+    ]);
+  const served = await compareOver(model, { change_at: changeAt });
+  const work = measureOf(served.body, "part_share:work");
+  expect([served.status, work.difference]).toEqual([200, 0]);
+  // The item gives each class's open time and starts, and no tool work by class, so no tool share
+  // has a value on either side of the change.
+  const shares = served.body.measures.filter((entry: { measure: string }) =>
+    entry.measure.startsWith("tool_share:")
+  );
+  expect(shares.map((entry: { measure: string }) => entry.measure).sort()).toEqual([
+    "tool_share:bash",
+    "tool_share:editor",
+  ]);
+  for (const share of shares) {
+    expect([share.measure, share.baseline, share.compared]).toEqual([share.measure, null, null]);
+    expect(share.baseline_reason).toContain("tool work");
+  }
+});
+
+test("a period whose calls were not read gives that period its own tool reason, and the earlier periods keep theirs", async () => {
+  using model = comparisonModel(
+    { baseline: 20, compared: 20 },
+    { callsThrough: day.from + 3 * hour }
+  );
+  const served = await compareOver(model, { change_at: changeAt });
+  const [baseline] = served.body.selections;
+  const reasons = baseline.periods.map((period: { tools_unknown: string | null }) =>
+    period.tools_unknown === null ? null : "named"
+  );
+  expect([served.status, reasons]).toEqual([200, [null, null, null, "named"]]);
+  expect(baseline.periods[3].tools_unknown).toContain(
+    "Tool time and model cost are not read yet for this window."
+  );
+});
+
+test("the model state is known while its two parts are not, each with the design's one reason", async () => {
+  using model = comparisonModel({ baseline: 20, compared: 20 });
+  const served = await get(model, liveItem, {
+    from: adjacent.from,
+    to: adjacent.to,
+    include: "sessions",
+  });
+  expect(served.status).toBe(200);
+  const rows = [...served.body.sessions, ...served.body.roles];
+  expect(rows.length).toBeGreaterThan(1);
+  // model_work and failed_request_in_model would sum to the model state; this server reads no
+  // model time net of failed requests, so both are null and the sum has nothing to check.
+  const netUnknown = "session hours give no model time net of failed requests";
+  for (const row of rows) {
+    const named = row.session_id ?? row.role;
+    expect([named, row.parts.model_work, row.parts.failed_request_in_model]).toEqual([
+      named,
+      null,
+      null,
+    ]);
+    for (const part of ["model_work", "failed_request_in_model"])
+      expect([
+        named,
+        part,
+        row.parts_unknown.find((p: { part: string }) => p.part === part),
+      ]).toEqual([named, part, { part, reason: netUnknown }]);
+    expect([named, row.states.model]).toEqual([named, 4 * hour]);
+  }
+});
+
+/**
+ * The route's own reader, with a fit that meets both limits and with issue contributions: the
+ * shipped fit qualifies none of its 40 cells, and the item answer carries no issue contributions,
+ * so `real` and `too_small_to_tell` cannot be reached through the route itself.
+ */
+const qualified: Design = {
+  ...shippedDesign,
+  calibration: [
+    {
+      measure: "part_share:work",
+      form: "before_after",
+      hours: 4,
+      multiplier: 1,
+      false_alarm: { events: 1, total: 20 },
+      detection: { events: 10, total: 20 },
+      reason: null,
+    },
+  ],
+};
+
+const withIssues = (
+  model: Model,
+  before: readonly { numerator: number; denominator: number }[],
+  after: readonly { numerator: number; denominator: number }[]
+): ReadItem => {
+  const reader = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  return async (ref, from, to) => ({
+    ...(await reader(ref, from, to)),
+    issues: { "part_share:work": from < Date.parse(changeAt) ? before : after },
+  });
+};
+
+const sampled = (reader: ReadItem) =>
+  readComparison(
+    reader,
+    {
+      baseline: { ref: comparedLabel, from: day.from, to: day.from + 4 * hour },
+      compared: { ref: comparedLabel, from: day.from + 4 * hour, to: day.from + 8 * hour },
+      changeAt: day.from + 4 * hour,
+    },
+    qualified
+  );
+
+test("a share whose issue difference passes the threshold is real, and one that does not is too small to tell", async () => {
+  // Unequal periods: a spread of 0 would decide `not_verifiable` before the issues are read.
+  using model = comparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  const apart = await sampled(
+    withIssues(
+      model,
+      [
+        { numerator: 1, denominator: 16 },
+        { numerator: 3, denominator: 16 },
+      ],
+      [
+        { numerator: 13, denominator: 16 },
+        { numerator: 15, denominator: 16 },
+      ]
+    )
+  );
+  const real = apart.measures.find((entry) => entry.measure === "part_share:work");
+  expect([real?.verdict, real?.reason]).toEqual(["real", null]);
+  expect(real?.issue_difference).toBe(0.75);
+  const together = await sampled(
+    withIssues(
+      model,
+      [
+        { numerator: 7, denominator: 16 },
+        { numerator: 9, denominator: 16 },
+      ],
+      [
+        { numerator: 7, denominator: 16 },
+        { numerator: 9, denominator: 16 },
+      ]
+    )
+  );
+  const small = together.measures.find((entry) => entry.measure === "part_share:work");
+  expect([small?.verdict, small?.reason, small?.issue_difference]).toEqual([
+    "too_small_to_tell",
+    null,
+    0,
+  ]);
+  // The same reader with no issue contributions reaches neither verdict.
+  const alone = await sampled(comparisonReader(model as never));
+  const blocked = alone.measures.find((entry) => entry.measure === "part_share:work");
+  expect([blocked?.verdict, blocked?.reason]).toEqual([
+    "not_verifiable",
+    "The issue contributions for one or both selections are unavailable.",
+  ]);
 });

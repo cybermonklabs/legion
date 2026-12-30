@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { formatExperimentTime } from "../../../shared/experiment-window";
+import type { ComparisonDurationsNs } from "../../compare/method";
 import { type ExactWindow, hourInWindow } from "../../v2-query";
 
 /*
@@ -174,6 +175,11 @@ export interface ItemFacts {
   record: Item["record"];
   sources: Item["sources"];
   notes: string[];
+  /**
+   * The integer nanoseconds behind the answer's durations, for the comparison in this process.
+   * The answer sends milliseconds; this stays out of it.
+   */
+  durationsNs?: ComparisonDurationsNs;
 }
 
 const topSessions = 8;

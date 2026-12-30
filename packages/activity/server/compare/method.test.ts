@@ -362,7 +362,7 @@ describe("proofs per agent hour", () => {
       spread: 0,
       spread_reason: null,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: "The spread is 0.",
     });
   });
 
@@ -721,7 +721,7 @@ describe("the smallest number of delivered proofs", () => {
     for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
       expect(measure(result, name).verdict).toBe("not_verifiable");
       expect(measure(result, name).reason).toBe(
-        `The baseline selection's delivered proofs are unknown: ${reason} ${proofDetection}`
+        `The baseline selection's delivered proofs are unknown: ${reason}`
       );
     }
     expect(measure(result, "part_share:work").baseline).toBe(0.8);
@@ -751,7 +751,7 @@ describe("the smallest number of delivered proofs", () => {
       spread: null,
       spread_reason: spread,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: spread,
     });
   });
 
@@ -769,7 +769,7 @@ describe("the smallest number of delivered proofs", () => {
       "proofs_per_agent_hour"
     );
     expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toBe(proofDetection);
+    expect(m.reason).toBe(m.spread_reason);
     expect(m.spread_reason).toContain("SECOND-PERIOD-UNKNOWN");
     expect(m.spread_reason).not.toContain("FOURTH-PERIOD-UNKNOWN");
     expect(words(m.spread_reason)).toEqual(
@@ -843,7 +843,7 @@ describe("two selections with no change time", () => {
         "not_verifiable",
         null,
         spread,
-        proofDetection,
+        spread,
       ]);
     }
   });
@@ -1230,7 +1230,7 @@ describe("the time split", () => {
     expect(buildWait.baseline).toBe(0);
     expect(buildWait.compared).toBeCloseTo(0.05, 12);
     expect(buildWait.spread).toBe(0);
-    expectUncalibrated(buildWait);
+    expect([buildWait.verdict, buildWait.reason]).toEqual(["not_verifiable", "The spread is 0."]);
   });
 
   test("unknown agent time makes each part and tool share not verifiable, with its reason", () => {
@@ -1343,7 +1343,7 @@ describe("the tool use", () => {
       expect(m.verdict).toBe("not_verifiable");
       expect(m.spread).toBeNull();
       expect(m.spread_reason).toContain(reason);
-      expectUncalibrated(m);
+      expect(m.reason).toBe(m.spread_reason);
     }
     expect(measure(result, "part_share:work").spread).toBeCloseTo(0.02, 12);
   });
@@ -1380,7 +1380,7 @@ describe("the tool use", () => {
     expect(read.baseline).toBe(0);
     expect(read.compared).toBeCloseTo(0.1, 12);
     expect(read.spread).toBe(0);
-    expectUncalibrated(read);
+    expect([read.verdict, read.reason]).toEqual(["not_verifiable", "The spread is 0."]);
   });
 });
 
@@ -2499,7 +2499,8 @@ describe("when a case decides the verdict, each null number keeps its own reason
       baseline_reason: null,
       compared_reason: null,
       spread_reason: spread("PERIOD-COST"),
-      reason: `The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form. ${proofDetection}`,
+      reason:
+        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
     });
   });
 
@@ -3360,7 +3361,8 @@ describe("the reasons kept under each deciding case", () => {
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: `The baseline selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form. ${proofDetection}`,
+      reason:
+        "The baseline selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
     },
     {
       name: "3: the compared selection's delivered proofs are fewer than the minimum",
@@ -3370,7 +3372,8 @@ describe("the reasons kept under each deciding case", () => {
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: `The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form. ${proofDetection}`,
+      reason:
+        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
     },
     {
       name: "the unknown whole value takes precedence when there is no hours minimum",
@@ -3418,7 +3421,7 @@ describe("the reasons kept under each deciding case", () => {
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: `The baseline selection's delivered proofs are unknown: PROOFS-B ${proofDetection}`,
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-B",
       kept: ["PROOFS-B USD-B", "USD-C"],
     },
     {
@@ -3429,7 +3432,7 @@ describe("the reasons kept under each deciding case", () => {
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: `The compared selection's delivered proofs are unknown: PROOFS-C ${proofDetection}`,
+      reason: "The compared selection's delivered proofs are unknown: PROOFS-C",
       kept: ["USD-B", "PROOFS-C USD-C"],
     },
     {
@@ -3488,6 +3491,12 @@ describe("the reasons kept under each deciding case", () => {
         "not_verifiable",
         row.reason,
       ]);
+      if (row.measure === "proofs_per_dollar") {
+        expect([m.detection_rate, m.detection_rate_reason]).toEqual([
+          null,
+          "The detection rate has not been measured.",
+        ]);
+      }
     });
 
   test("when case 1, 2 or 3 decides, the measure still gives each known number: both values, the signed difference and the spread", () => {
@@ -3531,7 +3540,7 @@ describe("the reasons kept under each deciding case", () => {
         steadyPeriods,
         changeAt,
         design,
-        `The compared selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form. ${proofDetection}`,
+        "The compared selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form.",
       ],
       [
         "3, the agent time",
@@ -3606,7 +3615,7 @@ describe("the reasons kept under each deciding case", () => {
         design,
         [0.4, 0.5, 0.1, 0.2],
         [null, null, null],
-        `The baseline selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form. ${proofDetection}`,
+        "The baseline selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form.",
       ],
       [
         "3, the baseline's proofs unknown",
@@ -3616,7 +3625,7 @@ describe("the reasons kept under each deciding case", () => {
         design,
         [null, 0.4, null, 0.2],
         ["PROOFS-B", null, null],
-        `The baseline selection's delivered proofs are unknown: PROOFS-B ${proofDetection}`,
+        "The baseline selection's delivered proofs are unknown: PROOFS-B",
       ],
       [
         "3, the compared proofs unknown",
@@ -3626,7 +3635,7 @@ describe("the reasons kept under each deciding case", () => {
         design,
         [0.5, null, null, 0.2],
         [null, "PROOFS-C", null],
-        `The compared selection's delivered proofs are unknown: PROOFS-C ${proofDetection}`,
+        "The compared selection's delivered proofs are unknown: PROOFS-C",
       ],
       [
         "3, the baseline agent time unknown",
@@ -3729,15 +3738,15 @@ describe("the reasons kept under each deciding case", () => {
       ).reason;
     for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
       expect(reason({ proofs: null, proofsReason: "PROOFS-B" }, { proofs: 39 }, rate)).toBe(
-        `The baseline selection's delivered proofs are unknown: PROOFS-B ${proofDetection}`
+        "The baseline selection's delivered proofs are unknown: PROOFS-B"
       );
       // The control: a known baseline that meets the minimum leaves the compared selection's 39.
       // A baseline under the minimum is named before an unknown compared count.
       expect(reason({ proofs: 39 }, { proofs: null, proofsReason: "PROOFS-C" }, rate)).toBe(
-        `The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`
+        "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
       );
       expect(reason({ proofs: 40 }, { proofs: 39 }, rate)).toBe(
-        `The compared selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`
+        "The compared selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
       );
     }
     for (const share of ["part_share:work", "tool_share:bash", "role_share:implementer"]) {
@@ -3772,7 +3781,7 @@ describe("the reasons kept under each deciding case", () => {
         name
       ).reason;
     expect(pair({ proofs: 39 }, { proofs: 38 }, "proofs_per_agent_hour")).toBe(
-      `The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`
+      "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
     );
     expect(pair({ openMs: 30 * hour }, { openMs: 20 * hour }, "part_share:work")).toBe(
       "The baseline selection has 30 hours of agent time, fewer than 40, the smallest number for part_share:work in the two-selection form."
@@ -3781,7 +3790,7 @@ describe("the reasons kept under each deciding case", () => {
     expect(pair(cost("USD-B"), cost("USD-C"), "proofs_per_dollar")).toBe("USD-B");
   });
 
-  test("a known zero spread has no spread reason and the proof rate still lacks detection", () => {
+  test("a known zero spread decides the proof rate's verdict without a spread value reason", () => {
     // Each period: 5 proofs for $250, 0.02 proofs for each dollar.
     const m = measure(
       compare({
@@ -3797,8 +3806,10 @@ describe("the reasons kept under each deciding case", () => {
       null,
       null,
       "not_verifiable",
-      proofDetection,
+      "The spread is 0.",
     ]);
+    expect(m.detection_rate).toBeNull();
+    expect(m.detection_rate_reason).toBe("The detection rate has not been measured.");
   });
 
   // The framework, case 4: a number that the measure needs is unknown, or its source was read short,
@@ -3817,7 +3828,7 @@ describe("the reasons kept under each deciding case", () => {
       measure: "proofs_per_dollar",
       baseline: { proofs: null, proofsReason: "PROOFS-NULL" },
       kept: "PROOFS-NULL",
-      reason: `The baseline selection's delivered proofs are unknown: PROOFS-NULL ${proofDetection}`,
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
     },
     {
       name: "a null divisor",
@@ -3831,7 +3842,7 @@ describe("the reasons kept under each deciding case", () => {
       measure: "proofs_per_dollar",
       baseline: { proofs: null, proofsReason: "PROOFS-NULL", usd: null, usdReason: "USD-NULL" },
       kept: "PROOFS-NULL USD-NULL",
-      reason: `The baseline selection's delivered proofs are unknown: PROOFS-NULL ${proofDetection}`,
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
     },
     {
       name: "a divisor of 0",
@@ -3859,7 +3870,7 @@ describe("the reasons kept under each deciding case", () => {
       measure: "proofs_per_dollar",
       baseline: { proofs: null, proofsReason: "PROOFS-NULL", proofsShort: "MERGES-SHORT" },
       kept: "MERGES-SHORT PROOFS-NULL",
-      reason: `The baseline selection's delivered proofs are unknown: MERGES-SHORT PROOFS-NULL ${proofDetection}`,
+      reason: "The baseline selection's delivered proofs are unknown: MERGES-SHORT PROOFS-NULL",
     },
     {
       name: "a work of 0",
@@ -3896,7 +3907,7 @@ describe("the reasons kept under each deciding case", () => {
         parts: split({ work: null, waiting: 10 * hour }, { work: "WORK-NULL" }),
       },
       kept: "PROOFS-NULL WORK-NULL",
-      reason: `The baseline selection's delivered proofs are unknown: PROOFS-NULL ${proofDetection}`,
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
     },
     {
       name: "a null tool list and a null agent time",

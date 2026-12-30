@@ -3,6 +3,7 @@ import { experimentLabelKey, type Selection } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
+import type { ComparisonDurationsNs } from "../../compare/method";
 import { HttpError } from "../../http";
 import {
   type HeldReason,
@@ -218,6 +219,16 @@ interface SeamSession {
   openNs: bigint | null;
 }
 
+/** The parts of `sessions` added in nanoseconds; null wherever `summedSplit` gives no parts. */
+function summedNs(sessions: readonly SeamSession[], readerParts: TimeParts | null): PartsNs | null {
+  if (readerParts === null || sessions.some(({ workUnknown }) => workUnknown)) return null;
+  const sum = zeroParts();
+  for (const { parts } of sessions)
+    if (parts !== null)
+      for (const part of Object.keys(sum) as (keyof TimeParts)[]) sum[part] += parts[part];
+  return sum;
+}
+
 /**
  * The split of `sessions` added in nanoseconds. It is null with the reader's reason where the
  * reader's own sum is null, or with a session's reason where one session's work is not known.
@@ -227,19 +238,25 @@ function summedSplit(
   readerParts: TimeParts | null,
   readerReason: string | null
 ): SplitFacts {
+  const sum = summedNs(sessions, readerParts);
+  if (sum !== null) return splitOf(sum, null);
   const unknown = sessions.find((session) => session.workUnknown);
-  if (readerParts === null || unknown !== undefined)
-    return splitOf(
-      null,
-      readerReason ??
-        unknown?.facts.parts_unknown.find(({ part }) => part === "work")?.reason ??
-        null
-    );
-  const sum = zeroParts();
-  for (const { parts } of sessions)
-    if (parts !== null)
-      for (const part of Object.keys(sum) as (keyof TimeParts)[]) sum[part] += parts[part];
-  return splitOf(sum, null);
+  return splitOf(
+    null,
+    readerReason ?? unknown?.facts.parts_unknown.find(({ part }) => part === "work")?.reason ?? null
+  );
+}
+
+/**
+ * The answer's parts of `sum`, keyed as the answer names them: exactly the parts `splitOf` gives a
+ * number for, since a part the reader does not give has no count to carry.
+ */
+function partsNsOf(sum: PartsNs): ReadonlyMap<string, bigint> {
+  return new Map(
+    Object.entries(readerParts).flatMap(([part, own]) =>
+      own === undefined ? [] : [[part, sum[own]] as const]
+    )
+  );
 }
 
 function summedStates(sessions: readonly SeamSession[]) {
@@ -775,7 +792,7 @@ export function readItemFromExperimentReader(
   return withCoveredSelection(
     model,
     { scope, window: windowText(selection.window) },
-    (read) => {
+    (read): ItemFacts => {
       const window = admittedWindow(selection.window, read);
       const item = readExperiment(model.db, read, { project }, options);
       const sessions = readSessions(model.db, read, member, item, window);
@@ -808,6 +825,16 @@ export function readItemFromExperimentReader(
               };
             });
       const unopened = sessions.find(({ openNs }) => openNs === null);
+      const openNs = sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n);
+      const totalNs = summedNs(sessions, item.total.parts);
+      const roleWorkNs = new Map<string, bigint>();
+      for (const role of item.roles) {
+        const own = summedNs(
+          sessions.filter(({ facts }) => facts.role === role.role),
+          role.parts
+        );
+        if (own !== null) roleWorkNs.set(role.role, own.work);
+      }
       const { cost, others, sources } = item;
       return {
         experiment,
@@ -827,15 +854,20 @@ export function readItemFromExperimentReader(
                       : null,
                     callsReason
                   ),
-                  open_ms:
-                    unopened?.facts.open_ms ??
-                    known(
-                      exactMs(sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n)),
-                      null
-                    ),
+                  open_ms: unopened?.facts.open_ms ?? known(exactMs(openNs), null),
                   unmeasured: item.total.unmeasured ?? 0,
                 },
               },
+        // The counts each duration above was made from. Tool work by class has none: this reader
+        // gives no tool work, and a class left out reads as unknown, never as 0 ns.
+        durationsNs:
+          roles === null
+            ? undefined
+            : ({
+                open: unopened === undefined ? openNs : undefined,
+                parts: totalNs === null ? undefined : partsNsOf(totalNs),
+                roleWork: roleWorkNs,
+              } satisfies ComparisonDurationsNs),
         cost: {
           usd: cost === null ? known(null, callsReason) : known(cost.usd, cost.usdReason),
           calls:

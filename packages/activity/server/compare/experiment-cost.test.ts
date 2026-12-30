@@ -173,13 +173,18 @@ for (const [stored, usd, rate, cause] of [
           reason: itemReasons[0]?.[0],
         });
       } else {
+        const spreadReason =
+          "The spread is unknown: the period from 2026-12-26T01:00:00Z to 2026-12-26T02:00:00Z has no value (The model cost in the window is 0, and the measure divides by it.).";
         expect(measure).toMatchObject({
           baseline_reason: null,
           compared_reason: null,
           difference: 0,
           verdict: "not_verifiable",
-          reason: "Detection has not been measured for proof rates.",
+          spread: null,
+          spread_reason: spreadReason,
+          reason: spreadReason,
           detection_rate: null,
+          detection_rate_reason: "The detection rate has not been measured.",
         });
       }
     }

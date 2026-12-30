@@ -303,6 +303,171 @@ describe("readComparison", () => {
     });
   });
 
+  test.each([
+    [
+      "blocks a zero spread",
+      "before_after",
+      "tool_share:edit",
+      {},
+      { spread: 0, spread_reason: null, verdict: "not_verifiable", reason: "The spread is 0." },
+    ],
+    [
+      "blocks a missing period denominator",
+      "two_selections",
+      "tool_share:bash",
+      { open_ms: null, open_ms_unknown: "Open time is unavailable." },
+      {
+        spread: null,
+        spread_reason:
+          "The spread is unknown: the period from 2026-12-27T05:00:00Z to 2026-12-27T06:00:00Z has no value (Open time is unavailable.).",
+        verdict: "not_verifiable",
+        reason:
+          "The spread is unknown: the period from 2026-12-27T05:00:00Z to 2026-12-27T06:00:00Z has no value (Open time is unavailable.).",
+      },
+    ],
+    [
+      "blocks a period with unknown tools",
+      "two_selections",
+      "tool_share:bash",
+      { tools_unknown: "The tool list is incomplete." },
+      {
+        spread: null,
+        spread_reason:
+          "The spread is unknown: the period from 2026-12-27T05:00:00Z to 2026-12-27T06:00:00Z has no value (The tool list is incomplete.).",
+        verdict: "not_verifiable",
+        reason:
+          "The spread is unknown: the period from 2026-12-27T05:00:00Z to 2026-12-27T06:00:00Z has no value (The tool list is incomplete.).",
+      },
+    ],
+    [
+      "ignores an unknown after period in before and after",
+      "before_after",
+      "tool_share:bash",
+      { tools_unknown: "The tool list is incomplete." },
+      { spread: 0.02, spread_reason: null, verdict: "real", reason: null },
+    ],
+  ] as const)("qualifying calibration %s", async (_name, form, measure, periodFields, expected) => {
+    const calibrated: Design = {
+      ...design,
+      calibration: [
+        {
+          measure,
+          form,
+          hours: 4,
+          multiplier: 1,
+          false_alarm: { events: 1, total: 20 },
+          detection: { events: 10, total: 20 },
+          reason: null,
+        },
+      ],
+    };
+    const answer = await readComparison(
+      async (_ref, from, to) => {
+        const window = item(from, to);
+        if (to - from === 4 * hour) {
+          const numerators = from === t0 ? [2, 4] : [12, 14];
+          return {
+            ...window,
+            issues: { [measure]: numerators.map((numerator) => ({ numerator, denominator: 16 })) },
+          };
+        }
+        return from === t0 + 5 * hour
+          ? { ...window, total: { ...window.total, ...periodFields } }
+          : window;
+      },
+      { ...beforeAfter, changeAt: form === "before_after" ? beforeAfter.changeAt : null },
+      calibrated
+    );
+    expect(find(answer, measure)).toMatchObject({
+      issue_difference: 0.625,
+      issue_threshold: expect.closeTo((4.302652729696 * Math.SQRT2) / 16, 12),
+      false_alarm_rate: 0.05,
+      detection_rate: 0.5,
+      ...expected,
+    });
+  });
+
+  const nativePeriod = (work: number, open_ms: number, workNs: bigint, openNs: bigint) => ({
+    work,
+    open_ms,
+    durationsNs: { open: openNs, parts: new Map([["work", workNs]]) },
+  });
+  const firstLarge = nativePeriod(
+    8_589_934_592.000006,
+    17_179_869_184,
+    8_589_934_592_000_005n,
+    17_179_869_184_000_000n
+  );
+  const secondLarge = (workNs: bigint) =>
+    nativePeriod(17_179_869_184.00001, 34_359_738_368, workNs, 34_359_738_368_000_000n);
+  test.each([
+    ["equal fractional durations", { work: 1, open_ms: 3 }, { work: 0.3, open_ms: 0.9 }, 0],
+    [
+      "one extra nanosecond of fractional work",
+      { work: 1, open_ms: 3 },
+      { work: 0.300001, open_ms: 0.9 },
+      1 / 900_000,
+    ],
+    ["equal large native durations", firstLarge, secondLarge(17_179_869_184_000_010n), 0],
+    [
+      "one extra nanosecond of large native work",
+      firstLarge,
+      secondLarge(17_179_869_184_000_011n),
+      1 / 34_359_738_368_000_000,
+    ],
+  ] as const)("calibration judges %s", async (_name, first, second, spread) => {
+    const measure = "part_share:work";
+    const answer = await readComparison(
+      async (_ref, from, to) => {
+        const window = item(from, to);
+        if (to - from === 4 * hour) {
+          const numerators = from === t0 ? [2, 4] : [12, 14];
+          return {
+            ...window,
+            issues: {
+              [measure]: numerators.map((numerator) => ({ numerator, denominator: 16 })),
+            },
+          };
+        }
+        if (from >= beforeAfter.compared.from) return window;
+        const { work, open_ms, ...internal } = from === t0 + hour ? second : first;
+        return {
+          ...window,
+          ...internal,
+          total: { ...window.total, open_ms, parts: { ...window.total.parts, work } },
+        };
+      },
+      beforeAfter,
+      {
+        ...design,
+        calibration: [
+          {
+            measure,
+            form: "before_after",
+            hours: 4,
+            multiplier: 1,
+            false_alarm: { events: 1, total: 20 },
+            detection: { events: 10, total: 20 },
+            reason: null,
+          },
+        ],
+      }
+    );
+    expect(answer.selections[0].periods[1]).toMatchObject({
+      work_ms: second.work,
+      open_ms: second.open_ms,
+    });
+    expect(find(answer, measure)).toMatchObject({
+      spread,
+      spread_reason: null,
+      verdict: spread === 0 ? "not_verifiable" : "real",
+      reason: spread === 0 ? "The spread is 0." : null,
+      issue_difference: 0.625,
+      false_alarm_rate: 0.05,
+      detection_rate: 0.5,
+    });
+  });
+
   /**
    * The item route for two experiments whose answers differ: `exp-alpha-01` delivers 10 proofs in
    * each hour, every other experiment the proofs of `item`. Each read is logged in `calls`.
@@ -548,11 +713,18 @@ describe("readComparison", () => {
     expect(answer.method.smallest_open_hours).toEqual(noMinimum);
     const shares = answer.measures.filter((m) => !m.measure.startsWith("proofs_"));
     expect(shares).toHaveLength(24);
+    const reasons: Record<string, string> = {
+      "part_share:build_wait": "No build wait facts yet.",
+      "part_share:work": noCalibration,
+      "part_share:model_work": noCalibration,
+      "part_share:waiting": noCalibration,
+      "tool_share:bash": noCalibration,
+      "role_share:implementer": noCalibration,
+      "role_share:reviewer": noCalibration,
+    };
     for (const m of shares) {
       expect(m.verdict).toBe("not_verifiable");
-      expect(m.reason).toBe(
-        m.measure === "part_share:build_wait" ? "No build wait facts yet." : noCalibration
-      );
+      expect(m.reason).toBe(reasons[m.measure] ?? "The spread is 0.");
     }
     expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
       baseline: 0.625,
@@ -680,8 +852,10 @@ describe("readComparison", () => {
         compared: 20,
         spread: 0,
         verdict: "not_verifiable",
+        reason: "The spread is 0.",
+        detection_rate: null,
+        detection_rate_reason: "The detection rate has not been measured.",
       });
-      expect(rate.reason).toBe(proofDetection);
     });
 
     for (const [first, second] of [
@@ -1246,7 +1420,7 @@ describe("readComparison", () => {
         }
       );
     const fewer = (name: string, proofs: number) =>
-      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`;
+      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form.`;
     const starts = { baseline: t0, compared: t0 + 8 * hour };
     const shortRead = (short: "baseline" | "compared") =>
       `The model calls are read only through ${iso(starts[short] + 2 * hour)}: ${calls}.`;
@@ -1439,9 +1613,10 @@ describe("readComparison", () => {
       met
     );
     for (const name of ["tool_share:bash", "tool_share:edit"]) {
-      expect(find(answer, name).verdict).toBe("not_verifiable");
-      expect(find(answer, name).spread_reason).toContain(reason);
-      expect(find(answer, name).reason).toBe(noCalibration);
+      const m = find(answer, name);
+      expect(m.verdict).toBe("not_verifiable");
+      expect(m.spread_reason).toContain(reason);
+      expect(m.reason).toBe(m.spread_reason);
     }
     expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
     // The answer shows that period's reason; the other periods' lists are complete.
@@ -1505,7 +1680,7 @@ describe("readComparison", () => {
           expect(m.verdict).toBe("not_verifiable");
           expect([m.baseline_reason, m.compared_reason]).toEqual([null, null]);
           expect(m.spread_reason).toContain(reason);
-          expect(m.reason).toBe(noCalibration);
+          expect(m.reason).toBe(m.spread_reason);
         }
         expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
       }
@@ -1857,9 +2032,10 @@ describe("readComparison", () => {
       met
     );
     for (const name of ["tool_share:bash", "tool_share:edit"]) {
-      expect(find(answer, name).verdict).toBe("not_verifiable");
-      expect(find(answer, name).spread_reason).toContain(reason);
-      expect(find(answer, name).reason).toBe(noCalibration);
+      const m = find(answer, name);
+      expect(m.verdict).toBe("not_verifiable");
+      expect(m.spread_reason).toContain(reason);
+      expect(m.reason).toBe(m.spread_reason);
     }
     expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
     const periods = answer.selections[0]?.periods ?? [];
@@ -2893,7 +3069,8 @@ describe("readComparison", () => {
             {
               baseline_reason: said,
               verdict: "not_verifiable",
-              reason: `The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`,
+              reason:
+                "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form.",
             },
           ]);
       });
@@ -4936,7 +5113,7 @@ describe("readComparison", () => {
         const m = find(answer, name);
         expect(m.verdict).toBe("not_verifiable");
         expect(m.spread_reason).toContain("SESSIONS-READ-FAILED");
-        expect(m.reason).toBe(noCalibration);
+        expect(m.reason).toBe(m.spread_reason);
       }
     });
 
