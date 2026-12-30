@@ -39,7 +39,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/roleframe",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_santhosh_tekuri_jsonschema_v6//kind",
         "@in_gopkg_yaml_v3//:yaml_v3",
