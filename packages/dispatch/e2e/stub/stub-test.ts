@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page, type Route } from "@playwright/test";
 
+import { keepTodaysConversation } from "../conversation-option";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import {
   type KnownMisses,
@@ -115,6 +116,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargetedHar,
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
+        await keepTodaysConversation(context, "alice");
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];

@@ -219,6 +219,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	if conversation {
 		err = conversationnodes.StoreRefusal(err)
 	}
+	var changed []model.Event
+	if err == nil && conversation {
+		changed, err = s.queueNodeStateChanged(ctx, tx, writer, key, target.end.Kind, target.end.Id, previous)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -227,6 +231,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(ctx, changed...)
 	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 

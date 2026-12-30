@@ -299,6 +299,7 @@
   --color-page-hair: #ddd8cf;
   --color-page-pane: #fafaf9;
   --color-page-mark: #efedea;
+  --color-page-selected: #f8f8f7;
   --color-page-guide: #e7e5e4;
   --color-page-bullet: #a8a29e;
   --color-page-question: #2563eb;
@@ -345,6 +346,7 @@
     --color-page-hair: #314158;
     --color-page-pane: #0f172b;
     --color-page-mark: #1d293d;
+    --color-page-selected: #0f172b;
     --color-page-guide: #1d293d;
     --color-page-bullet: #62748e;
     --color-page-question: #51a2ff;
