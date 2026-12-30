@@ -6,6 +6,7 @@ import {
   changed,
   follow,
   hostList,
+  knownMail,
   type ListAnswer,
   list,
   marks,
@@ -21,7 +22,7 @@ import {
   writeOf,
 } from "../../test/native/follows-bench";
 import { hexId } from "../../test/native/hex-id";
-import { change, type Follows, isHostAsked } from "../native/follows";
+import { change, type Follows, heartbeat, isHostAsked } from "../native/follows";
 import { wholeList } from "../native/list-answer";
 
 type Stay = bigint | undefined;
@@ -184,6 +185,28 @@ describe("rule 7: a saved list is compared only within its stay", () => {
       [marked]
     );
     expect(isHostAsked(answer(first, changed(inStay(8n, list(12)))))).toBe(true);
+  });
+
+  test("rule 10: the save of a removal ends a marked follow that comes after the topic was back and a list of another stay had lost it", () => {
+    const removal = knownMail({
+      log_id: "l1",
+      list_seq: 11n,
+      taken_off: new Map([["private_project", ["T"]]]),
+    });
+    let state = saved(answer(remembered(hostIn(undefined)), stored(list(10, ["T"]))));
+    state = heartbeat(change(state, [follow("x", "X")]), state, removal);
+    state = answer(state, changed(list(12, ["T"])));
+    state = answer(state, changed(inStay(7n, list(13))));
+    expect(state.news.map(({ news }) => [news.takenOff, news.takenOn])).toEqual([
+      [[{ topic: "T", reason: "private_project" }], []],
+      [[], [{ topic: "T", reason: "changed_elsewhere" }]],
+      [[], []],
+    ]);
+    const slow = saved(change(state, [marked]));
+    expect(slow.savedList).toMatchObject({ at: { cameBy: 7n }, topics: [] });
+    expect([...slow.changes.keys()]).toEqual(["X"]);
+    expect(nextList(slow, 0)?.add).toEqual(["X"]);
+    expect(nextList(change(saved(state), [marked]), 0)?.add).toEqual(["X", "T"]);
   });
 
   test("FO4.10: after the word that the follows are gone, each topic of the service's list is told, though the saved list is of another stay", () => {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { SessionList } from "@legion/contracts/envoy-native";
 import {
   answer,
+  asStored,
   changed,
   follow,
   forgotten,
@@ -349,6 +350,19 @@ describe("rule 10: a removal is told once", () => {
       const state = answer(waiting, changed(list(12, ["T", "X"])));
       expect(words(state).slice(words(waiting).length)).toEqual([]);
     }
+  });
+
+  test.each<{ when: string; settles: (state: Follows) => Follows; told: string[] }>([
+    { when: "still waits", settles: (state) => state, told: [OFF] },
+    { when: "has succeeded", settles: saved, told: [] },
+  ])("a list with the topic in added says nothing of a newer removal whose save $when", (run) => {
+    const { state: out, call } = send(change(following(), [follow("x", "X")]));
+    const older = { ...asStored(12, ["T", "X"]), added: ["T"] };
+    const next = takeAnswer(run.settles(tell(out, 13)), call, older, 0, () => 0);
+    expect(words(next)).toEqual(run.told);
+    expect(next.news.at(-1)?.news.list?.topics).toEqual(["X"]);
+    expect(goes(saved(next))).toEqual(["saved T"]);
+    expect(words(tell(saved(next), 13))).toEqual([]);
   });
 
   test("nor does it hide that another program ends the topic once more", () => {
