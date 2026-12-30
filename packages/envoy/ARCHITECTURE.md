@@ -913,6 +913,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
   Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
+  A token that names no person can still be judged by a person's hold: the operator's of its machine login, or that of the person whose enrolled key let a machine write under their session name.
+  The introspection carries that person inside the broker's process alone.
+  The sign-in asks the applied list for their hold and for nothing else, and the connection names them in a label of its own kind, `hold`: their projects, member kind and limits never judge the machine.
+  A machine's own service sees public projects alone, at the sign-in and in the cut, also where a private project names it.
 
 - The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.
   It asks through `projectaccess`, verifies with `accesswire`, applies with its `Store`, and has the cut of `cmd/cipherd` begin with the rows of what was lost.
@@ -930,14 +934,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener's word renews an existing legacy path even where that verdict refuses the token.
   Native admission stores its held authority only if that statement still sees the hash by which it was judged.
   A changed hash is judged again within the same admission budget and counted as a changed read, not a refused connection.
-  A dependent login uses only the database contact's remaining time, less the server margin, on the hub's request clock.
+  A dependent login uses only the database contact's remaining time, less the server margin of two seconds and cut to a whole second, on the hub's request clock.
   Each process keeps decoded bytes by hash, but every statement returns its own current record and contact.
   A restored database needs an answer to a question sent after restore before any stored source authority counts.
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
   Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
   Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.
   The label and the held list carry the kind by the list that let the login in, so a person whom that list limits is recorded as limited while the kept answer still says full.
-  A missing list still holds every project, while present rights decide which are lost; old-path project authority is excluded only with a positive path label.
+  A missing list still holds every project, while present rights decide which are lost.
+  A connection that holds no project authority at the hub is excluded only with a positive label: that of a legacy path, or the list label by which the login of a program too old for its native path says that it holds no list.
   Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
   The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
   For predicate and unlabelled matches, the closer advances the row's age on its own clock from before the read to answer arrival.

@@ -124,8 +124,18 @@ func (a applying) loseContact(t *testing.T) int64 {
 
 func TestALostContactAndAFirstListReachTheOldPathByThePersonAlone(t *testing.T) {
 	t.Parallel()
-	a := applyFixture(t, false)
-	limited := lossBody(t, accesswire.Private, []string{"limited@example.com"}, []string{"held@example.com"})
+	for name, state := range map[string]accesswire.ProjectState{"P-is-private": accesswire.Private, "every-project-is-public": accesswire.Public} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireWholeListCuts(t, state)
+		})
+	}
+}
+
+func requireWholeListCuts(t *testing.T, state accesswire.ProjectState) {
+	t.Helper()
+	a, private := applyFixture(t, false), state == accesswire.Private
+	limited := lossBody(t, state, []string{"limited@example.com"}, []string{"held@example.com"})
 	firstList := apply(t, a, 10, limited).Cuts[0]
 	native := func(person string, projects ...string) []string {
 		id := holdAuthority(t, a, "native-"+person, "person:"+person+"@example.com", projects, rights.MemberFull)
@@ -134,19 +144,38 @@ func TestALostContactAndAFirstListReachTheOldPathByThePersonAlone(t *testing.T) 
 	old := func(person string) []string {
 		return []string{cutLabel("person", person+"@example.com"), cutLabel("path", "known-legacy")}
 	}
+	onNative := func(person string, more ...string) []string {
+		return append([]string{cutLabel("person", person+"@example.com"), cutLabel("path", "native-path")}, more...)
+	}
+	holdsNone := cutLabel("list", people.NoList)
+	machine := []string{cutLabel("service", "example-fleet"), cutLabel("list", holdAuthority(t, a, "machine", "service:example-fleet", []string{"Q"}, rights.MemberUnknown))}
+	under := func(person string) []string {
+		return append(slices.Clone(machine), cutLabel("hold", person+"@example.com"))
+	}
 	connections := map[string]struct {
 		user                string
 		labels              []string
 		byList, byNoContact bool
 	}{
-		"P-kept":                    {"session/native-kept", native("kept", "P"), false, true},
-		"P-not-allowed":             {"session/native-lost", native("lost", "P"), true, true},
+		"P-kept":                    {"session/native-kept", native("kept", "P"), false, private},
+		"P-not-allowed":             {"session/native-lost", native("lost", "P"), private, private},
 		"public-Q-alone":            {"session/native-other", native("other", "Q"), false, false},
 		"limited":                   {"session/native-limited", native("limited"), true, true},
 		"unknown-list":              {"session/unknown", []string{cutLabel("person", "kept@example.com"), cutLabel("list", "unknown")}, true, true},
 		"old-path-of-a-full-member": {"session/old-path", old("other"), false, false},
 		"old-path-without-kind-loses-a-current-limit-as-full": {"session/old-path", old("limited"), true, true},
 		"old-path-limited-kind-keeps-its-membership":          {"session/old-path", append(old("limited"), cutLabel("member", "limited")), false, true},
+		"old-path-of-a-held-person":                           {"session/old-path", old("held"), true, true},
+		"old-program-on-native":                               {"session/old-program", onNative("other", holdsNone, cutLabel("member", "full")), false, false},
+		"old-program-on-native-of-an-outsider":                {"session/old-program", onNative("other", holdsNone, cutLabel("member", "limited")), false, true},
+		"old-program-on-native-of-a-limited-person":           {"session/old-program", onNative("limited", holdsNone, cutLabel("member", "full")), true, true},
+		"old-program-on-native-of-a-held-person":              {"session/old-program", onNative("held", holdsNone, cutLabel("member", "full")), true, true},
+		"native-without-a-word-of-its-list":                   {"session/old-program", onNative("other", cutLabel("member", "full")), true, true},
+		"machine-from-before-the-hold-label":                  {"session/machine", machine, false, false},
+		"machine-under-the-name-of-a-held-person":             {"session/machine", under("held"), true, true},
+		"machine-under-the-name-of-a-limited-person":          {"session/machine", under("limited"), false, false},
+		"machine-on-the-old-path-under-a-held-name":           {"session/old-path", []string{cutLabel("path", "known-legacy"), cutLabel("hold", "held@example.com")}, true, true},
+		"machine-on-the-old-path-under-a-limited-name":        {"session/old-path", []string{cutLabel("path", "known-legacy"), cutLabel("hold", "limited@example.com")}, false, false},
 	}
 	require := func(row people.Resolved, when string, want func(name string) bool) {
 		t.Helper()
