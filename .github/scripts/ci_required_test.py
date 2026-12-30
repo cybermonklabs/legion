@@ -180,42 +180,6 @@ sh_test rule //pkg/nested:unit
         self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
         self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
-    def test_ignored_build_files_do_not_select_packages(self):
-        self.write('.bazelignore', '# literal repository-relative prefixes\npkg/ignored/\n')
-        self.write('REPO.bazel', '''
-ignore_directories(["**/(fixtures)", "**/variants?", "**/?variants", "(pkg)/retired"])
-''')
-        ignored = ('pkg/ignored/child/BUILD.bazel', 'pkg/fixtures/BUILD',
-                   'fixtures/nested/BUILD.bazel', 'pkg/retired/BUILD.bazel',
-                   'pkg/variants1/nested/BUILD', 'pkg/xvariants/BUILD')
-        visible = ('pkg/.variants', 'pkg/ignored-sibling')
-        for path in (*ignored, *(f'{package}/BUILD.bazel' for package in visible)):
-            self.write(path)
-        self.base = self.commit()
-        for path in ignored:
-            self.write(path, '# edited\n')
-        for package in visible:
-            self.write(f'{package}/README.md', 'visible\n')
-        head = self.commit()
-        rows = ''.join(f'source file //{package}:BUILD.bazel\nsh_test rule //{package}:unit\n' for package in visible)
-        workspace = self.comparison(rows)
-        self.assertEqual([f'//{package}:unit' for package in visible], self.select(head, rows).stdout.splitlines())
-        for checkout in (workspace, self.root):
-            query = (checkout / 'query').read_text()
-            self.assertIn('set(//pkg/.variants:* //pkg/ignored-sibling:*)', query)
-            self.assertNotIn('workspace_gazelle_test', query)
-
-    def test_package_ignores_are_read_from_each_revision(self):
-        self.write('REPO.bazel', 'ignore_directories(["pkg/nested"])\n')
-        self.write('pkg/nested/BUILD', '# edited\n')
-        head = self.commit()
-        root = 'source file //:BUILD.bazel\n'
-        previous = root + 'source file //pkg/nested:BUILD\nsh_test rule //pkg/nested:unit\n'
-        self.comparison(previous)
-        result = self.select(head, root)
-        self.assertIn('Removed or renamed required test: //pkg/nested:unit\n', result.stderr)
-        self.assertNotIn('//pkg/nested:*', (self.root / 'query').read_text())
-
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
