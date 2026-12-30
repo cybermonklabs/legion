@@ -1364,6 +1364,18 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
+  const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
+  const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
+  try {
+    expect(lineChips()).toEqual([]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a typed Inbox query keeps its room as filter chips move into more", () => {
   const query = "a long search query";
   const restore = layOutLine(
