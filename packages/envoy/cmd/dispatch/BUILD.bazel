@@ -631,6 +631,19 @@ _DISPATCH_TEST_PARTS = [
         rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
+        cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
+        rule = dict(
+            name = "dispatch_merge_bot_runtime_anchors_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = ["//packages/envoy:go_tree"],
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchNamesAMissingStreamAgainEachMinute"],
         rule = dict(
             name = "dispatch_missing_stream_line_test",
@@ -646,6 +659,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
             "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+            "TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue",
         ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
@@ -941,6 +955,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/githubreads/githubreadstest",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -964,7 +979,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
-        "//packages/envoy/internal/dispatch/openapifiles",
+        "//packages/envoy/internal/dispatch/openapifiles/openapifilestest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -992,6 +1007,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
@@ -1032,6 +1048,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
@@ -1214,7 +1231,7 @@ _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
 _MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
 
 # keep
-_MEMORY_WRITE_LIMITS = [
+_MEMORY_WRITE_LIMITS_ASKS = [
     "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
     "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
 ]
@@ -1262,7 +1279,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values() + _MEMORY_COLD_EDIT_PARTS.values()),
+        anchored(_FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS_ASKS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values() + _MEMORY_COLD_EDIT_PARTS.values()),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     data = _DISPATCH_TEST_DATA + [":dispatch_memory_selectors"],
@@ -1296,7 +1313,29 @@ go_tagged_test(
     for name, cases in [
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
-        ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
+    ]
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:4000",
+        ],
+    )
+    for name, cases in [
+        ("dispatch_memory_write_limits_asks_test", _MEMORY_WRITE_LIMITS_ASKS),
     ]
 ]
 
@@ -1455,6 +1494,25 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     gotags = _BASEBUILD_GOTAGS,
+)
+
+# keep
+go_test_part(
+    name = "history_reader_qualification_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    env_inherit = [],
+    gotags = ["basebuild"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
