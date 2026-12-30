@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +31,29 @@ func TestStepRecordsReadLive(t *testing.T) {
 	}
 	t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
 	composedReviewPassSecond(t, "step-records-read-by-issue", true, true, (*composedOutside).readStepsByIssue)
+}
+
+// stepReaderGitHub answers the GitHub reads of the step-record read's daemon that the shared
+// stand-in does not serve: the rate reading's list of the installation's repositories, and the
+// workflow files of the CI results lane, which the fixture repositories do not have.
+func stepReaderGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if req.Method != http.MethodGet {
+		return false
+	}
+	switch req.URL.Path {
+	case "/installation/repositories":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"total_count": 1, "repositories": []map[string]string{{"full_name": composedSourceRepo}},
+		})
+		return true
+	case "/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+		"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+		"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+		"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml":
+		http.NotFound(w, req)
+		return true
+	}
+	return false
 }
 
 const stepRecordsReaderSession = "ses_step_records_reader"
