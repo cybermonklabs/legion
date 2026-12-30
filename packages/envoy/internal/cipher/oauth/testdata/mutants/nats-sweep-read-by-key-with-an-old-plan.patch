@@ -1,0 +1,15 @@
+# nats-sweep-read-by-key-with-an-old-plan: the read of a token or of a person reads the whole table by a plan that was kept while the table was small.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/0
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/1
+# must fail: TestAReadByKeyFindsItsRowAfterTheTableFilled/300
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -192,7 +192,6 @@
+ func ReadByKey(ctx context.Context, db Querier, sql, key string, into ...any) error {
+ 	var both pgx.Batch
+ 	var missing error
+-	both.Queue(findByKeys)
+ 	both.Queue(sql, key).QueryRow(func(row pgx.Row) error {
+ 		err := row.Scan(into...)
+ 		if errors.Is(err, pgx.ErrNoRows) {
