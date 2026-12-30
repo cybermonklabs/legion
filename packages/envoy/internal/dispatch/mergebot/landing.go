@@ -205,8 +205,8 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 
 func (b *Bot) noteMissingTrailers(s Staging, layers []MergeLayer, commits []Commit) {
 	for i, layer := range layers {
-		want := landMessage(s, Member{Number: layer.Number, Head: layer.Head})
-		if want != "" && strings.HasSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+want) {
+		message := strings.TrimSuffix(strings.TrimRight(commits[i].Message, "\n"), "\n"+releaseLaneTrailer)
+		if lastRun(s) != 0 && strings.HasSuffix(message, "\n"+landMessage(s, Member{Number: layer.Number, Head: layer.Head}, false)) {
 			continue
 		}
 		b.log().Info("dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer",
@@ -400,9 +400,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt, workflows)
 	}
-	message := landMessage(l.s, top)
-	if message == "" {
-		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
+	message := landMessage(l.s, top, urgentRelease(prs[top.Number]))
+	if lastRun(l.s) == 0 {
+		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, message, workflows)
@@ -428,12 +428,25 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	return true, commit, nil
 }
 
-func landMessage(s Staging, m Member) string {
-	run := lastRun(s)
-	if run == 0 {
-		return ""
+const (
+	releaseLaneLabel   = "urgent-release"
+	releaseLaneTrailer = "Release-Lane: urgent"
+)
+
+func urgentRelease(pr mergewindow.PullRequest) bool {
+	return slices.ContainsFunc(pr.Labels, func(label string) bool { return strings.EqualFold(label, releaseLaneLabel) })
+}
+
+func landMessage(s Staging, m Member, urgent bool) string {
+	var lines []string
+	if run := lastRun(s); run != 0 {
+		lines = append(lines, fmt.Sprintf("Train-Run: %d", run))
 	}
-	return fmt.Sprintf("Train-Run: %d\nTrain-Member: #%d %s", run, m.Number, m.Head)
+	lines = append(lines, fmt.Sprintf("Train-Member: #%d %s", m.Number, m.Head))
+	if urgent {
+		lines = append(lines, releaseLaneTrailer)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func lastRun(s Staging) int64 {
