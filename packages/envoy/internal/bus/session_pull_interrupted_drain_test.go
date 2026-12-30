@@ -26,7 +26,7 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 		}
 		flushed <- end
 	})
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 
 	pull.mu.Lock()
 	defer pull.mu.Unlock()
