@@ -11,8 +11,8 @@ import {
   useState,
 } from "react";
 
-import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { artifactQueryOptions, issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -178,7 +178,7 @@ export interface DocumentAtBlock {
   readonly retry: () => void;
   readonly retrying: boolean;
   readonly skipToBlock: () => void;
-  readonly user: AuthenticatedUser | undefined;
+  readonly user: SignedInUser | undefined;
 }
 
 function useDocumentAtBlock({
@@ -352,7 +352,7 @@ function PaneDocument({
   document: DocumentAtBlock;
   hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   return (
     <ProofDocument
