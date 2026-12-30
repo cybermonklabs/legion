@@ -124,7 +124,7 @@ async function expectQuestion(
 }
 
 // SLOW(>=2s): nineteen seeded issues, two issue pages, the board with two whole-card drags and the
-test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks", async ({
+for (const turn of [0, 1, 2]) test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks" + ` PROBE ${turn}`, async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -337,8 +337,16 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     await straySelect.check();
     await pickFromList(epicPick, closing.title);
     await patchIssue(closing.key, { parent: roadmap.key });
+    const closingRow = page.getByRole("checkbox", { name: `Select ${closing.key}`, exact: true });
+    await expect(closingRow, "the page has the epic's new parent").toBeVisible();
+    await page.waitForTimeout(1_000);
+    await page.route(/\/issues(\?|$)/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      await route.continue();
+    });
     await patchIssue(closing.key, { status: "done" });
     await patchIssue(roadmap.key, { status: "done" });
+    await expect(closingRow, "the page has the epic's close").toHaveCount(0);
     await epicPick.click();
     await expect(page.getByRole("option", { name: closing.title })).toHaveCount(0);
     await page.keyboard.press("Escape");
