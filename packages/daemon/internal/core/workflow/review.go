@@ -142,7 +142,10 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		pr := s.PullRequest
 		own = &pr
 	}
-	r := pullRound(at, row, row.Decision, own, true)
+	r := pullRound(at, row, row.Decision, own, true, own != nil && carriesApproval(t, *own, row.Decision.Head))
+	if r.outcome == roundStuck && r.cause == stuckApprovedOtherCode && ownApprovalForwardDue(s, t, row) {
+		r = round{}
+	}
 	if r.outcome == roundRejected || !worksLinks(t) {
 		return r
 	}
@@ -151,7 +154,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
-		o := pullRound(at, row, other.Decision, &other, false)
+		o := pullRound(at, row, other.Decision, &other, false, false)
 		o.other = i + 1
 		switch {
 		case o.outcome == roundRejected:
@@ -172,7 +175,10 @@ func worksLinks(t Task) bool {
 	return t.ID == "" || slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
 }
 
-func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
+// pullRound reads one pull request's part of a review round. carried says that Dispatch answered
+// that the pull request's head adds only merges of its base to the approved commit (carriesApproval),
+// so the approval stands at the head as one given there does.
+func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own, carried bool) round {
 	completed := row.Commit != "" || row.Record != ""
 	if d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
@@ -180,8 +186,9 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 	if pr == nil {
 		return round{}
 	}
+	stands := approvalStands(*pr, d.Head) || carried && d.Head != "" && !codeOnItsWay(*pr)
 	switch {
-	case d.State == DecisionApproved && approvalStands(*pr, d.Head):
+	case d.State == DecisionApproved && stands:
 		if d.Person {
 			if !completed {
 				return round{}
@@ -196,7 +203,7 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 		case PullRequestMerged:
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr) {
+		if !roundWaitsOnMergeState(d, *pr, stands) {
 			return round{outcome: roundApproved}
 		}
 		outcome := mergeOutcomeOf(*pr, at)
@@ -233,9 +240,24 @@ func conflictRound(pr PullRequest) bool {
 	return pr.ConflictingHead != "" && pr.ConflictingHead == pr.Head
 }
 
-func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, d.Head) &&
+func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, stands bool) bool {
+	return pr.State == PullRequestOpen && d.State == DecisionApproved && stands &&
 		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
+}
+
+// carriesApproval says that Dispatch answered that pr, the task's own pull request, gained only merges
+// of its base since reviewed: the read that carriedTo takes for a pass.
+func carriesApproval(t Task, pr PullRequest, reviewed string) bool {
+	return reviewed != "" && reviewed != pr.Head && pr.Head == t.PullHead && carriedTo(t, reviewed)
+}
+
+// ownApprovalForwardDue says that the reviewer approved a commit other than the head of the task's own
+// pull request, no push is on its way, and no decided answer of Dispatch names that pair yet: the
+// round waits for the read (readForward) before it counts the approval or is told stuck.
+func ownApprovalForwardDue(s State, t Task, row Row) bool {
+	d, pr := row.Decision, s.PullRequest
+	return d.State == DecisionApproved && !d.Person && d.Head != "" && pr.State == PullRequestOpen &&
+		pr.Head == t.PullHead && !codeOnItsWay(pr) && forwardDue(t, d.Head)
 }
 
 func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
@@ -278,6 +300,9 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
+	if standing(t) == Reviewing && ownApprovalForwardDue(st.s, t, row) {
+		st.readForward(t, row.Decision.Head)
+	}
 	switch r.outcome {
 	case roundRejected:
 		if !st.rejectedAttestation(t, row) {

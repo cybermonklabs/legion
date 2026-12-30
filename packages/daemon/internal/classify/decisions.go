@@ -762,8 +762,45 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 	return onPath
 }
 
+// ApprovalStands says that an approval of reviewed counts at pr's head: reviewed is the head, or
+// Dispatch answered that the head adds only merges of pr's base to reviewed (ForwardCarries).
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+	return reviewed != "" && (reviewed == pr.HeadSHA || ForwardCarries(pr, reviewed)) && !CodeOnItsWay(pr)
+}
+
+// ForwardCarries says that pr's stored forward-merge answer, read from reviewed to pr's present head
+// on pr's present base, decides that the head adds only merges of the base: the read the core's
+// carriedTo takes for a pass.
+func ForwardCarries(pr record.PullRequest, reviewed string) bool {
+	read := pr.ForwardRead
+	if read == nil || read.Answer == nil || reviewed == "" || reviewed == pr.HeadSHA ||
+		read.From != reviewed || read.Head != pr.HeadSHA || read.BaseBranch != pr.Base {
+		return false
+	}
+	carries, decided := read.Answer.Carries()
+	return carries && decided
+}
+
+// ForwardDue says that an approval of reviewed waits for Dispatch's answer whether pr's head adds only
+// merges of its base to reviewed: pr is an open pull request of a task on a base, reviewed is not its
+// head, no push is on its way, and no answer names that pair on that base yet. An answer that decides
+// nothing ends the wait too, so the approval stays set aside as one of other code (it fails closed).
+func ForwardDue(pr record.PullRequest, reviewed string) bool {
+	if reviewed == "" || reviewed == pr.HeadSHA || pr.State != record.PullRequestOpen || pr.Base == "" || pr.Task == "" ||
+		CodeOnItsWay(pr) {
+		return false
+	}
+	read := pr.ForwardRead
+	return read == nil || read.Answer == nil || read.From != reviewed || read.Head != pr.HeadSHA || read.BaseBranch != pr.Base
+}
+
+// ForwardPending says that a read of Dispatch's answer whether pr's head adds only merges of its base to
+// reviewed was asked and is not answered yet: the review round waits for it before it counts or sets
+// aside an approval of reviewed.
+func ForwardPending(pr record.PullRequest, reviewed string) bool {
+	read := pr.ForwardRead
+	return ForwardDue(pr, reviewed) && read != nil && read.Answer == nil && read.From == reviewed &&
+		read.Head == pr.HeadSHA && read.BaseBranch == pr.Base
 }
 
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {

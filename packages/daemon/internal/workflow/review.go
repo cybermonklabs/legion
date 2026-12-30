@@ -1022,6 +1022,7 @@ const (
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 	byReopen           = "the pull request's reopen"
+	byForward          = "Dispatch's answer whether the head only merges the base"
 )
 
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
@@ -1181,6 +1182,8 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		return round{}
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: e.undecidedReason(row, *pr)}
+	case own && !row.Decision.Person && classify.ApprovalSetAside(*pr, row.Decision.Head) && classify.ForwardPending(*pr, row.Decision.Head):
+		return round{}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
 			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s",
@@ -1298,6 +1301,16 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
+	if s.roundAt() == phase.Reviewing && pulls.own != nil && row.Decision != nil && row.Decision.State == "approved" &&
+		!row.Decision.Person && classify.ForwardDue(*pulls.own, row.Decision.Head) {
+		asked, err := e.readApprovalForward(ctx, tx, s, row.Decision.Head, *pulls.own)
+		if err != nil {
+			return false, err
+		}
+		if asked != nil {
+			pulls.own = asked
+		}
+	}
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {

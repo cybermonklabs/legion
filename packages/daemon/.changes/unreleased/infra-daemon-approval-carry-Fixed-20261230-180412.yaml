@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The review app’s approval of an earlier head counts at the pull request’s head where Dispatch answers that the head adds only merges of its base, a merge that resolved a conflict included. Until that answer comes, the review round asks for it and tells no one that it is stuck. A no, an answer that decides nothing, or a push on its way leaves the round stuck on an approval of other code as before. A person’s approval is asked about in no round.'
+time: 2026-12-30T18:04:12Z
+custom:
+    Issue: INFRA-5373
