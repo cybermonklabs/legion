@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tag } from "./host-records-claude-handled";
+import { takesPromptsInATurn } from "./host-records-claude-version";
 import type { Host } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
 import {
@@ -28,6 +29,8 @@ const ORDERS = [
 ] as const;
 const IN_THE_TURN_MS = 5_000;
 const LATER_MS = 45_000;
+/** Longer than the 60 s after which Envoy sends an unanswered message again. */
+const COMES_AGAIN_MS = 75_000;
 const WAIT_MS = 120_000;
 const CARD = /^envoy:$/m;
 const CARD_ATTEMPT = /^ *attempt: (\d+)$/m;
@@ -40,18 +43,24 @@ const DID_NOT_RUN =
 const IN_THE_BRIDGE = /Envoy delivery (\S+) (?:waits for the next step|takes the place of)\b/;
 const BRIDGE_STOP = /\bstop \S+ (?:of turn|joins stop|waits for)\b/;
 const THIS_ATTEMPT = /\bthis attempt\b/i;
+const NAMED_LINE = /\d\d:\d\d:\d\dZ "/g;
 /** The plugin's label over a person's message that it quotes in a prompt of its own. */
 const QUOTED = /^\[[0-9a-z]+\] Dispatch message ([^\s,]+)(?:, attempt (\d+))?, the person's own words:$/m;
 
-type Order = (typeof ORDERS)[number];
+type Mode = (typeof ORDERS)[number][number];
+/** The mode of each attempt before the Stop, and whether the host starts again before the Retry after it. */
+interface Variant {
+  readonly modes: readonly Mode[];
+  readonly isRestarted: boolean;
+}
 type Log = (row: Json) => void;
 
-/** One message that a person sent, and sent again in the other mode as attempt 2. */
+/** One message that a person sent, and each mode in which it was sent before the Stop. */
 interface Sent {
   readonly words: string;
   readonly fresh: string;
   readonly id: string;
-  readonly modes: Order;
+  readonly modes: readonly Mode[];
   readonly at: number;
   readonly requestsFrom: number;
 }
@@ -79,8 +88,8 @@ interface SeenRequest {
   readonly pieces: readonly Piece[];
   readonly notices: readonly string[];
   readonly holdsFreshPrompt: boolean;
-  /** One text holds the words together with the prompt that the driver typed later. */
-  readonly isMixed: boolean;
+  /** The words where one text holds them together with the prompt that the driver typed later. */
+  readonly mixed: readonly Piece[];
   readonly texts: readonly string[];
 }
 interface Observation {
@@ -107,6 +116,8 @@ interface Judgement {
   readonly accounts: readonly Json[];
   readonly notes: readonly string[];
   readonly failures: readonly string[];
+  /** The agent has nothing of the message that it can act on, so a Retry after the Stop has to show. */
+  readonly isRetryOwed: boolean;
 }
 
 const CANNOT_TELL = "The driver cannot tell, which is no verdict on the product: ";
@@ -270,9 +281,9 @@ async function observe(
                 .flatMap((each) => piecesOf(each, words, id, eventIds)),
               notices: texts.flatMap(noticesIn),
               holdsFreshPrompt,
-              isMixed: texts.some(
-                (each) => each.includes(fresh) && piecesOf(each, words, id, eventIds).length > 0
-              ),
+              mixed: texts
+                .filter((each) => each.includes(fresh))
+                .flatMap((each) => piecesOf(each, words, id, eventIds)),
               texts,
             },
           ];
@@ -359,12 +370,16 @@ function tells(words: unknown): "nothing" | "not-known" | "not-run" | "other" {
   return DID_NOT_RUN.test(words) ? "not-run" : "other";
 }
 
-/** `isLatest` says that `last` is the look after the fresh prompt. Without that look nothing counts as lost. */
+/**
+ * `isSettled` says that `last` is the look after a whole fresh turn. Without that look nothing counts as lost.
+ * `isWrittenInATurn` says that this Claude Code gets a person's message as a line while a turn runs.
+ */
 function judge(
   sent: Sent,
   before: Observation,
   last: Observation,
-  isLatest: boolean,
+  isSettled: boolean,
+  isWrittenInATurn: boolean,
   stop?: Json
 ): Judgement {
   const notes: string[] = [];
@@ -372,16 +387,30 @@ function judge(
   const unclear = (what: string): void => {
     failures.push(`${CANNOT_TELL}${what}`);
   };
-  const isSettled = isLatest && last.requests.some(({ holdsFreshPrompt }) => holdsFreshPrompt);
-  const hasUnplacedWords =
-    last.rows.some(({ attempt, holdsFreshPrompt }) => attempt === undefined || holdsFreshPrompt) ||
-    last.requests.some(({ isMixed }) => isMixed);
-  const lost = (what: string): void => {
-    if (!isSettled) unclear(`${what}, and the session was not seen after a fresh prompt`);
-    else if (hasUnplacedWords) unclear(`${what}, and the session holds words of the message that it cannot place`);
+  const accepted = last.deliveries.filter(({ accepted_at: at }) => at != null);
+  // Dispatch accepts a message once, and each other attempt comes as a card. So with one accepted attempt the
+  // person's own words are that attempt's, unless they stand in a withdrawal notice of an unknown form.
+  const isAcceptedSure = accepted.length === 1 && last.oddNotices.length === 0;
+  /** Words that share a text with the fresh prompt, or that name no attempt, can be the ones that seem lost. */
+  const hasUnplacedWords = (attempt?: number): boolean => {
+    const canBe = (named: number | undefined): boolean =>
+      attempt === undefined || named === undefined || named === attempt;
+    const ofOwnWords = isAcceptedSure ? (accepted[0]!.attempt as number) : undefined;
+    return (
+      last.rows.some(
+        (row) => (row.attempt === undefined || row.holdsFreshPrompt) && canBe(row.attempt)
+      ) ||
+      last.requests.some(({ mixed }) =>
+        mixed.some(({ attempt: named, times }) => canBe(times > 1 ? undefined : (named ?? ofOwnWords)))
+      )
+    );
+  };
+  const lost = (what: string, attempt?: number): void => {
+    if (!isSettled) unclear(`${what}, and the session was not seen after a whole fresh turn`);
+    else if (hasUnplacedWords(attempt))
+      unclear(`${what}, and the session holds words of the message that it cannot place`);
     else failures.push(what);
   };
-  const accepted = last.deliveries.filter(({ accepted_at: at }) => at != null);
 
   for (const each of last.oddNotices)
     unclear(`a withdrawal notice has a form that it does not know: ${each}`);
@@ -400,9 +429,6 @@ function judge(
     )
   );
   if (own.size === 0 && accepted.length === 1) own.add(accepted[0]!.attempt);
-  // Dispatch accepts a message once, and each other attempt comes as a card. So with one accepted attempt the
-  // person's own words are that attempt's, unless they stand in a withdrawal notice of an unknown form.
-  const isAcceptedSure = accepted.length === 1 && last.oddNotices.length === 0;
   const isOwnSure = own.size === 1 && (isAcceptedSure || accepted.length !== 1);
   const read = new Set<number>();
   /** The attempts that a card or a label in a request names, or that only one person row can be. */
@@ -503,20 +529,24 @@ function judge(
       unclear(`${name} has no outcome, and Claude Code or the bridge still has it`);
     if (account === "none" && !isStillHeld)
       lost(
-        `${name} is lost: no row, no model request, nothing in Dispatch and no completion in the host's record${last.openRecords.includes(attempt) ? ", which still holds it as open" : ""}`
-      );
-    if (account === "only the host's record")
-      notes.push(
-        `${name}: Dispatch tells the person nothing (state ${delivery?.state}), and only the host's record has an outcome: ${outcomes.map(({ kind }) => kind).join(", ")}`
+        `${name} is lost: no row, no model request, nothing in Dispatch and no completion in the host's record${last.openRecords.includes(attempt) ? ", which still holds it as open" : ""}`,
+        attempt
       );
     if (standing.length > 0 && !before.rows.some(isOf)) notes.push(`${name}: shows only after the Stop`);
     if (standing.length > 1) notes.push(`${name}: shows in ${standing.length} rows`);
     if (rows.length > standing.length)
-      notes.push(`${name}: ${rows.length - standing.length} rows are outside the newest conversation`);
+      notes.push(
+        `${name}: ${rows.length - standing.length} rows are outside the newest conversation or hold the fresh prompt`
+      );
     if (isWithdrawn && isNotKnown)
       notes.push(`${name}: Dispatch says both that it was taken back and that its outcome is not known`);
-    if (rows.length === 0 && !read.has(attempt) && outcomes.some(({ kind }) => kind === "conversation"))
-      lost(`${name} is lost: the host's record says that it shows, and no row and no model request has it`);
+    if (account === "only the host's record")
+      lost(
+        outcomes.some(({ kind }) => kind === "conversation")
+          ? `${name} is lost: the host's record says that it shows, and no row of the conversation and no model request has it`
+          : `${name} ended, and the person is told nothing (state ${delivery?.state}): only the host's record says how, ${outcomes.map(({ kind }) => kind).join(", ")}`,
+        attempt
+      );
     return {
       attempt,
       mode,
@@ -549,7 +579,10 @@ function judge(
     if (had.length === 0) continue;
     if (isOfAttempt && attempt === undefined)
       unclear(`${text}, and the agent has words of the message (${seenIn(had)})`);
-    else if (isOfAttempt && !had.some((each) => each.isSurelyHad))
+    else if (
+      (isOfAttempt || last.oddNotices.length > 0) &&
+      !had.some((each) => each.isSurelyHad)
+    )
       unclear(`${text}, and only a guess says that the words are of that attempt (${seenIn(had)})`);
     else {
       contradicted.add(text);
@@ -560,8 +593,8 @@ function judge(
     failures.push(
       `The person is told "not run" of words that the agent has: ${[...contradicted].join("; ")}; ${seenIn([...against])} (${hasNotice ? "a withdrawal notice that names the words is there too" : "no withdrawal notice names the words"})`
     );
-  for (const { index, isMixed } of last.requests)
-    if (isMixed && denials.length > 0 && contradicted.size === 0)
+  for (const { index, mixed } of last.requests)
+    if (mixed.length > 0 && denials.length > 0 && contradicted.size === 0)
       unclear(`model request ${index} holds the words in one text with the prompt that the driver typed later`);
   if (
     unmapped.length === 0 &&
@@ -571,22 +604,69 @@ function judge(
     )
   )
     lost("The message is lost: the agent has no attempt, and Dispatch tells of none");
+  const wasCarried = before.requests.some(({ pieces }) => pieces.length > 0);
+  const stood = accounts.filter(({ attempt }) =>
+    before.rows.some((row) => row.attempt === attempt && row.isInConversation)
+  );
+  // Claude Code has a line that stands, and nothing confirmed that it did not run, also where a notice names it.
+  for (const { attempt, mode, dispatch, reply } of wasCarried ? [] : stood) {
+    const told = [tells(dispatch?.error), tells(reply?.body)];
+    if (told.includes("not-known")) continue;
+    const what = `attempt ${attempt} (${mode}): its line stood at the Stop, and the person is not told that its outcome is not known (state ${dispatch?.state}, error ${JSON.stringify(dispatch?.error ?? null)})`;
+    if (unmapped.length > 0) unclear(`${what}, but a reply names no attempt`);
+    else failures.push(what);
+  }
+  const namedLines = Math.max(
+    0,
+    ...last.notices.map((each) => [...each.matchAll(NAMED_LINE)].length)
+  );
+  if (stood.length > 0) notes.push(`${stood.length} lines stood at the Stop, and notices name ${namedLines}`);
+  const had = hadBy();
+  // The agent waits for a Retry of a line that a notice names. It can act on any other line, so there a Retry repeats it.
+  const isRetryOwed =
+    !wasCarried &&
+    (had.length === 0 ||
+      (isWrittenInATurn &&
+        stood.length > 0 &&
+        namedLines >= stood.length &&
+        had.every((each) => stood.includes(each))));
+  if (isWrittenInATurn && !wasCarried && stood.length > 0 && namedLines === 0)
+    unclear("no notice names the line that stood at the Stop, and it does not know whether Claude Code refused one");
+  if (isWrittenInATurn && !wasCarried && namedLines > 0 && namedLines < stood.length)
+    failures.push(
+      `The withdrawal notice names ${namedLines} of the ${stood.length} lines that stood at the Stop, so the agent can act on another`
+    );
+  if (wasCarried) unclear("a request held the message before the Stop, so the Stop met no waiting line");
   if (stop !== undefined && stop.outcome !== "stopped")
     unclear(`the Stop did not stop the held turn: ${JSON.stringify(stop)}`);
-  return { accounts, notes, failures };
+  return { accounts, notes, failures, isRetryOwed };
 }
 
-async function stoppedAfterTheRetry(
+/** How often one model request holds the words, of one attempt or of all. Each request repeats the conversation. */
+function timesRead(seen: Observation, attempt?: number): number {
+  return Math.max(
+    0,
+    ...seen.requests.map(({ pieces, mixed }) =>
+      [...pieces, ...mixed]
+        .filter((piece) => attempt === undefined || piece.attempt === attempt)
+        .reduce((sum, { times }) => sum + times, 0)
+    )
+  );
+}
+
+async function stoppedAndRetried(
   scenarios: Scenarios,
   dir: string,
   isAtTerminal: boolean,
-  modes: Order
+  { modes, isRestarted }: Variant
 ): Promise<readonly string[]> {
   const { model, relay } = scenarios;
-  const [first, other] = modes;
-  const order = `${first}-then-${other}`;
+  const first = modes[0]!;
+  const other = modes[1];
+  const order = `${modes.join("-then-")}${isRestarted ? "-and-a-restart" : ""}`;
   const transport = isAtTerminal ? "terminal" : "bridge";
   const claude = scenarios.rig.claudeVersion;
+  const isWrittenInATurn = isAtTerminal && !takesPromptsInATurn(claude);
   const host = scenarios.host(join(dir, order), isAtTerminal);
   const log: Log = (row) =>
     record(join(dir, "retried-then-stopped.jsonl"), {
@@ -645,7 +725,7 @@ async function stoppedAfterTheRetry(
           })
         )
       );
-    await reached(1, first);
+    const firstFrame = await reached(1, first);
     await cut("the session's acceptance of attempt 1", () =>
       until(
         "Dispatch to give the session attempt 1",
@@ -659,19 +739,28 @@ async function stoppedAfterTheRetry(
       )
     );
     await Bun.sleep(IN_THE_TURN_MS);
-    await cut("a Retry as attempt 2", async () => {
-      const retry = await relay.retryPerson(id, other);
-      log({ phase: "retry", retry });
-      assert(
-        retry.duplicate !== true && retry.attempt === 2,
-        `Dispatch made no new attempt 2: ${JSON.stringify(retry)}`
-      );
-    });
-    await reached(2, other);
-    await Bun.sleep(IN_THE_TURN_MS);
+    if (other !== undefined) {
+      await cut("a Retry as attempt 2", async () => {
+        const retry = await relay.retryPerson(id, other);
+        log({ phase: "retry", retry });
+        assert(
+          retry.duplicate !== true && retry.attempt === 2,
+          `Dispatch made no new attempt 2: ${JSON.stringify(retry)}`
+        );
+      });
+      await reached(2, other);
+      await Bun.sleep(IN_THE_TURN_MS);
+    }
     const before = await cut("a look at the session before the Stop", () =>
       observe(scenarios, host, sent, "before-the-stop", log)
     );
+    if (other === undefined)
+      await cut("a line of the message that no request has carried", () =>
+        assert(
+          before.rows.some((row) => row.isInConversation) && timesRead(before) === 0,
+          `The conversation has ${before.rows.length} lines of the message, and requests hold it ${timesRead(before)} times`
+        )
+      );
     const { turnId } = turn.frame;
     await cut("the same held turn just before the Stop", () => {
       const now = latestTurn(scenarios, host);
@@ -702,38 +791,45 @@ async function stoppedAfterTheRetry(
       namesTheMessage: stop?.withdrawn?.includes(id) ?? null,
     });
     let last = before;
-    let isLatest = false;
-    const look = async (phase: string): Promise<void> => {
-      const seen = await tried(phase, () => observe(scenarios, host, sent, phase, log));
-      isLatest = seen !== undefined;
+    const look = async (phase: string, fresh = sent.fresh): Promise<boolean> => {
+      const seen = await tried(phase, () => observe(scenarios, host, { ...sent, fresh }, phase, log));
       last = seen ?? last;
       await tried(`${phase} capture`, () => host.capture(phase));
+      return seen !== undefined;
     };
-    await look("after-the-stop");
-    await Bun.sleep(LATER_MS);
-    await look("45-s-later");
-    await tried("The fresh prompt", async () => {
-      await host.prompt(sent.fresh);
+    const wholeTurn = async (fresh: string): Promise<true> => {
+      const from = Date.now();
+      await host.prompt(fresh);
       await until(
         "the model request of the fresh prompt",
         () =>
           model.requests
             .slice(requestsFrom)
-            .some(({ input }) => JSON.stringify(input.messages).includes(sent.fresh))
+            .some(({ input }) => JSON.stringify(input.messages).includes(fresh))
             ? true
             : undefined,
         WAIT_MS
       );
       await Bun.sleep(IN_THE_TURN_MS);
-      await until(
+      return until(
         "the end of the fresh turn",
-        () => (latestTurn(scenarios, host)?.frame.running === false ? true : undefined),
+        () => {
+          const now = latestTurn(scenarios, host);
+          return now !== undefined && now.at >= from && now.frame.running === false
+            ? true
+            : undefined;
+        },
         WAIT_MS
       );
-    });
-    await look("after-a-fresh-prompt");
+    };
+    await look("after-the-stop");
+    await Bun.sleep(LATER_MS);
+    await look("45-s-later");
+    const isFreshTurnOver = await tried("The fresh prompt", () => wholeTurn(sent.fresh));
+    const isLatest = await look("after-a-fresh-prompt");
 
-    const judgement = judge(sent, before, last, isLatest, stop);
+    const isCounted = isLatest && isFreshTurnOver === true;
+    const judgement = judge(sent, before, last, isCounted, isWrittenInATurn, stop);
     failures.push(...judgement.failures);
     findings = failures;
     try {
@@ -747,6 +843,66 @@ async function stoppedAfterTheRetry(
       );
     for (const note of judgement.notes)
       console.log(`retried-then-stopped ${transport} ${claude} ${order}: ${note}`);
+    if (isRestarted) {
+      const readBefore = timesRead(last);
+      const fresh = tag(`${order}-restarted`);
+      const isBack = await tried("The restart", async () => {
+        await host.kill();
+        await host.start(true);
+        await Bun.sleep(COMES_AGAIN_MS);
+        return wholeTurn(fresh);
+      });
+      const isSeen = await look("after-the-restart", fresh);
+      if (isBack === true && isSeen && timesRead(last) > readBefore)
+        failures.push(
+          `${isCounted ? "" : CANNOT_TELL}The stopped message came back by itself after a restart: a request holds it ${timesRead(last)} times, and ${readBefore} before`
+        );
+    }
+    const readBefore = timesRead(last);
+    const again = modes.length + 1;
+    const lastMode = modes.includes("aside") ? first : "aside";
+    const fresh = tag(`${order}-retried`);
+    const isRetried = await tried(`The Retry as attempt ${again}`, async () => {
+      const retry = await relay.retryPerson(id, lastMode);
+      log({ phase: "retry-after-the-stop", retry });
+      assert(
+        retry.attempt === again,
+        `Dispatch made no new attempt ${again}: ${JSON.stringify(retry)}`
+      );
+      if (retry.duplicate === true) {
+        // The stream drops a Retry in a mode that was used before. So the host gets its frame here, as if it had a key of its own.
+        const envelope = JSON.parse(relay.laterAttempt(firstFrame.data, again)) as Json;
+        await relay.deliverDirectly(
+          host.id,
+          JSON.stringify({
+            ...envelope,
+            dedupe_key: `${envelope.dedupe_key}:${again}`,
+            issued_at: Date.now(),
+          })
+        );
+      }
+      await until(`the frame of attempt ${again}`, () =>
+        framesOf(relay, host, sent).find((frame) => sentAs(frame).attempt === again)
+      );
+      await Bun.sleep(LATER_MS);
+      return wholeTurn(fresh);
+    });
+    const isSeen = await look("after-the-retry", fresh);
+    if (isRetried === true && isSeen) {
+      const read = timesRead(last, again);
+      const rows = last.rows.filter((row) => row.attempt === again && row.isInConversation);
+      const lines = rows.length;
+      const told = last.deliveries.find((each) => each.attempt === again);
+      const what = `The Retry after the Stop (attempt ${again}): ${lines} lines (${rows.map(({ form }) => form).join(", ")}), ${read} times in one request, state ${told?.state}, error ${JSON.stringify(told?.error ?? null)}`;
+      console.log(`retried-then-stopped ${transport} ${claude} ${order}: ${what}`);
+      if (read > 1 || lines > 1) failures.push(`${what}. It shows more than once`);
+      else if (read === 0 && timesRead(last) > readBefore)
+        failures.push(`${CANNOT_TELL}${what}, and a request holds new words of an unnamed attempt`);
+      else if (timesRead(last) > readBefore + read)
+        failures.push(`${isCounted ? "" : CANNOT_TELL}${what}. An earlier attempt came back beside it`);
+      else if (read === 0 && judgement.isRetryOwed)
+        failures.push(`${what}. It does not show, and the agent has nothing of the message that it can act on`);
+    }
     hasFailed = failures.length > 0;
   } finally {
     for (const marker of [...model.held.keys()]) if (!others.has(marker)) model.release(marker);
@@ -762,24 +918,17 @@ async function stoppedAfterTheRetry(
   );
 }
 
-/**
- * The agent works, a person sends a message and sends it again in the other mode, and then presses Stop.
- * Each order runs in a session of its own. It records who shows each attempt before the Stop and what became of it,
- * and fails only where the person is told "not run" of words that the agent has, or where an attempt is lost.
- * A sentence about "this attempt" speaks of that attempt alone, and any other of the whole message. It refuses where it cannot tell.
- */
-export async function claudeRetriedThenStopped(
+async function eachIn(
   scenarios: Scenarios,
   dir: string,
-  isAtTerminal: boolean
+  isAtTerminal: boolean,
+  variants: readonly Variant[]
 ): Promise<void> {
-  if (scenarios.selection.host !== "claude" || scenarios.selection.placement !== "local")
-    throw new Refusal("stop/retried-then-stopped on Claude Code runs only on local hosts");
   const failures: string[] = [];
   const refusals: string[] = [];
-  for (const modes of ORDERS)
+  for (const variant of variants)
     try {
-      for (const each of await stoppedAfterTheRetry(scenarios, dir, isAtTerminal, modes))
+      for (const each of await stoppedAndRetried(scenarios, dir, isAtTerminal, variant))
         (each.includes(CANNOT_TELL) ? refusals : failures).push(each);
     } catch (error) {
       // Each verdict on the product is a returned finding, so an error that ends the run is the driver's own.
@@ -787,4 +936,52 @@ export async function claudeRetriedThenStopped(
     }
   assert(failures.length === 0, [...failures, ...refusals].join(" ## "));
   if (refusals.length > 0) throw new Refusal(refusals.join(" ## "));
+}
+
+function onlyLocal({ selection }: Scenarios, name: string): void {
+  if (selection.host !== "claude" || selection.placement !== "local")
+    throw new Refusal(`stop/${name} on Claude Code runs only on local hosts`);
+}
+
+/**
+ * The agent works, a person sends a message and sends it again in the other mode, presses Stop, and sends it once more.
+ * Each order runs in a session of its own, and the first one once more with a restart before the last Retry. It records who shows each attempt before the Stop and what became of it.
+ * It fails where the person is told "not run" of words that the agent has, where a line that stood at the Stop is not
+ * called "not known", where an attempt is lost, and where an owed Retry after the Stop does not show once.
+ * A sentence about "this attempt" speaks of that attempt alone, and any other of the whole message. It refuses where it cannot tell.
+ */
+export async function claudeRetriedThenStopped(
+  scenarios: Scenarios,
+  dir: string,
+  isAtTerminal: boolean
+): Promise<void> {
+  onlyLocal(scenarios, "retried-then-stopped");
+  await eachIn(
+    scenarios,
+    dir,
+    isAtTerminal,
+    [
+      ...ORDERS.map((modes) => ({ modes, isRestarted: false })),
+      { modes: ORDERS[0], isRestarted: true },
+    ]
+  );
+}
+
+/** The same with one attempt whose line stands at the Stop. The Retry comes in the same process, or after a restart. */
+export async function claudeStoppedOnItsLine(
+  scenarios: Scenarios,
+  dir: string,
+  isAtTerminal: boolean
+): Promise<void> {
+  onlyLocal(scenarios, "stopped-on-its-line");
+  if (!isAtTerminal || takesPromptsInATurn(scenarios.rig.claudeVersion))
+    throw new Refusal(
+      "stop/stopped-on-its-line needs a terminal whose Claude Code gets a person's message as a line in a turn"
+    );
+  await eachIn(
+    scenarios,
+    dir,
+    isAtTerminal,
+    [false, true].map((isRestarted) => ({ modes: ["steer"], isRestarted }))
+  );
 }

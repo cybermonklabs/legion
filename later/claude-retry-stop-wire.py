@@ -3,11 +3,14 @@ import argparse
 from pathlib import Path
 
 FIXTURE = "host-records-claude-retry-stop.ts"
-NAMES = ("retried-then-stopped", "retried-then-stopped-by-bridge")
+NAMES = ("retried-then-stopped", "retried-then-stopped-by-bridge", "stopped-on-its-line")
 IMPORT_AFTER = '} from "./host-records-claude-later-copies";\n'
-IMPORT = 'import { claudeRetriedThenStopped } from "./host-records-claude-retry-stop";\n'
+IMPORT = 'import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";\n'
 RUN_AFTER = '      "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,\n'
-RUN = '      "retried-then-stopped": claudeRetriedThenStopped,\n'
+RUN = (
+    '      "retried-then-stopped": claudeRetriedThenStopped,\n'
+    '      "stopped-on-its-line": claudeStoppedOnItsLine,\n'
+)
 SCHEDULE_AFTER = '  { case: "stop", name: "stop-unechoed", placement: ["local"] },\n'
 SCHEDULES = "".join(f'  {{ case: "stop", name: "{name}", placement: ["local"] }},\n' for name in NAMES)
 

@@ -1,6 +1,6 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `9dea277526ff6831b10d85a10530e1ffc3b9bba8` (not pushed yet). It is `494bfce5`, for which this list was first made, with three changed lines in `copiedFollows` that skip a check which a missing value always failed. No row's decision changes by them. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `fed742864339e58171a3646a99fc901474842cb4` (not pushed yet). This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
 - Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
@@ -15,6 +15,9 @@
 | Stop order | `mayHaveRun`, `turnWithdrawn` / `withdrawUnhanded(..., save)` | A Stop takes back a typed message that may be a repeat, or whose saved attempt was not read from Dispatch yet. The Stop is now saved before the person is told, which can add up to 1.5 s to its answer. |
 | Lane | `relayed.release()` where acceptance ends without a value | A Stop ends a person's message while it is being accepted. Every other end freed the lane before this diff: `complete` resolves `admitted` itself, and so do `finishCommand` and `refuseOffWorker`. |
 | Fork | `host-records.ts`, `printedCards` in `record-takeover.ts` | A journal holds another session's records or cards. |
+| Stop that still counts (`fed74286`) | `finishStopWithdrawal` adds the attempt to `owner.stoppedAttempts` | A Stop took a message back, and the same attempt comes again to the same process. |
+| Retry asked for again (`fed74286`) | `cameAsCard()` in place of the repeat mark | A Retry was noted, Dispatch did not accept it, a kill followed, and **another attempt** came as a card whose hand-over is still open. For an unchanged copy of the same attempt both tests answer the same, so a card that comes back stays a card. They also differ for the same attempt with corrected words under a new event, and for an ordinary card with the same key. No row drives either. |
+| Lane, once more (`fed74286`) | `frame.release()` after `handFrame` | A Stop ends a message during a controller session's check of who sent it. On every other way the frame was released before, and a second release does nothing. |
 
 `earlierHandOvers` keeps only identities that `decideDelivery` calls unseen. So a restart after every message was finished meets none of the first three. The fork repair applies at each read of a journal.
 
@@ -45,7 +48,7 @@
 | `stop/still-in-envoy` | file, sql | run | plain | Stop of a typed message |
 | `receipt-time/requested-save` | sql | run | private | SQL: run once with the disk witness, on the private runner. File: carry (p99 15 ms), since the diff changes how a journal is read at a start and no save |
 | `rollback/new-old-new`, `handled/answer-behind-a-proxy` | pods | run | kind | run in kind pods; no result yet |
-| `lost-record/pi-fork-written-by-main` | file, sql | run | fork | the bar's point 6: a card that today's release wrote in the fork, after the upgrade. No other row drives it. Its fixture is being written |
+| `lost-record/pi-fork-written-by-main` | file, sql | run | fork | the bar's point 6: a card that today's release wrote in the fork, after the upgrade. No other row drives it. Its fixture is in the final driver `f108a8cb` |
 | `expiry/reconnect-losses` | file, sql | run | plain | the b409 run used the listener of main `3395b1b2`, which did not hold #2404. That change rewrote the expiry walk that this row drives. On the candidate's own listener |
 | `expiry/unread-losses` | file, sql | run | plain | the same |
 
@@ -60,8 +63,8 @@ A carry keeps the result and the controls of its run. "plain pass" marks one of 
 | `upgrade/accepted-before-note` | file | carry | 52618213561 | only the same attempt comes back, and it had its line at b409 already; no Stop |
 | `upgrade/accepted-before-note-on-the-database` | sql | carry | 52618213561 | only the same attempt comes back, and it had its line at b409 already; no Stop |
 | `handled/message-kinds` | file, sql | carry | 52618628099 | only the same attempt comes back, and it had its line at b409 already; no Stop |
-| `handled/shell-command` | file, sql | carry | 52618628099 | a started command goes to its recovery before acceptance, and no Stop meets it, so the new release of the lane does not run |
-| `handled/answer-not-taken` | file, sql | carry | 52618628099 | a started command goes to its recovery before acceptance, and no Stop meets it, so the new release of the lane does not run |
+| `handled/shell-command` | file, sql | carry | 52618628099 | a started command goes to its recovery before acceptance, and no Stop meets it, so the new release of the lane changes nothing |
+| `handled/answer-not-taken` | file, sql | carry | 52618628099 | a started command goes to its recovery before acceptance, and no Stop meets it, so the new release of the lane changes nothing |
 | `handled/kill-at-the-row` | file, sql | carry | 52618213561 | the saved row is found before any hand-over |
 | `handled/late-while-dispatch-is-away` | file, sql | carry | 52613586043 | only the same attempt comes back, and it had its line at b409 already; no Stop |
 | `repeat/killed-after-the-note` | sql | carry | 52618213561 | only the same attempt comes back, and it had its line at b409 already; no Stop |
@@ -149,11 +152,14 @@ These changes came with main and not with part C. I propose no run for them beyo
 ## Gaps
 
 - **No listed row drives four of the five repairs:** the lost Stop, "not run" of a message that was typed, the missing repeat line on a Retry, and the held lane. A green run of the list says nothing about them. Four new rows do (`stop/stopped-while-read`, `stop/refused-stop-answer`, `stop/stopped-retry-killed`, `repeat/retry-after-an-unsaved-card`), with b409 as the control. By the architect's word they do not hold the acceptance, and a failure at the pushed head goes to them at once.
-- **A Retry that was noted and not accepted before a second kill** now comes back as a card with the line, not as typed words. No row drives it. It needs two kills.
+- **A Retry that was noted and not accepted before a second kill** comes back on `fed74286` as the person's own words with the repeat line. On `9dea2775` it came back as a card. No row drives it, so no row's expected result changes. It needs a kill and then a second one, or a switch to another session and back. Unit tests of part C cover it.
+- **A Stop during a controller session's check, and a Stop during a read that then fails:** no row drives either. Unit tests of part C cover both.
 - **Pods:** the two pod rows are the ones whose store or proxy only a pod has. Other schedules allow a pod too, and their runs are local.
 - The control of `handled/command-deadline-*` with the deadline off has never run.
 - `outage/line-stops-nothing` passed only with the corrected fixture (52630659335). Its first run failed on the fixture.
 
 ## The independent read
 
-A fresh reader opened every carried schedule and found none that the product diff makes unsound. By its findings, eleven schedules that prove nothing new moved from run to carry, two expiry rows and one burst row moved to run, the fork got a row for the bar's point 6, and wrong reasons were corrected. I checked the deciding claims in the code before I took them over.
+**On `fed74286`:** a second fresh reader opened each carried row that sends a person's message and restarts or kills the host. It found no carry that must run again, and no row of the Run table that expects a card where the person's own words now come. The reader used the driver `ed04b675`. The final driver differs from it only in the row for a subagent's save.
+
+**On `494bfce5`:** a fresh reader opened every carried schedule and found none that the product diff makes unsound. By its findings, eleven schedules that prove nothing new moved from run to carry, two expiry rows and one burst row moved to run, the fork got a row for the bar's point 6, and wrong reasons were corrected. I checked the deciding claims in the code before I took them over.
