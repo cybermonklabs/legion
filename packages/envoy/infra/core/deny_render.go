@@ -55,14 +55,14 @@ type ConfUser struct {
 // nats-server reads other names for some of them, such as sub for subscribe, and keeps either of two
 // that it finds.
 func ConfUsers(authConf []byte) ([]ConfUser, error) {
-	read, err := readConf(authConf)
-	return read.users, err
+	users, _, err := ConfUsersAndCallout(authConf)
+	return users, err
 }
 
-// HasCallout is whether authConf, a file that ConfUsers takes, holds an auth callout.
-func HasCallout(authConf []byte) (bool, error) {
+// ConfUsersAndCallout is the users that ConfUsers reads and whether the same file holds an auth callout.
+func ConfUsersAndCallout(authConf []byte) (users []ConfUser, callout bool, err error) {
 	read, err := readConf(authConf)
-	return read.callout != nil, err
+	return read.users, read.callout != nil, err
 }
 
 type renderedConf struct {

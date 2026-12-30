@@ -2649,7 +2649,8 @@ function heldSilenceCuts(): HeldCuts {
 function bufferedDispatch(options: {
   readonly readMs: number;
   readonly stopAt?: number;
-  readonly ask: "report" | "404" | "fail" | "hang";
+  readonly ask: "report" | "duplicate" | "404" | "fail" | "hang";
+  readonly receiptContentType?: string | null;
 }) {
   interface Attempt {
     readonly key: string | undefined;
@@ -2677,13 +2678,24 @@ function bufferedDispatch(options: {
       const key = decodeURIComponent(ask[1] ?? "");
       const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
       const reading =
-        options.ask === "report" && newest?.answeredAt === undefined ? newest : undefined;
+        (options.ask === "report" || options.ask === "duplicate") &&
+        newest?.answeredAt === undefined
+          ? newest
+          : undefined;
       const received = reading === undefined ? undefined : read(reading);
       asked.push({ key, headers, at: performance.now(), signal: init?.signal, received });
       if (options.ask === "fail") throw new TypeError("fetch failed");
       if (options.ask === "hang") return hang(init?.signal);
       if (reading === undefined) return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
-      return json({ received, length: reading.length });
+      const body =
+        options.ask === "duplicate"
+          ? `{"received":0,"received":${received},"length":${reading.length}}`
+          : JSON.stringify({ received, length: reading.length });
+      const contentType =
+        options.receiptContentType === undefined ? "application/json" : options.receiptContentType;
+      return new Response(new TextEncoder().encode(body), {
+        headers: contentType === null ? {} : { "Content-Type": contentType },
+      });
     }
     const length = (await new Response(init?.body).arrayBuffer()).byteLength;
     const started = performance.now();
@@ -2745,23 +2757,30 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     return outcome?.value;
   };
 
-  test("an upload whose bytes wait in the connection's buffers lands in one attempt while Dispatch reports more of it read", async () => {
-    const dispatch = bufferedDispatch({ readMs: 5_250, ask: "report" });
+  test.each([
+    ["application/json", "application/json"],
+    ["no Content-Type", null],
+    ["text/plain", "text/plain"],
+  ] as const)(
+    "an upload whose bytes wait in the connection's buffers lands in one attempt with increasing %s receipts",
+    async (_label, receiptContentType) => {
+      const dispatch = bufferedDispatch({ readMs: 5_250, ask: "report", receiptContentType });
 
-    expect(await send(dispatch.fetchImpl)).toEqual(uploaded);
+      expect(await send(dispatch.fetchImpl)).toEqual(uploaded);
 
-    expect(dispatch.attempts).toHaveLength(1);
-    const [attempt] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
-    expect(attempt.cutAt).toBeUndefined();
-    expect(attempt.answeredAt).toBeGreaterThanOrEqual(attempt.lastByteAt);
-    expect(dispatch.asked.length).toBeGreaterThan(1);
-    for (const ask of dispatch.asked) {
-      expect(ask.key).toBe(attempt.key as string);
-      expect(ask.headers.Authorization).toBe("Bearer secret");
-      expect(ask.signal?.aborted).toBe(true);
-      expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
+      expect(dispatch.attempts).toHaveLength(1);
+      const [attempt] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
+      expect(attempt.cutAt).toBeUndefined();
+      expect(attempt.answeredAt).toBeGreaterThanOrEqual(attempt.lastByteAt);
+      expect(dispatch.asked.length).toBeGreaterThan(1);
+      for (const ask of dispatch.asked) {
+        expect(ask.key).toBe(attempt.key as string);
+        expect(ask.headers.Authorization).toBe("Bearer secret");
+        expect(ask.signal?.aborted).toBe(true);
+        expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
+      }
     }
-  });
+  );
 
   test("an upload whose bytes stop reaching Dispatch is cut off a bound after the ask before its last increase and sent again under its key", async () => {
     const dispatch = bufferedDispatch({ readMs: 5_250, stopAt: 1 << 20, ask: "report" });
@@ -2787,16 +2806,24 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
     expect(new Set(dispatch.attempts.map((attempt) => attempt.key)).size).toBe(1);
   });
 
-  for (const [ask, how] of [
+  for (const [ask, how, receiptContentType] of [
     ["404", "answered 404"],
+    ["duplicate", "answered with a repeated count in application/json", "application/json"],
+    ["duplicate", "answered with a repeated count and no Content-Type", null],
+    ["duplicate", "answered with a repeated count in text/plain", "text/plain"],
     ["fail", "failed in transport"],
     ["hang", "never answered"],
   ] as const) {
     test(`an upload whose ask is ${how} is cut off with no count from Dispatch`, async () => {
-      const dispatch = bufferedDispatch({ readMs: 60_000, ask });
+      const dispatch = bufferedDispatch({
+        readMs: ask === "duplicate" ? 5_250 : 60_000,
+        ask,
+        receiptContentType,
+      });
 
       const error = await send(dispatch.fetchImpl);
 
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect((error as Error).message).toContain(`made no progress for ${silenceMs / 1_000} s`);
       const [first] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
       expect((first.cutAt as number) - first.started).toBeGreaterThanOrEqual(silenceMs);

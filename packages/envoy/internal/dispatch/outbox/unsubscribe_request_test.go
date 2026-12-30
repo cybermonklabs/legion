@@ -64,7 +64,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
 	}
-	document := []string{documentTopicPrefix + "TT.plan.subscription.removed"}
+	document := []string{"notifications.dispatch.document.TT.plan.subscription.removed"}
 	planner, route := contracts.LegacyAgentSubject("planner"), contracts.LegacyAgentSubject("router")
 	for _, tc := range []struct {
 		name       string
@@ -135,7 +135,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 				return
 			}
 
-			chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+			chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 			if err != nil || len(chosen) != 1 {
 				t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
 			}

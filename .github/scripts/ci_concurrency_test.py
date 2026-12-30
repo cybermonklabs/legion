@@ -1,0 +1,727 @@
+"""Replay pull request, staging and main events through the workflows' concurrency groups.
+
+The replay evaluates each workflow's `concurrency` the way GitHub does and applies GitHub's rules:
+a new run, or a running job, of a group cancels the running member when its group cancels in
+progress and waits otherwise, and it replaces a waiting member either way. Group names match
+without regard to case. A job whose `if` is false holds no group, and a skipped job that calls a
+reusable workflow does not start it; status functions such as cancelled() read as if every earlier
+job succeeded. A run whose every job is skipped still joins its workflow-level group, cancels as
+above and takes no runner. A pull request whose head conflicts with its base gets no pull_request
+run, but its pull_request_target runs still start.
+
+Each push's runs take their groups before the next push's events arrive. GitHub does not promise
+that order, and the replay does not model a later push's run that takes its group first: on
+cybermonklabs/legion from 2026-12-25 to 2026-12-29 no such reordering showed in run creation times
+(0 of 10,807 consecutive pushes with CI runs on both heads).
+"""
+
+import copy
+import functools
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
+
+# Revisions from cybermonklabs/legion on 2026-12-29. On #16209, 5c42be62 had CI and Full CI runs
+# when b824f168 replaced it at 13:05:56Z; b824f168 conflicted with main, GitHub started no
+# pull_request run for it, and both runs of 5c42be62 ran to 14:10. 3d66a02b and 4150841f are a
+# later clean push of the same pull request. 53e24d29 is the head of #15875. SIBLING_PR is a
+# made-up second pull request from 5c42be62's branch to another base.
+PR = 16209
+REPLACED = "5c42be626306f194f9807c861250017e423ddc5e"
+CONFLICTING = "b824f168da42dc388cffdffea56f9dc207ffdf4c"
+CLEAN_BEFORE = "3d66a02b1a3a1c2696544d15e328460d98405241"
+CLEAN_AFTER = "4150841f92d6f286ea132e557d22de112c7d8adb"
+OTHER_PR = 15875
+OTHER_HEAD = "53e24d29233ae0fea065b0cf249f8b7f2104b0e5"
+SIBLING_PR = 99999
+STAGING = "refs/heads/automation/merge-bot/01a2c1e9-3108-7758-88fd-6556cddb8727/1"
+STAGING_SHA = "9fdc32debc43c873c6bde9d85658788a80f7aab0"
+MAIN_SHA = "1600db055f3dd5565046118e71e4c8a2047dec50"
+
+# main's group before the replaced-head cancel: the pull request number alone, so a new head's run
+# cancelled the old one, and nothing cancelled it when the new head got no run.
+OLD_CI_GROUP = (
+    "${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && "
+    "format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && "
+    "format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || "
+    "github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || "
+    "format('ci-pr-{0}', github.event.pull_request.number) }}"
+)
+CANCELLERS = ("ci-replaced-head.yaml",)
+
+
+class Expression:
+    """The part of GitHub's expression syntax that the workflows' concurrency settings use."""
+
+    TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|('(?:[^']|'')*')|(&&|\|\||==|!=|<=|>=|[!<>().,\[\]])|([A-Za-z_][\w-]*))")
+
+    def __init__(self, text, context):
+        self.tokens, self.pos, self.context = [], 0, context
+        text = text.strip()
+        at = 0
+        while at < len(text):
+            match = self.TOKEN.match(text, at)
+            if not match or match.end() == at:
+                raise ValueError(f"cannot read expression at {text[at:]!r}")
+            number, string, operator, name = match.groups()
+            if number is not None:
+                self.tokens.append(("value", float(number)))
+            elif string is not None:
+                self.tokens.append(("value", string[1:-1].replace("''", "'")))
+            elif operator is not None:
+                self.tokens.append(("op", operator))
+            else:
+                self.tokens.append(("name", name))
+            at = match.end()
+            while at < len(text) and text[at].isspace():
+                at += 1
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else (None, None)
+
+    def take(self, op=None):
+        token = self.peek()
+        if op is not None and token != ("op", op):
+            raise ValueError(f"expected {op!r}, found {token!r}")
+        self.pos += 1
+        return token
+
+    def evaluate(self):
+        value = self.disjunction()
+        if self.pos != len(self.tokens):
+            raise ValueError(f"unread tokens {self.tokens[self.pos:]!r}")
+        return value
+
+    def disjunction(self):
+        value = self.conjunction()
+        while self.peek() == ("op", "||"):
+            self.take()
+            right = self.conjunction()
+            value = value if truthy(value) else right
+        return value
+
+    def conjunction(self):
+        value = self.comparison()
+        while self.peek() == ("op", "&&"):
+            self.take()
+            right = self.comparison()
+            value = right if truthy(value) else value
+        return value
+
+    def comparison(self):
+        value = self.unary()
+        while self.peek() in (("op", "=="), ("op", "!=")):
+            _, op = self.take()
+            right = self.unary()
+            value = equal(value, right) == (op == "==")
+        return value
+
+    def unary(self):
+        if self.peek() == ("op", "!"):
+            self.take()
+            return not truthy(self.unary())
+        return self.postfix()
+
+    def postfix(self):
+        value = self.primary()
+        while True:
+            if self.peek() == ("op", "."):
+                self.take()
+                _, name = self.take()
+                value = value.get(name) if isinstance(value, dict) else None
+            elif self.peek() == ("op", "["):
+                self.take()
+                key = self.disjunction()
+                self.take("]")
+                value = value.get(key) if isinstance(value, dict) else None
+            else:
+                return value
+
+    def primary(self):
+        kind, value = self.take()
+        if kind == "value":
+            return value
+        if kind == "op" and value == "(":
+            inner = self.disjunction()
+            self.take(")")
+            return inner
+        if kind == "name":
+            if value in ("true", "false"):
+                return value == "true"
+            if value == "null":
+                return None
+            if self.peek() == ("op", "("):
+                self.take()
+                args = []
+                while self.peek() != ("op", ")"):
+                    args.append(self.disjunction())
+                    if self.peek() == ("op", ","):
+                        self.take()
+                self.take(")")
+                return call(value, args)
+            return self.context.get(value)
+        raise ValueError(f"unexpected token {value!r}")
+
+
+def truthy(value):
+    return value not in (None, False, 0, "") and value == value
+
+
+def number(value):
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(value) if value.strip() else 0.0
+    except ValueError:
+        return float("nan")
+
+
+def equal(left, right):
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if type(left) is type(right):
+        return left == right
+    return number(left) == number(right)
+
+
+def text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else str(value)
+    return str(value)
+
+
+def call(name, args):
+    if name == "format":
+        return re.sub(r"\{(\d+)\}", lambda m: text(args[1 + int(m.group(1))]), args[0])
+    if name in ("success", "always"):
+        return True
+    if name in ("cancelled", "failure"):
+        return False
+    raise ValueError(f"function {name} is not modelled")
+
+
+def interpolate(template, context):
+    if not isinstance(template, str):
+        return template
+    parts = re.split(r"\$\{\{(.*?)\}\}", template)
+    if len(parts) == 3 and parts[0] == parts[2] == "":
+        return Expression(parts[1], context).evaluate()
+    return "".join(part if i % 2 == 0 else text(Expression(part, context).evaluate()) for i, part in enumerate(parts))
+
+
+def load(name, replace=()):
+    return copy.deepcopy(parse(name, tuple(replace)))
+
+
+@functools.lru_cache(maxsize=None)
+def parse(name, replace):
+    content = (WORKFLOWS / name).read_text()
+    for old, new in replace:
+        if old not in content:
+            raise AssertionError(f"{name} holds no {old!r}")
+        content = content.replace(old, new)
+    return yaml.safe_load(content)
+
+
+def triggers(workflow):
+    on = workflow.get("on", workflow.get(True))
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list):
+        return dict.fromkeys(on)
+    return on or {}
+
+
+def branch_matches(pattern, branch):
+    regex = "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+                    for part in re.split(r"(\*\*|\*)", pattern))
+    return re.fullmatch(regex, branch) is not None
+
+
+def triggered(workflow, event):
+    settings = triggers(workflow)
+    if event["name"] not in settings:
+        return False
+    rule = settings[event["name"]] or {}
+    if event["name"] in ("pull_request", "pull_request_target"):
+        return event["action"] in rule.get("types", ["opened", "synchronize", "reopened"])
+    if event["name"] == "push":
+        branch = event["ref"].removeprefix("refs/heads/")
+        return any(branch_matches(pattern, branch) for pattern in rule.get("branches", ["**"]))
+    return False
+
+
+def entry(concurrency, context):
+    if isinstance(concurrency, str):
+        concurrency = {"group": concurrency}
+    return (text(interpolate(concurrency["group"], context)),
+            truthy(interpolate(concurrency.get("cancel-in-progress", False), context)),
+            concurrency.get("queue") == "max")
+
+
+def inputs_of(job, context):
+    values = {}
+    for key, value in (job.get("with") or {}).items():
+        try:
+            values[key] = interpolate(value, context)
+        except ValueError:
+            values[key] = f"<unmodelled {key}>"
+    return values
+
+
+def job_runs(job, context):
+    """Whether a job's `if` lets it start. A condition the replay cannot evaluate counts as true."""
+    condition = job.get("if", True)
+    if isinstance(condition, bool):
+        return condition
+    condition = str(condition).strip()
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2]
+    try:
+        return truthy(Expression(condition, context).evaluate())
+    except ValueError:
+        return True
+
+
+def shown_name(job, job_id, context):
+    try:
+        return text(interpolate(job.get("name", job_id), context))
+    except ValueError:
+        return job_id
+
+
+def groups(workflow, context, workflows, prefix="", label=""):
+    """The (group, cancel-in-progress, queue: max) entries a run holds, the jobs that start, and the
+    check names they post (a called workflow's job shows as `<caller job name> / <job name>`)."""
+    jobs = workflow.get("jobs", {})
+    entries = [entry(workflow["concurrency"], context)] if workflow.get("concurrency") else []
+    job_context = dict(context, needs={name: {"result": "success", "outputs": {}} for name in jobs})
+    started, checks = [], []
+    for name, job in jobs.items():
+        if not job_runs(job, job_context):
+            continue
+        started.append(prefix + name)
+        if job.get("concurrency"):
+            entries.append(entry(job["concurrency"], job_context))
+        uses = job.get("uses", "")
+        if uses.startswith("./.github/workflows/"):
+            called = workflows[uses.removeprefix("./.github/workflows/")]
+            inner, inner_started, inner_checks = groups(
+                called, dict(context, inputs=inputs_of(job, context)), workflows, f"{prefix}{name}/",
+                f"{label}{shown_name(job, name, job_context)} / ")
+            entries.extend(inner)
+            started.extend(inner_started)
+            checks.extend(inner_checks)
+        else:
+            checks.append(label + shown_name(job, name, job_context))
+    return entries, started, checks
+
+
+class Repository:
+    def __init__(self, workflows):
+        self.workflows = workflows
+        self.entries = []
+        self.runs = {}
+        self.next_id = 1000
+
+    def start(self, name, github):
+        self.next_id += 1
+        run_id = str(self.next_id)
+        context = {"github": dict(github, run_id=run_id, run_attempt="1"), "inputs": {}, "vars": {}}
+        entries, jobs, checks = groups(self.workflows[name], context, self.workflows)
+        self.runs[run_id] = {"workflow": name, "state": "running", "jobs": jobs, "checks": checks}
+        for group, cancel, queue in entries:
+            mine = {"run": run_id, "group": group, "state": "running"}
+            for other in self.entries:
+                if (other["group"].casefold() != group.casefold() or other["run"] == run_id or
+                        other["state"] not in ("running", "pending")):
+                    continue
+                if (other["state"] == "pending" and not queue) or (other["state"] == "running" and cancel):
+                    self.cancel(other["run"])
+                else:
+                    mine["state"] = "pending"
+            self.entries.append(mine)
+        if not jobs:
+            self.end(run_id, "skipped")
+        elif any(entry["run"] == run_id and entry["state"] == "pending" for entry in self.entries):
+            self.runs[run_id]["state"] = "pending"
+        return run_id
+
+    def end(self, run_id, state):
+        self.runs[run_id]["state"] = state
+        for entry in self.entries:
+            if entry["run"] == run_id:
+                entry["state"] = state
+
+    def cancel(self, run_id):
+        self.end(run_id, "cancelled")
+
+    def pull_request(self, action, number, head, before=None, conflict=False, target_first=False, draft=False):
+        """Deliver one pull request event; return {workflow file: run id} of the runs it starts."""
+        event = {"action": action, "number": number,
+                 "pull_request": {"number": number, "draft": draft, "head": {"sha": head, "ref": f"pr-{number}"}}}
+        if before:
+            event.update(before=before, after=head)
+        names = ["pull_request_target", "pull_request"] if target_first else ["pull_request", "pull_request_target"]
+        started = {}
+        for event_name in names:
+            if event_name == "pull_request" and conflict:
+                continue
+            for name, workflow in sorted(self.workflows.items()):
+                if triggered(workflow, {"name": event_name, "action": action}):
+                    started[name] = self.start(name, {"event_name": event_name, "event": event,
+                                                      "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"})
+        return started
+
+    def push(self, ref, sha, before="0" * 40):
+        started = {}
+        for name, workflow in sorted(self.workflows.items()):
+            if triggered(workflow, {"name": "push", "ref": ref}):
+                started[name] = self.start(name, {"event_name": "push", "event": {"before": before, "after": sha},
+                                                  "ref": ref, "sha": sha, "workflow": workflow.get("name")})
+        return started
+
+    def state(self, run_id):
+        return self.runs[run_id]["state"]
+
+
+def current_workflows(replace=None):
+    replace = replace or {}
+    return {path.name: load(path.name, replace.get(path.name, ())) for path in sorted(WORKFLOWS.glob("*.y*ml"))}
+
+
+def old_workflows():
+    workflows = {name: doc for name, doc in current_workflows().items() if name not in CANCELLERS}
+    workflows["ci.yaml"]["concurrency"]["group"] = OLD_CI_GROUP
+    return workflows
+
+
+def replay(workflows, target_first):
+    """Start the recorded runs, deliver the conflicting push; return run ids. Marking a pull request
+    ready for review starts CI and Full CI; a push starts CI alone."""
+    repo = Repository(workflows)
+    runs = {}
+    runs["staging"] = repo.push(STAGING, STAGING_SHA)["ci.yaml"]
+    main = repo.push("refs/heads/main", MAIN_SHA)
+    runs["release"], runs["main tip"] = main["release.yaml"], main["main-cache.yaml"]
+    other = repo.pull_request("ready_for_review", OTHER_PR, OTHER_HEAD)
+    runs["other ci"], runs["other full"] = other["ci.yaml"], other["ci-full.yaml"]
+    replaced = repo.pull_request("ready_for_review", PR, REPLACED, target_first=target_first)
+    runs["replaced ci"], runs["replaced full"] = replaced["ci.yaml"], replaced["ci-full.yaml"]
+    sibling = repo.pull_request("ready_for_review", SIBLING_PR, REPLACED)
+    runs["sibling ci"], runs["sibling full"] = sibling["ci.yaml"], sibling["ci-full.yaml"]
+    repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True, target_first=target_first)
+    return repo, runs
+
+
+def clean_replay(workflows, target_first):
+    repo = Repository(workflows)
+    before = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE, target_first=target_first)
+    after = repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, target_first=target_first)
+    return repo, before, after
+
+
+class ExpressionTest(unittest.TestCase):
+    def test_operators_return_operands_and_compare_like_github(self):
+        context = {"github": {"run_attempt": "1", "event": {"pull_request": {"number": 7, "draft": False}}}}
+        cases = {
+            "github.run_attempt != '1' && 'rerun' || 'first'": "first",
+            "github.event.pull_request.draft && 'draft' || 'ready'": "ready",
+            "format('pr-{0}-{1}', github.event.pull_request.number, 'x')": "pr-7-x",
+            "!(github.event.missing.value || '')": True,
+            "'ABC' == 'abc'": True,
+            "github.run_attempt == 1": True,
+        }
+        for expression, expected in cases.items():
+            with self.subTest(expression=expression):
+                self.assertEqual(expected, Expression(expression, context).evaluate())
+
+    def test_every_concurrency_setting_is_read(self):
+        context = {"github": {"event_name": "push", "run_id": "1", "run_attempt": "1", "event": {}}, "inputs": {}}
+        workflows = current_workflows()
+        for name, workflow in workflows.items():
+            with self.subTest(workflow=name):
+                groups(workflow, context, workflows)
+
+
+class CancellerShapeTest(unittest.TestCase):
+    def test_each_canceller_skips_every_job_and_holds_no_token(self):
+        for name in CANCELLERS:
+            workflow = load(name)
+            with self.subTest(workflow=name):
+                self.assertEqual({}, workflow["permissions"])
+                self.assertEqual({"pull_request_target": {"types": ["synchronize"]}}, triggers(workflow))
+                self.assertTrue(workflow["jobs"])
+                self.assertTrue(all(job.get("if") is False for job in workflow["jobs"].values()))
+                self.assertIs(True, workflow["concurrency"]["cancel-in-progress"])
+                self.assertEqual("Cancel the CI of pull request ${{ github.event.pull_request.number }} head ${{ github.event.before }} replaced by ${{ github.event.after }}",
+                                 workflow["run-name"])
+
+
+class ReplacedHeadTest(unittest.TestCase):
+    def check_both_orders(self, check, workflows):
+        for target_first in (False, True):
+            with self.subTest(pull_request_target_first=target_first):
+                check(workflows, target_first)
+
+    def conflicting_push_cancels_the_replaced_head(self, workflows, target_first):
+        repo, runs = replay(workflows, target_first)
+        self.assertEqual("cancelled", repo.state(runs["replaced ci"]))
+
+    def nothing_else_is_cancelled(self, workflows, target_first):
+        repo, runs = replay(workflows, target_first)
+        for key in ("replaced full", "staging", "release", "main tip", "other ci", "other full", "sibling ci",
+                    "sibling full"):
+            self.assertEqual("running", repo.state(runs[key]), key)
+
+    def clean_push_keeps_the_new_head(self, workflows, target_first):
+        repo, before, after = clean_replay(workflows, target_first)
+        self.assertEqual("cancelled", repo.state(before["ci.yaml"]))
+        self.assertEqual("running", repo.state(after["ci.yaml"]))
+        self.assertEqual("running", repo.state(before["ci-full.yaml"]))
+        self.assertNotIn("ci-full.yaml", after)
+
+    def current_head_gets_its_required_checks(self, workflows, target_first):
+        """ci.yaml's `ci` job starts and posts the required check `ci` for every event that readies a
+        head. Full CI starts, and posts `Larger package tests / ci`, when a pull request opens or becomes
+        ready for review, and not on a reopen or a push."""
+        for action, before in (("opened", None), ("synchronize", CLEAN_BEFORE), ("reopened", None),
+                               ("ready_for_review", None)):
+            with self.subTest(action=action):
+                repo = Repository(workflows)
+                started = repo.pull_request(action, PR, CLEAN_AFTER, before=before, target_first=target_first)
+                self.assertIn("ci.yaml", started)
+                self.assertEqual("running", repo.state(started["ci.yaml"]))
+                self.assertIn("ci", repo.runs[started["ci.yaml"]]["jobs"])
+                self.assertIn("ci", repo.runs[started["ci.yaml"]]["checks"])
+                if action in ("synchronize", "reopened"):
+                    self.assertNotIn("ci-full.yaml", started)
+                    continue
+                self.assertIn("ci-full.yaml", started)
+                self.assertEqual("running", repo.state(started["ci-full.yaml"]))
+                self.assertIn("larger/ci", repo.runs[started["ci-full.yaml"]]["jobs"])
+                self.assertIn("Larger package tests / ci", repo.runs[started["ci-full.yaml"]]["checks"])
+
+    def force_push_back_keeps_the_restored_heads_runs(self, workflows, target_first):
+        """A -> B -> A: the CI runs of A's first push and of B end, and the run of A's second push goes on."""
+        for conflict in (True, False):
+            with self.subTest(middle_head_conflicts=conflict):
+                repo = Repository(workflows)
+                first = repo.pull_request("synchronize", PR, REPLACED, before="2" * 40, target_first=target_first)
+                middle = repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict,
+                                           target_first=target_first)
+                restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING, target_first=target_first)
+                self.assertEqual("cancelled", repo.state(first["ci.yaml"]))
+                if "ci.yaml" in middle:
+                    self.assertEqual("cancelled", repo.state(middle["ci.yaml"]))
+                self.assertEqual("running", repo.state(restored["ci.yaml"]))
+
+    def full_ci_keeps_one_group_per_pull_request(self, workflows, target_first):
+        """A push leaves Full CI running; marking the pull request ready again replaces it."""
+        repo = Repository(workflows)
+        first = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE, target_first=target_first)
+        repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, target_first=target_first)
+        self.assertEqual("running", repo.state(first["ci-full.yaml"]))
+        again = repo.pull_request("ready_for_review", PR, CLEAN_AFTER, target_first=target_first)
+        self.assertEqual("cancelled", repo.state(first["ci-full.yaml"]))
+        self.assertEqual("running", repo.state(again["ci-full.yaml"]))
+
+    def test_a_conflicting_push_cancels_the_replaced_heads_ci_run(self):
+        self.check_both_orders(self.conflicting_push_cancels_the_replaced_head, current_workflows())
+
+    def test_the_old_configuration_left_the_replaced_heads_ci_run_running(self):
+        repo, runs = replay(old_workflows(), False)
+        self.assertEqual("running", repo.state(runs["replaced ci"]))
+        with self.assertRaises(AssertionError):
+            self.conflicting_push_cancels_the_replaced_head(old_workflows(), False)
+
+    def test_full_ci_staging_release_main_and_other_pull_requests_keep_running(self):
+        self.check_both_orders(self.nothing_else_is_cancelled, current_workflows())
+
+    def test_a_clean_push_cancels_the_old_head_and_keeps_the_new_one(self):
+        self.check_both_orders(self.clean_push_keeps_the_new_head, current_workflows())
+
+    def test_every_event_that_readies_a_head_starts_its_required_checks(self):
+        self.check_both_orders(self.current_head_gets_its_required_checks, current_workflows())
+
+    def test_a_force_push_back_to_the_replaced_head_keeps_its_new_run(self):
+        self.check_both_orders(self.force_push_back_keeps_the_restored_heads_runs, current_workflows())
+
+    def test_full_ci_keeps_one_group_per_pull_request(self):
+        self.check_both_orders(self.full_ci_keeps_one_group_per_pull_request, current_workflows())
+
+    def test_a_draft_push_cancels_the_ready_run_it_replaced_and_starts_no_ready_check(self):
+        repo = Repository(current_workflows())
+        ready = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE)
+        draft = repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, draft=True)
+        self.assertEqual("cancelled", repo.state(ready["ci.yaml"]))
+        self.assertNotIn("ci", repo.runs[draft["ci.yaml"]]["jobs"])
+        self.assertNotIn("ci-full.yaml", draft)
+        marked = repo.pull_request("ready_for_review", PR, CLEAN_AFTER)
+        self.assertIn("ci", repo.runs[marked["ci.yaml"]]["jobs"])
+        self.assertIn("larger/ci", repo.runs[marked["ci-full.yaml"]]["jobs"])
+        self.assertEqual("cancelled", repo.state(ready["ci-full.yaml"]))
+        self.assertEqual("running", repo.state(marked["ci-full.yaml"]))
+
+    def test_known_limit_a_late_cancel_after_a_force_push_back_cancels_the_restored_head(self):
+        """Not covered, and narrower than main. A -> conflicting B -> A, with B's events delivered after
+        A's second push: B's cancel ends the restored head's CI run, which then shows only a cancelled
+        `ci` until someone reruns all jobs. main keeps it, since a conflicting B starts no run there;
+        main loses it only when B is clean and B's run comes late."""
+        def restored_state(workflows, conflict):
+            repo = Repository(workflows)
+            repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
+            restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING)
+            repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict)
+            return repo.state(restored["ci.yaml"])
+        self.assertEqual("cancelled", restored_state(current_workflows(), True))
+        self.assertEqual("running", restored_state(old_workflows(), True))
+        self.assertEqual("cancelled", restored_state(current_workflows(), False))
+        self.assertEqual("cancelled", restored_state(old_workflows(), False))
+
+    def test_known_limit_an_early_cancel_leaves_the_old_run_going(self):
+        """Not covered, and narrower than main. B's cancel arrives before A's run takes its group: A's
+        run goes on after a later clean push C, which on main would have cancelled it."""
+        def old_state(workflows):
+            repo = Repository(workflows)
+            repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True)
+            first = repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
+            repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CONFLICTING)
+            return repo.state(first["ci.yaml"])
+        self.assertEqual("running", old_state(current_workflows()))
+        self.assertEqual("cancelled", old_state(old_workflows()))
+
+    def test_group_names_match_without_regard_to_case(self):
+        holder = {"on": {"push": None}, "concurrency": {"group": "Probe-A"}, "jobs": {"hold": {}}}
+        canceller = {"on": {"push": None}, "concurrency": {"group": "probe-a", "cancel-in-progress": True},
+                     "jobs": {"cancel": {"if": False}}}
+        repo = Repository({"a.yaml": holder, "b.yaml": canceller})
+        started = repo.push("refs/heads/probe", "6" * 40)
+        self.assertEqual("cancelled", repo.state(started["a.yaml"]))
+        self.assertEqual("skipped", repo.state(started["b.yaml"]))
+
+    def test_a_staging_push_cancels_no_other_staging_run(self):
+        repo = Repository(current_workflows())
+        first = repo.push(STAGING, STAGING_SHA)["ci.yaml"]
+        repo.push(STAGING.removesuffix("/1") + "/2", "4" * 40)
+        repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True)
+        self.assertEqual("running", repo.state(first))
+
+    def test_a_reopen_of_the_same_head_replaces_its_first_attempt(self):
+        repo = Repository(current_workflows())
+        first = repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE)
+        second = repo.pull_request("reopened", PR, CLEAN_AFTER)
+        self.assertEqual("cancelled", repo.state(first["ci.yaml"]))
+        self.assertEqual("running", repo.state(second["ci.yaml"]))
+
+
+class MutationTest(unittest.TestCase):
+    """Each check above fails on a configuration that breaks the property it guards."""
+
+    def fails(self, check, replace):
+        workflows = current_workflows(replace)
+        with self.assertRaises(AssertionError):
+            for target_first in (False, True):
+                check(ReplacedHeadTest(), workflows, target_first)
+
+    def test_a_canceller_keyed_on_the_new_head_cancels_the_current_head(self):
+        self.fails(ReplacedHeadTest.clean_push_keeps_the_new_head, {
+            "ci-replaced-head.yaml": [("${{ github.event.before }}", "${{ github.event.pull_request.head.sha }}")],
+        })
+
+    def test_a_canceller_keyed_on_the_new_head_cancels_the_restored_head(self):
+        self.fails(ReplacedHeadTest.force_push_back_keeps_the_restored_heads_runs, {
+            "ci-replaced-head.yaml": [("${{ github.event.before }}", "${{ github.event.pull_request.head.sha }}")],
+        })
+
+    def test_a_ready_group_keyed_on_the_pull_request_alone_lets_the_canceller_hit_the_new_head(self):
+        self.fails(ReplacedHeadTest.clean_push_keeps_the_new_head, {
+            "ci.yaml": [("format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
+                         "format('ci-pr-{0}', github.event.pull_request.number)")],
+            "ci-replaced-head.yaml": [("-${{ github.event.before }}", "")],
+        })
+
+    def test_a_canceller_that_does_not_cancel_in_progress_misses_the_replaced_head(self):
+        self.fails(ReplacedHeadTest.conflicting_push_cancels_the_replaced_head, {
+            "ci-replaced-head.yaml": [("cancel-in-progress: true", "cancel-in-progress: false")],
+        })
+
+    def test_a_canceller_without_the_ci_prefix_misses_the_replaced_head(self):
+        self.fails(ReplacedHeadTest.conflicting_push_cancels_the_replaced_head, {
+            "ci-replaced-head.yaml": [("group: ci-pr-", "group: larger-ci-pr-")],
+        })
+
+    def test_groups_without_the_pull_request_number_cancel_another_pull_request_of_the_same_head(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci.yaml": [("format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
+                         "format('ci-pr-{0}', github.event.pull_request.head.sha)")],
+            "ci-replaced-head.yaml": [("${{ github.event.pull_request.number }}-", "")],
+        })
+
+    def test_staging_runs_in_pull_request_groups_would_be_cancelled(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci.yaml": [("github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || ", ""),
+                        ("github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || ", "")],
+            "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}", "ci-pr--")],
+        })
+
+    def test_a_canceller_aimed_at_the_full_ci_group_would_cancel_full_ci(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}",
+                                       "larger-ci-pr-${{ github.event.pull_request.number }}")],
+        })
+
+    def test_a_canceller_aimed_at_the_release_group_would_cancel_the_release(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}",
+                                       "release-packages-main")],
+        })
+
+    def test_a_canceller_aimed_at_the_main_cache_group_would_cancel_the_main_tip_run(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}",
+                                       "Legion-Main-Cache")],
+        })
+
+    def test_full_ci_with_a_group_per_head_is_not_replaced_when_marked_ready_again(self):
+        self.fails(ReplacedHeadTest.full_ci_keeps_one_group_per_pull_request, {
+            "ci.yaml": [("inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || ", "")],
+        })
+
+    def test_a_ci_job_that_never_starts_leaves_the_head_without_its_required_check(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci.yaml": [("      (!cancelled() ||", "      false && (!cancelled() ||")],
+        })
+
+    def test_a_renamed_ci_check_leaves_the_head_without_its_required_check(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci.yaml": [("&& 'ci' || 'ci (not run)'", "&& 'renamed-ci' || 'ci (not run)'")],
+        })
+
+    def test_workflows_without_ready_for_review_leave_a_readied_head_without_checks(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci.yaml": [("types: [opened, synchronize, reopened, ready_for_review]", "types: [opened, synchronize, reopened]")],
+            "ci-full.yaml": [("types: [opened, ready_for_review, labeled]", "types: [opened, labeled]")],
+        })
+
+    def test_full_ci_that_starts_on_a_reopen_runs_the_larger_tests_again(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci-full.yaml": [("types: [opened, ready_for_review, labeled]", "types: [opened, reopened, ready_for_review, labeled]")],
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()

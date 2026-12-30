@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -383,10 +384,10 @@ func reportsAt(outcome afterMergeOutcome, head, report string) error {
 
 func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
-	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		stands = l.d.state().Issues[key].Phase
+	testwait.Holds(stepRecordsWait, 100*time.Millisecond, l.d.stateMeets(func(s api.State) bool {
+		stands = s.Issues[key].Phase
 		return stands == want
-	})
+	}))
 	return stands
 }
 
