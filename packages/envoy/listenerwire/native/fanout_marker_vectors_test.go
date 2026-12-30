@@ -190,11 +190,11 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 					t.Fatalf("the rebuild_complete marker decodes to %+v, want one naming no source", item)
 				}
 			case native.GapKindContextUnknown:
-				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss || item.Gap.Digest != "" {
+				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss {
 					t.Fatalf("the context_unknown marker decodes to %+v, want a gap naming its context and its loss", item)
 				}
 			default:
-				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Digest != "" || item.Gap.Context != "" || item.Gap.Loss != "" {
+				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != "" || item.Gap.Loss != "" {
 					t.Fatalf("the %s marker decodes to %+v, want a gap of that kind", marker.Kind, item)
 				}
 			}

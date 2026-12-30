@@ -69,6 +69,10 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = 3997
+
 // sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
 // holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
 var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)

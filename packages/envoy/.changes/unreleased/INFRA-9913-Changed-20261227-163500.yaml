@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `listenerwire/native` gains the push that tells a role's holder that mail waits,
+  `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}` (`RolePush`, `DecodeRolePush`,
+  `EncodeRolePush`), with `ValidRole` and `RoleMaxBytes` (3,997). It is the body of a message with no
+  header on the session's live subject, where every frame has `Nats-Stream`.
+  Frames hold session mail alone. The frame kind `role`, `RoleFrameRequest`, the frames of a role
+  mailbox, the gap digests (`GapDigest`, `GapRangeDigest`, `CurrentHistorySeq`) and the role part of
+  catch-up (`RoleCatchupRequest`, `RoleCatchupAnswer`, their codecs, the request kind `role` and
+  `FrameAcceptanceContext.RoleMailboxes`) are removed. No released program sends or reads them. Every
+  session frame keeps its form, and `DecodeFrame` still refuses `Envoy-Role-Predecessor`.
+  A role copy no longer carries `Envoy-Role-Predecessor`: `RoleCopy` has
+  `ExpectedLastSubjectSequence` in place of `Predecessor`, and `RoleCopyHeaderMaxBytes` is 4,450.
+  `ServiceFrameHeaderMaxBytes` is now a session frame's bound at every context cap: 6,832 bytes at a
+  cap of 1 and 7,287 at a cap of 8, where it was 10,526. `RoleServiceFrameHeaderMaxBytes` and
+  `RoleServiceFrameMaxBytes` are removed.
+  `DeadLetterHolder` has no `HolderGeneration`, and `DecodeDeadLetter` refuses `holder_generation`.
+time: 2026-12-27T16:35:00Z
+custom:
+  Issue: INFRA-9913
