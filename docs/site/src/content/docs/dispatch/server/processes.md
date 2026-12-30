@@ -15,10 +15,10 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
-A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
-A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
-`legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
+Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([Preparing the permanent search-upkeep switch](/legion/dispatch/server/search/#preparing-the-permanent-search-upkeep-switch)).
+A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -28,7 +28,7 @@ Where no release with #6846 serves, this rule forbids none of these builds.
 Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
 Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
@@ -43,6 +43,20 @@ A restart of a step-on process without `worker`, such as an `api` pod, repairs n
 A model or thinking switch is a person's one-line direct message `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conversations/messages.go`, enforced in `api/conversations/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
+
+When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
+Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+
+- A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
+  A search at the present time, or at a time that the fill has reached, is not refused.
+
+- A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
+
+While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
+A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+
+What several processes share, and what each keeps of its own:
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
@@ -62,7 +76,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
-  If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
+  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
+  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
+  Otherwise the join starts again from the beginning.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -401,6 +417,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **Writes of the wait graph.**
+  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
+  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
+  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other's dependency locks once no process of an earlier build is left.
+  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
