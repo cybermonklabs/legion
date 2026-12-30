@@ -902,8 +902,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			var handed *legionHandedOff
 			handed, duplicate, err = publishSend(ctx, d.client, placed.subject, publish, record, sender, &item, keyed != "")
 			if handed != nil {
-				record.accept(w, handedOffSendResponse(ctx, r, d, item, body.ExpectsReply, handed, duplicate))
-				return
+				if recipient, answers := storedHandoffRecipient(ctx, r, d, item, handed); answers {
+					record.accept(w, handoffSendResponse(item, body.ExpectsReply, recipient, duplicate))
+					return
+				}
 			}
 			if err == nil && !original.Duplicate && original.Sequence != 0 {
 				originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)

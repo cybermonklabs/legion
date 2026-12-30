@@ -312,19 +312,30 @@ func (s *roleSend) shownRecipient(id string) string {
 func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) string {
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	named, err := scope.namesHolderConfirmed(readCtx, d.sessions, id)
+	named, err := sessionShown(readCtx, d, scope, hold, id)
 	if err == nil && named {
-		var hidden bool
-		hidden, err = hold.hidesSession(d.sessions, d.known, id)
-		named = !hidden
-	}
-	if err == nil && named && hold.mayHide() {
-		named, err = agentShows(d.handoff.agentEntry(readCtx, id, hold), hold)
+		named, err = holdShowsAgent(readCtx, d, hold, id)
 	}
 	if err != nil || !named {
 		return ""
 	}
 	return id
+}
+
+func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
+		return false, err
+	}
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
+}
+
+func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
+	if !hold.mayHide() {
+		return true, nil
+	}
+	return agentShows(d.handoff.agentEntry(ctx, id, hold), hold)
 }
 
 func (s *roleSend) shownHandoffError(err error) error {

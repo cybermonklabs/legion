@@ -230,6 +230,10 @@ func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps
 	if recipient != agentSubjectSession(item.Topic) {
 		recipient = shownRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), recipient)
 	}
+	return handoffSendResponse(item, expectsReply, recipient, duplicate)
+}
+
+func handoffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, recipient string, duplicate bool) listenerwire.SendResponse {
 	return listenerwire.SendResponse{
 		Envelope:       item,
 		ExpectsReply:   expectsReplyAnswer(expectsReply, item.ExpectsReply),
@@ -237,6 +241,36 @@ func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps
 		RecipientState: session.Gone,
 		Duplicate:      duplicate,
 	}
+}
+
+func storedHandoffRecipient(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
+	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	recipient = handed.TargetSession
+	target := recipient == agentSubjectSession(item.Topic)
+	shown, err := true, error(nil)
+	if !target {
+		shown, err = sessionShown(readCtx, d, scope, hold, recipient)
+	}
+	if err == nil && shown {
+		shown, err = handoffAgentShows(readCtx, d, scope, hold, recipient)
+	}
+	if err == nil && shown {
+		return recipient, true
+	}
+	return "", !target
+}
+
+func handoffAgentShows(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
+	if scope == nil {
+		return holdShowsAgent(ctx, d, hold, id)
+	}
+	read := readLegionEntry(ctx, d.clk(), d.legionAgents, id)
+	if read.entry == nil {
+		return errors.Is(read.err, legionagents.ErrNotFound) || errors.Is(read.err, legionagents.ErrInvalid), nil
+	}
+	return scope.showsAgentConfirmed(ctx, d.sessions, *read.entry)
 }
 
 func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {

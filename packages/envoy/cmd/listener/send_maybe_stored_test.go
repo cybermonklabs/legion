@@ -127,7 +127,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with no code", answer)
 		}
 		if answer.Body["error"] != contracts.MessageNotSentPrefix || answer.RetryAfter != "1" {
-			t.Fatalf("the send that could not reconnect was answered %+v; want an error that opens with %q and Retry-After 1", answer, contracts.MessageNotSentPrefix+": ")
+			t.Fatalf("the send that could not reconnect was answered %+v; want the error shortened to %q and Retry-After 1", answer, contracts.MessageNotSentPrefix)
 		}
 		hold("sent_nothing", answer)
 	})

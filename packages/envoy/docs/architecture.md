@@ -511,9 +511,12 @@ A second hand-off stored for a key therefore delivers once.
 Every duplicate sequence,
 whether found by either lookup or returned by a later message publish, goes through the same
 checked read of the stored
-destination; none resumes keep, hand-off or refusal selection. A stored hand-off whose recipient
-differs from the addressed target names that recipient only where the edge and private-project
-rules show it, and otherwise answers `recipient` as `""`. The stream's duplicate window is its
+destination; none resumes keep, hand-off or refusal selection.
+A stored hand-off is answered only where its agent shows to the reader, for every recipient, the addressed target included (`storedHandoffRecipient`): an edge listener judges the agent's registry entry by its own agent rule (`edgeScope.showsAgentConfirmed`), and a shared listener by the private-project rule (`legionHandoff.judgedEntry`, `privateHold.agentRefusal`).
+A recipient other than the addressed target must also show by the edge and private-project rules on its session.
+Where the agent or that session is hidden, or the listener cannot judge it, a recipient other than the addressed target is answered `recipient` `""`, and the hand-off to the addressed target itself is answered as a stored copy for that target is, with the state the probe then reads and no `recipient_state` `gone`.
+Neither answer publishes anything again.
+The stream's duplicate window is its
 retention (`streamDuplicateWindow`, 72 hours, which the listener reconciles onto the deployed
 stream), so a retry finds what its key stored for as long as the message can be read.
 

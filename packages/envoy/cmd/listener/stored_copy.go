@@ -293,8 +293,12 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 	if repeat.handoff == nil {
 		return repeat, false
 	}
+	recipient, answers := storedHandoffRecipient(ctx, r, d, *item, repeat.handoff)
+	if !answers {
+		return repeat, false
+	}
 	duplicate := record.answerStored(item, repeat.held, sender)
-	record.accept(w, handedOffSendResponse(ctx, r, d, *item, expectsReply, repeat.handoff, duplicate))
+	record.accept(w, handoffSendResponse(*item, expectsReply, recipient, duplicate))
 	return nil, true
 }
 
