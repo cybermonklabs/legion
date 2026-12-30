@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -170,9 +171,9 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case "GET /repos/octo-org/octo-repo/check-runs/91":
+		case "GET /repos/octo-org/octo-repo/check-runs/91", "GET /repos/octo-org/octo-repo/check-runs/94":
 			reads.Add(1)
-			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
+			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, path.Base(r.URL.Path), readerSHA)
 		default:
 			reads.Add(1)
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
@@ -262,34 +263,37 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 10}); err != nil {
 		t.Fatal(err)
 	}
-	pass(1)
-	pass(1)
-	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
-	if err != nil {
-		t.Fatalf("read the repair response from the notification stream: %v", err)
-	}
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(answer.Data, &envelope); err != nil {
-		t.Fatalf("decode the repair response envelope: %v", err)
-	}
-	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
-	if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
-		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
-	}
-	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
-	msg.Stream = testnatsstream.NotificationsStream
-	decoded, err := Decode(msg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
-	}); err != nil {
-		t.Fatal(err)
+	pass(2)
+	pass(2)
+	for seq := uint64(1); seq <= 2; seq++ {
+		var data []byte
+		answer, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
+		if err == nil {
+			data = answer.Data
+		}
+		var envelope contracts.Envelope
+		if err != nil || json.Unmarshal(data, &envelope) != nil {
+			t.Fatalf("read repair response %d from notification stream: %s, %v", seq, data, err)
+		}
+		r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+		if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
+			t.Fatalf("repair answer %d has %+v, %v; want copy boundary epoch %d, sequence 9", seq, r, err, copyInfo.Epoch)
+		}
+		msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, seq)
+		msg.Stream = testnatsstream.NotificationsStream
+		decoded, err := Decode(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
-		t.Fatalf("settled %d receipt debts (err=%v), want the two lost copies of check run 91", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
+		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
 	}
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
