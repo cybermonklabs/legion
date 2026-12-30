@@ -133,6 +133,11 @@ class Listener(Protocol):
     def makes_place(self, path: str) -> None:
         """It was the host that made this directory, for an output of the stage."""
 
+    @property
+    def folders(self) -> Collection[str]:
+        """The directories that the stage made, for `has_made`. Where there are none nobody asks."""
+        ...
+
     def has_made(self, path: str) -> bool:
         """Whether this is a directory that the stage made, and did not remove. What it asks of one
         need not be told. For a load the same holds for all that lies outside of the project."""
@@ -746,7 +751,8 @@ def _put_before(name: str) -> None:
         place = None
         try:
             folder = named.get("dir_fd")
-            if folder is None and not told.hears_all and told.has_made(whole(path)):
+            is_plain = folder is None and not told.hears_all
+            if is_plain and told.folders and told.has_made(whole(path)):
                 pass  # whoever asks, and a stage that makes many files asks this for each
             elif told.hears_all or not _asker().startswith(own):
                 place = _whole_from(folder, path)

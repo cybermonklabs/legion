@@ -563,6 +563,7 @@ class _Forked:
     process of the stage reads at the end."""
 
     hears_all = False
+    folders = ()
 
     def __init__(self, library: _library.Library) -> None:
         self._note = library.note

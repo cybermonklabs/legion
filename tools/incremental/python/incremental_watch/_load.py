@@ -37,6 +37,7 @@ class _Load:
     """The listener while the load goes on. It hears the imports and the host's own looks too."""
 
     hears_all = True
+    folders = ()
 
     def __init__(
         self,
