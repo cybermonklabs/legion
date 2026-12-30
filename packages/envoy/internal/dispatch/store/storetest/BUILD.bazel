@@ -28,6 +28,7 @@ go_library(
         "migration_deadline.go",
         "migration_deadline_nohooks.go",
         "migration_deadline_testhooks.go",
+        "places.go",
         "plans.go",
         "question_map_revisions.go",
         "race_disabled.go",
