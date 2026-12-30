@@ -757,3 +757,5 @@ var (
 	RerankTermsForTest                   = rerankTerms
 	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
 )
+
+var SearchHoldsOnlyKeysForTest = searchHoldsOnlyKeys

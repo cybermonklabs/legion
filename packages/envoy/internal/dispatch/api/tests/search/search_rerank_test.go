@@ -547,3 +547,63 @@ func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchTextOfIssueKeysAloneHoldsOnlyKeys(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"SAIL-1":               true,
+		"sail-1":               true,
+		"SAIL 1":               true,
+		"SAIL-1, SAIL-2":       true,
+		" (SAIL-1); SAIL-22. ": true,
+		"SAIL-1 SAIL-1":        true,
+		"SAIL-1 status":        false,
+		"status SAIL-1":        false,
+		"SAIL-1,status":        false,
+		"SAIL-1.2":             false,
+		"SAIL-0":               false,
+		"42":                   false,
+		"?!":                   false,
+		"":                     false,
+	} {
+		if got := core.SearchHoldsOnlyKeysForTest(text); got != want {
+			t.Errorf("%q holds only issue keys: %t, want %t", text, got, want)
+		}
+	}
+}
+
+func TestASearchOfIssueKeysAloneIsNotReranked(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	first := apitest.CreateInteractionIssue(t, handler, "KEYS", "Gannet roster", "Gannet roster: the colony on the cliff.")
+	second := apitest.CreateInteractionIssue(t, handler, "KEYS", "Gannet census", "Gannet census: count the nests.")
+	calls := 0
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		calls++
+		return reverseRerank(ctx, q, inputs)
+	})}
+	for _, tc := range []struct {
+		query    string
+		reranked bool
+	}{
+		{first.Key, false},
+		{first.Key + ", " + second.Key, false},
+		{"(" + strings.ToLower(first.Key) + ")  " + second.Key + ";", false},
+		{first.Key + " gannet", true},
+	} {
+		calls = 0
+		target := "/api/v1/search/results?" + url.Values{"q": {tc.query}}.Encode()
+		response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "rerank-keys-test"))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%q: the search answered %d %s", tc.query, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		api.ServerDetachedForTest(served).Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
+		stepped := slices.Contains(searchStepNames(record.Steps), "rerank")
+		if len(answer.Results) == 0 || answer.RerankFallback != "" || stepped != tc.reranked || (calls == 1) != tc.reranked || calls > 1 {
+			t.Errorf("%q: %d results, fallback %q, a rerank step %t and %d reranker calls; want a rerank %t and no fallback",
+				tc.query, len(answer.Results), answer.RerankFallback, stepped, calls, tc.reranked)
+		}
+	}
+}

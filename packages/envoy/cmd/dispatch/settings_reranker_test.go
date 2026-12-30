@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -33,13 +34,16 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 			if _, err := database.DrainSearchItemsQueue(t.Context(), dispatchversions.HeadForm); err != nil {
 				t.Fatal(err)
 			}
-			hits := func(rows map[string]string) []string {
+			hits := func(rows map[string]string, q string) []string {
 				t.Helper()
 				response := httptest.NewRecorder()
 				routerFor(t, resolveWith(t, rows), routes.AppContextOptions{Store: database}).ServeHTTP(response,
-					signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/search/results?q=SAIL-1", nil), "alice"))
-				var answer struct{ Results []struct{ ID string } }
-				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK {
+					signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/search/results?"+url.Values{"q": {q}}.Encode(), nil), "alice"))
+				var answer struct {
+					RerankFallback string `json:"rerank_fallback"`
+					Results        []struct{ ID string }
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || answer.RerankFallback != "" {
 					t.Fatalf("the search answered %d %s: %v", response.Code, response.Body.String(), err)
 				}
 				ids := make([]string, len(answer.Results))
@@ -48,13 +52,18 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 				}
 				return ids
 			}
-			want := hits(nil)
-			if len(want) != 4 || want[0] != "SAIL-1" {
-				t.Fatalf("with no reranker the search answered %v, want SAIL-1, which the query names, above its three comments", want)
-			}
-			slices.Reverse(want[1:])
-			if got := hits(map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s", "DISPATCH_TEST_HOOKS": "1"}); !slices.Equal(got, want) {
-				t.Errorf("DISPATCH_RERANKER=reverse answered %v, want SAIL-1 first and the rest reversed, %v", got, want)
+			reverse := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s", "DISPATCH_TEST_HOOKS": "1"}
+			for _, q := range []string{"SAIL-1 watch", "SAIL-1"} {
+				want := hits(nil, q)
+				if len(want) != 4 || want[0] != "SAIL-1" {
+					t.Fatalf("%q with no reranker answered %v, want SAIL-1, which the query names, above its three comments", q, want)
+				}
+				if q != "SAIL-1" {
+					slices.Reverse(want[1:])
+				}
+				if got := hits(reverse, q); !slices.Equal(got, want) {
+					t.Errorf("%q with DISPATCH_RERANKER=reverse answered %v, want %v: SAIL-1 first, and the rest reversed unless the query is the key alone", q, got, want)
+				}
 			}
 		})
 	},

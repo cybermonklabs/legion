@@ -220,22 +220,9 @@ func searchKeyForms(q string) (keys []string, number int) {
 
 func searchKeysIn(words []string) []string {
 	var keys []string
-	continues := func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
-	}
 	for _, word := range words {
-		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
-			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
-			rest := word[at[1]:]
-			after, _ := utf8.DecodeRuneInString(rest)
-			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
-			if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
-				continue
-			}
+		for _, at := range searchKeyMatches(word) {
 			number, _ := strconv.Atoi(word[at[4]:at[5]])
-			if number == 0 {
-				continue
-			}
 			key := fmt.Sprintf("%s-%d", strings.ToUpper(word[at[2]:at[3]]), number)
 			if slices.Contains(keys, key) {
 				continue
@@ -246,6 +233,47 @@ func searchKeysIn(words []string) []string {
 		}
 	}
 	return keys
+}
+
+func searchKeyMatches(word string) [][]int {
+	var matches [][]int
+	continues := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
+	}
+	for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
+		before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
+		rest := word[at[1]:]
+		after, _ := utf8.DecodeRuneInString(rest)
+		version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
+		if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
+			continue
+		}
+		if number, _ := strconv.Atoi(word[at[4]:at[5]]); number == 0 {
+			continue
+		}
+		matches = append(matches, at)
+	}
+	return matches
+}
+
+func searchHoldsOnlyKeys(text string) bool {
+	if keys, _ := searchKeyForms(text); len(keys) != 0 {
+		return true
+	}
+	found := false
+	for _, word := range strings.Fields(text) {
+		last := 0
+		for _, at := range searchKeyMatches(word) {
+			if searchHasWordRune(word[last:at[0]]) {
+				return false
+			}
+			last, found = at[1], true
+		}
+		if searchHasWordRune(word[last:]) {
+			return false
+		}
+	}
+	return found
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {
