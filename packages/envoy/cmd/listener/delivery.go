@@ -690,7 +690,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		message.finalize(false)
 		return
 	}
-	if lane := message.frame.Lane(); message.frame.Subject() == contracts.RoleTopicPrefix+lane {
+	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
 	if forward, ok := resolveRoleForward(cfg, item, message.frame); ok {

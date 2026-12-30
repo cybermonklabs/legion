@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -17,6 +16,13 @@ import (
 const withheldPrivateProject = "private_project_not_named"
 
 const withheldFrameUnread = "frame_unread"
+
+const slackSubjectPrefix = "notifications.slack."
+
+const (
+	slackOrigin = "slack"
+	otherOrigin = "other"
+)
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
@@ -74,14 +80,17 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 }
 
 func privateOriginFamily(origin string) string {
-	if eventline.SubjectFamily(origin) == eventline.SlackFamily {
-		return eventline.SlackFamily
+	if private, ok := strings.CutPrefix(origin, "private."); ok {
+		_, origin, _ = strings.Cut(private, ".")
 	}
-	return eventline.OtherFamily
+	if channel, ok := strings.CutPrefix(origin, slackSubjectPrefix); ok && channel != "" {
+		return slackOrigin
+	}
+	return otherOrigin
 }
 
 func privateListVerdict(originFamily string, present func() bool) frameVerdict {
-	if originFamily != eventline.OtherFamily && !present() {
+	if originFamily != otherOrigin && !present() {
 		return frameGivesBack()
 	}
 	return framePasses()

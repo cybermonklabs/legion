@@ -2190,7 +2190,8 @@ exports_files(
 # keep
 _FANOUT_CONTROLS = [
     ("no_first_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
-    ("no_after_stamp_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
+    ("no_after_stamp_measure_send", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/send_limit_true", "finished-body refusal: status"),
+    ("no_after_stamp_measure_publish", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn/publish_limit_true", "finished-body refusal: status"),
     ("limit_while_off", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "limit off: status"),
     ("stored_bytes_measure", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "finished-body refusal: status"),
     ("no_refusal_count", "TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn", "quoted refusal stored"),
@@ -2212,15 +2213,18 @@ _FANOUT_CONTROLS = [
     ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forwarded to ses_holder 1 times, want 0"),
     ("no_durable_comparison", "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole", "the durable path logged"),
     ("no_relay_comparison", "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope", "want it dropped as forged_topic"),
+    ("no_probe_comparison", "TestThePauseProbeRefusesForgedStoredFrames/agent_names_role", "pause-probe stored-frame door: outcome"),
     ("no_relay_loop_comparison", "TestTheRelayLoopRefusesForgedStoredFrames/shared_relay/agent_names_role", "shared_relay stored-frame door: the session was first sent"),
     ("no_edge_comparison", "TestTheRelayLoopRefusesForgedStoredFrames/edge_listener/agent_names_role", "edge_listener stored-frame door: the session was first sent"),
     ("no_scan_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/takeover", "want neither"),
     ("no_handover_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/handover", "want neither"),
     ("no_socket_comparison", "TestStoredFrameDoorPaths/socket/agent_names_role", "socket stored-frame door: action"),
+    ("no_notice_original_comparison", "TestTheSocketEndsTheNoticeOfAForgedMessageThatNoCutReads", "notice-original stored-frame door: action"),
     ("no_kept_comparison", "TestStoredFrameDoorKeptReaders/agent_names_role", "kept-reader stored-frame door: step"),
     ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),
     ("no_expiry_comparison", "TestTheExpiryWalkOwesNoForgedStoredFrame", "expiry stored-frame door keeps only the genuine frame:"),
     ("no_stored_copy_comparison", "TestAStoredDuplicateRefusesForgedFrames/agent_names_role", "stored duplicate door: got"),
+    ("loose_envelope_read", "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress/publisher_names_team", "doubled topic: a message stored on"),
 ]
 
 # keep

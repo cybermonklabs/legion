@@ -1,14 +1,8 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -819,6 +819,6 @@
- 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
--		if err := d.stampedTooLarge(item); err != nil {
-+		if err := error(nil); err != nil {
- 			wake()
- 			record.refuseBusUnavailable(w, err)
- 			return
+@@ -1305,7 +1305,7 @@
+ 			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
  		}
-@@ -1253,5 +1253,5 @@
  		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 -		if err := d.stampedTooLarge(item); err != nil {
 +		if err := error(nil); err != nil {
