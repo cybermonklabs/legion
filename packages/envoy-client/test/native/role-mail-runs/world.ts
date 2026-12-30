@@ -103,6 +103,7 @@ export interface Outside {
     answer: (answer: Answer) => number
   ): boolean;
   gap(role: Letter, at: number, count: number, answer: (answer: Answer) => number): boolean;
+  unreadable(role: Letter, copy: string): boolean;
   tell(role: Letter, told: Told): void;
   asksWho(role: Letter): void;
 }
@@ -593,6 +594,7 @@ class World {
       handle: (l, copy, envelope, count, answer) =>
         !lives() || this.#handle(lives, l, copy, envelope, count, answer),
       gap: (l, at, count, answer) => !lives() || this.#gap(lives, env, l, at, count, answer),
+      unreadable: (l, copy) => lives() && this.#unreadable(l, copy),
       tell: (l, told) => {
         if (lives()) this.#tell(lives, l, told);
       },
@@ -966,6 +968,22 @@ class World {
         return "handled";
       },
     });
+  }
+
+  #unreadable(l: Letter, copy: string): boolean {
+    const { mail, told } = this.#roles[l];
+    const m = mail.find((x) => x.copy.copy === copy);
+    if (m?.kind !== "broken") {
+      this.#fail("only what it may get", `the host hears that ${m?.name ?? copy} cannot be read`);
+      return false;
+    }
+    if (told !== "held") {
+      this.#fail("epoch", `the host hears of ${m.name}, and it was last told ${told} of role ${l}`);
+    }
+    const isKnown = this.#record.has(m.name);
+    this.#say(() => `host hears that ${m.name} cannot be read`);
+    this.#record.set(m.name, "handled");
+    return isKnown;
   }
 
   #gap(
@@ -2538,9 +2556,12 @@ class World {
 
   #judgeEnd(verb: "receipt" | "refuse", m: Stored): void {
     const record = this.#record.get(m.name);
-    if (verb === "receipt" && record !== "handled") {
+    const isBroken = m.kind === "broken";
+    if (verb === "receipt" && (isBroken || record !== "handled")) {
       this.#fail("no loss", `a receipt ends ${m.name}, and the host has no record of it`);
-    } else if (verb === "refuse" && m.kind !== "broken" && record !== "never") {
+    } else if (verb === "refuse" && isBroken && record === undefined) {
+      this.#fail("no loss", `a refusal ends ${m.name}, and the host has not heard of it`);
+    } else if (verb === "refuse" && !isBroken && record !== "never") {
       this.#fail("no loss", `a refusal ends ${m.name}, which the host did not refuse`);
     }
   }
