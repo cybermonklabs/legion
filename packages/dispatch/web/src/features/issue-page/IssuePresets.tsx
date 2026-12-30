@@ -1,19 +1,13 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
-import {
-  pageDecisionText,
-  pageFailedText,
-  pageHairBorder,
-  pageInkBorder,
-  pagePaperBg,
-} from "../../theme/classes";
+import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
   focusVisibleRing,
   pageInkText,
   pageMutedText,
-  pageQuietText,
 } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
@@ -21,7 +15,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { PageButton } from "./PageButton";
-import { authorText, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
   FILTER_SIGNAL_WORDS,
@@ -58,9 +52,13 @@ export function IssuePresets({
   const nameId = (preset: Preset) => `${ids}-name-${preset}`;
   const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
-  const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
-    if (isFilter(preset)) return { preset, signal: signals?.[preset] };
-    return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
+  const drawnSignal = (preset: Preset): CountSignalLine | undefined => {
+    if (isFilter(preset)) {
+      return { name: preset, room: SIGNAL_ROOM[preset], signal: signalWords(signals?.[preset]) };
+    }
+    return preset === "threads" && threads !== undefined
+      ? { name: preset, room: "", signal: signalWords(threads) }
+      : undefined;
   };
   const activeSignal = drawnSignal(active);
 
@@ -130,35 +128,24 @@ export function IssuePresets({
                 onChosenPress: (value) => {
                   if (value === "conversation") press("conversation");
                 },
-                options: PRESET_ORDER.map((preset) => {
-                  const drawn = drawnSignal(preset);
-                  return {
-                    detail:
-                      drawn === undefined ? undefined : (
-                        <Signal preset={drawn.preset} signal={drawn.signal} />
-                      ),
-                    label: PRESET_NAMES[preset],
-                    value: preset,
-                  };
-                }),
+                options: PRESET_ORDER.map((preset) => ({
+                  detail: drawnSignal(preset),
+                  label: PRESET_NAMES[preset],
+                  value: preset,
+                })),
                 value: active,
               },
             ]}
-            trigger={
-              <>
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span data-preset-name="" {...pageChrome}>
-                    {PRESET_NAMES[active]}
-                  </span>
-                  {activeSignal === undefined ? null : (
-                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
-                  )}
-                </span>
-                <MenuMark />
-              </>
-            }
             triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-          />
+          >
+            <span className="flex min-w-0 items-baseline gap-1">
+              <span data-preset-name="" {...pageChrome}>
+                {PRESET_NAMES[active]}
+              </span>
+              {activeSignal === undefined ? null : <CountSignal {...activeSignal} />}
+            </span>
+            <MenuMark />
+          </DisplayMenu>
         </div>
         {}
         {outline}
@@ -225,9 +212,7 @@ export function IssuePresets({
                 }}
                 onMouseDown={(event) => event.preventDefault()}
               >
-                {drawn === undefined ? null : (
-                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
-                )}
+                {drawn === undefined ? null : <CountSignal {...drawn} id={signalId(preset)} />}
               </label>
             </span>
           );
@@ -262,56 +247,23 @@ function step(key: string, at: number, count: number): number | undefined {
   return undefined;
 }
 
+function signalWords(signal: PresetSignal | undefined): CountSignalLine["signal"] {
+  if (signal === undefined) return undefined;
+  const { count, flag, unit } = signal;
+  return {
+    count,
+    flag: flag && {
+      count: flag.count,
+      tone: flag.word === "failing" ? "failed" : "decision",
+      words: FILTER_SIGNAL_WORDS[flag.word],
+    },
+    unit: unit && FILTER_SIGNAL_WORDS[unit],
+  };
+}
+
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",
   plan: "min-w-[8ch]",
   spec: "min-w-[3ch]",
   verification: "min-w-[12ch]",
 };
-
-interface DrawnSignal {
-  readonly preset: Filter | "threads";
-  readonly signal: PresetSignal | undefined;
-}
-
-function Signal({
-  id,
-  preset,
-  signal,
-}: {
-  id?: string;
-  preset: DrawnSignal["preset"];
-  signal: PresetSignal | undefined;
-}): ReactNode {
-  const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
-  return (
-    <span
-      aria-hidden={signal === undefined ? true : undefined}
-      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
-      data-preset-signal={preset}
-      id={id}
-    >
-      {signal === undefined ? null : (
-        <>
-          <span data-preset-count={preset} {...authorText}>
-            {signal.count}
-          </span>
-          {signal.unit === undefined ? null : (
-            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
-          )}
-          {signal.flag === undefined ? null : (
-            <span
-              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
-              data-preset-flag={signal.flag.word}
-              {...pageChrome}
-            >
-              {" · "}
-              <span {...authorText}>{signal.flag.count}</span>{" "}
-              {FILTER_SIGNAL_WORDS[signal.flag.word]}
-            </span>
-          )}
-        </>
-      )}
-    </span>
-  );
-}
