@@ -132,6 +132,7 @@ type AppContextOptions struct {
 	Files                    files.Store
 	LargeFileStorage         string
 	TestHooksEnabled         bool
+	InvocationsDeclared      bool
 	BeforeDeliveryCommit     func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
@@ -234,6 +235,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		InvocationsDeclared:      opts.InvocationsDeclared,
 		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
