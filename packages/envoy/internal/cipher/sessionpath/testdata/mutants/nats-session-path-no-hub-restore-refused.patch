@@ -5,8 +5,8 @@
 # must fail: TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub
 --- a/packages/envoy/internal/cipher/config/nats.go
 +++ b/packages/envoy/internal/cipher/config/nats.go
-@@ -92,7 +92,7 @@
- 		settings.URLs = append(settings.URLs, entry)
+@@ -85,7 +85,7 @@
+ 		return NATSCallout{}, err
  	}
  	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
 -		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {

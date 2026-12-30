@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -96,6 +97,43 @@ func TestALimitedMembersTokenThatLostItsWholeListReachesNoProject(t *testing.T) 
 				}
 			}
 		}
+	}
+}
+
+func TestAPersonsTokenThatLostItsLastProjectClosesNoIssueOfIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project, person, kind string
+		private                     bool
+	}{
+		{name: "a limited member's token", project: "LOSTA", person: lossLimitedMember, kind: "restricted"},
+		{name: "a full member's token of a private project", project: "LOSTB", person: lossFullMember, kind: "full", private: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			rig.ProtectedMerge(t, 70)
+			deps := *api.ServerDepsForTest(rig.Served)
+			testserver.SeedMember(t, rig.Database, deps, tc.person, tc.kind, tc.project)
+			if tc.private {
+				testserver.MakeProjectPrivate(t, rig.Database, deps, tc.project)
+			}
+			loss := projectLoss{listed: []string{tc.project}, lost: []string{tc.project}}
+			key := testserver.NewBrokerCaller(t)
+			answer := personsToken(tc.person, ciphertoken.ProjectScopePerson)(key.Jkt)
+			listing := testserver.TourCaller{Token: "a-token-that-lists-" + tc.project, Broker: key}
+			lost := testserver.TourCaller{Token: "a-token-that-lost-" + tc.project, Broker: key}
+			rig.BrokerSays(listing.Token, loss.before(answer))
+			rig.BrokerSays(lost.Token, loss.after(answer))
+			request, revision := uuid.NewString(), rig.Revision(t)
+
+			testserver.WantCloseError(t, rig.Close(t, lost, request, revision), apicode.IssueNotFound)
+			if status, records := rig.Status(t), rig.CloseRecords(t); status == "done" || records != 0 {
+				t.Fatalf("the refused close left the issue %s with %d close records, want it open and none", status, records)
+			}
+			testserver.WantClosed(t, rig.Close(t, listing, request, revision), core.CloseOutcomeClosedForTest)
+			testserver.WantCloseError(t, rig.Close(t, lost, request, revision), apicode.IssueNotFound)
+		})
 	}
 }
 
