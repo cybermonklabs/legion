@@ -17,6 +17,8 @@ import (
 // Its predecessor is laneEvidenceVersion.
 const copyDeliveryVersion = 20261230053829
 
+var copyDeliveryWorkColumns = []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid"}
+
 // copyDeliveryColumns are the columns migration copyDeliveryVersion adds, by table, in the order it
 // adds them.
 var copyDeliveryColumns = []struct {
@@ -24,7 +26,7 @@ var copyDeliveryColumns = []struct {
 	columns []string
 }{
 	{"ci_event_positions", []string{"delivered_seq", "delivered_consumer_seq", "delivered_at", "delivered_epoch", "delivered_consumer_created", "held_jumps"}},
-	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid"}},
+	{"ci_loss_recovery", copyDeliveryWorkColumns},
 }
 
 // copyDeliveryColumnsPresent is each column of copyDeliveryColumns the schema has, as table.column.
@@ -62,7 +64,7 @@ func copyDeliveryWorkState(t *testing.T, ctx context.Context, database *Store) s
 	var rows string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(
 			(to_jsonb(l) - $1::text[])::text, '; ' order by l.id), '')
-		from ci_loss_recovery l`, copyDeliveryColumns[1].columns).Scan(&rows); err != nil {
+		from ci_loss_recovery l`, copyDeliveryWorkColumns).Scan(&rows); err != nil {
 		t.Fatalf("read the work rows: %v", err)
 	}
 	return rows

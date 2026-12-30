@@ -505,6 +505,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			continue
 		}
+		proofReady := false
 		if !legacy {
 			pastRange := stream.FirstSeq > uint64(c.last)
 			streamPassed := pastRange && stream.LastSeq >= uint64(c.watermark)
@@ -542,7 +543,9 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				}
 			}
 			if checkProof {
-				if _, err := s.dedicatedReceiptsReady(ctx, c, receipts); err != nil {
+				var err error
+				proofReady, err = s.dedicatedReceiptsReady(ctx, c, receipts)
+				if err != nil {
 					return err
 				}
 			}
@@ -615,11 +618,12 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		// A re-arm raises earliest_at, so a pass that paged before it changes nothing here, even when
 		// a later pass made the row ready again at the same cursor.
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
-			checked_at=now(), phase=case when $5 and phase='ready' then 'finished' else phase end,
+			checked_at=now(), phase=case when $11 and phase='ready' then 'finished' else phase end,
 			request_phase=case when $5 and not $10 then 'finished' else request_phase end
 			where id=$1 and (($10 and phase='ready') or (not $10 and request_phase='ready'))
 				and (after_raw,after_receipt,after_guid)=($6,$7,$8) and earliest_at=$9`,
-			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, c.earliest, legacy); err != nil {
+			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, legacy,
+			finished && (legacy || proofReady)); err != nil {
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
@@ -866,11 +870,11 @@ func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stre
 }
 
 type receiptCoverage struct {
-	stream       bus.NotificationStreamState
-	epochChanged bool
-	caughtUp     bool
+	stream          bus.NotificationStreamState
+	epochChanged    bool
+	caughtUp        bool
 	requestCaughtUp bool
-	coveredAt    time.Time
+	coveredAt       time.Time
 }
 
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {

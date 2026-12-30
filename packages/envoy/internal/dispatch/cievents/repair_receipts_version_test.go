@@ -395,7 +395,12 @@ func TestAStatusReceiptPastAPriorClaimIsTheOnlyReadInThePage(t *testing.T) {
 	rig.receipt("claimed-4", "ci/z", 4, stamp(10), 401, true)
 	rig.receipt("inside-5", "ci/z", 5, stamp(20), 402, true)
 	rig.receipt("outside-6", "ci/z", 6, stamp(30), 403, true)
-	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("claimed-4").receiptDebt, 5, false, rig.auth); err != nil || !claimed {
+	prior := laneRepairInsert(t, rig.pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values ($1,4,5,5,$2,$2,'ready',5,$2,$2,$3,'ready') returning id`, rig.copyEpoch, rig.auth.earliest, rig.copyEpoch+1)
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, rig.debt("claimed-4").receiptDebt, 5, false,
+		lossAuthority{id: prior, earliest: rig.auth.earliest}); err != nil || !claimed {
 		t.Fatalf("record the first sent claim through copy 5: %t, %v", claimed, err)
 	}
 	if err := rig.js.PurgeStream(cievidence.CopiesStream); err != nil {
@@ -406,7 +411,8 @@ func TestAStatusReceiptPastAPriorClaimIsTheOnlyReadInThePage(t *testing.T) {
 	if err != nil || len(page) != 2 || page[0].delivery != "inside-5" || page[1].delivery != "outside-6" {
 		t.Fatalf("the page is %+v (%v); want the blocked and eligible receipts in order", page, err)
 	}
-	if _, err := rig.step.processLossReceipts(ctx, page, 1, make(map[lanerepair.Object]bool), 0, rig.auth); err != nil {
+	if _, err := rig.step.processLossReceipts(githubreads.WithBudget(ctx, CIRepairReadsPerPass), page, 1,
+		make(map[lanerepair.Object]bool), 0, rig.auth); err != nil {
 		t.Fatal(err)
 	}
 	if graphQL, total := rig.graphQL.Load(), len(rig.app.requests()); graphQL != 1 || total != 3 {
