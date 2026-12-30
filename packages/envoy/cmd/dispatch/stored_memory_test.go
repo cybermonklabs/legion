@@ -70,7 +70,7 @@ func routedStoredCopy(t *testing.T, shape admittedShape, key string, documentInd
 		requireStoredCopyWeight(t, shape, markdown)
 		body, err := json.Marshal(map[string]any{
 			"name":    fmt.Sprintf("memory-%d.md", time.Now().UnixNano()),
-			"content": markdown,
+			"content": string(bytes.ReplaceAll([]byte(markdown), []byte(sentinelWord), []byte("gone"))),
 			"actor":   map[string]string{"kind": "session", "id": "memory-test"},
 		})
 		if err != nil {
