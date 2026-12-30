@@ -42,7 +42,15 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
+	var parserCompile errgroup.Group
+	parserCompile.Go(func() error {
+		_, err := definitionClass("select 1", nil)
+		return err
+	})
 	db := openMigratedTestStore(t, latestVersion)
+	if err := parserCompile.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
 		t.Error(difference)
 	}
