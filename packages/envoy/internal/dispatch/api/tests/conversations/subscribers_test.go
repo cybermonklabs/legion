@@ -2159,7 +2159,7 @@ func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
 	directory := &askedDirectory{Directory: rig.Served.Deps.Envoy}
 	rig.Served.Deps.Envoy = directory
 	key := testserver.CreateTestIssue(t, rig.Handler, "TEST", "Issue")
-	topics := []string{api.IssueSubscriberBaseForTest(key) + ".>"}
+	topics := []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	listener.Mu.Lock()
 	listener.Interests = map[string][]string{"planner": topics, "watcher": topics}
 	listener.Mu.Unlock()
