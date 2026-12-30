@@ -95,6 +95,7 @@ export function Entry({
   item,
   onPin,
   pinned,
+  readableConversations,
 }: {
   addressed: string | undefined;
   bodies: HandoffBodyReads;
@@ -105,6 +106,7 @@ export function Entry({
   item: string | undefined;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
 }): ReactNode {
   if (entry.kind === "unread") {
     return (
@@ -146,6 +148,7 @@ export function Entry({
               handoff={entry.handoff}
               onPin={onPin}
               pinned={pinned}
+              readableConversations={readableConversations}
               recorded={entry.recorded}
             />
           </div>
@@ -167,6 +170,7 @@ export function Entry({
           handoff={entry.handoff}
           onPin={onPin}
           pinned={pinned}
+          readableConversations={readableConversations}
           recorded={entry.recorded}
         />
       </li>
@@ -301,6 +305,7 @@ function HandoffParts({
   handoff,
   onPin,
   pinned,
+  readableConversations,
   recorded,
 }: {
   bodies: HandoffBodyReads;
@@ -308,6 +313,7 @@ function HandoffParts({
   handoff: HandoffSummary;
   onPin: (eventId: number) => void;
   pinned: (eventId: number) => boolean;
+  readableConversations: ReadonlySet<string>;
   recorded: number | undefined;
 }): ReactNode {
   const isPinned = recorded !== undefined && pinned(recorded);
@@ -322,7 +328,12 @@ function HandoffParts({
           <span data-handoff-step-session={handoff.step_session}>
             {CONTROL_LABELS.handoff_for_step}{" "}
             <span className={AUTHOR}>
-              <AgentName inline sessionId={handoff.step_session} storedTitle={undefined} />
+              <RunAgent
+                agent=""
+                conversationAvailable={readableConversations.has(handoff.step_session)}
+                inline
+                session={handoff.step_session}
+              />
             </span>{" "}
           </span>
         )}
@@ -428,7 +439,7 @@ function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
           <NoValue />
         ) : (
           <span className="font-mono" {...authorText}>
-            <RunAgent agent={row.agent} session={row.session} />
+            <RunAgent {...row} />
           </span>
         )}
       </RunField>

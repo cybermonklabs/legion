@@ -68,18 +68,21 @@ func listingTextsOf(projectFilter, order string, pageFilters func(filters string
 	return listingTexts{
 		now: listingTextPair{
 			every:  text(filters, "", issueListFiltersParameters),
-			pinned: text(filters, issuePinnedJoinV1, issueListFiltersParameters+1),
+			pinned: text(filters, issuePinnedJoinV1, issuePinnedFiltersParameters),
 		},
 		routed: listingTextPair{
 			every:  routed("", issueListFiltersParameters+1),
-			pinned: routed(issuePinnedJoinV1, issueListFiltersParameters+2),
+			pinned: routed(issuePinnedJoinV1, issuePinnedFiltersParameters+1),
 		},
 		atCut:      listingQueryAtCut(filtersAtCut, projectFilter, order, false),
 		pagedAtCut: listingQueryAtCut(filtersAtCut, projectFilter, order, true),
 	}
 }
 
-var issuePinnedJoinV1 = core.IssuePinnedJoin("$" + strconv.Itoa(issueListFiltersParameters+1))
+const issuePinnedFiltersParameters = issueListFiltersParameters + 2
+
+var issuePinnedJoinV1 = core.IssuePinnedJoin("$"+strconv.Itoa(issueListFiltersParameters+1)) +
+	" and " + access.ProjectClause("i.project_key", "$"+strconv.Itoa(issuePinnedFiltersParameters))
 
 func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters int) listingText {
 	read := func(columns, filters string) string {
@@ -278,11 +281,18 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
+	var pinVisibility []byte
 	if pinned {
 		actor, ok := s.ActingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
+		viewer, err := s.RequestViewer(r.Context())
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		pinVisibility = access.VisibilityArgument(viewer)
 		login = actor.ID
 	}
 	project := strings.TrimSpace(query.Get("project"))
@@ -357,7 +367,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
 		labelsFrom, labelsTo}
 	if pinned {
-		arguments = append(arguments, login)
+		arguments = append(arguments, login, pinVisibility)
 	}
 	cut, atCut := asof.CutFrom(r.Context())
 	deadline := time.Now().Add(s.issueStreamBound())

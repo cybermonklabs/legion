@@ -2,11 +2,14 @@
  *  keeps the server's first */
 import { readFileSync } from "node:fs";
 
-import { setLiveSessions } from "./agents";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
 import {
   baseUrl,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   e2eAgentToken,
   patchIssue,
@@ -15,7 +18,7 @@ import {
 import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const at = (time: string) => `2026-11-16T${time}:00Z`;
@@ -54,12 +57,30 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   const implementer = identity("implementer", 2, "implementation");
   const reviewer = identity("reviewer", 4, "review");
 
-  const first = { id: crypto.randomUUID(), session: "omp:first-implementation" };
-  const second = { id: crypto.randomUUID(), session: "omp:second-implementation" };
+  const first = {
+    id: crypto.randomUUID(),
+    reply: "The first implementation kept the parser.",
+    session: "first-implementation",
+  };
+  const second = {
+    id: crypto.randomUUID(),
+    reply: "The second implementation replaced the parser.",
+    session: "second-implementation",
+  };
+  const missingSession = "omp:no-such-session";
+  const sessionProbes: string[] = [];
+  page.on("request", (request) => {
+    if (decodeURIComponent(request.url()).includes(missingSession)) {
+      sessionProbes.push(request.url());
+    }
+  });
   await setLiveSessions([
     { session_id: first.session, title: implementer.agent },
     { session_id: second.session, title: implementer.agent },
   ]);
+  await seedUnreadReply(first.session, first.reply);
+  await seedUnreadReply(second.session, second.reply);
+  await setSessionLive(second.session, false);
   await putStep(issue.key, first.id, {
     ...implementer,
     ended_at: at("09:40"),
@@ -78,6 +99,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     ended_at: at("10:30"),
     model: "openai/gpt-6.1-sol",
     result: "failed",
+    session: missingSession,
     returned_to: 2,
     set_model: "openai/gpt-6.1-sol",
     started_at: at("10:00"),
@@ -124,9 +146,13 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   const firstLink = rows.nth(0).getByRole("link", { name: implementer.agent });
   await expect(firstLink).toHaveAttribute("href", href(first.session));
   await expect(rows.nth(2).getByRole("link", { name: implementer.agent })).toHaveAttribute(
-    "href", href(second.session)
+    "href",
+    href(second.session)
   );
-  await expect(rows.nth(1).getByRole("link", { name: reviewer.agent })).toHaveCount(0);
+  await expect.soft(rows.nth(1).getByRole("link", { name: reviewer.agent })).toHaveCount(0, {
+    timeout: 1500,
+  });
+  await expect(rows.nth(1)).toContainText(reviewer.agent);
   const answeredBy = rows.nth(1).getByRole("cell").nth(10);
   await answeredBy.scrollIntoViewIfNeeded();
   await expect(answeredBy).toBeInViewport({ ratio: 1 });
@@ -136,6 +162,12 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   });
   await firstLink.click();
   await expect(page).toHaveURL((url) => url.pathname === href(first.session));
+  await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
+  await page.goto(`/issues/${issue.key}/plan?task=t2`);
+  await rows.nth(2).getByRole("link", { name: implementer.agent }).click();
+  await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(first.reply, { exact: true })).toHaveCount(0);
 
   await page.goto(`/issues/${issue.key}/steps?task=t2`);
   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
@@ -189,9 +221,182 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(agentLink(first.id)).toHaveAttribute("href", href(first.session));
   await expect(agentLink(second.id)).toHaveAttribute("href", href(second.session));
   await expect(outlineAgent(review)).toHaveText(reviewer.agent);
-  await expect(outlineAgent(review).getByRole("link")).toHaveCount(0);
+  await expect.soft(outlineAgent(review).getByRole("link")).toHaveCount(0, { timeout: 1500 });
+  await agentLink(first.id).click();
+  await expect(page.getByText(first.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(second.reply, { exact: true })).toHaveCount(0);
+  await page.goto(`/issues/${issue.key}/steps`);
   await agentLink(second.id).click();
   await expect(page).toHaveURL((url) => url.pathname === href(second.session));
+  await expect(page.getByText(second.reply, { exact: true })).toBeVisible();
+  await expect(page.getByText(first.reply, { exact: true })).toHaveCount(0);
+  expect(sessionProbes).toEqual([]);
+});
+
+test("History uses readable conversations for standalone handoffs", async ({ page }) => {
+  await createProject({ key: "HANDOFFS", name: "Recorded handoffs" });
+  const issue = await createIssue({
+    project: "HANDOFFS",
+    title: "The handoffs outlived their runs",
+  });
+  const recorded = "handoff-conversation";
+  const missing = "omp:missing-handoff-session";
+  const reply = "The archived handoff kept this conversation.";
+  const probes: string[] = [];
+  page.on("request", (request) => {
+    if (decodeURIComponent(request.url()).includes(missing)) probes.push(request.url());
+  });
+  await setLiveSessions([{ session_id: recorded, title: "Handoff worker" }]);
+  await seedUnreadReply(recorded, reply);
+  await setSessionLive(recorded, false);
+  await sql(`insert into handoffs (issue_key, phase, version, body, author, step_session)
+    values ('${issue.key}', 'implement', 1, '{"summary":"First recorded handoff"}',
+            '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${recorded}'),
+           ('${issue.key}', 'test', 1, '{"summary":"Later recorded handoff"}',
+            '{"kind":"session","id":"legion-daemon:HANDOFFS","proven":true}', '${missing}')`);
+
+  await page.addInitScript(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
+  await page.goto(`/issues/${issue.key}/steps`);
+  const lost = page.locator(`[data-handoff-step-session="${missing}"]`);
+  await expect.soft(lost.getByRole("link")).toHaveCount(0, { timeout: 1500 });
+  await expect.soft(lost).toContainText(missing);
+  const href = `/agents/${encodeURIComponent(recorded)}/live`;
+  const saved = page.locator(`[data-handoff-step-session="${recorded}"]`).getByRole("link");
+  await expect(saved).toHaveAttribute("href", href);
+  await saved.click();
+  await expect(page).toHaveURL((url) => url.pathname === href);
+  await expect(page.getByText(reply, { exact: true })).toBeVisible();
+  expect(probes).toEqual([]);
+});
+
+test("a visible run loses its conversation link when the private grant is revoked", async ({
+  browser,
+}) => {
+  const session = "recorded-private-conversation";
+  const name = "implementation-worker";
+  const body = "Only the private project can read this conversation.";
+  await setLiveSessions([listedSession(session, name)]);
+  await createProject({ key: "STEPS", name: "Visible steps" });
+  await createProject({ key: "VAULT", name: "Private conversations" });
+  const issue = await createIssue({ project: "STEPS", title: "Visible step record" });
+  const privateIssue = await createIssue({ project: "VAULT", title: "Conversation source" });
+  await createMessage(privateIssue.key, { body, delivery: "aside", target: `session:${session}` });
+  await setSessionLive(session, false);
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'",
+    "insert into access_groups (name, owner) values ('conversation-readers', 'alice')",
+    "insert into access_group_members (group_name, person) values ('conversation-readers', 'bob')",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('VAULT', 'group', 'conversation-readers', '{"kind":"user","id":"alice"}')`
+  );
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: planCorpus.replaceAll("CORE-1", issue.key),
+  });
+  await putPlan(issue.key, [{ id: "t2", needs: [], steps: ["implementer"] }]);
+  await putStep(issue.key, crypto.randomUUID(), {
+    agent: name,
+    generation: 1,
+    kind: "step",
+    role: "implementer",
+    session,
+    started_at: at("09:00"),
+    step: 1,
+    task: "t2",
+  });
+
+  const owner = await asUser(browser, "alice");
+  const reader = await asUser(browser, "bob");
+  try {
+    const ownerPage = await owner.newPage();
+    await ownerPage.goto(`/issues/${issue.key}/plan?task=t2`);
+    await ownerPage
+      .getByRole("table", { name: "Steps of task t2" })
+      .getByRole("link", { name })
+      .click();
+    await expect(ownerPage.getByText(body, { exact: true })).toBeVisible();
+
+    const page = await reader.newPage();
+    await page.clock.install();
+    const connections: string[] = [];
+    const delivered = Promise.withResolvers<void>();
+    const staleAnswer = Promise.withResolvers<unknown>();
+    const releaseStale = Promise.withResolvers<void>();
+    const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    await page.route(
+      `**${stepsPath}`,
+      async (route) => {
+        const response = await route.fetch();
+        staleAnswer.resolve(await response.json());
+        await releaseStale.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 }
+    );
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as {
+          type: string;
+          event?: { type: string; payload: { name?: string } };
+        };
+        if (frame.type === "events_start") connections.push(frame.type);
+        if (
+          frame.event?.type === "access_group.changed" &&
+          frame.event.payload.name === "conversation-readers"
+        ) {
+          delivered.resolve();
+        }
+      });
+    });
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes(session)) requests.push(request.url());
+    });
+    await page.goto("/");
+    await expect.poll(() => connections).toEqual(["events_start"]);
+    await page.clock.runFor(BATCH_WINDOW_MS * 2 + 1);
+    await navigateInApp(page, `/issues/${issue.key}/plan?task=t2`);
+    const table = page.getByRole("table", { name: "Steps of task t2" });
+    expect(await staleAnswer.promise).toMatchObject({ conversation_sessions: [session] });
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 250);
+    const stale = page.waitForResponse(async (response) => {
+      if (new URL(response.url()).pathname !== stepsPath || !response.ok()) return false;
+      const result = await response.json();
+      return (result.conversation_sessions ?? []).includes(session);
+    });
+    const refreshed = page.waitForResponse(
+      async (response) => {
+        if (new URL(response.url()).pathname !== stepsPath) return false;
+        if (!response.ok()) return false;
+        const result = await response.json();
+        return !(result.conversation_sessions ?? []).includes(session);
+      },
+      { timeout: 8_000 }
+    );
+    await sql(
+      "begin",
+      "delete from access_group_members where group_name = 'conversation-readers' and person = 'bob'",
+      `insert into events (seq, type, actor, payload, notify, published_at)
+       values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+               '{"name":"conversation-readers","change":"updated"}', false, now())`,
+      "select pg_notify('dispatch_access_changed', '')",
+      "commit"
+    );
+    await delivered.promise;
+    await page.clock.runFor(BATCH_WINDOW_MS + 1);
+    releaseStale.resolve();
+    await (await stale).finished();
+    await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
+    await refreshed;
+    expect(connections).toEqual(["events_start"]);
+    await expect(table.getByText(name, { exact: true })).toBeVisible();
+    await expect(table.getByRole("link", { name })).toHaveCount(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await reader.close();
+    await owner.close();
+  }
 });
 
 async function putFinishedRecord(path: string, body: object): Promise<void> {
@@ -369,6 +574,159 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
     await reader.close();
   }
 });
+
+test("Finished clears an idle page when its sole group grant is revoked", async ({ browser }) => {
+  await createProject({ key: "GROUPED", name: "Group work" });
+  const issue = await createIssue({ project: "GROUPED", title: "Private finished work" });
+  await patchIssue(issue.key, { status: "done" });
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'GROUPED'",
+    "insert into access_groups (name, owner) values ('finish-readers', 'alice')",
+    "insert into access_group_members (group_name, person) values ('finish-readers', 'bob')",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('GROUPED', 'group', 'finish-readers', '{"kind":"user","id":"alice"}')`
+  );
+  const reader = await asUser(browser, "bob");
+  try {
+    const page = await reader.newPage();
+    const pin = await pinFinishedIssue(page, issue);
+    const signals: string[] = [];
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as {
+          type: string;
+          event?: { type: string; payload: { name?: string } };
+        };
+        if (frame.type === "events_start") signals.push(frame.type);
+        if (frame.event?.payload.name === "finish-readers") signals.push(frame.event.type);
+      });
+    });
+    const plansPath = "/api/v2/projects/GROUPED/plans";
+    await page.goto("/projects/GROUPED/finished");
+    await expect(
+      page.getByRole("table", { name: "Finished issues" }).getByRole("link", {
+        name: `${issue.key} ${issue.title}`,
+      })
+    ).toBeVisible();
+    await expect(pin).toBeVisible();
+    await expect.poll(() => signals).toContain("events_start");
+
+    const denied: string[] = [];
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === plansPath && response.status() === 404) {
+        denied.push(response.url());
+      }
+    });
+    // The same stored event and access notification that PutGroup commits after removing a member.
+    await sql(
+      "begin",
+      "delete from access_group_members where group_name = 'finish-readers' and person = 'bob'",
+      `insert into events (seq, type, actor, payload, notify, published_at)
+       values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+               '{"name":"finish-readers","change":"updated"}', false, now())`,
+      "select pg_notify('dispatch_access_changed', '')",
+      "commit"
+    );
+    await expect.poll(() => signals).toContain("access_group.changed");
+    const response = await reader.request.get(plansPath);
+    expect(response.status()).toBe(404);
+    expect(await response.text()).not.toContain(issue.title);
+    await expect
+      .poll(() => denied.length, { message: "the idle browser received a real denial" })
+      .toBeGreaterThan(0);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
+    await expect(page.getByText("Group work", { exact: true })).toHaveCount(0);
+    await expectRevokedPin(page, issue, pin);
+    await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});
+
+test("Finished clears an idle page when the owner removes its direct grant", async ({
+  browser,
+}) => {
+  await createProject({ key: "DIRECT", name: "Directly shared work" });
+  const issue = await createIssue({ project: "DIRECT", title: "Directly shared finished work" });
+  await patchIssue(issue.key, { status: "done" });
+  const login = "direct-reader@example.com";
+  await sql(
+    "update projects set owner = 'alice', visibility = 'private' where key = 'DIRECT'",
+    `insert into project_access (project_key, principal_kind, principal, added_by)
+     values ('DIRECT', 'person', '${login}', '{"kind":"user","id":"alice"}')`
+  );
+  const owner = await asUser(browser, "alice");
+  const reader = await asUser(browser, login);
+  try {
+    const page = await reader.newPage();
+    const pin = await pinFinishedIssue(page, issue);
+    const signals: string[] = [];
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as {
+          type: string;
+          event?: { type: string; project?: string; payload: { project?: string } };
+        };
+        if (frame.type === "events_start") signals.push(frame.type);
+        if ((frame.event?.payload.project ?? frame.event?.project) === "DIRECT") {
+          signals.push(frame.event.type);
+        }
+      });
+    });
+    const heading = page.getByRole("heading", { name: "Directly shared work" });
+    const plansPath = "/api/v2/projects/DIRECT/plans";
+    await page.goto("/projects/DIRECT/finished");
+    await expect(heading).toBeVisible();
+    await expect(
+      page.getByRole("table", { name: "Finished issues" }).getByRole("link", {
+        name: `${issue.key} ${issue.title}`,
+      })
+    ).toBeVisible();
+    await expect(pin).toBeVisible();
+    await expect.poll(() => signals).toContain("events_start");
+    const denied = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === plansPath && response.status() === 404
+    );
+    const origin = new URL(page.url()).origin;
+    const removed = await owner.request.delete(
+      `/api/v2/projects/DIRECT/access/persons/${encodeURIComponent(login)}`,
+      { headers: { Origin: origin } }
+    );
+    expect(removed.status(), await removed.text()).toBe(200);
+    await expect.poll(() => signals).toContain("project.access_changed");
+    expect(await (await denied).text()).not.toContain(issue.title);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(heading).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
+    await expect(page.getByText("Directly shared work", { exact: true })).toHaveCount(0);
+    await expectRevokedPin(page, issue, pin);
+    await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
+  } finally {
+    await Promise.all([owner.close(), reader.close()]);
+  }
+});
+
+async function pinFinishedIssue(page: Page, issue: { key: string; title: string }) {
+  const saved = await page.request.put(`/api/v1/me/issues/${issue.key}/state`, {
+    data: { pinned: true },
+    headers: { Origin: new URL(baseUrl).origin },
+  });
+  expect(saved.status(), await saved.text()).toBe(200);
+  expect(await saved.json()).toMatchObject({ pinned: true });
+  return page.getByRole("complementary", { name: "Navigation" }).getByRole("link", {
+    name: `${issue.key} ${issue.title}`,
+  });
+}
+
+async function expectRevokedPin(page: Page, issue: { key: string; title: string }, pin: Locator) {
+  const response = await page.request.get("/api/v1/issues?pinned=true");
+  expect(response.status()).toBe(200);
+  expect(await response.text()).not.toContain(issue.key);
+  await expect(pin, "Navigation must remove the revoked pinned issue").toHaveCount(0);
+}
 
 async function historicalTask(steps = ["reviewer"]) {
   await createProject({ key: "HIST", name: "Historical runs" });

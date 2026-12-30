@@ -3161,13 +3161,15 @@ describe("the history is the issue's one timeline", () => {
 
   test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. stays plain text", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
-    stepsRead().mockResolvedValue(
-      stepsOf([
+    stepsRead().mockResolvedValue({
+      ...stepsOf([
         stepRecord({ id: "recorded", session: "omp:recorded" }),
         stepRecord({ attempt: 2, id: "dot", session: "." }),
         stepRecord({ attempt: 3, id: "dots", session: ".." }),
-      ])
-    );
+        stepRecord({ attempt: 4, id: "unavailable", session: "omp:missing" }),
+      ]),
+      conversation_sessions: ["omp:recorded"],
+    });
     const agent = (id: string) => {
       const field = runEntry(id).querySelector<HTMLElement>('[data-step-field="agent"] dd');
       if (field === null) throw new Error(`run ${id} draws no agent`);
@@ -3176,11 +3178,11 @@ describe("the history is the issue's one timeline", () => {
     let unmount: (() => void) | undefined;
     try {
       unmount = drawHistory(undefined).unmount;
-      await waitFor(() => expect(drawnRuns()).toHaveLength(3));
+      await waitFor(() => expect(drawnRuns()).toHaveLength(4));
       expect(
         within(agent("recorded")).getByRole("link", { name: "legion-core-core-1-implementer" })
       ).toHaveAttribute("href", "/agents/omp%3Arecorded/live");
-      for (const id of ["dot", "dots"]) {
+      for (const id of ["dot", "dots", "unavailable"]) {
         expect(within(agent(id)).queryByRole("link"), `the agent of run ${id}`).toBeNull();
         expect(agent(id).textContent).toBe("legion-core-core-1-implementer");
       }
@@ -3245,14 +3247,22 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("T2b: a handoff the daemon wrote for a step names the step's session after the daemon", async () => {
+  test("T2b: a handoff links its recorded session only when the issue's Steps answer allows it", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
-    stepsRead().mockResolvedValue(stepsOf([]));
+    stepsRead().mockResolvedValue({
+      ...stepsOf([]),
+      conversation_sessions: ["fedcba9876543210"],
+    });
     handoffsRead().mockResolvedValue([
       {
         ...listedHandoff("by-daemon", 60),
         author: { id: "legion-daemon:LEG", kind: "session", proven: true },
         step_session: "fedcba9876543210",
+      },
+      {
+        ...listedHandoff("missing-step", 45),
+        author: { id: "legion-daemon:LEG", kind: "session", proven: true },
+        step_session: "omp:missing-handoff",
       },
       listedHandoff("by-session", 30, 2),
     ]);
@@ -3270,8 +3280,11 @@ describe("the history is the issue's one timeline", () => {
       );
       expect(step, "the daemon's handoff names no step session").not.toBeNull();
       expect(step?.textContent?.startsWith(`${CONTROL_LABELS.handoff_for_step} `)).toBe(true);
-      expect(step?.querySelector("[data-agent-name]")).not.toBeNull();
+      expect(step?.querySelector("a")).toHaveAttribute("href", "/agents/fedcba9876543210/live");
       expect(daemon?.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+      const missing = document.querySelector('[data-handoff-step-session="omp:missing-handoff"]');
+      expect(missing?.querySelector("a")).toBeNull();
+      expect(missing).toHaveTextContent("omp:missing-handoff");
       expect(
         document
           .querySelector('[data-handoff-line="by-session"]')

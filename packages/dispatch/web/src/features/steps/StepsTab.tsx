@@ -28,6 +28,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
@@ -190,9 +191,18 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-export function RunAgent({ agent, session }: Pick<StepRow, "agent" | "session">): ReactNode {
-  if (isSessionId(session) && session !== "." && session !== "..") {
-    return <AgentName sessionId={session} storedTitle={agent || undefined} />;
+export function RunAgent({
+  agent,
+  conversationAvailable,
+  session,
+  inline = false,
+}: Pick<StepRow, "agent" | "conversationAvailable" | "session"> & { inline?: boolean }): ReactNode {
+  if (conversationAvailable && isSessionId(session) && session !== "." && session !== "..") {
+    return (
+      <ReferenceReadsHeld.Provider value={true}>
+        <AgentName inline={inline} sessionId={session} storedTitle={agent || undefined} />
+      </ReferenceReadsHeld.Provider>
+    );
   }
   return (
     <span title={session || undefined}>
@@ -285,7 +295,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <RunAgent agent={row.agent} session={row.session} />
+                <RunAgent {...row} />
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />

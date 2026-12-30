@@ -95,7 +95,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
 function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
   const seen = new Set<string>();
   return targets.filter((target) => {
-    if (target.when !== undefined) {
+    if (target.when !== undefined || target.matchesKey !== undefined) {
       return true;
     }
     const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;

@@ -1230,6 +1230,11 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
+const stepConversationReads: RefreshTarget = {
+  queryKey: ["issue"],
+  matchesKey: (key) => key.length === 3 && key[2] === "steps",
+};
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.updated" && rankOrderOnly(event)) {
     return [{ queryKey: projectsKey }];
@@ -1330,11 +1335,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       ? []
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: projectsKey },
+          { exact: true, queryKey: pinnedKey },
           { queryKey: ["project-plans", project] },
+          stepConversationReads,
         ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [
+      { queryKey: projectsKey },
+      { exact: true, queryKey: pinnedKey },
+      { queryKey: ["project-plans"] },
+      stepConversationReads,
+    ];
   }
   if (event.type === "github_repository.invalidated") {
     return [];

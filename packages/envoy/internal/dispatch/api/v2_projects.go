@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,12 +78,12 @@ type projectV2 struct {
 var projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
 		from projects p` + projectOpenAsksJoin + `
-		where $1::text is null or p.key = $1
+		where ($1::text is null or p.key = $1) and ` + access.ProjectClause("p.key", "$4") + `
 		order by p.key
 		limit $2 offset $3`
 
-func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool, viewer model.Viewer) ([]projectV2, error) {
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -103,12 +104,17 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[projectListV2Query](r)
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
+	var total int
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects p where `+access.ProjectClause("p.key", "$1"), access.VisibilityArgument(viewer)).Scan(&total); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"), viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -247,7 +253,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if repoNamed {
 		s.recordProjectRepository(r.Context(), repo)
 	}
-	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
+	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil, *model.ServerViewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

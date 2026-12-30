@@ -116,6 +116,10 @@ export function IssueHistory({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  const readableConversations = useMemo(
+    () => new Set(runs.data?.conversation_sessions ?? []),
+    [runs.data?.conversation_sessions]
+  );
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
   const handoffs = useQuery(handoffsQuery(issueKey));
@@ -553,6 +557,7 @@ export function IssueHistory({
                         key={drawnId}
                         onPin={togglePin}
                         pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
+                        readableConversations={readableConversations}
                       />
                     );
                   })}

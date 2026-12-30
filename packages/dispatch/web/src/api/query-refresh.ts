@@ -67,8 +67,9 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
 
 /**
- * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,
- * with `when`, only those whose answer it accepts. `when` runs against the query's data at the
+ * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`),
+ * filtered by `matchesKey` before considering any response. With `when`, it reaches only those
+ * whose answer it accepts. `when` runs against the query's data at the
  * flush, and against `undefined` for a query that holds none and is not fetching (an error, a
  * query never fetched); the query itself is beside it, for a test on the answer rather than the
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
@@ -79,6 +80,7 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
+  readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
 }
 
@@ -421,7 +423,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
       for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
         const current = reached.get(query);
-        if (current === true) {
+        if (current === true || target.matchesKey?.(query.queryKey) === false) {
           continue;
         }
         reached.set(query, check === undefined ? true : [...(current ?? []), check]);

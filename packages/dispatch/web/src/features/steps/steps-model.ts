@@ -31,6 +31,7 @@ export type StepRow = StepEnd & {
   type: string;
   agent: string;
   session: string;
+  conversationAvailable: boolean;
   model: string;
   setModel: string;
   answered: string;
@@ -74,7 +75,7 @@ function stepEnd(record: StepRecord): StepEnd {
   }
 }
 
-function stepRow(record: StepRecord): StepRow {
+function stepRow(record: StepRecord, conversations: ReadonlySet<string>): StepRow {
   const start = record.start_commit || null;
   const end = record.end_commit || null;
   return {
@@ -83,6 +84,7 @@ function stepRow(record: StepRecord): StepRow {
     answered: answeredText(record),
     attempt: record.attempt,
     commits: start === null && end === null ? null : { end, start },
+    conversationAvailable: conversations.has(record.session),
     ended: record.ended_at,
     fixOf: record.fix_check || null,
     id: record.id,
@@ -111,10 +113,11 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
 }
 
 export function stepTasks(steps: IssueSteps): StepTaskRows[] {
+  const conversations = new Set(steps.conversation_sessions ?? []);
   return (steps.tasks ?? []).map((task) => ({
     needs: task.needs ?? null,
     planned: (task.planned ?? []).map(plannedStep),
-    rows: (task.steps ?? []).map(stepRow),
+    rows: (task.steps ?? []).map((record) => stepRow(record, conversations)),
     task: task.task,
   }));
 }

@@ -49,6 +49,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
     answered: "unknown",
     attempt: 1,
     commits: null,
+    conversationAvailable: false,
     ended: "2026-11-16T10:30:00Z",
     fixOf: null,
     id: "review-1",

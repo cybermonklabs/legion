@@ -195,8 +195,9 @@ type PlannedStep struct {
 // plan and no run answers no task; a key no issue carries answers 404 NOT_FOUND on /api/v1, and no
 // IssueSteps.
 type IssueSteps struct {
-	Issue string     `json:"issue"`
-	Tasks []StepTask `json:"tasks"`
+	Issue                string     `json:"issue"`
+	Tasks                []StepTask `json:"tasks"`
+	ConversationSessions []string   `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
 }
 
 // PlanTask describes either a role and its attested tasks or a list of positional
