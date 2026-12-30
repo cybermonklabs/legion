@@ -158,7 +158,8 @@ type OrdinaryGradeRoster struct {
 	Rows []OrdinaryGradeRow `json:"rows"`
 	// The oldest known pending producer omitted by the roster limits.
 	OldestDeferred *OrdinaryGradeDeferred `json:"oldest_deferred,omitempty"`
-	// At least one admission lacked readable scope or verified scheduled observation evidence.
+	// At least one admission lacked readable, unexpired scope, a readable and valid observation, a settled
+	// pending-grade check, or a permitted forward.
 	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
 	// The current conservative GitHub request allowance for the installation.
 	Remaining int `json:"remaining"`

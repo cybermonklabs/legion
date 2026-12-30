@@ -2417,9 +2417,10 @@ It carries the numeric `run_id`, `job_id`, and `producer_attempt`, the `push` co
 Use a push whose verified caller blob matches the admission and a completion time between the admitted push and the observation cutoff.
 Set `pending_grade_checked` to `true` when the trusted source checked the observation and found no pending job.
 The broker selects the oldest pending jobs that fit the roster limits and reports the oldest deferred job when a limit excludes it.
-The roster flags unreadable or expired scope and invalid observation evidence, including invalid retained-copy settings.
+The roster flags unreadable or expired scope, a missing or invalid observation (including invalid retained-copy settings), an observation that neither names a pending job nor sets `pending_grade_checked`, and a ticket the forwarding check denies.
 It keeps the other verified admissions eligible.
 Set `excluded` in a scope to retire its admission without an unavailable-evidence signal.
+An admission of another installation, or a scope for another install identity, one that does not list the producer, or one with more than 32 producers, also skips the admission without the signal.
 The writer acknowledges the exact producer after it commits the journal decision and tracking publication, with activation where required.
 An acknowledgement removes that job from the import queue.
 The admission stays eligible for ordinary observations of newer activity.
