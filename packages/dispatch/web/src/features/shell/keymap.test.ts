@@ -1282,11 +1282,14 @@ test("Settings offers exactly the actions that bindings name, and no binding kee
       if (
         ts.isPropertyAssignment(node) &&
         ts.isIdentifier(node.name) &&
-        node.name.text === "action" &&
-        ts.isStringLiteralLike(node.initializer) &&
-        /^[a-z-]+\.[a-z0-9-]+$/.test(node.initializer.text)
+        node.name.text === "action"
       ) {
-        named.add(node.initializer.text);
+        const written = ts.isAsExpression(node.initializer)
+          ? node.initializer.expression
+          : node.initializer;
+        if (ts.isStringLiteralLike(written) && /^[a-z-]+\.[a-z0-9-]+$/.test(written.text)) {
+          named.add(written.text);
+        }
       }
       if (ts.isObjectLiteralExpression(node) && propertyNamed(node, "effect") !== undefined) {
         bindings += 1;

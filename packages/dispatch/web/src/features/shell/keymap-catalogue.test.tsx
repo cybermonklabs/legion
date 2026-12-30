@@ -30,7 +30,7 @@ test("Settings refuses chords that would begin with an Inbox range action", () =
 test("Settings refuses a chord that would begin with Define's d, which the ask card binds", () => {
   expect(refusalOf("global.go-inbox", ["d i"], {})).toMatchObject({
     kind: "refused",
-    other: "inbox.define",
+    other: "global.define",
   });
 });
 
