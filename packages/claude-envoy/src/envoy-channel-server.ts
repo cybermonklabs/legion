@@ -3729,7 +3729,6 @@ function installRecordRestore(
       },
       answered: () => {
         outage.answered()
-        if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
