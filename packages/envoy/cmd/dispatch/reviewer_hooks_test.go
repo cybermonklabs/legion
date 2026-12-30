@@ -32,7 +32,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestModels: testModels, Store: database})
+	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestHooks: core.TestHooks{Models: testModels}, Store: database})
 	ask := openAsk(t, handler, database)
 	for _, c := range []struct {
 		header, protocol, model string

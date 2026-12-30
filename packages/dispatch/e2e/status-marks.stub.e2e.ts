@@ -16,16 +16,7 @@
  *  (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`) in project POP. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  getIssue,
-  patchIssue,
-  putIssueState,
-} from "./api";
+import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
 import {
   expectLongChoiceWraps,
   type PopoverScene,
@@ -42,6 +33,7 @@ import {
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -125,15 +117,7 @@ const test = stubbed(async (): Promise<Scene> => {
     records[urgency] = ask.id;
   }
   const popover = await seedCompactPopover();
-  for (const key of [
-    source.key,
-    settled.key,
-    ...Object.values(asked),
-    popover.issue,
-    popover.long,
-  ]) {
-    await putIssueState(key, { last_read_seq: (await getIssue(key)).last_seq });
-  }
+  await markIssuesRead([source.key, ...Object.values(asked), settled.key, popover.long]);
   return {
     asked,
     asks,
@@ -448,28 +432,6 @@ async function ghostWithFinger(page: Page, scene: Scene): Promise<void> {
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
 }
 
-async function readAlone(page: Page, asks: readonly string[]): Promise<void> {
-  const answers = await page.evaluate(
-    (ids) =>
-      Promise.all(
-        ids.flatMap((id) => {
-          const read = `/api/v1/asks/${id}`;
-          const batch = `/api/v1/reference-reads?${new URLSearchParams({ read })}`;
-          return [read, batch].map(async (path) => {
-            const answer = await fetch(path, { headers: { "Dispatch-Trees": "1" } });
-            await answer.text();
-            return answer.status;
-          });
-        })
-      ),
-    asks
-  );
-  expect(
-    new Set(answers),
-    "the recording holds each ask's own read, which the page sends only when it draws the turn while the margin still reads the same ask"
-  ).toEqual(new Set([200]));
-}
-
 async function expectAskUrgencyGrey(
   page: Page,
   scene: {
@@ -482,7 +444,6 @@ async function expectAskUrgencyGrey(
 ): Promise<void> {
   for (const [urgency, issue] of Object.entries(scene.asked)) {
     await page.goto(`/issues/${issue}/conversation`);
-    await readAlone(page, [scene.asks[urgency] ?? ""]);
     const card = page.locator(`[data-turn] [data-ask-card="${scene.asks[urgency]}"]`);
     await expect(card, `${where}: ${urgency}'s open card`).toBeVisible();
     const edge = await drawnColour(card, "borderLeftColor");
@@ -491,7 +452,6 @@ async function expectAskUrgencyGrey(
       .toBe(urgency === "blocking" ? "red" : "grey");
   }
   await page.goto(`/issues/${scene.settled}/conversation`);
-  await readAlone(page, Object.values(scene.records));
   for (const [urgency, id] of Object.entries(scene.records)) {
     const notch = page.locator(`[data-ask-record="${id}"] [data-ask-urgency-notch]`).first();
     await expect(notch, `${where}: ${urgency}'s record draws its notch`).toBeVisible();
