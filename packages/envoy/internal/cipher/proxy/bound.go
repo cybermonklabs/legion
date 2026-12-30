@@ -787,12 +787,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// A token the read changed is swapped in where the decision allows it, and refuses
 			// the call where it does not (refuseChanged).
 			if refreshed, held := again.Slots[chosen.slot]; held && refreshed != value {
-				rewritten = proxyrules.Rewrite(rules, grant, refreshed, request)
-				if refreshed == "" || rewritten == nil {
-					refuseChanged()
-					return
+				// MUTANT: a refreshed token the rules refuse leaves the first token swapped in.
+				if swapped := proxyrules.Rewrite(rules, grant, refreshed, request); swapped != nil {
+					value, header = refreshed, headerOf(swapped.Headers)
 				}
-				value, header = refreshed, headerOf(rewritten.Headers)
 			}
 			secret = &again
 			if account.Account != "" {
