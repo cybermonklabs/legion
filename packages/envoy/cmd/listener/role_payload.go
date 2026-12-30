@@ -250,10 +250,19 @@ func (e turnNotAcquiredError) Unwrap() error {
 	return e.err
 }
 
+var errRoleWritesRetired = errors.New("after the role cutover only the role service's executor writes a role message")
+
+func (cfg listenerDeliveryHandlerConfig) roleWritesRetired() bool {
+	return cfg.roleControlCutover && cfg.roleTurns == nil && cfg.edge == nil
+}
+
 func withRolePayload(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, step func(context.Context) error) error {
 	role = store.RoleClaimKeyOf(role)
 	if held, _ := ctx.Value(rolePayloadStepKey{}).(*rolePayloadStep); held != nil && held.role == role {
 		return step(ctx)
+	}
+	if cfg.roleWritesRetired() {
+		return turnNotAcquiredError{err: errRoleWritesRetired}
 	}
 	if cfg.roleTurns == nil {
 		return step(ctx)

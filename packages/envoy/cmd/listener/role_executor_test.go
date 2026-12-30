@@ -25,6 +25,24 @@ import (
 	"github.com/sjawhar/envoy/roleturn"
 )
 
+func provisionServingRoleLease(t *testing.T, uri string) {
+	t.Helper()
+	listenertest.ProvisionRoleLease(t, uri, 1)
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := rolelease.EncodeStamp(rolelease.ServingStamp(1, "serving-role-lease", "11111111111111111111111111111111"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish("$KV."+rolelease.LeaseBucket+"."+rolelease.StampKey, body); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func executorAction(t *testing.T, name, holder, publication string) native.RoleExecuteRequest {
 	t.Helper()
 	role := contracts.RoleClaimKey("INFRA", name)

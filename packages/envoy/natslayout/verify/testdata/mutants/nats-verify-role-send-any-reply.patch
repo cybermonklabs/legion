@@ -1,0 +1,25 @@
+# nats-verify-role-send-any-reply: role-send-grant takes any listener's reply subscription in the grant of an identity that has a reply prefix of its own.
+# package: ./natslayout/verify/
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/wildcard-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/wildcard-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/wildcard-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/wildcard-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/wildcard-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/foreign-reply
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/wildcard-reply
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -734,7 +734,7 @@
+ 		}
+ 		for _, allow := range o.grant.Subscribe {
+ 			subject, queue := splitSubscribeEntry(allow)
+-			if meet, ok := natsgrant.SubjectsMeet(subject, replies); ok && allow != ownReply && !denyCoversSubscribe(o.grant.SubscribeDeny, meet, queue) {
++			if meet, ok := natsgrant.SubjectsMeet(subject, replies); ok && ownReply == "" && !denyCoversSubscribe(o.grant.SubscribeDeny, meet, queue) {
+ 				j.refuse(RuleRoleSendGrant, o.account, allow, "%s reads a listener's role replies that are not its own", occupantName(o.Occupant))
+ 			}
+ 		}

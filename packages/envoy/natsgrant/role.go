@@ -138,16 +138,41 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 	}), nil
 }
 
-// ListenerExecutor is composed only into a verified all-project listener's grant.
-func ListenerExecutor(machineID string) (Permissions, error) {
+func listenerRoleCaller(machineID string) (id, contextID string, err error) {
 	if !ServiceMachineID(machineID) {
-		return Permissions{}, fmt.Errorf("machine id %q is not a valid service machine id", machineID)
+		return "", "", fmt.Errorf("machine id %q is not a valid service machine id", machineID)
 	}
 	if err := bus.CheckListenerMachineID(machineID); err != nil {
-		return Permissions{}, fmt.Errorf("machine id %q: %w", machineID, err)
+		return "", "", fmt.Errorf("machine id %q: %w", machineID, err)
 	}
-	id := bus.ListenerSpelling(machineID)
-	contextID, err := native.ListenerContextID(id, native.CanonicalScope{Scope: "all"})
+	id = bus.ListenerSpelling(machineID)
+	contextID, err = native.ListenerContextID(id, native.CanonicalScope{Scope: native.RoleScopeAll})
+	return id, contextID, err
+}
+
+// ListenerSend is composed only into the grant of a verified all-project identity that serves role
+// sends over HTTP: its own send subject and its own reply prefix. It reads no lease, writes no
+// turn and takes no execution.
+func ListenerSend(machineID string) (Permissions, error) {
+	id, contextID, err := listenerRoleCaller(machineID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	send, err := native.RoleSendSubject(native.RoleCallerListener, id, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	reply, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, id, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	return built(Permissions{Publish: []string{send}, Subscribe: []string{reply + ".>"}}), nil
+}
+
+// ListenerExecutor is composed only into a verified all-project listener's grant. It holds
+// ListenerSend, since the executor's listener serves role sends too.
+func ListenerExecutor(machineID string) (Permissions, error) {
+	id, contextID, err := listenerRoleCaller(machineID)
 	if err != nil {
 		return Permissions{}, err
 	}
@@ -155,19 +180,16 @@ func ListenerExecutor(machineID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	reply, err := native.RoleServiceReplyPrefix("listener", id, contextID)
+	send, err := ListenerSend(machineID)
 	if err != nil {
 		return Permissions{}, err
 	}
 	return built(Permissions{
-		Publish: []string{complete, RoleStorageInbox + ".>",
+		Publish: append([]string{complete, RoleStorageInbox + ".>",
 			jsAPI + "STREAM.INFO." + kvStream + topology.RoleLeaseBucket,
 			jsAPI + "STREAM.MSG.GET." + kvStream + topology.RoleLeaseBucket,
-		},
-		Subscribe: []string{
-			native.RoleExecuteSubject + " " + native.RoleExecuteQueue,
-			reply + ".>",
-		},
+		}, send.Publish...),
+		Subscribe: append([]string{native.RoleExecuteSubject + " " + native.RoleExecuteQueue}, send.Subscribe...),
 	}), nil
 }
 

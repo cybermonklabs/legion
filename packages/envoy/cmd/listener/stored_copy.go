@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var errStoredCopyUnread = errors.New("no stored copy read")
@@ -27,6 +28,8 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	delegated                *native.VerifiedDelegatedCaller
+	fromDispatch             bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {

@@ -1,0 +1,37 @@
+# nats-verify-role-send-any-listener: role-send-grant takes every publish under a listener's send subjects, so another listener's id, another context and a wildcard pass.
+# package: ./natslayout/verify/
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/wildcard-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/wildcard-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/wildcard-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/wildcard-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/wildcard-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/foreign-id
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/foreign-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/wildcard-context
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/wildcard-id
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -728,7 +728,7 @@
+ 		}
+ 		ownSend, ownReply := ownListenerSend(o)
+ 		for _, allow := range o.grant.Publish {
+-			if allow != ownSend && publishes(allow, sends) {
++			if !strings.HasPrefix(allow, strings.TrimSuffix(sends, ">")) && publishes(allow, sends) {
+ 				j.refuse(RuleRoleSendGrant, o.account, allow, "%s publishes a listener's role send that is not its own", occupantName(o.Occupant))
+ 			}
+ 		}

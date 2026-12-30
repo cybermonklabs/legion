@@ -1338,6 +1338,105 @@ func TestRoleExecuteGrantKeepsCanonicalExecutorAndEffectiveDenies(t *testing.T) 
 	}
 }
 
+func listenerSendInput(t *testing.T, step natslayout.Step, kind string, edit func(*natsgrant.Permissions)) Input {
+	t.Helper()
+	var grant natsgrant.Permissions
+	switch kind {
+	case natsgrant.KindListener:
+		grant = natsgrant.Listener(testMachine)
+	case natsgrant.KindWebhookListener:
+		grant = natsgrant.WebhookListener(testMachine)
+	case natsgrant.KindDispatch:
+		grant = natsgrant.Dispatch(testMachine)
+	default:
+		grant = natsgrant.Daemon()
+	}
+	edit(&grant)
+	in := productionInput(t, step)
+	setJudgedGrant(&in, natslayout.Occupant{Kind: kind, User: "service"}, grant)
+	return in
+}
+
+func withDelta(t *testing.T, grant *natsgrant.Permissions, delta natsgrant.Permissions, err error) {
+	t.Helper()
+	require.NoError(t, err)
+	grant.Publish = append(grant.Publish, delta.Publish...)
+	grant.Subscribe = append(grant.Subscribe, delta.Subscribe...)
+}
+
+func TestRoleSendGrantTakesEachListenersOwnSend(t *testing.T) {
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch} {
+			t.Run(string(step)+"/"+kind, func(t *testing.T) {
+				in := listenerSendInput(t, step, kind, func(p *natsgrant.Permissions) {
+					send, err := natsgrant.ListenerSend(testMachine)
+					withDelta(t, p, send, err)
+				})
+				requireNoRefusal(t, Check(in), RuleRoleSendGrant)
+			})
+		}
+		t.Run(string(step)+"/executor", func(t *testing.T) {
+			in := listenerSendInput(t, step, natsgrant.KindListener, func(p *natsgrant.Permissions) {
+				executor, err := natsgrant.ListenerExecutor(testMachine)
+				withDelta(t, p, executor, err)
+			})
+			requireNoRefusal(t, Check(in), RuleRoleSendGrant)
+		})
+	}
+}
+
+func TestRoleSendGrantRefusesAnySendButAListenersOwn(t *testing.T) {
+	const (
+		foreignContext = "envoy.roles.v1.send.listener.m1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		leaseInfo      = "$JS.API.STREAM.INFO.KV_envoy_role_leases"
+		leaseGet       = "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"
+		leaseDirect    = "$JS.API.DIRECT.GET.KV_envoy_role_leases.>"
+	)
+	foreign, err := natsgrant.ListenerSend("m2")
+	require.NoError(t, err)
+	publish := func(subject string) func(*natsgrant.Permissions) {
+		return func(p *natsgrant.Permissions) { p.Publish = append(p.Publish, subject) }
+	}
+	subscribe := func(subject string) func(*natsgrant.Permissions) {
+		return func(p *natsgrant.Permissions) { p.Subscribe = append(p.Subscribe, subject) }
+	}
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch} {
+			for _, row := range []struct {
+				name, subject string
+				edit          func(*natsgrant.Permissions)
+			}{
+				{"foreign-id", foreign.Publish[0], publish(foreign.Publish[0])},
+				{"foreign-context", foreignContext, publish(foreignContext)},
+				{"wildcard-context", "envoy.roles.v1.send.listener.m1.*", publish("envoy.roles.v1.send.listener.m1.*")},
+				{"wildcard-id", "envoy.roles.v1.send.listener.*.*", publish("envoy.roles.v1.send.listener.*.*")},
+				{"wildcard-send", "envoy.roles.v1.send.>", publish("envoy.roles.v1.send.>")},
+				{"foreign-reply", foreign.Subscribe[0], subscribe(foreign.Subscribe[0])},
+				{"wildcard-reply", "_INBOX_envoy.listener.>", subscribe("_INBOX_envoy.listener.>")},
+				{"lease-info", leaseInfo, publish(leaseInfo)},
+				{"lease-get", leaseGet, publish(leaseGet)},
+				{"lease-direct-get", leaseDirect, publish(leaseDirect)},
+			} {
+				t.Run(string(step)+"/"+kind+"/"+row.name, func(t *testing.T) {
+					in := listenerSendInput(t, step, kind, func(p *natsgrant.Permissions) {
+						send, err := natsgrant.ListenerSend(testMachine)
+						withDelta(t, p, send, err)
+						row.edit(p)
+					})
+					requireRefusal(t, Check(in), RuleRoleSendGrant, row.subject)
+				})
+			}
+		}
+		t.Run(string(step)+"/daemon", func(t *testing.T) {
+			own, err := natsgrant.ListenerSend(testMachine)
+			in := listenerSendInput(t, step, natsgrant.KindDaemon, func(p *natsgrant.Permissions) { withDelta(t, p, own, err) })
+			refusals := Check(in)
+			requireRefusal(t, refusals, RuleRoleSendGrant, own.Publish[0])
+			requireRefusal(t, refusals, RuleRoleSendGrant, own.Subscribe[0])
+		})
+	}
+}
+
 func TestRoleSharedWakeCrossingIsExactAndAccountBound(t *testing.T) {
 	for _, step := range []natslayout.Step{firstHold, containment} {
 		t.Run(string(step), func(t *testing.T) {

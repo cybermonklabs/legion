@@ -14,8 +14,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+func withOwnRoleSend(grant natsgrant.Permissions, machineID string) natsgrant.Permissions {
+	send, err := natsgrant.ListenerSend(machineID)
+	if err != nil {
+		panic(err)
+	}
+	grant.Publish = append(grant.Publish, send.Publish...)
+	grant.Subscribe = append(grant.Subscribe, send.Subscribe...)
+	return grant
+}
+
 func dispatchAnswer(machineID string) natsgrant.Permissions {
-	grant := natsgrant.Dispatch(machineID)
+	grant := withOwnRoleSend(natsgrant.Dispatch(machineID), machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantDispatch)
 }
@@ -34,7 +44,7 @@ func listenerAnswer(machineID string) natsgrant.Permissions {
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
-	grant := natsgrant.WebhookListener(machineID)
+	grant := withOwnRoleSend(natsgrant.WebhookListener(machineID), machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 }

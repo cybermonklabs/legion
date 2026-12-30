@@ -146,6 +146,26 @@ func TestListenerExecutorGrantDoesNotReachHostOrEdge(t *testing.T) {
 	}
 }
 
+func TestListenerSendGrantHoldsItsOwnSendAndReplyAlone(t *testing.T) {
+	grant, err := natsgrant.ListenerSend("listener.a")
+	require.NoError(t, err)
+	contextID, err := native.ListenerContextID("listener%2Ea", native.CanonicalScope{Scope: "all"})
+	require.NoError(t, err)
+	send := "envoy.roles.v1.send.listener.listener%2Ea." + contextID
+	require.Equal(t, []string{send}, grant.Publish)
+	require.Equal(t, []string{"_INBOX_envoy.listener.listener%2Ea." + contextID + ".>"}, grant.Subscribe)
+	executor, err := natsgrant.ListenerExecutor("listener.a")
+	require.NoError(t, err)
+	require.True(t, rolePublishes(executor, send))
+	for _, base := range []natsgrant.Permissions{natsgrant.Listener("listener.a"), natsgrant.WebhookListener("listener.a"), natsgrant.Dispatch("listener.a"), natsgrant.Host("listener.a"), edge(t, "listener.a", "PRIV")} {
+		require.False(t, rolePublishes(base, send))
+	}
+	for _, invalid := range []string{"", "*", ">", "a%2Eb", "a b"} {
+		_, err := natsgrant.ListenerSend(invalid)
+		require.Error(t, err, invalid)
+	}
+}
+
 func TestListenerClaimReleaseGrantsBindOwnListenerID(t *testing.T) {
 	edgeGrant, err := natsgrant.Edge("listener.a", []string{"PRIV"})
 	require.NoError(t, err)

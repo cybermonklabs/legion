@@ -1593,6 +1593,29 @@ this message is still being stored: <reason>`, recorded `earlier_attempt_in_proc
 may yet store the earlier forward for the holder (`roleSend.maybeStored`). The route publishes an
 exception only behind its 404, as below: its sender has every other answer.
 
+With `ENVOY_ROLE_CONTROL_CUTOVER=true`, a listener that is no edge writes neither the forward above nor the kept copy below for a role publish.
+It sends the message to the role service on its own subject, `envoy.roles.v1.send.listener.<listener id>.<context id>`, delegating the session or Legion daemon that the request's broker token proves, and the service's executor writes the one copy in the role's turn (`roleSend.askRoleService`).
+The publication id is the request's `idempotency_key` or `dedupe_key`, so a repeat under the same key gets the first answer.
+The service records a refusal under that id too, so a sender whose message was refused sends it again under a new key: under the old one it gets the same refusal for 72 hours, even once the role has a holder.
+The listener first answers what the service's send does not carry, as above: the holder's own echo, a delivery mode that the holder does not advertise, and a hand-off to a stopped agent's Legion daemon.
+Then it answers from the service's answer:
+
+| The role service answers | The route answers |
+|---|---|
+| `delivered` | `200` with the `holder`, its `holder_state` and the envelope read back from the stored copy, `duplicate: true` for a repeat |
+| `stored` | `202` with `kept: true`, and `kept_reason` and `kept_until` where the listener can read them |
+| `refused` with `unclaimed`, `holder_lapsed` or `no_source_session` | the role `404` above, with nothing kept |
+| `refused` with `session_stopped` | `409` for `connected_only`; the role `404` for `keep: false`, which the listener sends as `connected_only` because the service has no other form that keeps nothing |
+| `refused` with `sender_mismatch`, `forbidden_caller` or `forbidden_mode` | `403` |
+| `refused` with `too_large` | `413` |
+| `refused` with `lost`, or with a reason this build does not know | `409`; the sender uses a new key |
+| `unavailable` with `sender_rate_limited` | `429` with `Retry-After` |
+| any other `unavailable`, a failure, or no answer | `503` with `code: "maybe_stored"` and `Retry-After: 1`; the sender retries under the same key |
+| a `400` or `403` before admission | the same status |
+
+A request that proves no session gets `403`.
+A role message from Dispatch's own principal gets a `503` with `Retry-After: 1` and no `code`, which means that nothing was stored: the service takes Dispatch's role sends on Dispatch's own subject alone.
+
 The listener keeps a role message on a stored subject of its own,
 `notifications.envoy.kept.role.<role>`. No session may register that subject, and no consumer of
 the notification stream delivers it, so a kept copy never re-enters the delivery path it was

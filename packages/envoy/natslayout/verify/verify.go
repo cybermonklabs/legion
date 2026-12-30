@@ -68,6 +68,7 @@ const (
 	RuleExportDestination      Rule = "export-destination"
 	RuleControlDirectGet       Rule = "control-direct-get"
 	RuleRoleExecuteGrant       Rule = "role-execute-grant"
+	RuleRoleSendGrant          Rule = "role-send-grant"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or

@@ -74,7 +74,7 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 	if item.Role != "" {
 		role = store.RoleClaimKeyOf(item.Role)
 	}
-	if role == "" || cfg.roleTurns == nil {
+	if role == "" || cfg.roleTurns == nil && !cfg.roleWritesRetired() {
 		return run(ctx)
 	}
 	var ack bus.StoredAck
@@ -246,15 +246,13 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
-func (s *roleSend) noHolder(result roles.Resolution) {
-	if s.connectedOnly {
-		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
-			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
-		return
-	}
-	keepable := s.keep && roleKeepable(result)
-	tellsNobody := keepable && s.keepTellsNobody()
-	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
+func (s *roleSend) refuseStopped() {
+	s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
+		fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+}
+
+func (s *roleSend) handedOff(result roles.Resolution) bool {
+	optedOut := s.keep && roleKeepable(result) && s.keepTellsNobody() && s.d.keepRoleWithoutSourceSession
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
@@ -264,14 +262,26 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	switch {
 	case err != nil:
 		s.refused(err)
-		return
+		return true
 	case handed != nil:
 		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
 		s.holder = handed.TargetSession
 		s.settle(sendHandedOff)
+		return true
+	}
+	return false
+}
+
+func (s *roleSend) noHolder(result roles.Resolution) {
+	if s.connectedOnly {
+		s.refuseStopped()
 		return
 	}
-	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
+	if s.handedOff(result) {
+		return
+	}
+	keepable := s.keep && roleKeepable(result)
+	refuseNoSourceSession := keepable && s.keepTellsNobody() && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
 	if keeps {
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
@@ -304,6 +314,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 	}
+	s.refuseMiss(result, refuse)
+}
+
+func (s *roleSend) refuseMiss(result roles.Resolution, refuse func(http.ResponseWriter, string, roles.Resolution)) {
 	refuse(s.w, s.role, s.shownHolder(result))
 	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
 	outcome := sendHolderLapsed
@@ -491,6 +505,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		send.refused(err)
 		return
 	}
+	retired := d.delivery.roleWritesRetired()
+	if retired && !send.delegable() {
+		return
+	}
 	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
 	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
@@ -499,6 +517,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	cancelBudget()
 	if err != nil {
 		send.unresolved(err)
+		return
+	}
+	if retired {
+		send.askRoleService(ctx, first)
 		return
 	}
 	if first.State != roles.Live {

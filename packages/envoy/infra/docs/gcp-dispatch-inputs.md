@@ -904,6 +904,7 @@ An unset input renders `off` too, so the first update that renders the variable 
 
 `roleControlCutover`, `false` by default, renders `ENVOY_ROLE_CONTROL_CUTOVER=true` on the `envoy-listener` container only when true, beside `ENVOY_LISTENER_ROLE=dispatch` which the component renders on `envoy-listener` in both seed and token modes.
 False leaves `ENVOY_ROLE_CONTROL_CUTOVER` unset; `clusterOnly` refuses it, since that mode runs no Dispatch.
+From the cutover on, that listener answers a role message from Dispatch with a retryable `503` and stores nothing, so set the input only once Dispatch sends its role messages to the role service itself.
 
 ### Pod priority and disruption budgets
 

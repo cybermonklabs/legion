@@ -1281,7 +1281,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			defer cancel()
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			keep.Receipts = daemonSendsAsItself(r, item)
-			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
+			sender := senderOf(r, item)
+			if d.delivery.roleWritesRetired() {
+				sender.delegated, sender.fromDispatch = delegatedSender(r), fromDispatch
+			}
+			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, sender, request, role, arrived, warnings, keep)
 			return
 		}
 		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
