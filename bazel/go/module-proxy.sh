@@ -43,11 +43,13 @@ echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 # fetch runs one such command, and runs it again when its error output shows a network break and no
 # failed verification: at most fetch_tries tries in all. Each try is a new go process over the same
 # GOMODCACHE, so it reads what the try before did not finish, and go verifies each zip and go.mod
-# against the same sums. A checksum mismatch is never tried again; fetch names the sums line that go
-# refused. Only the last try's output is kept.
+# against the same sums. A checksum mismatch is never tried again; fetch names the sums line whose
+# hash go refused. Only the last try's output is kept. A break is matched at the end of go's line
+# where its words also end a parse error: "unexpected EOF" ends a broken read, but a go.mod with an
+# open quote reads "unexpected EOF in string".
 fetch_tries=3
 fetch_wait=${GO_MODULE_PROXY_RETRY_WAIT:-5}
-fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF|Client\.Timeout|client connection lost|temporary failure in name resolution|server misbehaving|: (429|500|502|503|504) '
+fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|temporary failure in name resolution|server misbehaving|: (429|500|502|503|504) '
 fetch() {
   local try=1 status what=$*
   [ "$1" != "$go" ] || what="go ${*:2}"
@@ -72,20 +74,37 @@ fetch() {
   done
 }
 
-# For each module version go refused with a checksum mismatch in fetch's last try, each sums line that
-# pins it, as <file>:<line> below the tree.
+# For each module version go refused with a checksum mismatch in fetch's last try, the sums line that
+# pins it with the hash go refused, as <file>:<line> below the tree. go prints that hash on the line
+# after "verifying <module>@<version>: checksum mismatch" and "downloaded:", as "<sums file>: h1:...";
+# another sums line may pin the same version with the hash go downloaded, and is not named.
 refused_pins() {
-  local module version at
-  sed -n 's/.*verifying \([^@ ]*\)@\([^: ]*\): checksum mismatch.*/\1 \2/p' "$work/fetch.err" | LC_ALL=C sort -u |
-    while read -r module version; do
+  local module version hash at
+  awk '
+    match($0, /verifying [^@ ]+@[^: ]+: checksum mismatch/) {
+      if (m != "") print m, v, "-"
+      s = substr($0, RSTART + 10, RLENGTH - 29)
+      at = index(s, "@")
+      m = substr(s, 1, at - 1)
+      v = substr(s, at + 1)
+      next
+    }
+    m != "" && $1 != "downloaded:" && /^\t.*:[ \t]+h1:[^ \t]*$/ { print m, v, $NF; m = "" }
+    END { if (m != "") print m, v, "-" }
+  ' "$work/fetch.err" | LC_ALL=C sort -u |
+    while read -r module version hash; do
+      if [ "$hash" = - ]; then
+        printf '%s: go refused %s %s, and its output names no sums hash\n' "$who" "$module" "$version"
+        continue
+      fi
       # shellcheck disable=SC2016 # $1, $2 and the rest are awk's own
       at=$(cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 | LC_ALL=C sort -z |
-        xargs -0 -r awk -v m="$module" -v v="$version" \
-          '$1 == m && $2 == v { print substr(FILENAME, 3) ":" FNR ": go refused this pin of " m " " v ": its download does not match" }')
+        xargs -0 -r awk -v m="$module" -v v="$version" -v h="$hash" \
+          '$1 == m && $2 == v && $3 == h { print substr(FILENAME, 3) ":" FNR ": go refused this pin of " m " " v ": its download does not match" }')
       if [ -n "$at" ]; then
         printf '%s\n' "$at"
       else
-        printf '%s: go refused %s %s, and no sums file of the tree pins it\n' "$who" "$module" "$version"
+        printf '%s: go refused %s %s %s, and no sums file of the tree pins it\n' "$who" "$module" "$version" "$hash"
       fi
     done
 }

@@ -128,15 +128,18 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
 
-# run_fetch <name> <MODULE_PROXY_TEST_FAIL> <want exit> <text the output names> <mod download runs>
+# run_fetch <name> <MODULE_PROXY_TEST_FAIL> <want exit> <text the output names> <mod download runs> [<text it must not name>]
+# The tree's mod/go.sum pins example.com/m v1.0.0 with h1:abc= and its go.mod with h1:def=; other/go.sum
+# pins the same two with the hashes the stand-in go "downloads", h1:xyz= and h1:uvw=.
 run_fetch() {
-  local name=$1 fail=$2 want=$3 text=$4 tries=$5 status=0 out case_dir runs
+  local name=$1 fail=$2 want=$3 text=$4 tries=$5 absent=${6:-} status=0 out case_dir runs
   case_dir=$(mktemp -d "$work/case.XXXXXX")
-  mkdir -p "$case_dir/tree/mod"
+  mkdir -p "$case_dir/tree/mod" "$case_dir/tree/other"
   printf 'go 1.24\n\nuse ./mod\n' > "$case_dir/tree/go.work"
   : > "$case_dir/tree/go.work.sum"
   printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/mod/go.mod"
   printf 'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n' > "$case_dir/tree/mod/go.sum"
+  printf 'example.com/m v1.0.0 h1:xyz=\nexample.com/m v1.0.0/go.mod h1:uvw=\n' > "$case_dir/tree/other/go.sum"
   out=$(GO_MODULE_PROXY_RETRY_WAIT=0 MODULE_PROXY_TEST_FAIL=$fail MODULE_PROXY_TEST_TRIES="$case_dir/tries" \
     TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" "$case_dir/tree" "$case_dir/out" \
     module_proxy_test workspace 2>&1) || status=$?
@@ -146,6 +149,9 @@ run_fetch() {
     failures=$((failures + 1))
   elif [[ $out != *"$text"* ]]; then
     echo "FAIL: $name: exit $status as wanted, but the output does not name '$text': $out"
+    failures=$((failures + 1))
+  elif [ -n "$absent" ] && [[ $out == *"$absent"* ]]; then
+    echo "FAIL: $name: the output names '$absent', which it must not: $out"
     failures=$((failures + 1))
   elif [ "$runs" != "$tries" ]; then
     echo "FAIL: $name: go mod download ran $runs times, want $tries; output: $out"
@@ -162,14 +168,24 @@ break_text='go: example.com/m@v1.0.0: read "https://proxy.golang.org/example.com
 # Three runs: the root download breaks off once and its second try passes, then the module's own.
 run_fetch "fetch: a read the network breaks off is tried again, and the pinned zip kept" "1:$break_text" 0 \
   "go mod download broke off on the network on try 1 of 3; trying again" 3
+run_fetch "fetch: a read that ends in a plain EOF is tried again" \
+  '1:go: example.com/m@v1.0.0: Get "https://proxy.golang.org/example.com/m/@v/v1.0.0.zip": EOF' 0 \
+  "go mod download broke off on the network on try 1 of 3; trying again" 3
 run_fetch "fetch: a read that breaks off on every try fails after the third" "9:$break_text" 1 \
   "go mod download failed on try 3 of 3" 3
-run_fetch "fetch: a checksum mismatch is not tried again, and names the pin go refused" \
-  '9:verifying example.com/m@v1.0.0: checksum mismatch\n\tdownloaded: h1:xyz=\n\tgo.sum:     h1:abc=\n\nSECURITY ERROR' 1 \
-  "mod/go.sum:1: go refused this pin of example.com/m v1.0.0: its download does not match" 1
+# The mismatch cases carry a network break too, so only the checksum guard keeps them to one try.
+run_fetch "fetch: a checksum mismatch is not tried again, and names only the pin go refused" \
+  "9:$break_text"'\nverifying example.com/m@v1.0.0: checksum mismatch\n\tdownloaded: h1:xyz=\n\tgo.sum:     h1:abc=\n\nSECURITY ERROR' 1 \
+  "mod/go.sum:1: go refused this pin of example.com/m v1.0.0: its download does not match" 1 "other/go.sum:1"
+run_fetch "fetch: a go.mod checksum mismatch names only the go.mod pin go refused" \
+  "9:$break_text"'\nverifying example.com/m@v1.0.0/go.mod: checksum mismatch\n\tdownloaded: h1:uvw=\n\t/tmp/w/mod/go.sum:     h1:def=\n\nSECURITY ERROR' 1 \
+  "mod/go.sum:2: go refused this pin of example.com/m v1.0.0/go.mod: its download does not match" 1 "other/go.sum:2"
 run_fetch "fetch: a missing module version is not tried again" \
   '9:go: example.com/m@v1.0.0: reading https://proxy.golang.org/example.com/m/@v/v1.0.0.zip: 404 Not Found' 1 \
   "404 Not Found" 1
+run_fetch "fetch: a go.mod that ends inside a string is not tried again" \
+  '9:go: errors parsing go.mod:\nmod/go.mod:5:9: unexpected EOF in string' 1 \
+  "unexpected EOF in string" 1
 
 run_graph() {
   local name=$1 want=$2 text=$3 edit=$4 drops=${5--dropuse=./b} use=${6:-} status=0 out case_dir
