@@ -3,7 +3,7 @@ import {
   fields,
   firstLine,
   planFinished,
-  type SubagentStart,
+  type SubagentRecord,
   Subagents,
   text,
   WORK_ROWS_MAX,
@@ -85,7 +85,6 @@ export class CodexWork {
   readonly #deps: WorkDeps
   readonly #subagents: Subagents
   readonly #paths = new Map<string, string>()
-  readonly #spawned = new Map<string, Omit<SubagentStart, "at">>()
   readonly #followups = new Set<string>()
   #plan: readonly AgentStreamPlanEntry[] = []
   #changed = false
@@ -110,9 +109,10 @@ export class CodexWork {
         }
         break
       case "subagent": {
-        const started = event.startedAt ?? dated(event.at)
-        const ended = event.endedAt ?? dated(event.at)
-        this.#subagent(event.item, started, ended)
+        const record = { at: dated(event.at) }
+        const started = event.startedAt ?? record.at
+        const ended = event.endedAt ?? record.at
+        this.#subagent(event.item, started, ended, record)
         break
       }
       case "event":
@@ -131,6 +131,25 @@ export class CodexWork {
     this.publish()
   }
 
+  child(id: string, event: CodexTranscriptEvent): void {
+    if (event.kind !== "turn-started" && event.kind !== "turn-ended") return
+    const heard = this.#subagents.heard(id)
+    const record = { at: dated(event.at), own: true }
+    const changed =
+      event.kind === "turn-started"
+        ? this.#subagents.run(id, record.at, record)
+        : this.#subagents.end(id, event.outcome, record.at, {}, record)
+    if (changed || heard) this.publish()
+  }
+
+  unheard(id: string, since: number): void {
+    if (this.#subagents.unheard(id, since)) this.publish()
+  }
+
+  listed(): string[] {
+    return this.#subagents.list().map(({ id }) => id)
+  }
+
   publish(): void {
     this.#deps.publish(this.#plan, this.#subagents.list())
   }
@@ -141,7 +160,6 @@ export class CodexWork {
 
   reset(): void {
     this.#paths.clear()
-    this.#spawned.clear()
     this.#followups.clear()
     this.#plan = []
     this.#subagents.clear()
@@ -167,30 +185,35 @@ export class CodexWork {
     this.#changed = true
   }
 
-  #subagent(item: CodexSubagentItem, started: number | undefined, ended: number | undefined): void {
+  #subagent(
+    item: CodexSubagentItem,
+    started: number | undefined,
+    ended: number | undefined,
+    record: SubagentRecord,
+  ): void {
     if (item.type === "activity") {
-      this.#activity(item, started, ended)
+      this.#activity(item, started, ended, record)
       return
     }
     if (item.type === "result") {
       const id = this.#paths.get(item.path)
-      if (id !== undefined && !this.#subagents.ended(id)) this.#report(id, item.status, ended)
+      if (id === undefined) return
+      if (this.#subagents.ended(id)) this.#subagents.note(id, record)
+      else this.#report(id, item.status, ended, record)
       return
     }
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
-        const launch = { agent: text(agent.role), title }
-        rememberBoundedEntry(this.#spawned, agent.id, launch, WORK_ROWS_MAX)
-        this.#mark(this.#subagents.start(agent.id, { ...launch, at: started }))
+        const launch = { agent: text(agent.role), at: started, title }
+        this.#mark(this.#subagents.start(agent.id, launch, record))
       }
     }
     for (const { id, status } of item.states) {
       const reported = givenWork(item.tool, status) ? "running" : status
-      const launch = this.#subagents.has(id) ? undefined : this.#spawned.get(id)
-      if (launch !== undefined && REPORTED[reported] === "running") {
-        this.#mark(this.#subagents.start(id, { ...launch, at: started }))
-      } else this.#report(id, reported, ended)
+      if (!this.#subagents.has(id) && REPORTED[reported] === "running") {
+        this.#mark(this.#subagents.back(id, started, record))
+      } else this.#report(id, reported, ended, record)
     }
   }
 
@@ -198,18 +221,20 @@ export class CodexWork {
     item: Extract<CodexSubagentItem, { type: "activity" }>,
     started: number | undefined,
     ended: number | undefined,
+    record: SubagentRecord,
   ): void {
     const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
     if (item.activity === "started" || this.#followedUp(item.activity, item.call)) {
       const title = pathName(path) ?? id
       this.#mark(
-        this.#subagents.start(id, { at: started, title }) || this.#subagents.run(id, started),
+        this.#subagents.start(id, { at: started, title }, record) ||
+          this.#subagents.run(id, started, record),
       )
       return
     }
     const state = ACTIVITY_ENDS.get(item.activity)
-    if (state !== undefined) this.#mark(this.#subagents.end(id, state, ended))
+    if (state !== undefined) this.#mark(this.#subagents.end(id, state, ended, {}, record))
   }
 
   #followedUp(activity: string | undefined, call: string | undefined): boolean {
@@ -223,15 +248,21 @@ export class CodexWork {
     const status = codexAgentStatus(notification?.["status"])
     if (path === undefined || status === undefined) return
     const id = this.#subagents.has(path) ? path : this.#paths.get(path)
-    if (id !== undefined) this.#report(id, status, at)
+    if (id !== undefined) this.#report(id, status, at, { at })
   }
 
-  #report(id: string, status: CodexAgentStatus, at: number | undefined): void {
+  #report(
+    id: string,
+    status: CodexAgentStatus,
+    at: number | undefined,
+    record: SubagentRecord,
+  ): void {
     if (!this.#subagents.has(id)) return
     const state = REPORTED[status]
-    if (state === "running") this.#mark(this.#subagents.run(id, at))
+    if (state === "running") this.#mark(this.#subagents.run(id, at, record))
     else if (state === "shutdown") {
-      if (!this.#subagents.ended(id)) this.#mark(this.#subagents.end(id, "incomplete", at))
-    } else if (state !== undefined) this.#mark(this.#subagents.end(id, state, at))
+      if (this.#subagents.ended(id)) this.#subagents.note(id, record)
+      else this.#mark(this.#subagents.end(id, "incomplete", at, {}, record))
+    } else if (state !== undefined) this.#mark(this.#subagents.end(id, state, at, {}, record))
   }
 }

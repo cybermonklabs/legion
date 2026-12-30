@@ -13,8 +13,7 @@ const ExpiryLossPatience = time.Hour
 // ExpiryRead is what the writer of a record knows of the stream and of the session. First, the stream's first
 // sequence, was read after the position that Proof rests on: the other way round, a message that expired between the
 // two reads would count as read. FirstAt is when that first message was stored. Unanswered are the old messages that
-// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer. Relay
-// is the relay that Proof was judged with, nil where none ran.
+// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer.
 type ExpiryRead struct {
 	StreamID   string
 	First      uint64
@@ -22,7 +21,6 @@ type ExpiryRead struct {
 	MaxAge     time.Duration
 	Now        time.Time
 	Proof      ExpiryProof
-	Relay      *ExpiryProgress
 	Unanswered []ExpiryCandidate
 	Answered   func(sequence uint64) bool
 }

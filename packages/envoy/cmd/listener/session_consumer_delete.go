@@ -123,8 +123,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // the consumer is gone (tryDelete answers what else became of it); a failure is logged, not
 // returned, since the deregistration that asked for it answers the same either way. A delete
 // whose read of the session's record did not answer, or whose delete call failed, keeps the
-// consumer's name, and the next interval deletes it by that name with no list
-// (failedDeletes, retryFailedDeletes), on every listener.
+// consumer's name for a retry by name with no list in the holder-owned sweep loop
+// (failedDeletes, retryFailedDeletes).
 //
 // Under the session's lock the bucket is read again (listenerDeps.sessions), and only
 // nats.ErrKeyNotFound - no record for the session at all - lets the delete through. A record
@@ -215,6 +215,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
+	evidence := m.expiryRelays().watchStop(sessionID)
+	defer func() {
+		evidence.release()
+		m.settleLateAnswers(locked, sessionID, evidence)
+	}()
 	m.awaitCreate(ctx, sessionID)
 	for {
 		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
@@ -236,8 +241,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
-		m.keepSettledPosition(locked, sessionID)
+		m.keepSettledPosition(locked, sessionID, evidence)
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.settleLateAnswers(locked, sessionID, evidence)
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)
 		}
