@@ -740,7 +740,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || end.unsent || failedExpiries); ok {
+				if wait, ok := o.nextRetry(ctx, end.failed || end.noWake || failedExpiries); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -800,10 +800,10 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	}
 }
 
-// scanEnd is how a scan ended. unsent is that a batch of it released an event whose send found no
-// connection (batchResult.unsent).
+// scanEnd is how a scan ended. noWake is that a batch of it released an event that no wake need
+// follow (batchResult.noWake).
 type scanEnd struct {
-	fenced, natsLost, failed, unsent bool
+	fenced, natsLost, failed, noWake bool
 }
 
 // scan reads and publishes batches under hold until there is nothing more to send. The batches
@@ -901,7 +901,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true
 			}
-			end.unsent = end.unsent || batch.unsent
+			end.noWake = end.noWake || batch.noWake
 			switch {
 			case batch.natsLost:
 				end.natsLost, stop = true, true
@@ -939,7 +939,7 @@ type ranBatch struct {
 // nextRetry is how long until the earliest back-off of an unpublished event falls due, read from
 // the database's clock, and false when none waits on one. It is retry.BaseDelay where that read
 // fails, and with again set: after a scan that failed, or that released an event which no wake need
-// follow (scanEnd.unsent). A pending delivery intent's back-off is no part of it: the intent pass
+// follow (scanEnd.noWake). A pending delivery intent's back-off is no part of it: the intent pass
 // beside this loop arms a timer of its own for it (nextIntentPass).
 func (o *Outbox) nextRetry(ctx context.Context, again bool) (time.Duration, bool) {
 	if again {

@@ -364,7 +364,7 @@ func TestAHolderWhoseConnectionIsReplacedWhileItsProbeIsOutKeepsTheHold(t *testi
 	database := messageToSend(t)
 	tracer := &statementTracer{}
 	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: publisher})
-	outbox.holdClock = clocktest.New(time.Now().Add(stagedAhead))
+	outbox.clock, outbox.holdClock = clocktest.New(time.Time{}), clocktest.New(time.Now().Add(stagedAhead))
 	hold := takeHold(t, outbox)
 	stagePublisherHold(t, database, outbox.instance)
 	served := make(chan holdEnd, 1)

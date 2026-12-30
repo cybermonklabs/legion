@@ -1266,9 +1266,9 @@ func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan erro
 // released: only a timer of the holder's own can send it.
 func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testing.T) {
 	t.Parallel()
-	database := messageToSend(t)
-	epoch := time.Time{}
+	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	timers, holdClock := clocktest.New(epoch), clocktest.New(epoch)
+	database, move := databaseMoment(t, messageToSend(t), holdClock)
 	publisher := &connectsTooLate{holdClock: holdClock, began: make(chan time.Time, 1), waitEnds: make(chan struct{})}
 	endWait := sync.OnceFunc(func() { close(publisher.waitEnds) })
 	defer endWait()
@@ -1284,9 +1284,8 @@ func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testi
 
 	oldDeadline := testwait.Receive(t, "the send to wait for its connection", publisher.began)
 	for holdClock.Now().Before(oldDeadline) {
-		advanceRenewal(t, holdClock, holdClock.Set, hold, func() {})
+		advanceRenewal(t, holdClock, move, hold, func() {})
 	}
-	stagePublisherHold(t, database, outbox.instance)
 	endWait()
 
 	testwait.Receive(t, "the holder to wait after the scan that released the event", waiting)
