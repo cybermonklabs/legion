@@ -2828,7 +2828,7 @@ test("an empty expiry date says why it takes none while a token is created, stay
       onMint={() => {}}
       projectError={false}
       projectKeys={[]}
-      refusal={() => null}
+      refusal={() => undefined}
     />
   );
   const drawn = render(form(false));

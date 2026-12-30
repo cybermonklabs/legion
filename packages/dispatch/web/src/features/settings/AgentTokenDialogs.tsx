@@ -5,6 +5,7 @@ import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
@@ -143,7 +144,7 @@ export function NewTokenDialog({
   onMint: (input: NewTokenInput) => void;
   projectError: boolean;
   projectKeys: readonly string[] | undefined;
-  refusal: (showsWhatWasSent: boolean) => ReactNode;
+  refusal: (showsWhatWasSent: boolean) => QueryErrorProps | undefined;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
@@ -172,6 +173,7 @@ export function NewTokenDialog({
     expiry === undefined ? null : fullDate(expiry),
   ]);
   const [sent, setSent] = useState<string>();
+  const refused = refusal(shown === sent);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (name.trim() === "" || createHeld) return;
@@ -287,7 +289,7 @@ export function NewTokenDialog({
           ) : null}
         </div>
       </div>
-      {refusal(shown === sent)}
+      {refused === undefined ? null : <QueryError {...refused} />}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button

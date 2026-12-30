@@ -330,13 +330,13 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
-  const callerRefusal = me.isError ? (
-    <QueryError
-      message={CALLER_UNREAD}
-      onRetry={() => void me.refetch()}
-      retrying={me.isFetching}
-    />
-  ) : null;
+  const callerRefusal = me.isError
+    ? {
+        message: CALLER_UNREAD,
+        onRetry: () => void me.refetch(),
+        retrying: me.isFetching,
+      }
+    : undefined;
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
   const projectRefusalMessage =
     mintError?.code === "PROJECTS_REQUIRED"
@@ -345,22 +345,22 @@ export function AgentTokensSection(): ReactNode {
         ? mintError.message
         : undefined;
   const mintRefusal = (retryable: boolean) =>
-    createToken.isError ? (
-      <QueryError
-        message={
-          (!retryable && createToken.error instanceof SendStoppedError
-            ? stoppedWriteNote("the new agent token", "made", {
-                anew: "Create token sends what the form shows now.",
-                stopped: createToken.error,
-              })
-            : stoppedNote(createToken, "the new agent token", "made")) ??
-          projectRefusalMessage ??
-          "Couldn't create the agent token."
+    createToken.isError
+      ? {
+          message:
+            (!retryable && createToken.error instanceof SendStoppedError
+              ? stoppedWriteNote("the new agent token", "made", {
+                  anew: "Create token sends what the form shows now.",
+                  stopped: createToken.error,
+                })
+              : stoppedNote(createToken, "the new agent token", "made")) ??
+            projectRefusalMessage ??
+            "Couldn't create the agent token.",
+          onRetry: retryable && projectRefusalMessage === undefined ? createToken.retry : undefined,
+          retrying: createToken.isPending,
         }
-        onRetry={retryable && projectRefusalMessage === undefined ? createToken.retry : undefined}
-        retrying={createToken.isPending}
-      />
-    ) : null;
+      : undefined;
+  const refusedMint = newTokenOpen ? undefined : mintRefusal(true);
 
   return (
     <section aria-labelledby="agent-tokens-heading">
@@ -567,12 +567,16 @@ export function AgentTokensSection(): ReactNode {
               </ul>
             </>
           )}
-          {newTokenOpen || replaceable.length === 0 ? null : callerRefusal}
+          {newTokenOpen || replaceable.length === 0 || callerRefusal === undefined ? null : (
+            <QueryError {...callerRefusal} />
+          )}
         </div>
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
-      {!createToken.isError || newTokenOpen ? null : (
-        <div className="mt-4">{mintRefusal(true)}</div>
+      {refusedMint === undefined ? null : (
+        <div className="mt-4">
+          <QueryError {...refusedMint} />
+        </div>
       )}
 
       {newTokenOpen ? (
