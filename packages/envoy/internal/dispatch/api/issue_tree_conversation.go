@@ -119,7 +119,7 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (b
 	if err != nil {
 		return false, false, err
 	}
-	if caller, err = caller.WithViewer(ctx, tx); err != nil {
+	if _, caller.Viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 		return false, false, err
 	}
 	step := plannedStep{
