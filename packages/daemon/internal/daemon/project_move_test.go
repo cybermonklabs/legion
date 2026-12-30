@@ -772,8 +772,12 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
 		BeforeBoot: func(rig *idleWakeRig) {
+			board := rig.board
+			board.mu.Lock()
+			defer board.mu.Unlock()
+			actor := map[string]string{"kind": "user", "id": "operator"}
 			for _, issue := range rig.issues {
-				rig.board.retainIssueUpdate(issue.key, 1, "in_progress", "", true)
+				board.keepEvent(issue.key, 1, "issue.created", actor, board.issueBody(issue.key))
 			}
 		},
 	},
