@@ -2,6 +2,7 @@ package issuerecords
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -91,7 +92,16 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-func putStep(t *testing.T, database *store.Store, issue, session string, started, written time.Time) {
+func newPrivateFixture(t *testing.T) *store.Store {
+	t.Helper()
+	database := newFixture(t)
+	seed(t, database,
+		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+	return database
+}
+
+func putStep(t *testing.T, database *store.Store, issue, agent, session string, started, written time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -101,7 +111,7 @@ func putStep(t *testing.T, database *store.Store, issue, session string, started
 	defer tx.Rollback(ctx)
 	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
-		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-planner"), Generation: new(int64(1)),
+		Role: new("planner"), Type: new("planning"), Agent: new(agent), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),
 	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, written); err != nil {
 		t.Fatalf("write %s's step: %v", issue, err)
@@ -263,13 +273,13 @@ func TestSinceKeepsAnIssueWithARunOrAHandOffSinceIt(t *testing.T) {
 		want string
 	}{
 		{"a run of a step that started after it", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", december, december)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", december, december)
 		}, true, `"issue":"OPEN-3"`},
 		{"a run written after it that states an earlier start", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", november, december)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", november, december)
 		}, true, `"issue":"OPEN-3"`},
 		{"a run written before it", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", november, november)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", november, november)
 		}, false, `"issue":"OPEN-3"`},
 		{"a hand-off written after it", func(t *testing.T, database *store.Store) {
 			seed(t, database, `insert into handoffs (id, issue_key, phase, version, body, author, created_at)
@@ -319,67 +329,200 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 
 func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	t.Parallel()
-	database := newFixture(t)
+	database := newPrivateFixture(t)
 	stored := map[int]string{
-		3: `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
-		4: `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
-		5: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
-		6: `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
-		7: `{"child_key":"MORE-1","from":"todo","to":"done"}`,
-		8: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
+		3:  `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
+		4:  `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
+		5:  `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
+		6:  `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
+		7:  `{"child_key":"MORE-1","from":"todo","to":"done"}`,
+		8:  `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
+		9:  `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
+		10: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
+		11: `{"artifact":{"slug":"plan-md","created_by":{"kind":"session","id":"planner","project":"SHUT"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
+		12: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"comment","id":"5e55104e-0000-4000-8000-000000000001"},{"kind":"issue","id":"MORE-1"}]}`,
+		13: `{"by":"SHUT-1","cause":"backlog","by_seq":14}`,
+		14: `{"by":"MORE-1","cause":"backlog","by_seq":15}`,
+		15: `{"question":"Which one?","author":{"kind":"session","id":"asker","project":"SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+		16: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"session","id":"legion-daemon:SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+		17: `{"task":"b-build"}`,
+		18: `{"task":"b-build"}`,
+		19: `{"key":"OPEN-2","status":"todo"}`,
+		20: `{"key":"OPEN-2","status":"todo"}`,
+		21: `{"key":"OPEN-2","status":"todo"}`,
+		22: `{"key":"OPEN-2","status":"todo"}`,
+		23: `{"key":"OPEN-2","claim":{"actor":{"kind":"session","id":"shut-session"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
+		24: `{"roles":["tester","reviewer"],"results":["r1","r2"],"result_sources":[{"project":"MORE","role":"tester"},{"project":"SHUT","role":"reviewer"}],"serial":4}`,
+		25: `{"event_id":7,"event_type":"issue.updated","role":"reviewer","event_projects":["MORE","SHUT"]}`,
+		26: `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1","project":"MORE"}]}`,
 	}
-	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created"}
-	hidden := maps.Clone(stored)
+	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created", 9: "artifact.version", 10: "result.recorded",
+		11: "artifact.created", 12: "issue.updated", 13: "issue.stopped", 14: "issue.stopped", 15: "ask.opened", 16: "message.created", 17: "workflow.task.changed", 18: "workflow.task.changed",
+		19: "issue.updated", 20: "issue.updated", 21: "issue.updated", 22: "issue.updated", 23: "issue.claimed", 24: "check.state_changed", 25: "role.undelivered", 26: "issue.updated"}
+	actors := map[int]string{
+		17: `{"kind":"session","id":"legion-daemon:SHUT"}`,
+		18: `{"kind":"session","id":"legion-daemon:MORE"}`,
+		19: `{"kind":"session","id":"shut-session"}`,
+		20: `{"kind":"session","id":"more-session"}`,
+		21: `{"kind":"session","id":"unplaced-session"}`,
+		22: `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
+	}
+	whole := maps.Clone(stored)
+	whole[24] = `{"roles":["tester","reviewer"],"results":["r1","r2"],"serial":4}`
+	whole[25] = `{"event_id":7,"event_type":"issue.updated","role":"reviewer"}`
+	whole[26] = `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`
+	hidden := maps.Clone(whole)
 	hidden[3] = `{"key":"OPEN-2","status":"done"}`
 	hidden[5] = `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`
 	delete(hidden, 6)
 	hidden[8] = `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`
-	seed(t, database, `insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`)
+	hidden[9] = `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`
+	hidden[10] = `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`
+	hidden[11] = `{"artifact":{"slug":"plan-md","created_by":{"kind":"system","id":"dispatch"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`
+	hidden[12] = `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`
+	hidden[13] = `{"cause":"backlog"}`
+	hidden[15] = `{"question":"Which one?","author":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`
+	hidden[16] = `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`
+	hidden[23] = `{"key":"OPEN-2","claim":{"actor":{"kind":"system","id":"dispatch"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`
+	hidden[24] = `{"roles":["tester"],"results":["r1"],"serial":4}`
+	hiddenActors := maps.Clone(actors)
+	hiddenActors[17] = `{"kind":"system","id":"dispatch"}`
+	hiddenActors[19] = `{"kind":"system","id":"dispatch"}`
+	hiddenActors[22] = `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`
+	const alice = `{"kind":"user","id":"alice"}`
 	for seq, payload := range stored {
 		seed(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			values ('OPEN-2', `+strconv.Itoa(seq)+`, '`+types[seq]+`', '{"kind":"user","id":"alice"}', '`+payload+`', false, '2026-12-17T14:00:00Z')`)
+			values ('OPEN-2', `+strconv.Itoa(seq)+`, '`+types[seq]+`', '`+cmp.Or(actors[seq], alice)+`', '`+payload+`', false, '2026-12-17T14:00:00Z')`)
+	}
+	decoded := func(t *testing.T, text string) any {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			t.Fatalf("%q is not JSON: %v", text, err)
+		}
+		return value
 	}
 	for _, read := range []struct {
 		name     string
 		projects []string
 		want     map[int]string
+		actors   map[int]string
 		counts   Counts
 	}{
-		{"with no project named", nil, hidden, Counts{Projects: 2, Issues: 3, Events: 11, Handoffs: 1, Steps: 1}},
-		{"with the public project named", []string{"OPEN"}, hidden, Counts{Projects: 1, Issues: 3, Events: 11, Handoffs: 1, Steps: 1}},
-		{"with both projects named", []string{"OPEN", "SHUT"}, stored, Counts{Projects: 2, Issues: 4, Events: 13, Handoffs: 2, Steps: 1}},
+		{"with no project named", nil, hidden, hiddenActors, Counts{Projects: 2, Issues: 3, Events: 29, Handoffs: 1, Steps: 1}},
+		{"with the public project named", []string{"OPEN"}, hidden, hiddenActors, Counts{Projects: 1, Issues: 3, Events: 29, Handoffs: 1, Steps: 1}},
+		{"with both projects named", []string{"OPEN", "SHUT"}, whole, actors, Counts{Projects: 2, Issues: 4, Events: 31, Handoffs: 2, Steps: 1}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			out, _, counts := write(t, database, Options{Projects: read.projects})
-			got := map[int]any{}
+			lines := map[int]string{}
 			for text := range strings.Lines(out) {
-				var event struct {
-					IssueKey string `json:"issue_key"`
-					Seq      int    `json:"seq"`
-					Payload  any    `json:"payload"`
-				}
+				var event line
 				if err := json.Unmarshal([]byte(text), &event); err != nil {
 					t.Fatalf("line %q is not JSON: %v", text, err)
 				}
-				if event.IssueKey == "OPEN-2" && event.Seq > 2 {
-					got[event.Seq] = event.Payload
+				if event.Record == "event" && event.IssueKey == "OPEN-2" {
+					lines[event.Seq] = text
 				}
 			}
-			want := map[int]any{}
-			for seq, payload := range read.want {
-				var decoded any
-				if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+			for _, seq := range slices.Sorted(maps.Keys(stored)) {
+				text, written := lines[seq]
+				payload, wanted := read.want[seq]
+				if written != wanted {
+					t.Errorf("OPEN-2's event %d (%s) is written: %v, want %v", seq, types[seq], written, wanted)
+				}
+				if !written || !wanted {
+					continue
+				}
+				var event struct {
+					Actor   any `json:"actor"`
+					Payload any `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(text), &event); err != nil {
 					t.Fatal(err)
 				}
-				want[seq] = decoded
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("OPEN-2's events from 3 on have the payloads\n%v\nwant\n%v", got, want)
+				if !reflect.DeepEqual(event.Payload, decoded(t, payload)) {
+					t.Errorf("OPEN-2's event %d (%s) is written as\n%swant the payload\n%s", seq, types[seq], text, payload)
+				}
+				if actor := cmp.Or(read.actors[seq], alice); !reflect.DeepEqual(event.Actor, decoded(t, actor)) {
+					t.Errorf("OPEN-2's event %d (%s) is written as\n%swant the actor\n%s", seq, types[seq], text, actor)
+				}
 			}
 			if counts != read.counts {
 				t.Errorf("counts %+v, want %+v", counts, read.counts)
 			}
 		})
+	}
+}
+
+func TestAHandOffNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	seed(t, database, `insert into handoffs (issue_key, phase, version, body, author, created_at, step_session) values
+		('OPEN-2', 'implementer', 1, 'Done.', '{"kind":"session","id":"legion-daemon:SHUT"}', '2026-12-17T12:30:00Z', 'more-session'),
+		('OPEN-2', 'implementer', 2, 'Done.', '{"kind":"session","id":"legion-daemon:MORE"}', '2026-12-17T12:31:00Z', 'shut-session'),
+		('OPEN-2', 'implementer', 3, 'Done.', '{"kind":"session","id":"shut-session"}', '2026-12-17T12:32:00Z', 'unplaced-session'),
+		('OPEN-2', 'implementer', 4, 'Done.', '{"kind":"session","id":"more-session"}', '2026-12-17T12:33:00Z', 'legion-daemon:SHUT')`)
+	hidden := []string{"system dispatch for more-session", "session legion-daemon:MORE for dispatch",
+		"system dispatch for unplaced-session", "session more-session for dispatch"}
+	whole := []string{"session legion-daemon:SHUT for more-session", "session legion-daemon:MORE for shut-session",
+		"session shut-session for unplaced-session", "session more-session for legion-daemon:SHUT"}
+	for _, read := range []struct {
+		projects []string
+		want     []string
+	}{{nil, hidden}, {[]string{"OPEN"}, hidden}, {[]string{"OPEN", "SHUT"}, whole}} {
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		var got []string
+		for text := range strings.Lines(out) {
+			var handoff struct {
+				Record      string      `json:"record"`
+				IssueKey    string      `json:"issue_key"`
+				Author      model.Actor `json:"author"`
+				StepSession string      `json:"step_session"`
+			}
+			if err := json.Unmarshal([]byte(text), &handoff); err != nil {
+				t.Fatalf("line %q is not JSON: %v", text, err)
+			}
+			if handoff.Record == "handoff" && handoff.IssueKey == "OPEN-2" {
+				got = append(got, handoff.Author.Kind+" "+handoff.Author.ID+" for "+handoff.StepSession)
+			}
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("the read of %q writes OPEN-2's hand-offs by %q, want %q", read.projects, got, read.want)
+		}
+	}
+}
+
+func TestAStepNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	for minute, step := range [][2]string{
+		{"legion-shut-planner", "more-session"}, {"legion-more-planner", "shut-session"},
+		{"planner", "legion-daemon:SHUT"}, {"legion-worker-planner", "unplaced-session"},
+	} {
+		started := time.Date(2026, 12, 17, 12, minute, 0, 0, time.UTC)
+		putStep(t, database, "OPEN-2", step[0], step[1], started, started)
+	}
+	hidden := []string{"dispatch in more-session", "legion-more-planner in dispatch", "planner in dispatch", "legion-worker-planner in unplaced-session"}
+	whole := []string{"legion-shut-planner in more-session", "legion-more-planner in shut-session", "planner in legion-daemon:SHUT", "legion-worker-planner in unplaced-session"}
+	for _, read := range []struct {
+		projects []string
+		want     []string
+	}{{nil, hidden}, {[]string{"OPEN"}, hidden}, {[]string{"OPEN", "SHUT"}, whole}} {
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		var got []string
+		for text := range strings.Lines(out) {
+			var step struct{ Record, Issue, Agent, Session string }
+			if err := json.Unmarshal([]byte(text), &step); err != nil {
+				t.Fatalf("line %q is not JSON: %v", text, err)
+			}
+			if step.Record == "step" && step.Issue == "OPEN-2" {
+				got = append(got, step.Agent+" in "+step.Session)
+			}
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("the read of %q writes OPEN-2's steps by %q, want %q", read.projects, got, read.want)
+		}
 	}
 }
 
