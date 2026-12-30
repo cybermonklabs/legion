@@ -739,6 +739,10 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
 
     const sections = head.getByRole("group", { name: "Threads section" });
     await expect(sections.getByRole("button", { name: "Waiting on me 2" })).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: "Threads 2" }),
+      "the Threads tab counts what Waiting on me counts"
+    ).toBeVisible();
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();
     await expectRows(page, seeded, [seeded.mine, seeded.note], "Mine");
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
@@ -1086,6 +1090,37 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
         .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
         .toEqual(agentKeys);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it waits for a reply written after the load to reach the tab, then opens its thread.
+test("the Threads tab counts a reply that waits on the reader as it arrives, and drops the count once the reader has read it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const mine = await createComment(issue.key, { body: "Should the mirror keep its own clock?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    const tab = page.getByRole("tab", { name: /^Threads/u });
+    await expect(tab).toHaveAccessibleName("Threads");
+
+    await createComment(
+      issue.key,
+      { body: "Its own clock, one per mirror.", reply_to: mine.id },
+      asSession()
+    );
+    await expect(tab).toHaveAccessibleName("Threads 1");
+
+    await page.goto(threadsAt(issue.key, mine.id));
+    await expect(page.getByText("Its own clock, one per mirror.")).toBeVisible();
+    await expect(tab).toHaveAccessibleName("Threads");
   } finally {
     await alice.close();
   }
