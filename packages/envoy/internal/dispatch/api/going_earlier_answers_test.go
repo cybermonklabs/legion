@@ -313,6 +313,38 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptThoughItNamesAProjectItsReaderNev
 	}
 }
 
+func TestAnAnswerFromAnOpenListThatLinksANodeOfAnUnknownKindIsWithheld(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
+	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+	var listener *AgentListener
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { listener = a })
+	reader := model.Actor{Kind: "user", ID: commandWitnessBob, Credential: personCredential, Proven: true}
+	work := &changeWork{a: listener}
+	body := `{"node":{"kind":"issue","id":"FERRY-1"},"items":[{"kind":"mentions","node":{"kind":"issue","id":"VAULT-1"}},` +
+		`{"kind":"constrained_by","node":{"kind":"future_kind","id":"future-1"}}],"total":2}`
+	if err := work.recordRead(t.Context(), reader, "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1",
+		agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(body)}); err != nil {
+		t.Fatal(err)
+	}
+	made, err := json.Marshal(work.sources.all())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(made) != `{"project":["FERRY"],"unknown":["future_kind"]}` {
+		t.Errorf("the answer is made from %s, want FERRY and the node of an unknown kind, and not VAULT, which bob never saw", made)
+	}
+	lost, err := w.server.hiddenSources(t.Context(), reader, work.sources.all())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lost[goingSource{sourceUnknown, "future_kind"}] {
+		t.Errorf("an answer made from a node of a kind Dispatch does not know is shown to bob: hidden %v", lost)
+	}
+}
+
 func startBarRun(t *testing.T, as http.Handler, input goingRunInput) string {
 	t.Helper()
 	res := dispatchRequest(t, as, http.MethodPost, commandBarRuns, input, "")
