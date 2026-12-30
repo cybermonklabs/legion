@@ -364,7 +364,7 @@ release_targets() {
   file="$(dirname -- "${BASH_SOURCE[0]}")/../$name"
   # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
   # one line, and is refused below.
-  if ! listed=$(jq -r --arg key "$key" '.[$key] | if type == "array" then .[] | tojson else error("its \($key) key is no list") end' "$file" 2>&1); then
+  if ! listed=$(jq -rs --arg key "$key" 'if length != 1 then error("it holds \(length) JSON documents, not one") else .[0] end | .[$key] | if type == "array" then .[] | tojson else error("its \($key) key is no list") end' "$file" 2>&1); then
     echo "$refuse: could not read the $key targets of $file: $listed" >&2
     exit 1
   fi
@@ -375,7 +375,7 @@ release_targets() {
   mapfile -t entries <<<"$listed"
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^\"([a-z0-9]+/[a-z0-9]+)\"$ ]]; then
-      echo "$refuse: the $key target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" >&2
+      echo "$refuse: the $key target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list" >&2
       exit 1
     fi
     if [ -n "${seen[${BASH_REMATCH[1]}]+x}" ]; then
@@ -394,7 +394,7 @@ release_targets() {
 
 gather_assets() {
   local from=${1%/} to=${2%/} prefix=$3 file target entry name index
-  local -a templates=() targets=() expected=() unexpected=() missing=() files sources=() gathered=()
+  local -a templates=() targets=() dirs=() unexpected=() missing=() files sources=() gathered=()
   local -A seen=() wanted=()
   shift 3
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -408,36 +408,52 @@ gather_assets() {
   [ ${#targets[@]} -gt 0 ] || fail_error "name at least one <target> after --"
   [[ $prefix =~ ^[A-Za-z0-9._-]+$ ]] || fail_error "the artifact prefix $(quote_all "$prefix") is not letters, digits, ., _ and - alone"
   for file in "${templates[@]}"; do
-    if [[ $file != *{}* ]] || [[ $file == */* ]] || [ -n "${seen[$file]+x}" ]; then
-      fail_error "the <file> $(quote_all "$file") is not a file name with {} where the target goes, named once"
-    fi
+    [[ $file == *{}* ]] || fail_error "the <file> $(quote_all "$file") has no {} where the target goes"
+    [[ $file != */* ]] || fail_error "the <file> $(quote_all "$file") holds a /, and each <file> is a file name"
+    [ -z "${seen[$file]+x}" ] || fail_error "the <file> $(quote_all "$file") is named twice"
     seen[$file]=1
   done
   seen=()
   for target in "${targets[@]}"; do
-    if ! [[ $target =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || [ -n "${seen[$target]+x}" ]; then
-      fail_error "the target $(quote_all "$target") is not <os>/<arch>, named once"
-    fi
+    [[ $target =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || fail_error "the target $(quote_all "$target") is not <os>/<arch>"
+    [ -z "${seen[$target]+x}" ] || fail_error "the target $(quote_all "$target") is named twice"
     seen[$target]=1
   done
-  if [ ! -d "$from" ] || [ -L "$from" ]; then
+  seen=()
+  for index in "${!targets[@]}"; do
+    for file in "${templates[@]}"; do
+      name=${file//\{\}/${targets[index]/\//-}}
+      [ -z "${seen[$name]+x}" ] || fail_error "two archives would both be named $(quote_all "$name")"
+      seen[$name]=1
+    done
+  done
+  if [ -L "$from" ] || { [ -e "$from" ] && [ ! -d "$from" ]; }; then
     fail_error "$(quote_all "$from") is not a directory"
   fi
   [ ! -e "$to" ] && [ ! -L "$to" ] || fail_error "$(quote_all "$to") is there already; gather-assets makes it"
 
   for index in "${!targets[@]}"; do
-    expected+=("$prefix$index")
+    dirs+=("$from/$prefix$index")
     wanted[$prefix$index]=1
   done
-  if ! find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0' | sort -z |
-    while IFS= read -r -d '' entry; do
-      [ -n "${wanted[$entry]+x}" ] || unexpected+=("$entry")
-    done; then
-    fail_error "listing $(quote_all "$from") failed"
+  if [ ! -d "$from" ]; then
+    for index in "${!targets[@]}"; do
+      missing+=("$prefix$index")
+    done
+  elif [ ${#targets[@]} -eq 1 ] && [ ! -e "${dirs[0]}" ] && [ ! -L "${dirs[0]}" ] &&
+    [ -n "$(find "$from" -mindepth 1 -maxdepth 1 ! -type d -print -quit)" ]; then
+    dirs=("$from")
+  else
+    if ! find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0' | sort -z |
+      while IFS= read -r -d '' entry; do
+        [ -n "${wanted[$entry]+x}" ] || unexpected+=("$entry")
+      done; then
+      fail_error "listing $(quote_all "$from") failed"
+    fi
+    for index in "${!targets[@]}"; do
+      [ -e "${dirs[index]}" ] || [ -L "${dirs[index]}" ] || missing+=("$prefix$index")
+    done
   fi
-  for entry in "${expected[@]}"; do
-    [ -e "$from/$entry" ] || [ -L "$from/$entry" ] || missing+=("$entry")
-  done
   if [ ${#missing[@]} -gt 0 ] || [ ${#unexpected[@]} -gt 0 ]; then
     [ ${#missing[@]} -eq 0 ] ||
       echo "::error::release-push.sh $command: $(quote_all "$from") lacks the artifacts $(quote_all "${missing[@]}")" >&2
@@ -451,16 +467,15 @@ gather_assets() {
     for file in "${templates[@]}"; do
       files+=("${file//\{\}/${targets[index]/\//-}}")
     done
-    check_hand_over "$from/$prefix$index" "the build of ${targets[index]} does not make" "${files[@]}"
+    check_hand_over "${dirs[index]}" "the build of ${targets[index]} does not make" "${files[@]}"
     for name in "${files[@]}"; do
-      [ -s "$from/$prefix$index/$name" ] || fail_error "$(quote_all "$from/$prefix$index/$name") is empty"
-      sources+=("$from/$prefix$index/$name")
+      [ -s "${dirs[index]}/$name" ] || fail_error "$(quote_all "${dirs[index]}/$name") is empty"
+      sources+=("${dirs[index]}/$name")
       gathered+=("$name")
     done
   done
   mkdir -- "$to" || fail_error "making $(quote_all "$to") failed"
   for index in "${!sources[@]}"; do
-    [ ! -e "$to/${gathered[index]}" ] || fail_error "two artifacts hold $(quote_all "${gathered[index]}")"
     mv -- "${sources[index]}" "$to/${gathered[index]}" || fail_error "moving $(quote_all "${sources[index]}") into $(quote_all "$to") failed"
   done
 }

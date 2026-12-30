@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the two archives of one target of .github/envoy-infra-targets.json. The release runs one
-# job for each target.
 target=${1:?target, os/arch}
 version=${VERSION:?release version}
 workspace=${GITHUB_WORKSPACE:?checkout path}

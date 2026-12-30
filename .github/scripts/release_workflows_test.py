@@ -1031,7 +1031,7 @@ class WorkflowRun:
                 if not destination.is_absolute():
                     destination = repo / destination
                 for name in found:
-                    base = destination if "name" in options or options.get("merge-multiple") else destination / name
+                    base = destination if "name" in options or options.get("merge-multiple") or len(found) == 1 else destination / name
                     for relative, content in self.plant.get(name, dict)(self.artifacts[name]).items():
                         target = base / relative
                         target.parent.mkdir(parents=True, exist_ok=True)

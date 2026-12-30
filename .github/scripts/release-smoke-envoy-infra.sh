@@ -4,7 +4,6 @@ set -euo pipefail
 version=${VERSION:?release version}
 workspace=${GITHUB_WORKSPACE:?checkout path}
 plugin_url=$(.github/scripts/repo-paths.sh plugin_download_url)
-# Pulumi treats an unqualified path as a package name.
 schema=$(pulumi package get-schema "$workspace/out/linux-amd64/pulumi-resource-envoy-infra")
 jq '{name, version, pluginDownloadURL}' <<<"$schema"
 # shellcheck disable=SC2016
