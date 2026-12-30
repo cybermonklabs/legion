@@ -49,7 +49,9 @@ each "..", and uses that path for discovery and its new cluster. At its start it
 error directories that a killed run of this user may have left: versions-repack-check- followed
 by one or more decimal digits in the temporary directory, and /tmp/vrc- with the same digits where
 that run had its socket there. The first can hold document text. Inspect each named directory
-before deleting anything.
+before deleting anything. It leaves unnamed only an empty directory and one that a running command
+holds locked. Where the server of a named directory may still run, the line says so and gives the
+reason: the number of a process that exists, or the error of a read.
 If either the temporary directory or an earlier-run directory cannot be searched, it refuses with
 the path and error before making its cluster.
 
@@ -466,10 +468,18 @@ func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) error {
 			}
 			return fmt.Errorf("search an earlier run's directory %s, which can hold document text: %w", dir, err)
 		}
-		if len(held) == 0 || !repackRunGone(dir) {
+		if len(held) == 0 {
 			continue
 		}
-		repackSay(errOut, "versions-repack-check: an earlier run may have left %s, which can hold document text; inspect it before deleting anything\n", dir)
+		running, doubt := repackRunState(dir)
+		if running || errors.Is(doubt, fs.ErrNotExist) {
+			continue
+		}
+		server := ""
+		if doubt != nil {
+			server = fmt.Sprintf(", and its server may still run (%v)", doubt)
+		}
+		repackSay(errOut, "versions-repack-check: an earlier run may have left %s, which can hold document text%s; inspect it before deleting anything\n", dir, server)
 		if socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix); ownDirectory(socket, uid) {
 			repackSay(errOut, "versions-repack-check: an earlier run may have left its socket's directory %s; inspect it before deleting anything\n", socket)
 		}
@@ -486,28 +496,36 @@ func ownDirectory(path string, uid int) bool {
 	return ok && int(stat.Uid) == uid
 }
 
-func repackRunGone(dir string) bool {
+func repackRunState(dir string) (running bool, doubt error) {
 	lock, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return false
-	}
-	pidFile, err := readPidFile(filepath.Join(dir, "data", "postmaster.pid"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return true
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return true, nil
 	}
 	if err != nil {
-		return false
+		return false, fmt.Errorf("lock %s: %w", dir, err)
+	}
+	path := filepath.Join(dir, "data", "postmaster.pid")
+	pidFile, err := readPidFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	first, _, _ := strings.Cut(string(pidFile), "\n")
 	pid, err := strconv.Atoi(strings.TrimSpace(first))
 	if err != nil || pid <= 0 {
-		return false
+		return false, fmt.Errorf("%s names no process", path)
 	}
-	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return false, nil
+	}
+	return false, fmt.Errorf("process %d exists", pid)
 }
 
 func readPidFile(path string) ([]byte, error) {

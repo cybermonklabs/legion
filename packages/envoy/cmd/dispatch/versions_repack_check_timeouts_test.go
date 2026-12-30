@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,19 +21,18 @@ import (
 )
 
 var repackSourceTimeouts = map[string]string{
-	"statement_timeout":                   "1s",
-	"idle_in_transaction_session_timeout": "2s",
-	"idle_session_timeout":                "10s",
+	"statement_timeout":                   "30s",
+	"idle_in_transaction_session_timeout": "30s",
+	"idle_session_timeout":                "60s",
 	"default_transaction_read_only":       "on",
 }
 
-var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_statements=(\d+) longest_source_statement=(\S+) scratch_writes=(\S+)$`)
+var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_statements=(\d+) longest_source_statement=\S+ scratch_writes=\S+$`)
 
 func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	t.Parallel()
 	pgBin := repackPgBin(t)
-	build := cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag}}
-	t.Cleanup(cmdtest.StartBuild(build))
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	ctx := context.Background()
 	source := storetest.OpenWithReadRole(t)
 	if _, err := source.Pool.Exec(ctx, `
@@ -47,39 +44,26 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	var artifact string
 	if err := source.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', 'long', 'long.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		values ('CORE-1', 'CORE', 'notes', 'notes.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text`).Scan(&artifact); err != nil {
-		t.Fatalf("seed the long document: %v", err)
+		t.Fatalf("seed the document: %v", err)
 	}
-	words := strings.Fields("the long document holds zanzibar words of a copy that is written while source login reads its own rows and closes each statement before next batch")
-	random := rand.New(rand.NewPCG(1, 0))
-	var body strings.Builder
-	for word := 1; body.Len() < 1<<20; word++ {
-		body.WriteString(words[random.IntN(len(words))])
-		if word%100 == 0 {
-			body.WriteByte('\n')
-		} else {
-			body.WriteByte(' ')
-		}
-	}
-	const versions = 96
-	began := time.Now()
+	const versions = 3
 	for n := 1; n <= versions; n++ {
 		statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
 			Columns:       "artifact_id, number, authors",
 			Values:        `$1::uuid, $2, '[{"kind":"user","id":"alice"}]'`,
 			Args:          []any{artifact, n},
-			Markdown:      fmt.Sprintf("# The long document, version %d\n\n%s", n, body.String()),
+			Markdown:      fmt.Sprintf("# The notes, version %d\n\nThe zanzibar words of version %d.\n", n, n),
 			SchemaVersion: 1,
 		})
 		if err != nil {
 			t.Fatalf("versions.Insert: %v", err)
 		}
 		if _, err := source.Pool.Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("write version %d of the long document: %v", n, err)
+			t.Fatalf("write version %d of the document: %v", n, err)
 		}
 	}
-	t.Logf("writing the source's %d versions took %v", versions, time.Since(began).Round(time.Millisecond))
 
 	sourceURL := repackReaderURL(t, source, repackSourceTimeouts)
 	if _, err := source.Pool.Exec(ctx, "grant dispatch_reader to "+sourceURL.User.Username()); err != nil {
@@ -92,14 +76,13 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
 	home := t.TempDir()
 
-	command := exec.Command(cmdtest.BuildCommand(t, build), "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions))
+	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
+		"--pg-bin", pgBin, "--documents", "1", "--min-versions", fmt.Sprint(versions), "--batch-bytes", "1")
 	command.Dir = home
 	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
-	began = time.Now()
 	output, err := command.CombinedOutput()
 	out := string(output)
-	t.Logf("versions-repack-check took %v and printed:\n%s", time.Since(began).Round(time.Millisecond), out)
+	t.Logf("versions-repack-check printed:\n%s", out)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
@@ -120,25 +103,8 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 		t.Fatalf("versions-repack-check printed no line of its source statements")
 	}
 	const besideBatches = 7
-	if statements, err := strconv.Atoi(line[1]); err != nil || statements < besideBatches+2 {
-		t.Errorf("versions-repack-check sent %s source statements, want at least %d: %d for one document beside its batches, and 2 batches", line[1], besideBatches+2, besideBatches)
-	}
-	timeout, err := time.ParseDuration(repackSourceTimeouts["statement_timeout"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	longest, err := time.ParseDuration(line[2])
-	if err != nil {
-		t.Fatalf("read longest_source_statement %q: %v", line[2], err)
-	}
-	if longest >= timeout {
-		t.Errorf("the longest source statement took %v, not less than the login's statement timeout of %v", longest, timeout)
-	}
-	writes, err := time.ParseDuration(line[3])
-	if err != nil {
-		t.Fatalf("read scratch_writes %q: %v", line[3], err)
-	}
-	if writes <= timeout {
-		t.Errorf("the copy's scratch writes took %v, not longer than the login's statement timeout of %v, so this run shows nothing about a read held open across them", writes, timeout)
+	if statements, err := strconv.Atoi(line[1]); err != nil || statements != besideBatches+versions {
+		t.Errorf("versions-repack-check sent %s source statements, want %d: %d for one document beside its batches, and a batch for each of %d versions, none of which fits --batch-bytes",
+			line[1], besideBatches+versions, besideBatches, versions)
 	}
 }

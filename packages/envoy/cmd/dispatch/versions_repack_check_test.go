@@ -235,17 +235,7 @@ func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
 			if said.Len() != 0 {
 				t.Errorf("the cluster did not stop cleanly:\n%s", said.String())
 			}
-			if got := os.Getenv("TMPDIR"); got != row.temporary {
-				t.Errorf("the cluster changed TMPDIR to %q, want %q", got, row.temporary)
-			}
-			before, err := os.Stat(row.cwd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			after, err := os.Stat(".")
-			if err != nil || !os.SameFile(before, after) {
-				t.Errorf("the cluster changed its working directory from %s (%v)", row.cwd, err)
-			}
+			repackProcessUnchanged(t, row.temporary, row.cwd)
 		})
 	}
 }
