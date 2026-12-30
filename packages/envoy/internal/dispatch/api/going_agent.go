@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+const (
+	goingCallSlots = core.GoingCallSlots
+)
+
 func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener, error) {
 	if runtime == "" {
 		runtime = os.TempDir()
@@ -31,7 +35,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener,
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
-		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, core.GoingCallSlots)}
+		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots)}
 	go a.Accept()
 	return a, nil
 }
