@@ -1692,7 +1692,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 // project carries e's number and time alone, so it is a public event of that project unless that project is private now.
 func (e *batchEvent) dependencyWake(target taskDependentIssue) (destination, error) {
 	wake, err := taskDependentDestination(e.item, e.event.ID, target)
-	if err == nil && target.project == e.project() {
+	if err == nil {
 		wake.lane.writtenPrivate = e.privateAtWrite
 	}
 	return wake, err
