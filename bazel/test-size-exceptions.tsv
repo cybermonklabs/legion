@@ -1,5 +1,4 @@
 # label	size	timeout	deadline_seconds (- = none)
-//:check_release_credentials_test	medium	moderate	-	//.github/scripts:check_release_credentials_test
 //:release_build_legion_test	medium	moderate	-	//.github/scripts:release_build_legion_test
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
 //bazel/go:shard_fixture_test	small	short	-
@@ -1061,7 +1060,6 @@
 //scripts:child_adoption_test	medium	moderate	280
 //scripts:composed_workflows_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120
-//scripts:phase_entry_converge_test	medium	moderate	280
 //scripts:stage1_skeleton_test	medium	moderate	-
 //tools/go-import-skeleton:go-import-skeleton_test	medium	moderate	-
 //tools/instruction-analysis:ledger_unittest_test	medium	moderate	-

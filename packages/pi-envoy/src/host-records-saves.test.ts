@@ -458,7 +458,7 @@ describe("a delivery is answered after what it did is saved", () => {
       () => Promise.reject(new Error("EIO: the session store does not answer")),
       "EIO: the session store does not answer",
     ],
-    ["never answers", () => Promise.withResolvers<never>().promise, "the store has not answered"],
+    ["never answers", () => Promise.withResolvers<never>().promise, "no save within 10 seconds"],
   ] as const)(
     "a start whose store %s tells the agent why, once, and takes its mail once the store answers",
     (label, answer, reason) =>
@@ -501,6 +501,43 @@ describe("a delivery is answered after what it did is saved", () => {
           expect(host.shown("words after")).toHaveLength(1);
         });
       })()
+  );
+
+  test(
+    "a start whose last failed try was before the minute tells the agent of the outage at the minute, and then of its end",
+    inRow(async () => {
+      const before = new ConfirmedJournal();
+      const earlier = await bootRecordedHost("outage-minute-before", before);
+      await settlement(earlier, earlier.relay(1, sessionMail("earlier")));
+      await earlier.kill();
+
+      const journal = before.reopened();
+      const save = journal.save.bind(journal);
+      let isDown = true;
+      let isAsked = false;
+      journal.save = () => {
+        if (!isDown) return save();
+        isAsked = true;
+        return Promise.reject(new Error("EIO: the session store does not answer"));
+      };
+      await onPassClock(async (clock) => {
+        const booting = bootRecordedHost("outage-minute", journal);
+        await clock.wait("the start to ask its store", () => isAsked);
+        const host = await clock.stepping("the start", booting, MINUTE / 2, 1_000);
+        await clock.steps(15_000, 1_000);
+        await host.beat();
+        expect(host.shown("Envoy inbound")).toEqual([]);
+
+        await clock.steps(MINUTE, 1_000);
+        isDown = false;
+        await host.beat();
+        await clock.steps(1_000, 100);
+        expect(host.shown("Envoy inbound").map(({ content }) => content)).toEqual([
+          expect.stringContaining("Envoy inbound unavailable"),
+          expect.stringContaining("Envoy inbound restored"),
+        ]);
+      });
+    })
   );
 
   test(
