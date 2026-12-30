@@ -8906,7 +8906,7 @@ function installRoleClaimBridge(
       }
     );
 
-  const claim: LegionRoleClaim = async (
+  const claimNow: LegionRoleClaim = async (
     targetSessionID,
     role,
     callerContext,
@@ -8949,6 +8949,12 @@ function installRoleClaimBridge(
       throw sessionLeftDuringClaim(targetSessionID, role, claimAdopted);
     }
   };
+
+  const claim: LegionRoleClaim = (targetSessionID, role, ...rest) =>
+    claimNow(targetSessionID, role, ...rest).catch((error: unknown) => {
+      refuseClaimWhileStopping(role);
+      throw error;
+    });
 
   const subscribeNoticeNow: LegionNoticeSubscription = async (
     targetSessionID,
