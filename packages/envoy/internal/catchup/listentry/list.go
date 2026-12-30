@@ -1,22 +1,20 @@
 package listentry
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"regexp"
-	"slices"
 
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // List is the complete stored list body. Scope retains the authority's complete JSON form.
 // FirstWrite keeps the identity of a renewed list, whose own Write is new. It can stand without
-// FirstSeq, since a loss of the log resets the number alone.
+// FirstSeq, since a loss of the log resets the number alone. In a handover FirstSeq can stand without
+// FirstWrite, since one written back after a loss keeps its number though it was never renewed.
 // Extra retains fields unknown to this build when an entry is renewed or written back.
 type List struct {
 	ContextID    string                     `json:"context_id"`
@@ -57,10 +55,12 @@ type Waiting struct {
 
 // HandoverTo preserves the successor and the entry whose rights the handover repeats.
 // OfWrite is the identity of the repeated list, since OfList can name another list after a loss of the log.
+// OfList is 0 where the stored form leaves it out: a handover written back under another log identity
+// cannot know that number before the write. The entry's own list number counts there.
 type HandoverTo struct {
 	To      string `json:"to"`
 	Since   int64  `json:"since"`
-	OfList  uint64 `json:"of_list"`
+	OfList  uint64 `json:"of_list,omitempty"`
 	OfWrite string `json:"of_write,omitempty"`
 	OwnEnd  bool   `json:"own_end"`
 	extra   map[string]json.RawMessage
@@ -88,9 +88,9 @@ func DecodeList(body []byte) (List, error) {
 	if len(body) > native.SessionListMaxBytes {
 		return List{}, fmt.Errorf("listentry: the stored list exceeds %d bytes", native.SessionListMaxBytes)
 	}
-	fields, err := object(body)
+	fields, err := jsonobject.Decode(body)
 	if err != nil {
-		return List{}, err
+		return List{}, fmt.Errorf("listentry: read the list body: %w", err)
 	}
 	for _, name := range []string{"context_id", "scope", "list_id", "rests_on", "sign_in", "taken_off", "left_out"} {
 		if _, ok := fields[name]; !ok {
@@ -105,7 +105,7 @@ func DecodeList(body []byte) (List, error) {
 	if !native.ValidContextID(list.ContextID) || !validID(list.ListID) {
 		return List{}, errors.New("listentry: the list has a malformed context or list identity")
 	}
-	if _, err := object(list.Scope); err != nil {
+	if _, err := jsonobject.Decode(list.Scope); err != nil {
 		return List{}, fmt.Errorf("listentry: read scope: %w", err)
 	}
 	if list.TakenOff == nil || list.LeftOut > native.JSONSequenceMax {
@@ -120,7 +120,7 @@ func DecodeList(body []byte) (List, error) {
 		return List{}, err
 	}
 	if list.Handover != nil {
-		if list.Ended != "" || !native.ValidNativeSessionID(list.Handover.To) || list.Handover.OfList == 0 || list.Handover.OfList > native.JSONSequenceMax || list.Handover.Since < 0 {
+		if list.Ended != "" || !native.ValidNativeSessionID(list.Handover.To) || (list.Handover.OfList == 0 && list.Handover.OfWrite == "") || list.Handover.OfList > native.JSONSequenceMax || list.Handover.Since < 0 {
 			return List{}, errors.New("listentry: the handover is malformed")
 		}
 	} else if list.Topics == nil {
@@ -167,7 +167,7 @@ func DecodeList(body []byte) (List, error) {
 
 // EncodeList preserves unknown fields and writes wildcard topics without HTML escapes.
 func EncodeList(list List) ([]byte, error) {
-	known, err := encode(listFields(list))
+	known, err := jsonobject.Value(listFields(list))
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func EncodeList(list List) ([]byte, error) {
 		return nil, err
 	}
 	if list.Topics != nil {
-		fields["topics"], err = encode(list.Topics)
+		fields["topics"], err = jsonobject.Value(list.Topics)
 		if err != nil {
 			return nil, err
 		}
@@ -191,13 +191,13 @@ func EncodeList(list List) ([]byte, error) {
 			return nil, err
 		}
 	}
-	for name, value := range list.Extra {
-		if slices.Contains(listNames, name) {
+	for _, name := range listNames {
+		if _, replaces := list.Extra[name]; replaces {
 			return nil, fmt.Errorf("listentry: extra field %s replaces a known field", name)
 		}
-		fields[name] = value
 	}
-	out, err := writeObject(fields)
+	jsonobject.Merge(fields, list.Extra)
+	out, err := jsonobject.Encode(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -205,70 +205,6 @@ func EncodeList(list List) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-func encode(value any) ([]byte, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(out.Bytes(), []byte{'\n'}), nil
-}
-
-func writeObject(fields map[string]json.RawMessage) ([]byte, error) {
-	var out bytes.Buffer
-	out.WriteByte('{')
-	for i, name := range slices.Sorted(maps.Keys(fields)) {
-		value := fields[name]
-		if !json.Valid(value) {
-			return nil, fmt.Errorf("listentry: %s is not JSON", name)
-		}
-		if i > 0 {
-			out.WriteByte(',')
-		}
-		key, err := encode(name)
-		if err != nil {
-			return nil, err
-		}
-		out.Write(key)
-		out.WriteByte(':')
-		out.Write(value)
-	}
-	out.WriteByte('}')
-	return out.Bytes(), nil
-}
-
-func object(body []byte) (map[string]json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return nil, errors.New("listentry: the stored value is not a JSON object")
-	}
-	fields := map[string]json.RawMessage{}
-	for decoder.More() {
-		name, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		key := name.(string)
-		if _, exists := fields[key]; exists {
-			return nil, fmt.Errorf("listentry: field %s occurs twice", key)
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		fields[key] = value
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("listentry: bytes follow the stored object")
-	}
-	return fields, nil
 }
 
 func validID(value string) bool {

@@ -638,19 +638,13 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
 	in := productionInputs(t, nil)
 	grant := natsgrant.CatchupStore()
-	publishes := map[string]string{
-		"notifications.envoy.list.ses_a":          bus.Stream,
-		"notifications.envoy.deadletter.ses_a.c1": bus.Stream,
-		"notifications.envoy.notice.P1.ses_a":     bus.Stream,
-		"$KV.envoy_presence.ses_a.a1":             kvStream(native.PresenceBucket),
-		"$KV.envoy_presence._read_service":        kvStream(native.PresenceBucket),
-		"$KV.envoy_session_records.ses_a":         kvStream(topology.SessionRecordsBucket),
+	var storeStreams []string
+	for _, call := range in.CatchupStorageCalls {
+		if strings.HasPrefix(call.Call, "$JS.API.STREAM.INFO.") {
+			storeStreams = append(storeStreams, call.Target)
+		}
 	}
-	storeStreams := []string{
-		bus.Stream, native.MailboxStream, kvStream(topology.SessionRecordsBucket),
-		kvStream(native.FanoutBucket), kvStream(bus.PrivateProjectsBucket),
-		kvStream(native.MarksBucket), kvStream(native.TransfersBucket),
-	}
+	require.NotEmpty(t, storeStreams, "catch-up's storage calls read no store's info")
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
@@ -690,8 +684,10 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				native.MailboxStream: createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily),
 				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), in.CatchupStreamSubjects[bus.Stream])...),
 			}
-			for _, stream := range append(slices.Clone(storeStreams[2:]), kvStream(native.PresenceBucket)) {
-				streams[stream] = createIn(t, side(stream), stream, "$KV."+strings.TrimPrefix(stream, "KV_")+".>")
+			for _, stream := range append(slices.Clone(storeStreams), kvStream(native.PresenceBucket)) {
+				if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+					streams[stream] = createIn(t, side(stream), stream, "$KV."+bucket+".>")
+				}
 			}
 			samples := map[string]string{}
 			for _, stream := range storeStreams {
@@ -715,7 +711,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
 			before := held()
-			for subject := range publishes {
+			for subject := range catchupPublishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}
 			for _, call := range in.CatchupStorageCalls {
@@ -724,7 +720,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				}
 			}
 			require.Equal(t, before, held(), "a SERVING publish or put was stored")
-			for subject, stream := range publishes {
+			for subject, stream := range catchupPublishes {
 				count := streamMsgs(t, streams[stream])
 				ack := answerOf(t, c.Conn, subject, []byte("stored "+subject))
 				require.Contains(t, ack, `"stream":"`+stream+`"`, "the PubAck of %s", subject)

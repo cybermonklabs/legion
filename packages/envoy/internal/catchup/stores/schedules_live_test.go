@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,13 +24,24 @@ import (
 func storeUsers(t *testing.T) string {
 	t.Helper()
 	grant := natsgrant.CatchupStore()
-	allow, err := jsonValue(grant.Publish)
+	allow, err := jsonobject.Value(grant.Publish)
 	require.NoError(t, err)
-	deny, err := jsonValue(grant.PublishDeny)
+	deny, err := jsonobject.Value(grant.PublishDeny)
 	require.NoError(t, err)
-	subscribe, err := jsonValue(grant.Subscribe)
+	subscribe, err := jsonobject.Value(grant.Subscribe)
 	require.NoError(t, err)
 	return fmt.Sprintf("authorization { users: [{user: admin, password: admin}, {user: store, password: store, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}] }\nno_auth_user: admin\n", allow, deny, subscribe)
+}
+
+func createStream(t *testing.T, cluster *testnats.Cluster, config nats.StreamConfig) {
+	t.Helper()
+	subject := strings.TrimSuffix(config.Subjects[0], ">") + "settled"
+	testwait.Until(t, "each member to forget the last stream of "+subject, func() ([]string, bool) {
+		without := cluster.WithoutInterest(subject)
+		return without, len(without) == len(cluster.Servers)
+	})
+	cluster.CreateStream(t, config)
+	cluster.AwaitStream(t, config.Name, subject)
 }
 
 func recordsCluster(t *testing.T) (*testnats.Cluster, *nats.Conn, nats.JetStreamContext) {
@@ -39,7 +51,7 @@ func recordsCluster(t *testing.T) (*testnats.Cluster, *nats.Conn, nats.JetStream
 	t.Cleanup(admin.Close)
 	config := topology.SessionRecords().Config()
 	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "records-a"}
-	cluster.CreateStream(t, config)
+	createStream(t, cluster, config)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	return cluster, admin, js
@@ -56,6 +68,7 @@ func connectedStore(t *testing.T, url string) *Store {
 }
 
 func TestAnOldRereadDoesNotDenyAHeldWriteThatLandsLater(t *testing.T) {
+	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
 	const key = "session.ses_a"
 	const subject = recordsSubject + key
@@ -86,6 +99,7 @@ func TestAnOldRereadDoesNotDenyAHeldWriteThatLandsLater(t *testing.T) {
 }
 
 func TestAReplacedUnansweredWriteRemainsUnknown(t *testing.T) {
+	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
 	const key = "session.ses_a"
 	const subject = recordsSubject + key
@@ -121,6 +135,7 @@ func TestAReplacedUnansweredWriteRemainsUnknown(t *testing.T) {
 }
 
 func TestARecordsIdentityChangeRefusesAnOldWriteCondition(t *testing.T) {
+	t.Parallel()
 	cluster, _, js := recordsCluster(t)
 	store := connectedStore(t, cluster.URL())
 	at, err := store.ReadRecord(testnats.Context(t), "session.ses_a")
@@ -128,12 +143,13 @@ func TestARecordsIdentityChangeRefusesAnOldWriteCondition(t *testing.T) {
 	require.NoError(t, js.DeleteStream(recordsStream))
 	config := topology.SessionRecords().Config()
 	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "records-b"}
-	cluster.CreateStream(t, config)
+	createStream(t, cluster, config)
 	_, err = store.WriteRecord(testnats.Context(t), time.Millisecond, at, []byte(`{"v":1}`), false)
 	require.ErrorIs(t, err, bus.ErrStreamIdentityChanged)
 }
 
 func TestAMissingRecordsIdentityIsUnavailable(t *testing.T) {
+	t.Parallel()
 	cluster, _, js := recordsCluster(t)
 	info, err := js.StreamInfo(recordsStream)
 	require.NoError(t, err)

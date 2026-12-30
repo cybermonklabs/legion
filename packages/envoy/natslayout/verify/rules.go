@@ -57,6 +57,7 @@ var rules = []func(*judge){
 	catchupLiveExport,
 	fanoutCrossing,
 	readerReset,
+	liveCrossing,
 	closedListCaptured,
 	closedListCrossed,
 }
@@ -1039,34 +1040,54 @@ func catchupSessionPublish(j *judge) {
 }
 
 func catchupLiveExport(j *judge) {
+	const catchup = native.CatchupPrefix + ">"
 	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
-	sources := [...]struct{ pattern, account string }{
-		{native.CatchupPrefix + ">", natslayout.ServingAccount},
-		{native.SessionLivePrefix + ">", j.holder(native.MailboxStream)},
-	}
 	for _, a := range j.l.Accounts {
 		for _, e := range a.StreamExports {
-			for _, source := range sources {
-				if a.Name != source.account && slices.Contains(e.To, sessions) && natsgrant.SubjectsOverlap(e.Subject, source.pattern) {
-					j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports %s to %s, which holds sessions", source.account, source.pattern, sessions)
-				}
+			if a.Name != natslayout.ServingAccount && slices.Contains(e.To, sessions) && natsgrant.SubjectsOverlap(e.Subject, catchup) {
+				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports %s to %s, which holds sessions", natslayout.ServingAccount, catchup, sessions)
 			}
 		}
 		for _, e := range a.ServiceExports {
-			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && a.Name != natslayout.ServingAccount {
-				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports catch-up's session calls", natslayout.ServingAccount)
-			}
 			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && e.Response.Threshold != natslayout.CatchupSessionResponseThreshold {
 				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "the session export's response threshold is %s, not %s", e.Response.Threshold, natslayout.CatchupSessionResponseThreshold)
 			}
 		}
 	}
 	for _, x := range j.arrivals {
-		for _, source := range sources {
-			if x.Stream != nil && x.Account == sessions && x.From != source.account && natsgrant.SubjectsOverlap(x.Subject, source.pattern) {
-				j.refuse(RuleCatchupLiveExport, x.From, x.Subject, "%s, which holds sessions, takes %s only from %s", sessions, source.pattern, source.account)
+		if x.Stream != nil && x.Account == sessions && x.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(x.Subject, catchup) {
+			j.refuse(RuleCatchupLiveExport, x.From, x.Subject, "%s, which holds sessions, takes %s only from %s", sessions, catchup, natslayout.ServingAccount)
+		}
+	}
+}
+
+func liveCrossing(j *judge) {
+	const live = native.SessionLivePrefix + ">"
+	holder := j.holder(native.MailboxStream)
+	crossings := 0
+	for _, a := range j.l.Accounts {
+		for _, i := range a.StreamImports {
+			local, err := EffectiveImportSubject(i)
+			if err != nil {
+				// import-mapping has already refused this import.
+				continue
+			}
+			switch {
+			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
+			case a.Name == natslayout.ClientsAccount && i.From == holder && i.Subject == live && local == live:
+				crossings++
+			default:
+				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, natslayout.ClientsAccount, holder, native.MailboxStream)
 			}
 		}
+		for _, i := range a.ServiceImports {
+			if natsgrant.SubjectsOverlap(i.Subject, live) || natsgrant.SubjectsOverlap(i.LocalSubject(), live) {
+				j.refuse(RuleCatchupLiveExport, a.Name, i.Subject, "the service import from %s as %s reaches %s, which crosses only as a stream", i.From, i.LocalSubject(), live)
+			}
+		}
+	}
+	if crossings != 1 {
+		j.refuse(RuleCatchupLiveExport, natslayout.ClientsAccount, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings)
 	}
 }
 

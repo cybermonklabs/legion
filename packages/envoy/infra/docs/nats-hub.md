@@ -1899,8 +1899,10 @@ From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, whic
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, the read service's storage account, has no JetStream. A supplied `CatchupStorageCalls` row creates a same-name service import from the target store's account.
 The transfers and session-records streams, `KV_envoy_transfers` and `KV_envoy_session_records`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, with no storage route into `CLIENTS`.
-Production supplies no catch-up storage calls or live session-answer subjects. At either step `CATCHUP_STORE` imports only `$JS.API.INFO`, so the running heartbeat service still needs a hub with one account.
-`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`.
+Production supplies one row for each call that the grant of `catchup-store` publishes ([Read service grants](nats-permissions.md#read-service-grants)), so at either step `CATCHUP_STORE` imports each of those calls and `$JS.API.INFO`.
+`SERVING`, which holds `catchup-answer`, exports none of the addresses at which that login answers the sessions, so only the answering login still needs a hub with one account.
+At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
+`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -23,7 +24,7 @@ type ReplacedName struct {
 // UnmarshalJSON keeps the fields that this build does not know for the next write.
 func (n *ReplacedName) UnmarshalJSON(body []byte) (err error) {
 	type plain ReplacedName
-	n.fields, err = decodeNested(body, (*plain)(n))
+	n.fields, err = jsonobject.DecodeInto(body, (*plain)(n))
 	return err
 }
 
@@ -73,11 +74,11 @@ type Comparison struct {
 // DecodeReplaced preserves names in their stored order and refuses malformed or excessive names.
 func DecodeReplaced(body []byte) (Replaced, error) {
 	var value Replaced
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("replaced", body, &value)
 	if err != nil {
 		return Replaced{}, err
 	}
-	if value.Sessions == nil || len(value.Sessions) > replacedMaxNames || len(body) > replacedMaxBytes ||
+	if value.Sessions == nil || len(value.Sessions) > replacedMaxNames ||
 		value.LeftOut > native.JSONSequenceMax || (value.ClosedAt != nil && !inRange(*value.ClosedAt)) ||
 		(value.LeftOutSince != nil && *value.LeftOutSince < 0) {
 		return Replaced{}, errors.New("stores: replaced sessions exceed the stored bounds")
@@ -103,11 +104,11 @@ func EncodeReplaced(value Replaced) ([]byte, error) {
 // DecodeLook preserves fields from newer builds of the same version.
 func DecodeLook(body []byte) (Look, error) {
 	var value Look
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("look", body, &value)
 	if err != nil {
 		return Look{}, err
 	}
-	if len(body) > controlMaxBytes || !validSession(value.For) || value.Since < 0 || len(value.Also) > lookMaxAlso ||
+	if !validSession(value.For) || value.Since < 0 || len(value.Also) > lookMaxAlso ||
 		(value.Over != nil && !inRange(*value.Over)) {
 		return Look{}, errors.New("stores: open look is malformed")
 	}
@@ -130,11 +131,11 @@ func EncodeLook(value Look) ([]byte, error) {
 // DecodeDuty preserves comparison facts without deciding lease expiry.
 func DecodeDuty(body []byte) (Duty, error) {
 	var value Duty
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("duty", body, &value)
 	if err != nil {
 		return Duty{}, err
 	}
-	if len(body) > controlMaxBytes || !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) {
+	if !listentry.ValidWrite(value.Holder) || value.Since < 0 || (value.LastRun != nil && *value.LastRun < 0) {
 		return Duty{}, errors.New("stores: duty is malformed")
 	}
 	value.Fields = fields
@@ -153,11 +154,11 @@ func EncodeDuty(value Duty) ([]byte, error) {
 // DecodeComparison reads a request without deciding when its run is due.
 func DecodeComparison(body []byte) (Comparison, error) {
 	var value Comparison
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("compare", body, &value)
 	if err != nil {
 		return Comparison{}, err
 	}
-	if len(body) > controlMaxBytes || !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 {
+	if !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 {
 		return Comparison{}, errors.New("stores: list comparison is malformed")
 	}
 	value.Fields = fields

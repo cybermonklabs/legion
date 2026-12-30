@@ -737,7 +737,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		t.Run(string(natslayout.StepContainment), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, natslayout.StepContainment)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
 			_, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the base's inputs must render for the row's refusal to mean anything")
 			const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
@@ -834,6 +834,9 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
 			in := productionInputs(t, a.EdgeMachines)
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
+				Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream,
+			})
 			with, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the render with catch-up's storage calls")
 			empty := in
@@ -869,28 +872,11 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			}
 		})
 	}
-	t.Run("streamed_fixture", func(t *testing.T) {
-		t.Parallel()
-		const next = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader"
-		for _, step := range layoutSteps {
-			a := stepRenderInput(t, step)
-			in := productionInputs(t, a.EdgeMachines)
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: next, Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream})
-			text, err := core.RenderStep(a, in)
-			require.NoError(t, err)
-			holder := natslayout.JetStreamAccount
-			if step == natslayout.StepContainment {
-				holder = natslayout.MailboxesAccount
-			}
-			require.Equal(t, "stream", renderedAccounts(t, text)[holder].serviceExports[next])
-		}
-	})
-
 	t.Run("refused-row", func(t *testing.T) {
 		t.Parallel()
 		const roleDeadLetters = "notifications.envoy.deadletter.r.*.*"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := catchupInputs(t, a.EdgeMachines)
+		in := productionInputs(t, a.EdgeMachines)
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: topology.ResponseSingleton})
 		_, err := core.RenderStep(a, in)
@@ -901,7 +887,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Parallel()
 		for step, holder := range map[natslayout.Step]string{natslayout.StepFirstHold: "JETSTREAM", natslayout.StepContainment: "STORE"} {
 			a := stepRenderInput(t, step)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
 			for _, read := range controlReads {
 				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: read, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 			}
@@ -918,7 +904,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Parallel()
 		const directGet = "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := catchupInputs(t, a.EdgeMachines)
+		in := productionInputs(t, a.EdgeMachines)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 		text, err := core.RenderStep(a, in)
 		require.Empty(t, text, "a refused input rendered text")

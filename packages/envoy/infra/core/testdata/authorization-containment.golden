@@ -855,7 +855,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
     ]
   }
-  # Catch-up's storage identity alone, the only account the visibility record crosses from, since any requester beside it could aim an answer at that subject.
+  # Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, since any requester beside it could aim an answer at one of those subjects.
   CATCHUP_STORE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}

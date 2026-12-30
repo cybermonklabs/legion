@@ -227,6 +227,15 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	return in
 }
 
+var catchupPublishes = map[string]string{
+	"notifications.envoy.list.ses_a":          "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.deadletter.ses_a.c1": "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.notice.P1.ses_a":     "ENVOY_NOTIFICATIONS",
+	"$KV.envoy_presence.ses_a.a1":             "KV_envoy_presence",
+	"$KV.envoy_presence._read_service":        "KV_envoy_presence",
+	"$KV.envoy_session_records.ses_a":         "KV_envoy_session_records",
+}
+
 func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {
 	t.Helper()
 	i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool { return a.Name == name })

@@ -24,6 +24,7 @@ const (
 	jsAPI       = "$JS.API."
 	jsAck       = "$JS.ACK."
 	jsFlow      = "$JS.FC."
+	jsSubjects  = "$JS."
 	kvKeys      = "$KV."
 	kvStream    = "KV_"
 	objStream   = "OBJ_"
@@ -155,8 +156,8 @@ var whys = map[string]string{
 	ClickHouseAccount: "ClickHouse's reader alone: it subscribes every reply inbox, which in a shared account would receive every other client's replies, and it imports only its two durables' reads.",
 	RoleAccount:       "The role service's storage identity alone, the only account the role service's protected families cross from, so no other identity writes them.",
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
-	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the visibility record crosses from, " +
-		"since any requester beside it could aim an answer at that subject.",
+	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, " +
+		"since any requester beside it could aim an answer at one of those subjects.",
 	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
 		"and from CLIENTS, and serve catch-up's session calls from CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
@@ -841,12 +842,17 @@ func validate(l Layout) error {
 
 // TopologyInputs derives the declaration's inputs from topology's stores and context-source rows,
 // catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
+// Each entry of the grant takes its response type from its call and its target from the stream the
+// call names or, for a publish, from the stream whose capture holds it; a notification subject
+// that no capture holds is added to the notification stream's. A JetStream call whose response
+// type is not known, a publish that a capture holds only in part and a publish that finds no store
+// of catch-up's are refused.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
 	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
 func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
-	in, err := catchupStorageInputs()
+	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
 	if err != nil {
 		return Inputs{}, err
 	}

@@ -818,6 +818,10 @@ func TestOnlyStoredMailboxFramesReachTheirSession(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, clientA.FlushWithContext(rigContext(t)))
 				require.NoError(t, clientB.FlushWithContext(rigContext(t)))
+				before := clientB.LastError()
+				_, err = clientB.SubscribeSync(liveA)
+				require.NoError(t, err)
+				requireNewViolation(t, clientB, before, "Subscription", liveA)
 				mailboxes, err := rigJetStream(t, store.Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
 					Name: native.MailboxStream, Subjects: []string{native.SessionMailboxPrefix + ">"},
 					Storage: jetstream.MemoryStorage,
@@ -902,20 +906,14 @@ func occupantRequests(step, account string) []string {
 			requests = append(requests, op.Subject)
 		}
 	}
-	if account == natslayout.CatchupStoreAccount {
-		for _, subject := range natsgrant.CatchupStore().Publish {
-			if strings.HasPrefix(subject, "$JS.API.") {
-				requests = append(requests, subject)
-			}
-		}
-	}
 	return requests
 }
 
 var unreviewedOperations = map[string][]string{
-	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
-	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
-	natslayout.RoleAccount:    {"DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.ClientsAccount:      {"CONSUMER.DELETE"},
+	natslayout.CatchupStoreAccount: {"STREAM.INFO", "STREAM.MSG.GET", "DIRECT.GET"},
+	natslayout.FanoutAccount:       {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.RoleAccount:         {"DIRECT.GET", "STREAM.MSG.DELETE"},
 }
 
 func importOperations(step, account string) []string {
@@ -1572,11 +1570,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		sends = append(sends, writerSubjects(t, step, f, account)...)
 	}
 	if account == natslayout.CatchupStoreAccount {
-		for _, subject := range natsgrant.CatchupStore().Publish {
-			if !strings.HasPrefix(subject, "$JS.API.") {
-				sends = append(sends, instance(subject))
-			}
-		}
+		sends = append(sends, slices.Sorted(maps.Keys(catchupPublishes))...)
 	}
 	if account == natslayout.ClientsAccount {
 		for _, carried := range bus.StreamCarriedSubjects() {

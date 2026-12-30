@@ -1176,8 +1176,8 @@ The auth service ends each connection 600 seconds after its sign-in at the lates
   It publishes session answers under `_INBOX_envoy.session.*.*.catchup.>`, so the service works out each answer's address itself.
 
 No static user that Envoy itself makes holds either grant.
-The production layout inputs supply none of these storage calls or session-answer crossings.
-At either layout step `CATCHUP_STORE` imports only `$JS.API.INFO`; the running heartbeat service still needs a hub with one account.
+At either layout step `CATCHUP_STORE` imports `$JS.API.INFO` and each storage call that `natsgrant.CatchupStore()` publishes, each under its own name and from the account that holds the call's store.
+`SERVING`, which holds `catchup-answer`, exports no address under `_INBOX_envoy.session.*.*.catchup.>`, so the answers reach the sessions only on a hub with one account.
 
 An auth service from before these kinds refuses to start on either entry.
 To admit the read service, first bring the auth service to a release with these kinds, then add both entries to `BROKER_NATS_SERVICES`.

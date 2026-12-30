@@ -702,10 +702,6 @@ func verifierRows() []verifierRow {
 		{"session-export-other-threshold", firstHold, func(t *testing.T, in *Input) {
 			serviceExport(t, &in.Layout, natslayout.ServingAccount, bus.CatchupSessionSubjects).Response.Threshold = time.Minute
 		}, RuleCatchupLiveExport, bus.CatchupSessionSubjects, false},
-		{"catchup_calls_from_mailbox_holder", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, bus.CatchupSessionSubjects, "")
-			serviceExport(t, &in.Layout, natslayout.JetStreamAccount, bus.CatchupSessionSubjects).Response.Threshold = natslayout.CatchupSessionResponseThreshold
-		}, RuleCatchupLiveExport, bus.CatchupSessionSubjects, false},
 		{"catchup_live_pattern_export", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, "envoy.live.session.>", natslayout.SameName())
 		}, RuleCatchupLiveExport, "envoy.live.session.>", false},

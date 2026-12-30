@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -23,7 +24,7 @@ type CopyPosition struct {
 // UnmarshalJSON keeps the fields that this build does not know for the next write.
 func (p *CopyPosition) UnmarshalJSON(body []byte) (err error) {
 	type plain CopyPosition
-	p.fields, err = decodeNested(body, (*plain)(p))
+	p.fields, err = jsonobject.DecodeInto(body, (*plain)(p))
 	return err
 }
 
@@ -64,14 +65,14 @@ type Session struct {
 // DecodeSession rejects an unknown version without discarding the record's unknown fields.
 func DecodeSession(body []byte) (Session, error) {
 	var value Session
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("session", body, &value)
 	if err != nil {
 		return Session{}, err
 	}
 	if _, ok := fields["place"]; !ok {
 		return Session{}, errors.New("stores: the session record has no place")
 	}
-	if len(body) > sessionMaxBytes || value.MailboxID == "" || value.LogID == "" || value.RecordsID == "" || value.FanoutID == "" ||
+	if value.MailboxID == "" || value.LogID == "" || value.RecordsID == "" || value.FanoutID == "" ||
 		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
 		return Session{}, errors.New("stores: session identities or place are malformed")
 	}

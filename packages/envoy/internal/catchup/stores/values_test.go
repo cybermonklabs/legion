@@ -2,17 +2,23 @@ package stores
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 )
 
 const openGaps = `[{"gap_id":"0123456789abcdef0123456789abcdef","kind":"lost","session":"ses_a","mailbox_id":"m","last_lost":12,"since":1798525300000,"open_start":true,"noted":true,"reason":"stood_still","future": { "x": 1 }},{"gap_id":"fedcba9876543210fedcba9876543210","kind":"went_to","session":"ses_a","mailbox_id":"m","since":1798525300001,"to":"ses_b","noted":true}]`
 
 const sessionWithGaps = `{"v":1,"mailbox_id":"m","log_id":"l","records_id":"records-a","fanout_id":"f","place":{"seq":7,"log_seq":900,"log_id":"log-gone"},"gaps":` + openGaps + `,"noted_lost":[[10,12],[15,15]],"future": [ 1, 2 ]}`
+
+const smallSession = `{"v":1,"mailbox_id":"m","log_id":"l","records_id":"r","fanout_id":"f","place":{"seq":7,"log_seq":9}}`
 
 func sessionLosing(losses string) []byte {
 	return []byte(strings.Replace(sessionWithGaps, `[[10,12],[15,15]]`, losses, 1))
@@ -24,6 +30,16 @@ func jsonArray(n int, item func(i int) string) json.RawMessage {
 		items[i] = item(i)
 	}
 	return json.RawMessage("[" + strings.Join(items, ",") + "]")
+}
+
+func sizedRecord(t *testing.T, body []byte, size int) []byte {
+	t.Helper()
+	const field = `,"future":"`
+	const end = `"}`
+	start := string(body[:len(body)-1]) + field
+	padding := size - len(start) - len(end)
+	require.GreaterOrEqual(t, padding, 0)
+	return []byte(start + strings.Repeat("a", padding) + end)
 }
 
 // fullSession fills each published list. Its copies come from a log that is gone: only then does each
@@ -82,7 +98,7 @@ func TestASessionUpdateKeepsEachGapUnderItsID(t *testing.T) {
 	value.Place.Seq, value.NotedLost = 12, [][2]uint64{{15, 15}, {18, 19}}
 	body, err := EncodeSession(value)
 	require.NoError(t, err)
-	fields, err := readFields(body)
+	fields, err := jsonobject.Decode(body)
 	require.NoError(t, err)
 	require.Equal(t, openGaps, string(fields["gaps"]))
 	require.Equal(t, `[[15,15],[18,19]]`, string(fields["noted_lost"]))
@@ -93,7 +109,7 @@ func TestASessionUpdateKeepsEachGapUnderItsID(t *testing.T) {
 	again.NotedLost = nil
 	body, err = EncodeSession(again)
 	require.NoError(t, err)
-	fields, err = readFields(body)
+	fields, err = jsonobject.Decode(body)
 	require.NoError(t, err)
 	require.NotContains(t, fields, "noted_lost")
 	require.Equal(t, openGaps, string(fields["gaps"]))
@@ -139,7 +155,7 @@ func TestLegalNotedLossesKeepTheirNumbers(t *testing.T) {
 			require.Equal(t, want, value.NotedLost)
 			body, err := EncodeSession(value)
 			require.NoError(t, err)
-			fields, err := readFields(body)
+			fields, err := jsonobject.Decode(body)
 			require.NoError(t, err)
 			require.Equal(t, losses, string(fields["noted_lost"]))
 		})
@@ -164,7 +180,7 @@ func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
 		value.Place.Seq, value.Place.LogSeq, value.Place.LogID = step.seq, step.logSeq, step.logID
 		body, err := EncodeSession(value)
 		require.NoError(t, err, step.name)
-		fields, err := readFields(body)
+		fields, err := jsonobject.Decode(body)
 		require.NoError(t, err, step.name)
 		require.JSONEq(t, step.want, string(fields["place"]), step.name)
 		value, err = DecodeSession(body)
@@ -197,9 +213,9 @@ func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {
 	value.Place.Seq = 8
 	encoded, err := EncodeSession(value)
 	require.NoError(t, err)
-	fields, err := readFields(encoded)
+	fields, err := jsonobject.Decode(encoded)
 	require.NoError(t, err)
-	place, err := readFields(fields["place"])
+	place, err := jsonobject.Decode(fields["place"])
 	require.NoError(t, err)
 	require.Equal(t, `{ "x": 1 }`, string(place["future"]))
 	require.Equal(t, `[ 1, 2 ]`, string(fields["future"]))
@@ -211,6 +227,21 @@ func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {
 func TestAHigherRecordVersionCannotBeWrittenBack(t *testing.T) {
 	_, err := DecodeSession([]byte(`{"v":2,"place":{"seq":0,"log_seq":0}}`))
 	require.ErrorIs(t, err, ErrRecordVersion)
+}
+
+func TestARecordWithARepeatedFieldOrASecondObjectIsRefused(t *testing.T) {
+	_, err := DecodeSession([]byte(smallSession))
+	require.NoError(t, err)
+	for name, body := range map[string]string{
+		"a field twice in the record": strings.Replace(smallSession, `"log_id":"l"`, `"log_id":"l","log_id":"other"`, 1),
+		"a field twice in its place":  strings.Replace(smallSession, `"seq":7`, `"seq":7,"seq":8`, 1),
+		"a second record behind it":   smallSession + smallSession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeSession([]byte(body))
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestNamedRecordKeysAndValuesKeepTheirMeaning(t *testing.T) {
@@ -225,7 +256,7 @@ func TestNamedRecordKeysAndValuesKeepTheirMeaning(t *testing.T) {
 	look.For = "ses_c"
 	body, err := EncodeLook(look)
 	require.NoError(t, err)
-	fields, err := readFields(body)
+	fields, err := jsonobject.Decode(body)
 	require.NoError(t, err)
 	require.Equal(t, `{"keep": 1}`, string(fields["future"]))
 	require.Contains(t, string(body), `"for":"ses_c"`)
@@ -258,10 +289,10 @@ func TestNestedListAndReplacementFieldsSurviveUpdates(t *testing.T) {
 	value.WholeWanted.Above = 0
 	encoded, err := EncodeListCopy(value)
 	require.NoError(t, err)
-	fields, err := readFields(encoded)
+	fields, err := jsonobject.Decode(encoded)
 	require.NoError(t, err)
 	for name, want := range map[string]string{"newest": `{ "number": 9007199254740991 }`, "writing": `[ 1, 2 ]`, "whole_wanted": `{ "keep": true }`} {
-		nested, err := readFields(fields[name])
+		nested, err := jsonobject.Decode(fields[name])
 		require.NoError(t, err)
 		require.Equal(t, want, string(nested["future"]), name)
 	}
@@ -296,6 +327,99 @@ func TestOneThousandAdmittedReplacementNamesFitWithoutTruncation(t *testing.T) {
 	value.Sessions = append(value.Sessions, value.Sessions[0])
 	_, err = EncodeReplaced(value)
 	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrRecordTooLarge)
+}
+
+func TestReplacedNamesAboveTheirBytesAreRefusedWhole(t *testing.T) {
+	value := Replaced{Sessions: make([]ReplacedName, 1000)}
+	for i := range value.Sessions {
+		value.Sessions[i] = ReplacedName{
+			Session: strings.Repeat("a", 200), Since: 1798525300000,
+			fields: Fields{"future": json.RawMessage(`"` + strings.Repeat("a", 100) + `"`)},
+		}
+	}
+	_, err := EncodeReplaced(value)
+	require.ErrorIs(t, err, ErrRecordTooLarge)
+	store := recordStore(t, recordInfo)
+	at := Record{Key: "replaced.ses_a", StoreID: "records-a"}
+	_, err = store.WriteReplaced(t.Context(), time.Millisecond, at, value, false)
+	require.ErrorIs(t, err, ErrRecordTooLarge)
+	require.Len(t, store.api.Requests.(*recordAnswers).answers, 1, "the write asked the server")
+}
+
+type limitedCodec[T any] struct {
+	kind, name, body string
+	limit            int
+	decode           func([]byte) (T, error)
+	encode           func(T) ([]byte, error)
+	write            func(*Store, context.Context, time.Duration, Record, T, bool) (RecordWrite, error)
+	fields           func(T) Fields
+}
+
+func (c limitedCodec[T]) check(t *testing.T) {
+	t.Helper()
+	t.Run(c.kind, func(t *testing.T) {
+		key := c.kind + "." + c.name
+		largest := sizedRecord(t, []byte(c.body), c.limit)
+		require.NoError(t, checkRecordSize(key, largest))
+		value, err := c.decode(largest)
+		require.NoError(t, err)
+		encoded, err := c.encode(value)
+		require.NoError(t, err)
+		require.Equal(t, c.limit, len(encoded))
+
+		larger := sizedRecord(t, []byte(c.body), c.limit+1)
+		require.ErrorIs(t, checkRecordSize(key, larger), ErrRecordTooLarge)
+		_, err = c.decode(larger)
+		require.ErrorIs(t, err, ErrRecordTooLarge)
+		_, err = c.decode(bytes.Replace(larger, []byte(`"v":1`), []byte(`"v":2`), 1))
+		require.ErrorIs(t, err, ErrRecordVersion)
+
+		fields := c.fields(value)
+		future := string(fields["future"])
+		fields["future"] = json.RawMessage(future[:len(future)-1] + `a"`)
+		_, err = c.encode(value)
+		require.ErrorIs(t, err, ErrRecordTooLarge)
+		store := recordStore(t, recordInfo)
+		_, err = store.WriteRecord(t.Context(), time.Millisecond, Record{Key: key, StoreID: "records-a"}, larger, false)
+		require.ErrorIs(t, err, ErrRecordTooLarge)
+		_, err = c.write(store, t.Context(), time.Millisecond, Record{Key: key, StoreID: "records-a"}, value, false)
+		require.ErrorIs(t, err, ErrRecordTooLarge)
+		require.Len(t, store.api.Requests.(*recordAnswers).answers, 1, "the write asked the server")
+	})
+}
+
+func TestEachRecordKindTakesItsLimitAndRefusesOneMoreByte(t *testing.T) {
+	limitedCodec[Session]{
+		kind: "session", name: "ses_a", limit: 344_064, body: smallSession,
+		decode: DecodeSession, encode: EncodeSession, write: (*Store).WriteSession,
+		fields: func(value Session) Fields { return value.Fields },
+	}.check(t)
+	limitedCodec[ListCopy]{
+		kind: "list", name: "ses_a", limit: 258_048, body: `{"v":1,"records_id":"r","log_id":"l"}`,
+		decode: DecodeListCopy, encode: EncodeListCopy, write: (*Store).WriteListCopy,
+		fields: func(value ListCopy) Fields { return value.Fields },
+	}.check(t)
+	limitedCodec[Replaced]{
+		kind: "replaced", name: "ses_a", limit: 300_000, body: `{"v":1,"sessions":[],"left_out":0}`,
+		decode: DecodeReplaced, encode: EncodeReplaced, write: (*Store).WriteReplaced,
+		fields: func(value Replaced) Fields { return value.Fields },
+	}.check(t)
+	limitedCodec[Look]{
+		kind: "look", name: "ses_a", limit: 4_096, body: `{"v":1,"for":"ses_b","since":7}`,
+		decode: DecodeLook, encode: EncodeLook, write: (*Store).WriteLook,
+		fields: func(value Look) Fields { return value.Fields },
+	}.check(t)
+	limitedCodec[Duty]{
+		kind: "duty", name: "backlog", limit: 4_096, body: `{"v":1,"holder":"11111111111111111111111111111111","since":7}`,
+		decode: DecodeDuty, encode: EncodeDuty, write: (*Store).WriteDuty,
+		fields: func(value Duty) Fields { return value.Fields },
+	}.check(t)
+	limitedCodec[Comparison]{
+		kind: "compare", name: "lists", limit: 4_096, body: `{"v":1,"session":"ses_a","list_seq":9,"since":7}`,
+		decode: DecodeComparison, encode: EncodeComparison, write: (*Store).WriteComparison,
+		fields: func(value Comparison) Fields { return value.Fields },
+	}.check(t)
 }
 
 func TestAReceiptAfterAGapMayLeaveTheLogPlaceUnknown(t *testing.T) {

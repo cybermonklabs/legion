@@ -1,11 +1,14 @@
-# nats-catchup-next-single-answer: a streamed catch-up storage fixture receives a singleton-response export.
+# nats-catchup-next-single-answer: a streamed catch-up storage call receives a singleton-response export.
 # package: ./natslayout/
-# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone/streamed_fixture
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/pull
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone/first-hold
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone/containment
 # package: ./infra/core/
-# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/streamed_fixture
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/first-hold
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/containment
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -146,7 +146,7 @@
+@@ -209,7 +209,7 @@
  
  func catchupResponse(c CatchupStorageCall) Response {
  	if c.Response == topology.ResponseStream {
