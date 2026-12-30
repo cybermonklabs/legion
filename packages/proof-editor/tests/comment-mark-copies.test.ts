@@ -536,6 +536,193 @@ describe("a paste of the editor's plain text", () => {
   });
 });
 
+const GRID = "| Aa | Bb | Cc |\n| --- | --- | --- |\n| Dd | Ee | Ff |\n| Gg | Hh | Ii |\n";
+
+function selectCellsFrom(view: EditorView, first: string, last: string): void {
+  selectCells(view, cellHolding(view.state.doc, first), cellHolding(view.state.doc, last));
+}
+
+function markedCells(view: EditorView, id: string): string[] {
+  return cellPositions(view).map(({ pos }) => {
+    const cell = view.state.doc.nodeAt(pos);
+    return cell === null ? "" : markedText(cell, id);
+  });
+}
+
+describe("a paste over cells that the comment on the copied words covers too", () => {
+  test.each<{
+    name: string;
+    commented?: string;
+    copied: (view: EditorView) => void;
+    over: (view: EditorView) => void;
+    original: readonly number[];
+    pasted: readonly string[];
+    left: readonly string[];
+  }>([
+    {
+      name: "a cell over a cell",
+      copied: (view) => selectCellsFrom(view, "Bb", "Bb"),
+      over: (view) => selectCellsFrom(view, "Aa", "Aa"),
+      original: [1],
+      pasted: ["", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["", "", "Cc", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "a cell's text over a cell",
+      copied: (view) => selectText(view, "Bb"),
+      over: (view) => selectCellsFrom(view, "Aa", "Aa"),
+      original: [1],
+      pasted: ["", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["", "", "Cc", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "a cell over part of a cell's text",
+      copied: (view) => selectCellsFrom(view, "Bb", "Bb"),
+      over: (view) => selectText(view, "a"),
+      original: [1],
+      pasted: ["", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["", "", "Cc", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "part of a cell's text over part of another's",
+      copied: (view) => selectText(view, "b"),
+      over: (view) => selectText(view, "a"),
+      original: [1],
+      pasted: ["A", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["A", "", "Cc", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "a cell over itself and the one before it",
+      copied: (view) => selectCellsFrom(view, "Bb", "Bb"),
+      over: (view) => selectCellsFrom(view, "Aa", "Bb"),
+      original: [1],
+      pasted: ["", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["", "", "Cc", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "two cells over two others",
+      copied: (view) => selectCellsFrom(view, "Bb", "Cc"),
+      over: (view) => selectCellsFrom(view, "Dd", "Ee"),
+      original: [1, 2],
+      pasted: ["Aa", "Bb", "Cc", "", "", "Ff"],
+      left: ["Aa", "", "", "", "", "Ff"],
+    },
+    {
+      name: "two cells over the same two, one place on",
+      copied: (view) => selectCellsFrom(view, "Aa", "Bb"),
+      over: (view) => selectCellsFrom(view, "Bb", "Cc"),
+      original: [0],
+      pasted: ["Aa", "", "", "Dd", "Ee", "Ff"],
+      left: ["", "", "", "Dd", "Ee", "Ff"],
+    },
+    {
+      name: "a row over a row",
+      copied: (view) => selectCellsFrom(view, "Dd", "Ff"),
+      over: (view) => selectCellsFrom(view, "Aa", "Cc"),
+      original: [3, 4, 5],
+      pasted: ["", "", "", "Dd", "Ee", "Ff"],
+      left: ["", "", "", "", "", ""],
+    },
+    {
+      name: "a column over a column",
+      copied: (view) => selectCellsFrom(view, "Bb", "Hh"),
+      over: (view) => selectCellsFrom(view, "Aa", "Gg"),
+      original: [1, 4],
+      pasted: ["", "Bb", "Cc", "", "Ee", "Ff"],
+      left: ["", "", "Cc", "", "", "Ff"],
+    },
+    {
+      name: "a cell over both cells that the comment covers",
+      commented: "Bb",
+      copied: (view) => selectCellsFrom(view, "Bb", "Bb"),
+      over: (view) => selectCellsFrom(view, "Aa", "Bb"),
+      original: [1],
+      pasted: ["", "Bb", "", "", "", ""],
+      left: ["", "", "", "", "", ""],
+    },
+    {
+      name: "a cell and its neighbour one place back, over all that the comment covers",
+      commented: "Bb",
+      copied: (view) => selectCellsFrom(view, "Bb", "Cc"),
+      over: (view) => selectCellsFrom(view, "Aa", "Bb"),
+      original: [2],
+      pasted: ["Bb", "", "", "", "", ""],
+      left: ["Bb", "", "", "", "", ""],
+    },
+    {
+      name: "a grid over itself",
+      copied: (view) => selectCellsFrom(view, "Aa", "Ff"),
+      over: (view) => selectCellsFrom(view, "Aa", "Ff"),
+      original: [0],
+      pasted: ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff"],
+      left: ["", "Bb", "Cc", "Dd", "Ee", "Ff"],
+    },
+  ])(
+    "$name: the comment stays on the words that it stood on, before and after the original goes",
+    async (row) => {
+      await withEditor(GRID, ({ view, press }) => {
+        const id = commentOn(view, {
+          from: endOfText(view.state.doc, "Aa") - 2,
+          to: endOfText(view.state.doc, row.commented ?? "Ff"),
+        });
+        row.copied(view);
+        const copied = copy(view);
+        row.over(view);
+        withHTMLElementGlobal(() => pasteClipboard(view, copied));
+        expect(markedCells(view, id)).toEqual([...row.pasted, "", "", ""]);
+
+        for (const index of row.original) {
+          const { pos, text } = cellPositions(view)[index];
+          selectRange(view, pos + 2, pos + 2 + text.length);
+          press("Backspace");
+        }
+        expect(markedCells(view, id)).toEqual([...row.left, "", "", ""]);
+      });
+    }
+  );
+
+  test.each([
+    { over: 0, sources: ["b.png", "b.png"], marked: [false, true] },
+    { over: 1, sources: ["a.png", "b.png"], marked: [true, true] },
+  ])(
+    "a commented picture over the picture of cell $over: the mark stays on the pictures it stood on",
+    async (row) => {
+      await withEditor("| ![x](a.png) | ![y](b.png) | Cc |\n| --- | --- | --- |\n", ({ view }) => {
+        const cells = cellPositions(view).map(({ pos }) => pos);
+        const id = commentOn(view, { from: cells[0] + 2, to: endOfText(view.state.doc, "Cc") });
+        selectCells(view, cells[1], cells[1]);
+        const copied = copy(view);
+        selectCells(view, cells[row.over], cells[row.over]);
+        withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+        const images: ProseMirrorNode[] = [];
+        view.state.doc.descendants((node) => {
+          if (node.type.name === "image") images.push(node);
+          return true;
+        });
+        expect(images.map((image) => image.attrs.src)).toEqual(row.sources);
+        expect(images.map((image) => image.marks.some((mark) => mark.attrs.id === id))).toEqual(
+          row.marked
+        );
+      });
+    }
+  );
+
+  test("a part of the commented words pasted over the whole cell that holds them: the pasted words carry the mark", async () => {
+    await withEditor(TABLE, ({ view }) => {
+      const right = endOfText(view.state.doc, "Right words");
+      const id = commentOn(view, { from: right - 11, to: right });
+      selectRange(view, right - 5, right);
+      const copied = copy(view);
+      const cell = cellHolding(view.state.doc, "Right words");
+      selectCells(view, cell, cell);
+      withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+      expect(markedCells(view, id)).toEqual(["", "words", "", ""]);
+    });
+  });
+});
+
 describe("a paste over table cells", () => {
   test("a paste over two table cells, the comment on the right: the right cell keeps the mark", async () => {
     await withEditor(TABLE, ({ view, press }) => {

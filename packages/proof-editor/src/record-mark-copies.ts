@@ -136,24 +136,22 @@ function cellAt(
   return cell !== null && (role === "cell" || role === "header_cell") ? { cell, offset } : null;
 }
 
-function cellsHolding(table: ProseMirrorNode): Map<string, Set<string>> {
-  const map = TableMap.get(table);
-  const holding = new Map<string, Set<string>>();
-  for (let row = 0; row < map.height; row += 1) {
-    for (let column = 0; column < map.width; column += 1) {
-      cellAt(table, map, row, column)?.cell.descendants((node) => {
-        if (!node.isText) return true;
-        for (const mark of node.marks) {
-          if (!RECORD_MARK_TYPES.has(mark.type.name)) continue;
-          const cells = holding.get(identityOf(mark)) ?? new Set<string>();
-          cells.add(`${row},${column}`);
-          holding.set(identityOf(mark), cells);
-        }
-        return true;
-      });
+function markedIn(cell: ProseMirrorNode, identity: string): string {
+  let marked = "";
+  cell.descendants((node) => {
+    if (node.isLeaf && node.marks.some((mark) => identityOf(mark) === identity)) {
+      marked += node.text ?? `\u0000${node.type.name} ${String(node.attrs.src)}\u0000`;
     }
-  }
-  return holding;
+    return true;
+  });
+  return marked;
+}
+
+interface ReplacedCell {
+  row: number;
+  column: number;
+  before: ProseMirrorNode;
+  after: ProseMirrorNode;
 }
 
 export function cellsWithoutCopiedMarks(
@@ -172,39 +170,40 @@ export function cellsWithoutCopiedMarks(
     }
   }
   if (arrived.size === 0) return cells;
-  const replaced: Range[] = [];
-  for (let row = written.top; row < Math.min(written.top + cells.height, map.height); row += 1) {
-    for (
-      let column = written.left;
-      column < Math.min(written.left + cells.width, map.width);
-      column += 1
-    ) {
-      const found = cellAt(table, map, row, column);
-      if (found === null) continue;
+  const ranges: Range[] = [];
+  const replaced: ReplacedCell[] = [];
+  cells.rows.forEach((arriving, row) => {
+    arriving.forEach((after, _offset, column) => {
+      if (written.top + row >= map.height || written.left + column >= map.width) return;
+      const found = cellAt(table, map, written.top + row, written.left + column);
+      if (found === null) return;
       const start = written.tableStart + found.offset;
-      replaced.push({ from: start + 1, to: start + found.cell.nodeSize - 1 });
-    }
-  }
-  const { outside } = identitiesAround(doc, replaced);
+      ranges.push({ from: start + 1, to: start + found.cell.nodeSize - 1 });
+      replaced.push({ row, column, before: found.cell, after });
+    });
+  });
+  const { outside } = identitiesAround(doc, ranges);
   const undrawn = undrawnIdentities(view);
-  const before = cellsHolding(table);
-  const lost = new Map<string, (row: number, column: number) => boolean>();
+  const repetitionOf = (row: number, column: number) =>
+    `${Math.floor(row / written.pastedHeight)},${Math.floor(column / written.pastedWidth)}`;
+  const keeps = new Map<string, (row: number, column: number) => boolean>();
   for (const identity of arrived.keys()) {
-    const held = before.get(identity) ?? new Set<string>();
-    const stood = (row: number, column: number) =>
-      held.has(`${written.top + row},${written.left + column}`);
-    let anyStood = false;
-    for (let row = 0; row < cells.height; row += 1) {
-      for (let column = 0; column < cells.width; column += 1) anyStood ||= stood(row, column);
-    }
-    if (anyStood) lost.set(identity, (row, column) => !stood(row, column));
-    else if (outside.has(identity) || undrawn.has(identity)) lost.set(identity, () => true);
-    else if (keptByCut(arrivingIn(view), identity))
-      lost.set(
-        identity,
-        (row, column) => row >= written.pastedHeight || column >= written.pastedWidth
-      );
-    else lost.set(identity, () => true);
+    const stood = replaced.filter(({ before }) => markedIn(before, identity) !== "");
+    const same = stood.filter(
+      ({ before, after }) => markedIn(before, identity) === markedIn(after, identity)
+    );
+    const elsewhere = outside.has(identity) || undrawn.has(identity);
+    const home =
+      same[0] ??
+      stood[0] ??
+      (keptByCut(arrivingIn(view), identity) ? { row: 0, column: 0 } : undefined);
+    const kept = elsewhere || home === undefined ? undefined : repetitionOf(home.row, home.column);
+    keeps.set(
+      identity,
+      (row, column) =>
+        repetitionOf(row, column) === kept ||
+        same.some((cell) => cell.row === row && cell.column === column)
+    );
   }
   return {
     ...cells,
@@ -212,7 +211,7 @@ export function cellsWithoutCopiedMarks(
       const fitted: ProseMirrorNode[] = [];
       row.forEach((cell, _offset, column) => {
         const removed = [...arrived].flatMap(([identity, marks]) =>
-          lost.get(identity)?.(rowIndex, column) ? marks : []
+          keeps.get(identity)?.(rowIndex, column) ? [] : marks
         );
         fitted.push(removed.length === 0 ? cell : cell.copy(withoutMarks(cell.content, removed)));
       });
