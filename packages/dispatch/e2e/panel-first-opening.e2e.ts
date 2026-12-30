@@ -177,8 +177,8 @@ test("the Inbox's own keys wait while its Filter panel waits for the panels' scr
   }
 });
 
-// SLOW(>=2s): the project page and the Inbox drawer over it, each drawn before the held press.
-test("Escape while the panels' script is on its way closes the panel and not the drawer around it @webkit @firefox", async ({
+// SLOW(>=2s): the project page is drawn, then the drawer waits for its script and a panel opens in it.
+test("the Inbox drawer asked for before the panels' script has come opens as it comes, Escape ends the wait, and Escape in its Filter panel leaves the drawer open @webkit @firefox", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -187,27 +187,30 @@ test("Escape while the panels' script is on its way closes the panel and not the
     const panels = await holdPanels(page);
     await page.goto("/projects/CORE/issues");
     await expect(page.getByText("First opening row")).toBeVisible();
-    await page.keyboard.press("i");
+    await panels.asked;
     const drawer = page.getByTestId("inbox-drawer");
-    const trigger = control(controlRow(drawer), CONTROL.panelTrigger);
-    await trigger.focus();
-    await page.keyboard.press("Enter");
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
-
+    const waiting = page.getByRole("status").filter({ hasText: "Loading “Inbox”…" });
+    await page.keyboard.press("i");
+    await expect(waiting).toHaveCount(1);
     await page.keyboard.press("Escape");
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    await expect(drawer).toBeVisible();
-    await expect(trigger).toBeFocused();
+    await expect(waiting).toHaveCount(0);
 
-    const came = page.waitForResponse((response) => PANELS.test(response.url()));
+    await page.keyboard.press("i");
+    await expect(waiting).toHaveCount(1);
+    await expect(drawer).toHaveCount(0);
     panels.release();
-    await (await came).finished();
+    await expect(drawer).toBeVisible();
+    await expect(waiting).toHaveCount(0);
+    await expect(drawer.getByRole("button", { exact: true, name: "Close" })).toBeFocused();
+
+    const trigger = control(controlRow(drawer), CONTROL.panelTrigger);
     await trigger.press("Enter");
     const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
     await expect(panel).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await expect(drawer).toBeVisible();
+    await expect(trigger).toBeFocused();
   } finally {
     await context.close();
   }
