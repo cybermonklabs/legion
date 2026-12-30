@@ -60,7 +60,13 @@ FENCE = DISPATCH + '/legion/fencemodel'
 GUIDE_TEST = 'bun_test_semantic_line_breaks_guides'
 FENCE_TEST = 'formal_model_dispatch_fence'
 CENSUS_TEST = 'issue_key_census_test'
-RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}'}
+GRANT = 'packages/envoy/natsgrant'
+GRANT_RENDERS = {
+    'packages/envoy/infra/core': {'core_test'},
+    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+}
+RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}',
+                 *(f'//{package}:{name}' for package, names in GRANT_RENDERS.items() for name in names)}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
@@ -171,9 +177,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {FENCE_TEST}
-    if 'packages/envoy/natsgrant' in changed:
-        targets['packages/envoy/infra/core'] = {'core_test'}
-        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
+    if GRANT in changed:
+        targets.update(GRANT_RENDERS)
     if census:
         targets[CENSUS] = {CENSUS_TEST}
     for package in targets.keys() & definitions.keys():

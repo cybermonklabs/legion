@@ -15,7 +15,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also selects the write-fence model, `//packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   It selects the issue key census part, `//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test`, for a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, to the census package, or to a package that the comparison base's `packages/envoy/internal/dispatch/api/testdata/issue_key_census_inputs.txt` names.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
-  The selection fails if a change that selects one of these three tests removes its package, or if Bazel does not list a selected one as a small, non-manual test.
+  A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and `//packages/envoy/infra/gcp:gcp_test` with its shards 2 to 4.
+  The selection fails if a change that selects one of these tests removes its package, or if Bazel does not list a selected one as a small, non-manual test.
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.

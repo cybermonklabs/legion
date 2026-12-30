@@ -682,6 +682,20 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
+    def test_a_gcp_change_that_drops_a_grant_render_shard_fails(self):
+        gcp = 'packages/envoy/infra/gcp'
+        target = f'//{gcp}:gcp_test_shard_4'
+        self.write(gcp + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(gcp + '/BUILD.bazel', 'shards = 3')
+        head = self.commit()
+        kept = f'source file //{gcp}:BUILD.bazel\n' + ''.join(
+            f'go_test rule //{gcp}:{name}\n' for name in ('gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3'))
+        self.comparison(kept + f'go_test rule {target}\n')
+        self.results(kept, path='present')
+        result = self.select(head, kept, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
