@@ -622,8 +622,8 @@ func startForwarder(t *testing.T) *forwarder {
 }
 
 // route sends each new connection to addr. After takeAway(true) it also ends each connection that the
-// silent database held, as a database that answers again would answer or end it. pgx gives up such a
-// connection only after 15 s (pgconn's asyncClose), and the pool can keep its place until then.
+// silent database held, as a database that answers again would answer or end it. pgx can take up to
+// 15 s to give up such a connection (pgconn's asyncClose), and the pool can keep its place until then.
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

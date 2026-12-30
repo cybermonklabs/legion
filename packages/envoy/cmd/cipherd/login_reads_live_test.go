@@ -176,7 +176,8 @@ func (p pathSession) requireCountOfAnsweredReads(t *testing.T, token string, wan
 		began = time.Now()
 		_, told, problem := p.token(t, p.brokers[0])
 		if took := time.Since(began); told == "" && took < tokenPathLimit {
-			t.Fatalf("a token request of %s was answered after %s without a path (%s); reads since the sign-in began: %v", p.name, took, problem, p.countedSince(t, counted))
+			t.Errorf("a token request of %s was answered after %s without a path (%s)", p.name, took, problem)
+			t.Fatalf("reads since the sign-in began: %v", p.countedSince(t, counted))
 		}
 		if told == "" {
 			return "the token request took too long", false
@@ -247,8 +248,6 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			through, address, database := awayFrom(t, storetest.DatabaseURL(t))
-			// pgx gives the broker's pool max(4, CPUs) connections, 4 on CI's runners of 4 CPUs. There, a
-			// connection that the silent database holds takes one of few places, so the test sets 4 on any machine.
 			capped, err := url.Parse(address)
 			if err != nil {
 				t.Fatal(err)
@@ -274,8 +273,6 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			counted := s.reads(t)
 			p.refused(t, token, "during the outage")
 			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token no_answer": 1})
-			// A connection that the broker opens while the database is silent must not keep the broker from
-			// it once it answers again: the test waits for one, so that each run tries this.
 			if stalls {
 				testwait.Until(t, "the broker to open a connection into the silent database", func() (int, bool) {
 					held := through.stalled()
