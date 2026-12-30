@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -232,7 +233,7 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	}
 
 	t.Run("the sign-in's ask is the same question", func(t *testing.T) {
-		deps := &api.Deps{Store: database}
+		deps := &core.Deps{Store: database}
 		deps.AgentSecrets = answering
 		ask := api.OutlivingAsk(deps)
 		if has, err := ask(ctx, "ada@example.com"); err != nil || !has {

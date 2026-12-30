@@ -994,6 +994,4 @@ var WriteNodeStateForTest = writeNodeState
 
 var WriteRequestFieldsForTest = writeRequestFields
 
-var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
-
 var RunMaintenancePassForTest = runMaintenancePass
