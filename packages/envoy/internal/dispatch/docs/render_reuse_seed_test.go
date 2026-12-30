@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -246,24 +247,24 @@ func storedState(ctx context.Context, pool *store.Pool, only []string) (map[stri
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseASeededCloneStartsWhereItsOwnSeedWould(t *testing.T) {
 	t.Parallel()
-	type dumped struct{ memory, shadow string }
+	type dumped struct{ memory, shadow, stored string }
 	var own, clone, unreplayed dumped
 	t.Run("own seed", func(t *testing.T) {
 		service, artifactID, sh := newRenderReuseService(t)
-		own = dumped{dumpServiceState(service, artifactID), dumpShadow(sh)}
+		own = dumped{dumpServiceState(service, artifactID), dumpShadow(sh), storedOutline(t, service.store.Pool, artifactID)}
 	})
 	t.Run("clone", func(t *testing.T) {
 		service, artifactID, sh := newSeededRenderReuseServiceTo(t, nil)
 		checkSeededStore(t, renderReuseSeedOf(t), service, nil)
-		clone = dumped{dumpServiceState(service, artifactID), dumpShadow(sh)}
+		clone = dumped{dumpServiceState(service, artifactID), dumpShadow(sh), storedOutline(t, service.store.Pool, artifactID)}
 	})
 	t.Run("clone without the seed commit's replay", func(t *testing.T) {
 		database, seed := openRenderReuseSeed(t)
 		service := newTestServiceOnTo(t, database, nil)
 		sh := prepareRenderReuseService(t, service, seed.artifactID)
-		unreplayed = dumped{dumpServiceState(service, seed.artifactID), dumpShadow(sh)}
+		unreplayed = dumped{memory: dumpServiceState(service, seed.artifactID), shadow: dumpShadow(sh)}
 	})
-	if own.memory == "" || clone.memory == "" || unreplayed.memory == "" {
+	if own.memory == "" || clone.memory == "" || unreplayed.memory == "" || own.stored == "" || clone.stored == "" {
 		t.Fatal("UNKNOWN: a set-up was never dumped")
 	}
 	if clone.memory != own.memory {
@@ -272,9 +273,78 @@ func TestRenderReuseASeededCloneStartsWhereItsOwnSeedWould(t *testing.T) {
 	if clone.shadow != own.shadow {
 		t.Errorf("the clone's shadow does not stand where its own seed leaves one:\n%s", diffDumps(own.shadow, clone.shadow))
 	}
+	if clone.stored != own.stored {
+		t.Errorf("the clone's database does not hold what its own seed stores:\n%s", diffDumps(own.stored, clone.stored))
+	}
 	if unreplayed.memory == own.memory {
 		t.Error("a clone that skips the seed commit's replay dumps as an own seed does, so the comparison cannot see what the replay restores")
 	}
+}
+
+// storedOutline reads what two seeds of one document store alike, whatever ids, clocks and
+// encodings they drew: each relation's count of rows, each sequence's value, and the document
+// artifactID's stored updates hold, by their versions and their rendering.
+func storedOutline(t *testing.T, pool *store.Pool, artifactID string) string {
+	t.Helper()
+	ctx := context.Background()
+	var b strings.Builder
+	rows, err := pool.Query(ctx, `
+		select c.oid::regclass::text, query_to_xml(case c.relkind
+			when 'S' then format('select last_value, is_called from %s', c.oid::regclass)
+			else format('select count(*) as n from %s', c.oid::regclass)
+			end, false, true, '')::text
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p', 'S')
+			and n.nspname not in ('pg_catalog', 'information_schema')
+			and n.nspname not like 'pg\_toast%' and n.nspname not like 'pg\_temp%'
+		order by 1
+	`)
+	if err != nil {
+		t.Fatalf("count the database's rows: %v", err)
+	}
+	relations := 0
+	for rows.Next() {
+		var name, counted string
+		if err := rows.Scan(&name, &counted); err != nil {
+			t.Fatalf("count the database's rows: %v", err)
+		}
+		fmt.Fprintf(&b, "%s %s\n", name, strings.Join(strings.Fields(counted), ""))
+		relations++
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("count the database's rows: %v", err)
+	}
+	updates, err := pool.Query(ctx, `select version, update from doc_updates where artifact_id = $1 order by version`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's updates: %v", err)
+	}
+	doc := newDocumentCopy()
+	var versions []int64
+	for updates.Next() {
+		var version int64
+		var update []byte
+		if err := updates.Scan(&version, &update); err != nil {
+			t.Fatalf("read the document's updates: %v", err)
+		}
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			t.Fatalf("apply the document's update %d: %v", version, err)
+		}
+		versions = append(versions, version)
+	}
+	updates.Close()
+	if err := updates.Err(); err != nil {
+		t.Fatalf("read the document's updates: %v", err)
+	}
+	if relations == 0 || len(versions) == 0 {
+		t.Fatalf("UNKNOWN: read %d relations and %d updates of the document", relations, len(versions))
+	}
+	markdown, _, err := shadowRender(doc)
+	if err != nil || markdown == nil {
+		t.Fatalf("render the stored document: %v", err)
+	}
+	fmt.Fprintf(&b, "doc_updates of the document: versions %v, markdown len=%d sha256=%x\n", versions, len(*markdown), sha256.Sum256([]byte(*markdown)))
+	return b.String()
 }
 
 // dumpServiceState renders every value service reaches, field by field, as lines of a path and a
