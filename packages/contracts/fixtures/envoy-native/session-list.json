@@ -364,7 +364,7 @@
     },
     {
       "name": "the whole list of a new session",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":true,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"saved\":[],\"new_session\":true,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "start": true,
@@ -372,6 +372,7 @@
         "add": ["notifications.github.acme.api.pr.>", "notifications.dispatch.acme.issue.ACME-1"],
         "remove": [],
         "whole": true,
+        "last_write": null,
         "saved": [],
         "new_session": true,
         "presence": {
@@ -403,7 +404,7 @@
     },
     {
       "name": "a whole list on the base that the host remembers",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "start": true,
@@ -415,6 +416,7 @@
         "add": ["notifications.github.acme.api.pr.>"],
         "remove": [],
         "whole": true,
+        "last_write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
         "saved": [],
         "new_session": false,
         "presence": {
@@ -443,6 +445,74 @@
           }
         }
       }
+    },
+    {
+      "name": "a whole list after a loss of the log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180,
+          "write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+        },
+        "add": ["notifications.github.acme.api.pr.>"],
+        "remove": [],
+        "whole": true,
+        "last_write": null,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        }
+      }
+    },
+    {
+      "name": "a whole list without the last entry",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "only one of whole and last_write"
+    },
+    {
+      "name": "a change with the last entry of the session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":false,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "only one of whole and last_write"
+    },
+    {
+      "name": "a whole list after an entry that is no id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a whole list after an entry that is a number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":7,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
     },
     {
       "name": "topics that the host has saved, and nothing else",
@@ -580,13 +650,13 @@
     },
     {
       "name": "a whole list on a base at 0",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "list_seq is not a whole number from 1 to 9007199254740991"
     },
     {
       "name": "a whole list without a start",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":true,\"saved\":[],\"new_session\":false}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"saved\":[],\"new_session\":false}",
       "refused": true,
       "reason": "a whole list without start"
     },
@@ -1027,13 +1097,37 @@
     },
     {
       "name": "no list",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
-          "status": "no_list"
+          "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
         }
       }
+    },
+    {
+      "name": "no list for a session without an entry",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":null}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list",
+          "last_write": null
+        }
+      }
+    },
+    {
+      "name": "no list without the last entry",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "no list after an entry that is no id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4\"}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
     },
     {
       "name": "the list has ended",
@@ -1184,11 +1278,12 @@
     },
     {
       "name": "no list, with mail that was left out",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
           "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
           "lacks": {
             "projects": ["ALPHA"],
             "others": false
@@ -1198,22 +1293,24 @@
     },
     {
       "name": "no list that left nothing out",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[],\"others\":false}}}",
-      "decoded": {
-        "request_id": "0123456789abcdef0123456789abcdef",
-        "result": {
-          "status": "no_list"
-        }
-      },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}"
-    },
-    {
-      "name": "no list since a move, with mail that was left out",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false},\"came_by\":9007199254740991}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[],\"others\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
           "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}}"
+    },
+    {
+      "name": "no list since a move, with mail that was left out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false},\"came_by\":9007199254740991}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
           "lacks": {
             "projects": ["ALPHA"],
             "others": false
@@ -1224,14 +1321,15 @@
     },
     {
       "name": "no list beside a gap, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"gap\":1}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"gap\":1}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
-          "status": "no_list"
+          "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}}"
     },
     {
       "name": "a change that stands beside rights and mail that was left out, which count for nothing",
@@ -1307,18 +1405,19 @@
     },
     {
       "name": "mail that was left out beside a field that a later release adds",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"since\":1,\"projects\":[\"ALPHA\"],\"others\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"since\":1,\"projects\":[\"ALPHA\"],\"others\":false}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
           "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
           "lacks": {
             "projects": ["ALPHA"],
             "others": false
           }
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false}}}"
     },
     {
       "name": "fields that a later release adds",
@@ -1403,14 +1502,15 @@
     },
     {
       "name": "a list beside no_list, which counts for nothing",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
-          "status": "no_list"
+          "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
         }
       },
-      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}"
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}}"
     },
     {
       "name": "too large a list",
@@ -1530,7 +1630,7 @@
     },
     {
       "name": "no list since the move 0",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"came_by\":0}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"came_by\":0}}",
       "refused": true,
       "reason": "came_by is not a whole number from 1 to 9007199254740991"
     },
@@ -1736,7 +1836,7 @@
     },
     {
       "name": "mail that was left out as a list",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":[\"ALPHA\"]}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":[\"ALPHA\"]}}",
       "refused": true,
       "reason": "not a JSON object"
     },
@@ -1748,7 +1848,7 @@
     },
     {
       "name": "mail that was left out of a project that is no text",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"lacks\":{\"projects\":[1],\"others\":false}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[1],\"others\":false}}}",
       "refused": true,
       "reason": "projects 0 is not a string"
     },

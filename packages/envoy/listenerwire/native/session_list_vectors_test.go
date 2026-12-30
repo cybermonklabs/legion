@@ -34,7 +34,17 @@ func plainListRequest(c native.SessionListRequest) map[string]any {
 		fields["path_change"] = *c.PathChange
 	}
 	set(fields, "path_change_saved", c.PathChangeSaved)
+	if c.Whole {
+		fields["last_write"] = plainLastWrite(c.LastWrite)
+	}
 	return fields
+}
+
+func plainLastWrite(write string) any {
+	if write == "" {
+		return nil
+	}
+	return write
 }
 
 func plainListAnswer(a native.SessionCallAnswer[native.SessionListResult]) map[string]any {
@@ -58,6 +68,9 @@ func plainListAnswer(a native.SessionCallAnswer[native.SessionListResult]) map[s
 	}
 	set(fields, "context_id", a.Result.ContextID)
 	set(fields, "came_by", a.Result.CameBy)
+	if a.Result.Status == native.SessionListStatusNoList {
+		fields["last_write"] = plainLastWrite(a.Result.LastWrite)
+	}
 	if a.Result.Gap != nil {
 		fields["gap"] = plainGap(*a.Result.Gap)
 	}
@@ -115,6 +128,8 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	for name, change := range map[string]func(*native.SessionListRequest){
 		"a start without the presence":   func(c *native.SessionListRequest) { c.Start = true },
 		"a whole list without a start":   func(c *native.SessionListRequest) { c.Whole = true },
+		"a last entry beside a change":   func(c *native.SessionListRequest) { c.LastWrite = c.Base.Write },
+		"the end beside a last entry":    func(c *native.SessionListRequest) { c.Base, c.End, c.LastWrite = nil, "s1", c.Base.Write },
 		"a base without its log":         func(c *native.SessionListRequest) { c.Base.LogID = "" },
 		"a base without its write":       func(c *native.SessionListRequest) { c.Base.Write = "" },
 		"a base with a short write":      func(c *native.SessionListRequest) { c.Base.Write = strings.Repeat("4", 31) },
@@ -189,6 +204,9 @@ func TestASessionListEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"a gap beside ended":                     {Status: native.SessionListStatusEnded, Gap: gap},
 		"a move beside stored":                   {Status: native.SessionListStatusStored, List: list, CameBy: 1},
 		"a move beside ended":                    {Status: native.SessionListStatusEnded, CameBy: 1},
+		"the last entry beside stored":           {Status: native.SessionListStatusStored, List: list, LastWrite: gap.GapID},
+		"the last entry beside ended":            {Status: native.SessionListStatusEnded, LastWrite: gap.GapID},
+		"a last entry that is no id":             {Status: native.SessionListStatusNoList, LastWrite: "7c"},
 		"a list without write":                   changed(func(r *native.SessionListResult) { l := *list; l.Write = ""; r.List = &l }),
 		"a list with a move past the bound":      changed(func(r *native.SessionListResult) { l := *list; l.CameBy = 1 << 53; r.List = &l }),
 		"added topics beside changed":            changed(func(r *native.SessionListResult) { r.Added = []string{"a"} }),

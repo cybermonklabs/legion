@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The TypeScript and Go codecs of a session's list have `last_write`, from version 84 of the calls. The answer
+  `no_list` names with it the session's last entry in the log, or null where it has none. The whole list that
+  answers a `no_list` gives it back, and no other call has it. So the service can tell a whole list that was held
+  up on its way, and it undoes no end that came after it. No released program sends or reads these calls yet.
+time: 2026-12-30T01:30:00Z
+custom:
+  Issue: INFRA-9024
