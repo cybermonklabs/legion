@@ -1142,10 +1142,6 @@ func copyShifted(table string, c copyColumn, expr, shift string) (out, origin st
 			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
 	case c.TimeTZ:
 		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-	case table == "merge_window_passes" && c.Name == "missing_facts":
-		return fmt.Sprintf(`case when %[1]s is not null then jsonb_build_object(
-			'judged_at', (%[1]s->>'judged_at')::timestamptz + make_interval(secs => %[2]s),
-			'since', (select coalesce(jsonb_object_agg(s.key, s.value::timestamptz + make_interval(secs => %[2]s)), '{}') from jsonb_each_text(%[1]s->'since') s)) end`, expr, shift), "", true
 	case table == "events" && c.Name == "payload":
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		kind := quoteIdent("type")
