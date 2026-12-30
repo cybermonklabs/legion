@@ -53,7 +53,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 | `proof` | the six steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it, and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
-The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
+The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig `startRig` ([`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) starts.
 It seeds one root in `merging`, its merger's claim mid-launch with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, and its architect's claim mid-launch with no task, as an architect's start leaves it.
 The six other rows go out while the root is in `merging`.
 Then the driver records an open child of the root and puts the root in `awaiting_children`, and queues the phase-ended row, since the daemon ends that message before a send where the issue waits on no children.

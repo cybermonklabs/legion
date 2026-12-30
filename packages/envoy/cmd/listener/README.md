@@ -32,11 +32,11 @@ Every pod of a machine id, active or standby:
 
 - reports the Legion wakes the routes it serves raise
   — a role send with no live holder, a send to a session that is gone
-  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it (`wake.go`).
+  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it, except while its last one still waits for NATS (`wake.go`).
   Every pod reports, because every pod serves those routes and one request reaches one of them;
   the report an agent delivery raises when it gives up is the holder's, off the durable path.
-  Each report carries a fresh event id (`wake.go`), so the two pods share none;
-  each report says that this pod can report wakes, not that it holds the delivery lease.
+  An agent wake takes its id from the session and the message (`agentWakeID`), so the route, every shared listener and a pod that takes over store one wake of that message.
+  Each pod's liveness report carries a fresh event id and says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
 the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
@@ -289,7 +289,7 @@ lease lost: another listener holds it`, `listener lease released: the receive co
 
 On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
-1. the self-health monitor and wake reports stop, and role handovers started by requests are cancelled and accept no new work;
+1. the self-health monitor, the background passes over the stores and the `listener_ready` loop stop, and role handovers started by requests are cancelled and accept no new work;
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, the handler takes no more messages, and the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled.
@@ -300,7 +300,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
    the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
-   Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
+   Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
    `client.Drain` ends the subscription of a hand-back still draining.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
@@ -309,9 +309,16 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains while the lease's own connection closes (13 s for both);
+5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
 
-6. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
+6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
+
+7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+   All of these share 13 s.
+   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+
+8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
+   No report's line begins once it writes that queue.
 
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.
@@ -390,9 +397,10 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
 An answer to the CI copies stream's identity read from a copy that is not the stream's leader (`bus.ErrNotFromLeader`) follows the same WARN and retry rule.
 That answer supplies no epoch; the start waits for the leader's answer.
 
-Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.
+Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
-ECS replaces an `aws:WebhookListener` task whose health check keeps failing.
+ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
@@ -469,7 +477,7 @@ A pod that was ready stays at `200 degraded` during these failures.
 After 135 s, an affected pod logs the alarm line at ERROR and repeats it every five minutes, with the failure in `reason` (and the pod name for a lease failure).
 A standby behind a live holder does not report its own unread copies.
 A lease failure on a standby can still raise the alarm while another pod delivers, and the standby names no active holder once its observed record has stopped advancing for the TTL.
-The self-health monitor still ends a pod whose copies stay unread after about 90 s.
+The self-health monitor still ends a pod whose copies stay unread after about 90 s while its NATS connection stands.
 Before that exit, it logs the same alarm with the standing failure's reason, even before 135 s, unless this pod delivers with both copies read or another holder's record advances.
 
 A probe contract that fits these answers:
@@ -512,7 +520,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
 Some records are each pod's own:
-the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, a refusal or give-up the pod before it reported;
+the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
 a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
 the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), so the guard that then refuses the role to a second process of its live holder's session (`roleOwnSessionVerdict`) knows of no renewal that failed on another pod;
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
@@ -523,6 +531,8 @@ A send retried against another pod of the machine forwards again, and the stream
 An echo that reaches the other pod, after a take-over say, finds no forward recorded there under its request:
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
+
+An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
 
 ### When a session can see a message twice
 
