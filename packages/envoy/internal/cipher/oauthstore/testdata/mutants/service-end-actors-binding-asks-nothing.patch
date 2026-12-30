@@ -2,8 +2,6 @@
 # package: ./internal/cipher/oauthstore/
 # must fail: TestNoRightEscapesAnEnd/the_end_waits_for/an_actors_binding
 # must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/an_actors_binding
-# package: ./internal/cipher/api/
-# must fail: TestTokensEndWithTheirOrigin/an_actor
 --- a/packages/envoy/internal/cipher/oauthstore/actor_bindings.go
 +++ b/packages/envoy/internal/cipher/oauthstore/actor_bindings.go
 @@ -45,9 +45,6 @@

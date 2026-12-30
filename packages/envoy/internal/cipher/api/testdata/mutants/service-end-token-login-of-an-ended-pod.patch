@@ -1,0 +1,27 @@
+# service-end-token-login-of-an-ended-pod: neither the route nor the transaction of a token login asks whether the pod has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/a_token_login
+--- a/packages/envoy/internal/cipher/api/handlers_launcher.go
++++ b/packages/envoy/internal/cipher/api/handlers_launcher.go
+@@ -97,8 +97,7 @@
+ 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+ 	ended := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account))
+ 	if errors.Is(ended, serviceends.ErrEnded) {
+-		refuseJudged(w, ended)
+-		return
++		ended = nil
+ 	}
+ 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
+ 	if refused {
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -242,9 +242,6 @@
+ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
+ 	from := s.loginOrigin(&login.Subject, login.PodUID, time.Time{})
+ 	from.Issued = login.Issued
+-	if err := serviceends.Admit(ctx, tx, from); err != nil {
+-		return uuid.Nil, err
+-	}
+ 	var operator *string
+ 	if login.Operator != "" {
+ 		operator = new(record.CanonicalLogin(login.Operator))

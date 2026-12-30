@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
-const serviceEnded = "the operator has ended the pod that the caller's token names, or the tokens of its account up to this one: call from another pod, or with a token that was made since"
+const serviceEnded = "the operator has ended the pod or the account that this call's authority comes from: call from another pod, or with a token that was made since"
 
 func callerOrigin(who identity.Caller) serviceends.Origin {
 	return serviceends.Origin{Pod: who.Pod, Account: who.Account.Address, Issued: who.IssuedAt}
@@ -31,8 +31,8 @@ func (s *server) refuseServiceEndedAtHold(w http.ResponseWriter, r *http.Request
 	return refuseHoldEnded(w, err) || refuseJudged(w, err)
 }
 
-// refuseJudged writes the refusal of work that stopped because its caller has ended, or because nobody could
-// read whether it has (serviceends.Judge), and reports whether err was that.
+// refuseJudged writes the refusal of work that stopped because the operator has ended the pod or the account
+// that it comes from, or because nobody could read whether that is so, and reports whether err was that.
 func refuseJudged(w http.ResponseWriter, err error) (refused bool) {
 	switch {
 	case errors.Is(err, serviceends.ErrEnded):
