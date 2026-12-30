@@ -191,7 +191,8 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range copyIDTables(schema, byTable) {
+	tables := copyIDTables(schema, byTable)
+	for _, table := range tables {
 		if !table.holds {
 			continue
 		}
@@ -215,6 +216,23 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 			}
 		})
 	}
+	t.Run("every table, filled or empty", func(t *testing.T) {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		ids := &copyPrivateIDs{seed: 7, words: map[string]string{"wrenbinding": "gullbinding"}, logins: map[string]string{"wren@example.com": "gull@example.com"}, taken: map[string]bool{}}
+		if _, err := ids.readLogins(ctx, tx, tables, nil, map[string]bool{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ids.avoidHeld(ctx, tx, slices.Concat(tables, copyHeldTables(schema, byTable))); err != nil {
+			t.Fatal(err)
+		}
+		if err := ids.rewriteRows(ctx, tx, tables, nil, []string{"wrenbinding"}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("constant ownership", func(t *testing.T) {
 		synthetic := &copyIDSchema{}
 		table := copyIDTable{name: "going_requests", columns: []copyRepoColumn{{name: "author", typ: "jsonb"}}, holds: true,
@@ -256,7 +274,7 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 	})
 	t.Run("unowned selection", func(t *testing.T) {
 		table := copyIDTable{name: "session_titles", columns: []copyRepoColumn{{name: "session_id", typ: "text"}}}
-		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}); err != nil {
+		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}, []string{"wrenbinding@example.com"}); err != nil {
 			t.Fatal(err)
 		}
 	})
