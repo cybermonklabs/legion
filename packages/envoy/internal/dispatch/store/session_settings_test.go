@@ -506,6 +506,7 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	separate("document checks", s.Pool.DocumentChecks)
 	separate("document room appends", s.Pool.RoomAppends)
 	separate("document compaction", s.Pool.Compaction)
+	separate("background index builds", s.Pool.IndexBuilds)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
 	separate("GitHub targeted GraphQL", func() (*pgxpool.Pool, error) { return s.Pool.githubGraphQLPool(false) })

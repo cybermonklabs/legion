@@ -170,9 +170,8 @@ A migration runs under bounds of its own, not the role's default:
 A concurrent index build has no statement bound, because a build that ends early leaves its index `INVALID`.
 The drop of the index that such a build left has none either.
 
-The optional index builds also wait for their own locks with no bound.
-`envoy-dispatch migrate` applies them or, with the migrate step off, a server whose roles include `worker` as it starts serving.
-While one waits, `pgmigrate: index build is still waiting` names each session that it waits for.
+A migration run records an index build on a table larger than 64 MiB as owed, and a server whose roles include `worker` builds that index in the background.
+Each lock wait of such a build has the longest bound that Postgres takes, almost 25 days.
 
 When a lock wait times out, the runner ends the attempt, logs a warning and tries again.
 It stops when those attempts and the pauses between them would pass 3 minutes together (`LockTimeoutRetryBudget`).
@@ -187,14 +186,14 @@ What a failure stops depends on what applied the migration:
 
 - A command that migrates before its own work, such as `envoy-dispatch backfill-files`, stops.
 
-- For an optional index build that a server applies, the server logs `dispatch: deferred index migration failed` and keeps serving.
+- For an index that a server builds in the background, the server logs `dispatch: an index build failed` or, where it tries again, `dispatch: an owed index build did not finish; trying again later`, and keeps serving.
 
 The error of a lock timeout names the migration and the runner's bound and, when the lock watch saw them, the lock and the sessions that hold it.
 Let the holder finish or end it, then start that run again.
 
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
-The watch of an optional index build borrows a connection of the shared pool instead.
+The watch of a background index build takes a connection of the index builds' own pool instead.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.
 It never cancels another session.
@@ -202,7 +201,7 @@ It never cancels another session.
 A long index build or drop can also pass the limits of a `gcp:Dispatch` deployment:
 
 - With the migrate step off, the startup probe stops a container that does not serve within 30 minutes of its start, so it can stop a server while it applies a migration.
-  The optional index builds start as the server starts serving, so this probe does not stop them.
+  A background index build starts only once the server serves, so this probe does not stop it.
   The server asks Postgres to cancel the statement as it stops, but it can exit before it sends that request.
   A cancelled build leaves its index `INVALID`, and the next attempt drops that index and builds it again.
 
