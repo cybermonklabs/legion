@@ -253,9 +253,9 @@ pub struct Store {
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
     pub refused: Vec<Error>,
-    /// Of those that are damaged the one that was written or used last: when that was, in milliseconds since 1970, and its
-    /// path. Nobody knows of which units it had a record. One that another version wrote is not damaged.
-    pub damaged: Option<(u64, String)>,
+    /// Of those, damaged or of another version, the one that was written or used last: when that was, in milliseconds since
+    /// 1970, and what is so of it, in words. Nobody knows of which units it had a record.
+    pub unread: Option<(u64, String)>,
     /// The file of the stamps where the host named one ([`Store::keep_stamps_in`]); else `stamps` in the store.
     stamps_in: Option<PathBuf>,
     /// Whether the records of other versions were taken in too ([`Store::meet`]).
@@ -320,7 +320,7 @@ impl Store {
             runs: Cell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
-            damaged: None,
+            unread: None,
             stamps_in: None,
             took_others: false,
         };
@@ -353,7 +353,7 @@ impl Store {
         self.runs.set(None);
         self.stamps_in = None;
         self.refused.clear();
-        self.damaged = None;
+        self.unread = None;
         self.is_passed = false;
         self.refresh()
     }
@@ -562,11 +562,15 @@ impl Store {
                 if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
             }
             Err(refused) => {
-                if refused.is_damaged {
-                    let at = fs::metadata(&path).and_then(|there| there.modified());
-                    let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), path.display().to_string());
-                    self.damaged = self.damaged.take().max(Some(of));
-                }
+                // A whole file that another version wrote can have the latest record of a unit as well as a damaged one can
+                // (contract, case 52): an engine of a newer form of records, on the same store.
+                let what = match refused.is_damaged {
+                    true => format!("{} is damaged", path.display()),
+                    false => format!("{} is of another version of the engine", path.display()),
+                };
+                let at = fs::metadata(&path).and_then(|there| there.modified());
+                let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), what);
+                self.unread = self.unread.take().max(Some(of));
                 self.refuse(Error::new(format!("{}: {}", path.display(), refused.why)));
             }
         }
@@ -1421,7 +1425,7 @@ impl Store {
             }
         }
         self.refused.clear();
-        self.damaged = None;
+        self.unread = None;
         Ok(())
     }
 
