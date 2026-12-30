@@ -1,7 +1,6 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
-export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -48,7 +47,6 @@ export {
   type DialogCloseProps,
   DialogDescription,
   type DialogDescriptionProps,
-  type DialogPlacement,
   DialogPopup,
   type DialogPopupProps,
   type DialogProps,
@@ -58,6 +56,7 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { type DialogPlacement, dialogBackdropLook, dialogLook } from "./dialog-look";
 export {
   Description,
   ErrorText,

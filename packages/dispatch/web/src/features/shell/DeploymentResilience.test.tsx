@@ -27,12 +27,14 @@ import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
+import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
   importWhenOnline,
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
 
@@ -738,6 +740,35 @@ for (const { dialog, name, open, reads } of DIALOGS) {
   });
 }
 
+test("Dismiss pressed as Safari presses it, which leaves the focus on the page, gives the focus to the open dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveFocus());
+    act(() => requireEventReload());
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      save.blur();
+    });
+    await user.click(dismiss);
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();
   const artifactId = "artifact-notice-refused";
@@ -963,6 +994,35 @@ test("a retired build offers Reload on a visible page, or on a hidden one holdin
   } finally {
     reload.mockRestore();
     dateNow.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a retired build offers Reload on a hidden page with a dialog open in one of its hidden tabs", async () => {
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <DeploymentResilience />
+      <KeptPanel shown={shown}>
+        <AppDialog label="Name this version" onClose={() => undefined}>
+          <input aria-label="What changed?" />
+        </AppDialog>
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(page(true));
+  try {
+    view.rerender(page(false));
+    await act(frameAndTasks);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
     window.sessionStorage.clear();
   }
 });

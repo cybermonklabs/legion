@@ -325,6 +325,51 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
+// SLOW(>=2s): the issue is read once, and the reader goes back and forward with a dialog open.
+test("Back with Name this version open leaves nothing of it on the tab before, and Forward brings it with its words", async ({
+  browser,
+}) => {
+  await createProject({ key: "BACK", name: "Back and forward" });
+  const issue = await createIssue({ project: "BACK", spec: initialMarkdown, title: "Half a name" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/activity`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    const opener = page.getByRole("button", { name: "Name version" });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    const summary = dialog.getByLabel("What changed?");
+    const save = dialog.getByRole("button", { name: "Save" });
+    await expect(summary).toBeFocused();
+    await save.click({ force: true });
+    await expect(save).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      await expect(dialog.locator(":focus"), `${key} left the dialog`).toHaveCount(1);
+      await expect(save).not.toBeFocused();
+    }
+    await summary.fill("Half typed");
+
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/activity$`));
+    await expect(dialog).toHaveCount(0);
+    const activity = page.getByRole("tab", { name: "Activity" });
+    await activity.focus();
+    await expect(activity).toBeFocused();
+    await page.keyboard.press("Escape");
+
+    await page.goForward();
+    await expect(summary).toHaveValue("Half typed");
+    await expect(summary).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(":focus")).toHaveText("Current version");
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an agent edit lands live in every open editor", async ({ browser }) => {
   await createProject({ key: "LIVE", name: "Live updates" });
   const issue = await createIssue({
