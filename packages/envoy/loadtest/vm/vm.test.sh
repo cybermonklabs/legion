@@ -1258,6 +1258,8 @@ done
 for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$remote/app/fixturebuckets" "$run_secrets/embed-key"; do
   grep -qF "	$file" <<<"$put_files" || fail "up put no $file on a machine: $put_files"
 done
+grep -qE '^fixturebuckets	.* -private-projects$' "$fake/actions.log" ||
+  fail "up did not make the bucket of the private projects, without which a listener refuses calls: $(grep '^fixturebuckets' "$fake/actions.log")"
 pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen and fixturebuckets copies executable"
 
 given_to_containers=$(awk '$2 == "run" {

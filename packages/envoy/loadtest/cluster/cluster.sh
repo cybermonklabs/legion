@@ -4392,7 +4392,7 @@ nats_provision() {
 }
 
 listener_start() {
-  nats_provision nats-provision "the KV buckets a listener copies"
+  nats_provision nats-provision "the KV buckets a listener copies" -private-projects
   scale_to "${P}listener" 1
   scale_to "${P}dispatch-listener" 1
   wait_notification_stream
