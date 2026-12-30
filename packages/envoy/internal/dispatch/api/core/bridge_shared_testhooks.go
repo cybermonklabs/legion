@@ -1525,8 +1525,6 @@ var ViewerFromForTest = ViewerFrom
 
 var ViewerHidesRowsForTest = ViewerHidesRows
 
-var ViewerReadsForTest = ViewerReads
-
 var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
