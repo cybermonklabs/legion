@@ -195,7 +195,30 @@ func (c *Client) takesNothingAway(answer cachedPerson) bool {
 	if answer.kind != MemberFull || answer.held == nil || *answer.held {
 		return false
 	}
-	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
+	return c.NotHeldDeadline(answer.until, answer.asOf) == DeadlineStands
+}
+
+// DeadlineState is what NotHeldDeadline says of an answer's deadline.
+type DeadlineState int
+
+// The states of a deadline: DeadlineStands allows the answer's use, the others refuse it.
+const (
+	DeadlineStands DeadlineState = iota
+	DeadlineMissing
+	DeadlinePassed
+)
+
+// NotHeldDeadline says whether the deadline of an answer that a person is not held allows its use.
+// The hold gate refuses a person by it, and this client stores an answer that it refuses before handing it out:
+// an answer that takes a person's access away must reach the other copies of the broker first.
+func (c *Client) NotHeldDeadline(until, asOf time.Time) DeadlineState {
+	switch {
+	case until.IsZero() && c.RequireDeadline:
+		return DeadlineMissing
+	case !until.IsZero() && (until.Equal(asOf) || !until.After(c.now())):
+		return DeadlinePassed
+	}
+	return DeadlineStands
 }
 
 type personWrite func(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error

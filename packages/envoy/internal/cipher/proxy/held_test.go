@@ -124,7 +124,7 @@ func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Count
 	return newHeldRigWith(t, registry, answers, false)
 }
 
-// newHeldRigWith is newHeldRig with the gate's RequireDeadline set as requireDeadline says, as
+// newHeldRigWith is newHeldRig with the client's RequireDeadline set as requireDeadline says, as
 // BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker. Such a broker serves a
 // person only on an answer with a deadline, so the stand-in then answers ada not held until a day
 // after the rig's clock starts, and bob until two days after, as an IAP deployment's Dispatch
@@ -150,8 +150,9 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 	h.account = &standInAccount{bearer: h.dispatch.Token}
 	h.access = projectaccess.New(h.dispatch.URL, h.account, nil)
 	h.access.UseClock(h.clock.read)
+	h.access.RequireDeadline = requireDeadline
 	h.access.Keep(h.store, slog.New(slog.DiscardHandler), nil)
-	gate := hold.New(hold.Config{Access: h.access, Log: slog.New(slog.DiscardHandler), Now: h.clock.read, RequireDeadline: requireDeadline})
+	gate := hold.New(hold.Config{Access: h.access, Log: slog.New(slog.DiscardHandler), Now: h.clock.read})
 	h.rig = newRig(t, Options{Hold: gate, Watch: watchFast, Answers: answers}, func(c net.Conn) net.Conn {
 		h.accepts.Add(1)
 		return c

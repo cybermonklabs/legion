@@ -131,6 +131,7 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 	for _, row := range []struct {
 		name, kind, held string
 		asOf, until      time.Duration
+		required         bool
 		waits            time.Duration
 	}{
 		{name: "a full member not held", kind: "full", held: "false", asOf: -minute},
@@ -142,6 +143,8 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 		{name: "a full member with held left out", kind: "full", asOf: -minute, waits: oneWrite},
 		{name: "a deadline that has passed", kind: "full", held: "false", asOf: -minute, until: -minute / 2, waits: oneWrite},
 		{name: "a deadline no later than the answer", kind: "full", held: "false", asOf: minute, until: minute, waits: oneWrite},
+		{name: "no deadline where one is required", kind: "full", held: "false", asOf: -minute, required: true, waits: oneWrite},
+		{name: "a deadline ahead where one is required", kind: "full", held: "false", asOf: -minute, until: minute, required: true},
 	} {
 		for _, asked := range []struct {
 			name   string
@@ -162,6 +165,7 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 					dispatch, keeper := &personScript{}, &hangingKeeper{}
 					dispatch.answer(row.kind, row.held, start.Add(row.asOf), until)
 					r := scriptedRig(dispatch, keeper)
+					r.client.RequireDeadline = row.required
 
 					memberKind := func() error {
 						kind, err := r.client.MemberKind(asked.under(t.Context()), keptAda)
