@@ -39,10 +39,12 @@ func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 		}
 		return *out
 	}
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 	for _, title := range []string{"A second title for SET-2", "A third title"} {
 		copyTestSend(t, handler, "PATCH", "/api/v1/issues/SET-1", `{"title":"`+title+`"}`)
 	}
+	stopBeforePlanting(t, ctx, database, stop)
 	exec(`insert into comments (issue_key, author, body) values ('SET-1', '{"kind":"user","id":"alice"}', 'It waits for **SET-2**, see dispatch://SET-2.')`)
 	exec(`insert into artifact_versions (artifact_id, number, markdown, summary, authors)
 		select a.id, v.number + g, '# Part ' || g || e'\n\nIt waits for SET-2.', '', v.authors

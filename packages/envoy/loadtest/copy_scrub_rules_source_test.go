@@ -22,6 +22,7 @@ import (
 func TestTheScrubsRulesHoldEachFileItsCodeStandsIn(t *testing.T) {
 	t.Parallel()
 	decidesNothing := map[string]string{
+		"copy_multiply.go copyOwedSchema":       "it names the schema that keeps what the snapshot owed",
 		"copy_multiply.go copyProgress.mark":    "it records that a step has ended",
 		"copy_multiply.go copyProgress.markRaw": "it writes that record",
 		"copy_multiply.go copyStepCensus":       "it names the record of the census",

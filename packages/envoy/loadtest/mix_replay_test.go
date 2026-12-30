@@ -1010,7 +1010,8 @@ func TestTheReplayKeepsAnUnevenCreateSplit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"BETA","name":"Beta"}`)
 	for i := range 20 {
@@ -1020,6 +1021,7 @@ func TestTheReplayKeepsAnUnevenCreateSplit(t *testing.T) {
 		}
 		copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"Uneven split %d","spec":"Spec %d."}`, project, i, i))
 	}
+	stopBeforePlanting(t, ctx, database, stop)
 	dayFrom := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	dayTo := dayFrom.Add(24 * time.Hour)
 	if _, err := database.Pool.Exec(ctx, `update events set created_at = $1`, dayFrom.Add(8*time.Hour)); err != nil {
@@ -1183,7 +1185,8 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
 	titles := []string{"Harbor bridge telemetry", "Lunar vineyard cascade", "Quartz lantern ledger", "Velvet turbine almanac", "Cobalt meadow beacon"}
 	var issueKeys []string
@@ -1198,6 +1201,7 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		issueKeys = append(issueKeys, issue.Key)
 	}
 	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"charter.md","content":"# Charter\n\nProject text.\n"}`)
+	stopBeforePlanting(t, ctx, database, stop)
 	var primaryID string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issueKeys[0]).Scan(&primaryID); err != nil {
 		t.Fatal(err)

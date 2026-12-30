@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 
 	rec := &copyRecord{
 		Schema:    copySchema,
-		StartedAt: time.Now().UTC(),
+		StartedAt: recoveryPoint.Add(time.Duration(math.Floor(time.Since(recoveryPoint).Seconds())) * time.Second),
 		Clone: copyClone{
 			Instance:        targetInfo.Instance,
 			RecoveryPoint:   recoveryPoint,

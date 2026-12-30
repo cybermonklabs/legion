@@ -198,14 +198,14 @@ func TestOwnTimesShiftScrubsAnActorsOriginWithoutMovingItsServerTime(t *testing.
 	}
 }
 
-// TestCopyShiftKeepsThePriorityMembersEventHour copies issues that advance a priority, on the newer
-// schema, from a recovery point 72 h 25 min old. Its priorities read finds the rows of the newest
-// hour by equality, so newest_event_hour is, on each row of the source and of its replica, the
-// whole UTC hour of the member issue's newest event after the shift, as that release's own census
-// of the table reads it, and null on the row of an issue whose stored event pair is behind.
+// TestCopyShiftKeepsThePriorityMembersEventHour copies issues that advance a priority from a recovery
+// point 72 h 25 min old. The server's priorities read finds the rows of the newest hour by equality,
+// so newest_event_hour is, on each row of the source and of its replica, the whole UTC hour of the
+// member issue's newest event after the shift, as the server's own census of the table reads it, and
+// null on the row of an issue whose stored event pair is behind.
 func TestCopyShiftKeepsThePriorityMembersEventHour(t *testing.T) {
 	t.Parallel()
-	database := openNewerSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	t.Run("write", func(t *testing.T) {
 		handler := newCopyTestServer(t, database)
