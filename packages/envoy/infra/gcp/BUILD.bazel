@@ -223,6 +223,8 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",

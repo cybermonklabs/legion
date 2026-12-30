@@ -1379,7 +1379,7 @@ It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUT
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
 `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
-`scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1867,11 +1867,11 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under
   a connection name the reading draws and leaves out. Each server answers for the account that
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
-  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
-  `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself, once it has
+  settled on its spec) and every `--hub-server` must answer every page, and no other server may. Each
+  connection must end its name with its build, or with its build and then `privacy-required`, which a
+  listener in required privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of
+  `--new-form-commit` with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
@@ -1883,9 +1883,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
   8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
-  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
-  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
-  `infra/core`'s `Authorization.Render` writes, each line read whole
+  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`,
+  which the volume `config` of the `--hub-statefulset`'s pod template takes from one ConfigMap. Where
+  that is not `<name>-config`, its name must be that and the hash of the file. The gate reads the
+  StatefulSet again after the ConfigMap, and one that changed makes the reading `UNKNOWN`. The file is
+  in the shape `infra/core`'s `Authorization.Render` writes, with the entry `envoy-file` that
+  `natslayout.WithFileEntry` may have added to its `server_metadata`, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
   that has none, which allows every subject, unless one deny entry matches every notification
@@ -2191,7 +2194,7 @@ needs `kubectl` signed in to the cluster as an account that may list pods in eve
 the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
 create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
 through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
+read in `dispatch`), plus `jq`, `curl`, `base64` and `sha256sum`; at a second reading, `gh` (read access to
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 

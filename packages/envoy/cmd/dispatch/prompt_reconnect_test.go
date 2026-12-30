@@ -21,7 +21,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		"dispatch-ci-backfill": func(environment func(string) (string, bool)) ([]envoybustest.ConnectOption, error) {
 			return ciBackfillClient(environment), nil
 		},
-		"envoy": func(environment func(string) (string, bool)) ([]envoybustest.ConnectOption, error) {
+		"dispatch-redeliver-webhooks": func(environment func(string) (string, bool)) ([]envoybustest.ConnectOption, error) {
 			return redeliveryClient(environment), nil
 		},
 	} {
