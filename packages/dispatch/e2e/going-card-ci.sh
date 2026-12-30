@@ -10,7 +10,7 @@ export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_T
 browser=(bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1)
 no_model='without an answer model'
 failed=()
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-answer.e2e.ts \
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going-agent-place.e2e.ts e2e/going-answer.e2e.ts \
   --grep-invert "$no_model" --output "$output/fake" || failed+=(fake)
 
 env -u DISPATCH_E2E_MODELS -u DISPATCH_E2E_DECISIONS "${browser[@]}" e2e/going-answer.e2e.ts \
