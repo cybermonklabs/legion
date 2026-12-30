@@ -669,7 +669,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		x.keys[key] = image
 	}
-	if err := x.avoidHeld(ctx, tx, slices.Concat(tables, copyHeldTables(schema, byTable))); err != nil {
+	if err := x.avoidHeld(ctx, tx, slices.Concat(tables, copyHeldTables(schema, byTable)[:0])); err != nil {
 		return nil, err
 	}
 	keyRenames := make([]copyRename, len(held))
