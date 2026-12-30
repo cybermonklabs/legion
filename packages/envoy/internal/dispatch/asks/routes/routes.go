@@ -47,6 +47,7 @@ type Kit interface {
 	// ChargeActing charges it to a session that the caller's person acts through, once MayNameSession
 	// has let them name it.
 	ChargeActing(r *http.Request, session string)
+	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
