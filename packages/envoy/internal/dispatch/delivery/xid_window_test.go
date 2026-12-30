@@ -60,8 +60,8 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
-		"the row's locked read of the issue it held, the row's upsert, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
+		"the row's locked read of the issue it held, the row's upsert, the try of both issues' owner locks, "+
 			"the write phase's two parts: the write of the row's read inputs and the lock of both issues' owners, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
@@ -100,11 +100,10 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
-		"the delivery's claim, the shared evidence lock and row's advisory lock in two parts, split before their locks are prepared, "+
-			"the read of the commit's holds, their delete, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(14,
+		"the delivery's claim, the repository's shared lock, the row's advisory lock, the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
-			"the write phase's two parts: the write of the row's read inputs, the attribution's claim and the lock of both issues' owners, "+
+			"the try of both issues' owner locks, the write phase's two parts: the write of the row's read inputs, the attribution's claim and the lock of both issues' owners, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))
