@@ -420,7 +420,7 @@ func TestReadmissionReentersAChildStrandedTodoWithoutTheLabel(t *testing.T) {
 		t.Fatalf("child reopened without the label = %#v, want it left todo, phase done, in %s's tree", got, root)
 	}
 
-	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
+	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	// The root's re-admission leaves its stranded child to the issue reconcile (rereadStrandedChildren),
 	// whose listing proves the child's own move back to todo at 2 from its event log, as in
 	// TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo.
