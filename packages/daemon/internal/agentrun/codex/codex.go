@@ -67,9 +67,12 @@ func (c *Codex) Skills() (host, directory string) {
 }
 
 // Capabilities ask codex-acp for the sessions of subagents, so that the end of a subagent that works
-// on after its turn comes.
+// on after its turn comes, and for updates of a compaction.
 func (c *Codex) Capabilities() acp.ClientCapabilities {
-	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Session:   &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}},
+	}
 }
 
 type config struct {

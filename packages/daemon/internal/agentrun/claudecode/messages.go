@@ -63,31 +63,48 @@ func (r result) prompt() string {
 	}
 }
 
-// Update reads the model of the turn, and whether Claude Code works.
+// Update reads the model of the turn, whether Claude Code works, and which subagents it has. What a
+// subagent says on its own session says nothing of the turn.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.children[update.SessionID] {
+		return agentrun.Signal{}
+	}
 	switch update.Kind {
-	case "usage_update":
+	case "subagent_update", "compaction_update", "usage_update":
 		var params struct {
 			Update struct {
-				Meta struct {
+				Session acp.SessionId `json:"sessionId"`
+				Status  string        `json:"status"`
+				Meta    struct {
 					Model string `json:"_claude/model"`
 				} `json:"_meta"`
 			} `json:"update"`
 		}
-		if json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Model != "" {
-			c.turn.model = params.Update.Meta.Model
+		if json.Unmarshal(update.Raw, &params) != nil {
+			return agentrun.Signal{}
 		}
+		if child := params.Update.Session; child != "" {
+			c.children[child] = true
+		}
+		c.turn.model = cmp.Or(params.Update.Meta.Model, c.turn.model)
+		return agentrun.Signal{Working: params.Update.Status == "in_progress"}
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
 		return agentrun.Signal{Working: true}
 	}
 	return agentrun.Signal{}
 }
 
-// Nested says whether the adapter marks the update as one of a subagent, with the tool call that
-// started it.
+// Nested says whether the update is one of a subagent's own session, or has the adapter's mark for one,
+// the tool call that started the subagent.
 func (c *Claude) Nested(update acpclient.Update) bool {
+	c.mu.Lock()
+	child := c.children[update.SessionID]
+	c.mu.Unlock()
+	if child {
+		return true
+	}
 	var params struct {
 		Update struct {
 			Meta struct {

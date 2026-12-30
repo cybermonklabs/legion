@@ -467,15 +467,38 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 	}
 }
 
-func TestUpdateOfASubagentIsNested(t *testing.T) {
+func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	t.Parallel()
-	for raw, want := range map[string]bool{
-		`{"update":{"sessionUpdate":"user_message_chunk","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}}`: true,
-		`{"update":{"sessionUpdate":"user_message_chunk","messageId":"u1"}}`:                                     false,
-		`{"update":{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}}`:                    false,
+	const child = "ac41f0feab8be2990"
+	for name, tc := range map[string]struct {
+		session, kind, update string
+		nested, working       bool
+	}{
+		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, true},
+		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true, false},
+		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true, false},
+		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false, true},
+		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false, true},
+		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false, false},
+		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false, true},
+		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false, false},
+		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false, false},
 	} {
-		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
-			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			update := func(session, kind, text string) acpclient.Update {
+				return acpclient.Update{SessionID: acp.SessionId(session), Kind: kind, Raw: json.RawMessage(`{"sessionId":"` + session + `","update":` + text + `}`)}
+			}
+			claude.Update(update(conversation, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-agent"}}`))
+			claude.Update(update(conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"`+child+`","state":{"state":"running"}}`))
+			u := update(tc.session, tc.kind, tc.update)
+			if nested, working := claude.Nested(u), claude.Update(u).Working; nested != tc.nested || working != tc.working {
+				t.Errorf("nested %t and working %t, want %t and %t", nested, working, tc.nested, tc.working)
+			}
+			if model := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil).Model; model != "claude-of-the-agent" {
+				t.Errorf("the turn has the model %q, want the agent's own", model)
+			}
+		})
 	}
 }
