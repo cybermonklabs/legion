@@ -324,6 +324,7 @@ go_library(
         "copy_cmd.go",
         "copy_complete.go",
         "copy_constraints.go",
+        "copy_empty_columns.go",
         "copy_fills.go",
         "copy_guard.go",
         "copy_indexes.go",
@@ -637,6 +638,7 @@ go_library(
         "copy-ledger-084016198.json",
         "copy-ledger-f86034166.json",
         "copy_checkpoint.go",
+        "copy_empty_columns.go",
         "copy_owed_marks.go",
         "copy_private_ids.go",
         "copy_private_paths.go",
@@ -2292,11 +2294,13 @@ go_test(
     name = "loadtest_copy_step_order_test",
     size = "small",
     srcs = [
+        "copy_empty_columns_test.go",
         "copy_newer_schema_test.go",
         "copy_source_test.go",
         "copy_step_order_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",
+        "version_delta_test.go",
     ],
     data = glob([
         "testdata/newer-schema/*",
@@ -2315,6 +2319,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
