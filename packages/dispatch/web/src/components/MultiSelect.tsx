@@ -69,6 +69,27 @@ function dropRepeats(key: string): void {
   window.addEventListener("keyup", heard, true);
 }
 
+function placesAround(control: Element): Element[] {
+  const places: Element[] = [];
+  for (let at = control.parentElement; at !== null && at !== document.body; at = at.parentElement) {
+    places.push(at);
+  }
+  return places;
+}
+
+function drawnAgain(control: Element, places: readonly Element[]): HTMLElement | null {
+  const name = control.getAttribute(CONTROL_NAME_ATTRIBUTE);
+  if (name === null) return null;
+  for (const place of places) {
+    if (!place.isConnected) continue;
+    const again = place.querySelector<HTMLElement>(
+      `[${CONTROL_NAME_ATTRIBUTE}="${CSS.escape(name)}"]`
+    );
+    if (again !== null) return again;
+  }
+  return null;
+}
+
 type Awaiting =
   | { readonly query: string }
   | { readonly picked: boolean; readonly pointer: boolean; readonly value: string }
@@ -308,6 +329,26 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (restoreFocusTo === undefined) triggerRef.current?.focus({ preventScroll: true });
     else giveBack();
   };
+  const followMoved = useRef<(control: HTMLElement) => void>(() => undefined);
+  followMoved.current = (control) => {
+    const named = restoreFocusTo?.();
+    if (named === false) return;
+    if (named?.isConnected) named.focus();
+    if (focusLost()) control.focus();
+  };
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    if (!open || !menuKeys || trigger === null) return;
+    const page = window.location.pathname;
+    return () => {
+      const places = placesAround(trigger);
+      queueMicrotask(() => {
+        if (trigger.isConnected || !focusLost() || window.location.pathname !== page) return;
+        const moved = drawnAgain(trigger, places);
+        if (moved !== null) followMoved.current(moved);
+      });
+    };
+  }, [menuKeys, open]);
   const changeFromPanel = (next: boolean, how: PanelDismissal) => {
     if (!givingBack.current) onOpenChange(next, how);
   };
