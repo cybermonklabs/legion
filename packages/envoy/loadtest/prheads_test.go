@@ -368,6 +368,60 @@ func TestTheHeadSeedKeepsEachReplicaOnItsSourcesBranchAndRepository(t *testing.T
 	}
 }
 
+// TestTheHeadSeedNumbersARepositoryOnceForEachSpelling writes the clone heads of a seed in one
+// repository that -seed-repos names in two spellings. Then it seeds three replicas of two pull
+// requests of that repository, 5 written as Acme/Cogs and 7 as acme/cogs. The server holds one row
+// for a pull request whatever the case of its repository, so no head takes a number of the other
+// spelling.
+func TestTheHeadSeedNumbersARepositoryOnceForEachSpelling(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsIssues(t, tx, 4)
+	numbers := func(tx pgx.Tx) (held []int32) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select array_agg(number order by number) from pull_request_heads where lower(repo) = 'acme/cogs'`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+
+	clones, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written, err := writeSeedCloneHeads(ctx, clones, []copyProjectSpan{{Project: "PRH", Issues: 4}}, []string{"Acme/Cogs", "acme/cogs"}); err != nil || written != 4 {
+		t.Fatalf("the seed's copy got %d clone heads (%v), want 4", written, err)
+	}
+	if got, want := numbers(clones), []int32{1, 2, 3, 4}; !slices.Equal(got, want) {
+		t.Errorf("the repository's clone heads are %v, want %v", got, want)
+	}
+	if err := clones.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tx.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url) values
+		('Acme/Cogs', 5, repeat('5', 40), 'five', 'main', 'open', 'PRH-1', 'Five', 'https://github.com/Acme/Cogs/pull/5'),
+		('acme/cogs', 7, repeat('7', 40), 'seven', 'main', 'open', 'PRH-2', 'Seven', 'https://github.com/acme/cogs/pull/7')`); err != nil {
+		t.Fatal(err)
+	}
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, 4, sample); err != nil || seeded.Written != 6 {
+		t.Fatalf("the seed wrote %d replica heads (%v), want 6", seeded.Written, err)
+	}
+	if got, want := numbers(tx), []int32{5, 7, 8, 9, 10, 11, 12, 13}; !slices.Equal(got, want) {
+		t.Errorf("the repository's pull requests are %v, want %v", got, want)
+	}
+}
+
 func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()

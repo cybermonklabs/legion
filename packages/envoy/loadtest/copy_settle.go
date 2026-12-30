@@ -85,9 +85,13 @@ func settleDocuments(ctx context.Context, tx pgx.Tx) error {
 	return settleRoomHeads(ctx, tx)
 }
 
+// settleRoomHeads also takes each document from the server process that owned its history. A server
+// asks a document's owner over the bus before it takes the document, and an owner of production's is
+// no process of the copy. A supported older schema has no owner columns.
 func settleRoomHeads(ctx context.Context, tx pgx.Tx) error {
-	var held bool
-	if err := tx.QueryRow(ctx, `select to_regclass('public.doc_room_state') is not null`).Scan(&held); err != nil || !held {
+	var held, owned bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.doc_room_state') is not null, exists (select from information_schema.columns
+		where table_schema = 'public' and table_name = 'doc_room_state' and column_name = 'owner')`).Scan(&held, &owned); err != nil || !held {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `update doc_room_state s set head = coalesce(
@@ -95,6 +99,12 @@ func settleRoomHeads(ctx context.Context, tx pgx.Tx) error {
 			(select max(u.version) from doc_updates u where u.artifact_id = s.artifact_id), 0)
 		where not s.removed`); err != nil {
 		return fmt.Errorf("name the version each document's room history stands at: %w", err)
+	}
+	if !owned {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `update doc_room_state set owner = null, owner_fence = 0 where owner is not null or owner_fence <> 0`); err != nil {
+		return fmt.Errorf("take each document from the server process that owned it: %w", err)
 	}
 	return nil
 }

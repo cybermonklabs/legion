@@ -104,6 +104,36 @@ func (p pgCopyProbe) serverVersion(ctx context.Context) (string, error) {
 	return ver, nil
 }
 
+// requireEveryRow refuses a login that row security holds on a table of public. PostgreSQL leaves out
+// the rows that a policy hides and reports nothing, so the census and the scrub would miss them.
+func requireEveryRow(ctx context.Context, pool *store.Pool) error {
+	var login string
+	var held []string
+	if err := pool.QueryRow(ctx, `select current_user::text, coalesce((select array_agg(relname::text order by relname) from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and row_security_active(oid)), '{}')`).Scan(&login, &held); err != nil {
+		return fmt.Errorf("read which tables' row security holds the login: %w", err)
+	}
+	if len(held) > 0 {
+		return fmt.Errorf("refusing the login %s: row security can hide rows of %s from it, and the copy would miss them: use the tables' owner or a superuser",
+			login, strings.Join(held, ", "))
+	}
+	return nil
+}
+
+// copySessionSetting has PostgreSQL fail a statement whose rows a policy would filter, so a session
+// that opens after requireEveryRow cannot read a part of a table either.
+const copySessionSetting = "row_security=off"
+
+func dsnWithSetting(dsn, setting string) string {
+	switch {
+	case !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://"):
+		return dsn + " " + setting
+	case strings.Contains(dsn, "?"):
+		return dsn + "&" + setting
+	}
+	return dsn + "?" + setting
+}
+
 type copyTarget interface {
 	targetKind() string
 	targetDSN() string
