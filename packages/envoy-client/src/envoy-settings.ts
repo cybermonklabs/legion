@@ -369,8 +369,7 @@ export async function envoySettings(
       off: `${choice.source} is off: Envoy's program beside the agent receives them, and the envoy command follows topics and shows the inbox`,
       chosen: true,
     };
-  }
-  else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
+  } else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
     inbound = { off: `${choice.source} is neither nats, listener nor off` };
   } else if (choice?.value === "listener") {
     inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
