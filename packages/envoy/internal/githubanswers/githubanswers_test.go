@@ -285,6 +285,7 @@ var rateStatusSites = []allowedStatus{
 	{key: "internal/dispatch/api/apitest/read_only_token.go: NotTheGatesRefusal", reason: "a test's check of Dispatch's own 403 gate refusal, no GitHub answer"},
 	{key: "internal/dispatch/api/apitest/role_route_reply.go: ReplyRefused", reason: "a test's check of Dispatch's own 403 REPLY_FORBIDDEN, no GitHub answer"},
 	{key: "internal/dispatch/api/apitest/session_person.go: RequireSessionOfAnotherPersonRefused", reason: "a test's check of Dispatch's own 403 ACTOR_SESSION_MISMATCH, no GitHub answer"},
+	{key: "internal/dispatch/api/core/going_plan_caller.go: Server.ServeGoingWrite", reason: "Dispatch's own 429 EDIT_QUEUE_FULL to a going write, whose Retry-After paces the agent's next write, no GitHub answer"},
 	{key: "internal/dispatch/api/request_keys.go: storedAnswer", reason: "Dispatch's own 403 answer, kept for the replay of its idempotency key, no GitHub answer"},
 	{key: "internal/dispatch/api/settings_delivery.go: server.putDeliverySettings", reason: "a 403 that githubapp.AsRateLimit, the case before it, did not take for a rate limit: the App cannot read the workflows"},
 	{key: "internal/dispatch/cireconcile/heads.go: Reconciler.readRerunJobs", reason: "an Actions page's 403 that githubapp's read did not take for a rate limit (that is a RateLimitError, not an ActionsPageStatusError) ends the retries"},
