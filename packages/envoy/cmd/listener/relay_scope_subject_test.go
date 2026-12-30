@@ -149,6 +149,9 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		const session = "ses_scope_projected"
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
+		answered, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+		requireHosted(t, client, answered.EventID)
+		tapNext(t, tap)
 		form := formSubject(t, relaySocketProject, session)
 		data := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), contracts.AgentSubject(relaySocketProject, session))
 		if _, err := rig.owner.harness.client.JS().Publish(form, data); err != nil {
