@@ -182,7 +182,7 @@ describe("sign-in and recovery", () => {
     expect(state.firstList).toEqual({ log_id: "l2", list_seq: 4n });
     expect(isHostAsked(state)).toBe(false);
   });
-  test("LO10: the newest requested list answer can lower both the base and the first list", () => {
+  test("rule 13: an own stored list with a lower number lowers the base and never the first list", () => {
     let state = signed();
     state = change(state, [follow("a")]);
     const old = send(state);
@@ -190,7 +190,7 @@ describe("sign-in and recovery", () => {
     const newest = send(state);
     state = takeAnswer(newest.state, newest.call, stored(list(3)), 0, () => 0);
     expect(state.base?.list_seq).toBe(3n);
-    expect(state.firstList?.list_seq).toBe(3n);
+    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
     expect(takeAnswer(state, old.call, stored(list(99)), 0, () => 0)).toBe(state);
     expect(takeAnswer(state, newest.call, stored(list(99)), 0, () => 0)).toBe(state);
   });
@@ -632,7 +632,7 @@ test("rule 13: a lower heartbeat checks the own list number with only unanswered
   expect(nextList(state, 0)).toMatchObject({ base: { list_seq: 10n }, whole: true });
   state = saved(answer(state, stored(list(8))));
   expect(state.base?.list_seq).toBe(8n);
-  expect(state.firstList?.list_seq).toBe(8n);
+  expect(state.firstList?.list_seq).toBe(10n);
   expect(nextList(state, 0)?.add).toEqual(["U"]);
   state = saved(answer(state, stored(list(9, ["U"]))));
   expect(nextList(state, 0)).toBeUndefined();

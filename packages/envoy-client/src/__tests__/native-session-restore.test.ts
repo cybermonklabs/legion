@@ -258,7 +258,7 @@ test("LO9: replaces_wanted signs in once without a host change or predecessor na
 });
 
 for (const heartbeat of [false, true]) {
-  test(`LO10: ${heartbeat ? "heartbeat begun before a list answer cannot lower the accepted list" : "late older list answer cannot raise the lowered first threshold"}`, () => {
+  test(`LO10: ${heartbeat ? "heartbeat begun before a list answer cannot lower the accepted list" : "late older list answer changes neither the lower base nor the first threshold"}`, () => {
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
     const old = rig.last("list");
@@ -283,7 +283,8 @@ for (const heartbeat of [false, true]) {
           },
         })
         .run();
-    expect(rig.state.follows.firstList?.list_seq).toBe(heartbeat ? 1n : 0n);
+    expect(rig.state.follows.base?.list_seq).toBe(heartbeat ? 9n : 0n);
+    expect(rig.state.follows.firstList?.list_seq).toBe(1n);
   });
 }
 

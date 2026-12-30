@@ -231,12 +231,10 @@ function takeStored(
 }
 
 function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
-  const { log_id, list_seq } = list;
+  const { log_id } = list;
   const base = listBase(listAt(list));
   const { firstList, lostList, ...rest } = state;
-  const isFirst =
-    isStored &&
-    (firstList === undefined || firstList.log_id !== log_id || list_seq < firstList.list_seq);
+  const isFirst = isStored && firstList?.log_id !== log_id;
   return {
     ...rest,
     base,

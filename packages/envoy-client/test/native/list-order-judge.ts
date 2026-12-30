@@ -139,7 +139,7 @@ export class ListJudge {
     this.topics.takesIn(list, how);
     if (how.stored !== undefined) {
       this.#changedLog = false;
-      if (this.#first?.log !== place.log || place.seq < this.#first.seq) this.#first = place;
+      if (this.#first?.log !== place.log) this.#first = place;
     } else if (isOtherLog) {
       this.#changedLog = true;
       this.#debts.start = "yes";
