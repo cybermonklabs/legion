@@ -26902,7 +26902,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_gate waits out a restarting daemon"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan waits out a restarting daemon"]	300	-
+//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan waits out a restarting daemon"]	300	["//packages/pi-legion:bun_test_plugin","bun",["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]]
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","the daemon's own 502 or 503, which carries its code, is its answer and is not retried"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","a completion once the issue moved on posts the report it gives of the phase it left, and @- where that phase writes none"]	300	-
