@@ -354,17 +354,18 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		}
 		qualify := func() error {
 			var precondition *model.EditPrecondition
+			working := stillWorking(notInTransaction)
 			if write != nil {
-				precondition = write.precondition
+				precondition, working = write.precondition, write.working
 			}
-			if hasTableAnchorMutation(retry.ops) {
+			if HasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
 					if precondition == nil {
 						return s.validateTableEditAnchors(ctx, artifactID, current, operation)
 					}
 					_, _, checkErr := s.prevalidateTableEditAnchor(ctx, artifactID, current, operation)
 					return checkErr
-				}, retry.batch.before, nil)
+				}, retry.batch.before, nil, working)
 				if checkErr != nil {
 					return checkErr
 				}
@@ -373,7 +374,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				if _, checkErr := checkEditPrecondition(before, *precondition); checkErr != nil {
 					return checkErr
 				}
-				if _, checkErr := requirePreconditionCoverage(newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before); checkErr != nil {
+				if _, checkErr := requirePreconditionCoverage(newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before, working); checkErr != nil {
 					return checkErr
 				}
 			}
@@ -381,6 +382,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				if checkErr := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, retry.batch.tree, dropperOf(ctx, actor), false); checkErr != nil {
 					return checkErr
 				}
+			}
+			if checkErr := working(); checkErr != nil {
+				return checkErr
 			}
 			if !rendered {
 				var renderErr error
@@ -391,6 +395,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 					return renderErr
 				}
 				rendered = true
+			}
+			if checkErr := working(); checkErr != nil {
+				return checkErr
 			}
 			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
 			if renderErr != nil {
@@ -1226,9 +1233,13 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	if err != nil || held {
 		return tree, nil, err
 	}
-	loaded, err := loadRoomHistory(ctx, s.persistence, artifactID)
+	var loaded guardedLoadResult
+	err = whileLoading(ctx, func() (err error) {
+		loaded, err = loadRoomHistory(ctx, s.persistence, artifactID)
+		return err
+	})
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if !blamesDocument(err) {
 			return nil, nil, err
 		}
 		s.failRoom(artifactID, err)
@@ -1547,7 +1558,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared) != nil {
+	if pmdoc.AdmitDeclared(declared, stored) != nil {
 		return false
 	}
 	again, rendered := renderAgain(stored)
@@ -1589,14 +1600,14 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 	return stored, stamp, declared, nil
 }
 
-func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor) ([]tableAnchorSnapshot, error) {
+func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) ([]tableAnchorSnapshot, error) {
 	tree, err := s.prevalidationTree(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops)
+	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops, working)
 	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
+		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
@@ -1704,7 +1715,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 }
 
 func (s *Service) warmLiveDocument(ctx context.Context, artifactID string) error {
-	err := s.srv.Apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+	err := s.whileRoomLoads(ctx, artifactID, func() error {
+		return s.srv.Apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
@@ -1731,8 +1744,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
+	working := s.stillWorkingIn(ctx)
 	if !precondition.ChecksContent() {
-		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
+		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, working)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
 		return EditOutcome{}, err
@@ -1756,8 +1770,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		outcome   EditOutcome
 		snapshots []tableAnchorSnapshot
 	)
-	if hasTableAnchorMutation(ops) {
-		snapshots, err = s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor)
+	if HasTableAnchorMutation(ops) {
+		snapshots, err = s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
 		}
@@ -1765,7 +1779,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	write := batchWrite{ops: ops, precondition: precondition}
+	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -1787,26 +1801,29 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			if len(snapshots) > 0 {
-				if err := verifyTableAnchorSnapshots(tree, ops, snapshots, before); err != nil {
+				if err := verifyTableAnchorSnapshots(tree, ops, snapshots, before, working); err != nil {
 					mutationErr = err
 					return
 				}
 			}
 			stamped := stampAskBlockIDs(tree)
-			if write.batch, err = applyBatch(start, ops, nil, before); err != nil {
+			if write.batch, err = applyBatch(start, ops, nil, before, working); err != nil {
 				mutationErr = err
 				return
 			}
-			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
+			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before, working)
 			if err != nil {
 				mutationErr = err
 				return
 			}
-			if outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
+			if outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), working); mutationErr != nil {
 				return
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
+				if err := working(); err != nil {
+					return err
+				}
 				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); err != nil {
 					return err
 				}
@@ -1838,6 +1855,7 @@ type batchWrite struct {
 	valid        pmdoc.ValidDocument
 	written      renderedTree
 	precondition *model.EditPrecondition
+	working      stillWorking
 }
 
 func (w *batchWrite) options() liveWriteOptions {
@@ -1859,8 +1877,11 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 	return verdict.Excused, nil
 }
 
-func (s *Service) finishBatch(ctx context.Context, artifactID string, batch editBatch, ops int, by dropper) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
-	var err error
+func (s *Service) finishBatch(ctx context.Context, artifactID string, batch editBatch, ops int, by dropper, working stillWorking) (EditOutcome, pmdoc.ValidDocument, renderedTree, error) {
+	err := working()
+	if err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+	}
 	batch, err = settleBatchTree(batch)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -1878,6 +1899,9 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if !outcome.Changed {
 		return outcome, written, renderedTree{}, nil
 	}
+	if err := working(); err != nil {
+		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+	}
 	markdown, offsets, layout, err := documentRenderingValidWithLayout(written)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
@@ -1886,7 +1910,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor) (EditOutcome, error) {
+func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {
@@ -1895,7 +1919,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	var outcome EditOutcome
-	write := batchWrite{ops: ops}
+	write := batchWrite{ops: ops, working: working}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -1905,13 +1929,16 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops); err != nil {
+		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
 		}
-		if outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor)); err != nil {
+		if outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), working); err != nil {
 			return err
 		}
 		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
+			if err := working(); err != nil {
+				return err
+			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
 				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid, tree); updateErr != nil {
@@ -1953,7 +1980,6 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 	return newBatchTree(tree), nil
 }
 
-// kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error {
 	if ask.BlockID == nil {
@@ -1970,11 +1996,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 	if err != nil || retired {
 		return err
 	}
-	twoBuilds, err := anotherBuildServes(ctx, tx)
-	if err != nil {
-		return err
-	}
-	keep := fleetAskAttributes(twoBuilds, ask, "")
+	keep := keptAskState(ask, "")
 	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
@@ -1994,19 +2016,6 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		kept := attributesOf(block)
 		if !keep(kept) {
 			return nil
-		}
-		if holdsAnswerWords(kept) {
-			room, err := answerHasRoom(tree, block, kept.Attrs)
-			if err != nil {
-				return err
-			}
-			if !room {
-				s.log().Warn("dispatch: an answer is left out of its block", "room", *ask.BlockArtifactID, "block", *ask.BlockID, "ask", ask.ID)
-				kept = attributesOf(block)
-				if !rollWindowAskAttributesWithheld(ask, "")(kept) {
-					return nil
-				}
-			}
 		}
 		names := pmdoc.ServerAttributesInMarkdown(kept.Type)
 		attributes := make(pmdoc.BlockValues, len(names))
@@ -2159,20 +2168,22 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 			return renderedTree{}, authorCapture{}, err
 		}
 		var readErr error
-		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
-				fromStore = true
-				return
-			}
-			if cursor := s.cursorOf(live); cursor != nil && (roomOffHistory(cursor.stand(), history) || cursor.droppedRefusal()) {
-				fromStore = true
-				offHistory = history.generation > cursor.historyGeneration()
-				return
-			}
-			read, point, _, readErr = s.readPoint(room, live)
-			if readErr == nil && point.cursor.droppedRefusal() {
-				read, point, fromStore = nil, roomPoint{}, true
-			}
+		err = s.whileRoomLoads(ctx, room, func() error {
+			return s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
+				if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
+					fromStore = true
+					return
+				}
+				if cursor := s.cursorOf(live); cursor != nil && (roomOffHistory(cursor.stand(), history) || cursor.droppedRefusal()) {
+					fromStore = true
+					offHistory = history.generation > cursor.historyGeneration()
+					return
+				}
+				read, point, _, readErr = s.readPoint(room, live)
+				if readErr == nil && point.cursor.droppedRefusal() {
+					read, point, fromStore = nil, roomPoint{}, true
+				}
+			})
 		})
 		if offHistory {
 			s.catchUps.request(room, catchUpAsked)
@@ -2216,14 +2227,6 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
-	// kept for one release: roll-window-attributes
-	if !holdsStoredAskAttribute(tree) {
-		return tree, nil
-	}
-	// kept for one release: roll-window-attributes
-	if twoBuilds, err := anotherBuildServes(ctx, tx); err != nil || twoBuilds {
-		return tree, err
-	}
 	// kept for one release: stored-ask-state
 	withAsk, err := keptAskBlocks(ctx, tx, artifactID, tree)
 	if err != nil {
@@ -2243,19 +2246,6 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		copied.Attrs = taken.Attrs
 		return &copied, true
 	}), nil
-}
-
-// kept for one release: roll-window-attributes
-func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
-	held := false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = pmdoc.TypeWaitsOnPerson(node.Type) && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
-			_, present := node.Attrs.Block[name]
-			return present
-		})
-		return !held
-	})
-	return held
 }
 
 // kept for one release: stored-ask-state
@@ -2324,9 +2314,13 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 }
 
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
-	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+	var loaded LoadedDocument
+	err := whileLoading(ctx, func() (err error) {
+		loaded, err = s.persistence.LoadDocument(ctx, artifactID)
+		return err
+	})
 	if err != nil {
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
@@ -2655,12 +2649,12 @@ func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	start := newBatchTree(tree)
-	batch, err := applyBatch(start, ops, nil, token)
+	start, working := newBatchTree(tree), s.stillWorkingIn(ctx)
+	batch, err := applyBatch(start, ops, nil, token, working)
 	if err != nil {
 		return "", "", "", err
 	}
-	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
+	if _, err := requirePreconditionCoverage(start, ops, base, token, working); err != nil {
 		return "", "", "", err
 	}
 	batch, err = settleBatchTree(batch)
