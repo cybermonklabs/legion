@@ -336,12 +336,8 @@ func seedOwesSettlement(tree *pmdoc.Node) bool {
 		})
 }
 
-// ArtifactCreatedEventPayload is the payload of an `artifact.created` event. A version event is
-// built by ArtifactVersionEventPayload wherever it is appended; a document's creation is the one
-// other artifact payload, and it states what the write moved through the same helper, so both
-// shapes spell the reference keys once.
-func ArtifactCreatedEventPayload(artifact model.Artifact, changes model.ReferenceChanges) map[string]any {
-	payload := map[string]any{"artifact": artifact}
-	model.NameReferenceChanges(payload, changes)
-	return payload
+// ArtifactCreatedEventPayload is the payload of an artifact.created event for the created artifact
+// and what its write moved in the reference graph.
+func ArtifactCreatedEventPayload(artifact model.Artifact, changes model.ReferenceChanges) model.ArtifactCreatedEventPayload {
+	return model.ArtifactCreatedEventPayload{Artifact: artifact, ReferenceChangesPayload: model.NewReferenceChangesPayload(changes)}
 }

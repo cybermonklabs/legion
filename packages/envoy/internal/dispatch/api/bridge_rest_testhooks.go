@@ -38,8 +38,6 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 type CallerWriterForTest = callerWriter
 
-type CheckResultRecordedForTest = checkResultRecorded
-
 var CliBindingStepsForTest = cliBindingSteps
 
 var CommandCallOfForTest = commandCallOf
