@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/store"
@@ -427,6 +428,25 @@ func (r *passRig) released(t *testing.T, sessionID, role string) {
 	if holder, err := r.deps.registry.RoleHolder(role); err != nil || holder != "" {
 		t.Fatalf("%s is still held by %q (%v)", role, holder, err)
 	}
+}
+
+func (r *passRig) holderReads(t *testing.T) (everything func()) {
+	t.Helper()
+	startSessionStandIn(t, r.url, passHolder, answerDone)
+	return func() {
+		t.Helper()
+		sent := r.stored(t, contracts.LegacyAgentSubject(passHolder))
+		awaitAcked(t, r.deps.consumers.consumers, passHolder, sent[len(sent)-1].Sequence)
+	}
+}
+
+func (r *passRig) forgetsItsForwards(t *testing.T) {
+	t.Helper()
+	delivery := *r.deps.delivery
+	delivery.dedupeCache, delivery.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+	t.Cleanup(delivery.dedupeCache.Stop)
+	t.Cleanup(delivery.attemptCache.Stop)
+	r.deps.delivery = &delivery
 }
 
 func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs, outcome requestOutcome, counted sendOutcome) {
