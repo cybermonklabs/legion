@@ -23,7 +23,8 @@ import (
 // before publishing the copy. read asks the stream's leader for its epoch and
 // may update the cache. It must send its own request after each copy's
 // acknowledgement even while another read is in progress. The listener answers
-// 200 only after both writes and confirmation that the copy's epoch still matches.
+// 200 only after three writes: the receipt, the copy, and, once the leader
+// confirms that the copy's epoch still matches, the copy_accepted receipt.
 func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil

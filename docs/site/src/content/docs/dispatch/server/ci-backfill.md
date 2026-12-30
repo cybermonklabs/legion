@@ -59,7 +59,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap that no covered loss range holds.
+- `--statuses-only` after a full run, for a recorded lane gap that no covered loss range holds.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.
