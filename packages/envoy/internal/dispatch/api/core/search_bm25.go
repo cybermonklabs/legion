@@ -1023,7 +1023,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
 		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
@@ -1131,7 +1131,7 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
 		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
 	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now()))); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 		return 0, err
 	}
 	if share >= searchBM25WideShare {

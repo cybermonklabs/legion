@@ -246,6 +246,52 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
+// A key or a run id written between slashes is neither the exact key that a search of issues answers
+// alone nor the bare number that puts its holders first: each form takes the ordinary search. That
+// search still leads with the issue the key names, and finds a title that holds the key or the
+// number between slashes. A bare run id finds such a title too, behind the comment that holds the
+// number as a word of its own, since a part of a path is no such word.
+func TestAKeyAndARunIDBetweenSlashesFindTheirTitles(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const run = "47011001522"
+	host := apitest.CreateInteractionIssue(t, handler, "RKEY", "Harbour logbook", "Daily entries.").Key
+	names := map[string]string{
+		host: "the issue " + host,
+		apitest.CreateSearchIssue(t, handler, "RKEY", "Repair export/"+host+"/links", "They break when the name changes."): "the title with the key",
+		apitest.CreateSearchIssue(t, handler, "RKEY", "Look at runs/"+run+"/job", "It stopped at the quay."):               "the title with the run",
+		apitest.SearchComment(t, handler, host, "alice", "Run "+run+" passed."):                                            "the comment on the run",
+	}
+	apitest.DrainSearchItems(t, t.Context(), database)
+	for _, c := range []struct {
+		q, kind string
+		want    []string
+	}{
+		{host, "issue", []string{"the issue " + host}},
+		{"/" + host + "/", "issue", []string{"the issue " + host, "the title with the key"}},
+		{"/" + host + "/", "", []string{"the issue " + host, "the title with the key"}},
+		{run, "", []string{"the comment on the run", "the title with the run"}},
+		{"/" + run + "/", "", []string{"the title with the run"}},
+	} {
+		query := url.Values{"q": {c.q}, "keywords_only": {"true"}}
+		if c.kind != "" {
+			query.Set("kind", c.kind)
+		}
+		body := apitest.SearchResponse(t, handler, query.Encode())
+		found := make([]string, 0, len(body.Results))
+		for _, result := range body.Results {
+			name, known := names[result.ID]
+			if !known {
+				name = result.Kind + " " + result.ID
+			}
+			found = append(found, name)
+		}
+		if !slices.Equal(found, c.want) || body.Total != len(c.want) || body.Reachable != len(c.want) {
+			t.Errorf("q=%q kind=%q answers %q with total=%d and reachable=%d; want %q", c.q, c.kind, found, body.Total, body.Reachable, c.want)
+		}
+	}
+}
+
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestADocumentFoundByItsNameAlonePreservesANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
