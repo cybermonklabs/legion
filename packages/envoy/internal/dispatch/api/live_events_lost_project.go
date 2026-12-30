@@ -15,7 +15,6 @@ const (
 	accessGroupChanged   = "access_group.changed"
 )
 
-// A group's change does not record whom it took out, so one of a group that does not hold the reader now counts as a loss.
 const projectLostSQL = `(e.type = 'project.access_changed' and e.payload->>'project' <> all($2::text[]) and (
 		$3 and e.payload->>'change' = 'visibility' and e.payload->>'visibility' = 'private'
 		or e.payload->>'change' in ('owner', 'person_removed') and c.principal = nullif($4, '')
@@ -37,8 +36,6 @@ func (s *server) projectLostSince(ctx context.Context, viewer model.Viewer, sinc
 	return lost, err
 }
 
-// lostProjectBeforeResume says that a limited member may have lost a project since any id: no event records when a
-// person's limit began, so the log cannot tell whether the page saw more before it.
 func (s *server) lostProjectBeforeResume(ctx context.Context, stream core.LiveStreamer, readerCtx context.Context, since int64) (bool, error) {
 	viewer, held := socketViewer(readerCtx)
 	if !held {
@@ -61,8 +58,6 @@ func socketViewer(ctx context.Context) (model.Viewer, bool) {
 	return *reader.Viewer, true
 }
 
-// follow ends the subscription where the reader no longer reads a project that it read before. privateNow is a project
-// that the next event made private: the server may not have heard of its creation, so the reader before need not name it.
 func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNow *string) bool {
 	viewer, held := socketViewer(d.ctx)
 	if !held {
@@ -85,8 +80,6 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 	return false
 }
 
-// followAccessEvent reads the reader again before an event that can have taken a project from it, since the notice of
-// that change can come later than the event or never. d.epoch stays, so refresh still sends what the writer dropped.
 func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model.Event, after int64) (again, ok bool) {
 	viewer, held := socketViewer(d.ctx)
 	live, streams := d.stream.(*core.LiveSubscriptionStream)
@@ -120,7 +113,6 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	return true, d.follow(ctx, after, privateNow)
 }
 
-// accessChangeOf is the zero change where the payload cannot be read, so its event is of no project that anyone reads.
 func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) {
 	stored, ok := event.Payload.(json.RawMessage)
 	if !ok || json.Unmarshal(stored, &change) != nil {

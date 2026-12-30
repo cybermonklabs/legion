@@ -31,8 +31,6 @@ const (
 	carol = "carol@example.com"
 )
 
-// feedPage follows the events feed as the web app does: it keeps the id of the last event that it got, and subscribes
-// again from there when its subscription ends.
 type feedPage struct {
 	client  *testserver.SocketClient
 	rig     *lostProjectRig
@@ -52,7 +50,6 @@ func (page *feedPage) subscribe(t *testing.T, since *int64) {
 	page.step(t)
 }
 
-// step takes one frame, and with the end of a subscription also the start of the next.
 func (page *feedPage) step(t *testing.T) {
 	t.Helper()
 	arrived := horizontest.WaitInProcess(t, "the next frame of the page", page.client.Arrival(), page.rig.Database)
@@ -143,7 +140,6 @@ func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 
 func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTest(rig.Served).Events }
 
-// passAccessRefresh lets the check of open sockets run once and end.
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
 	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
@@ -247,7 +243,6 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				rig := prepared(t, noticeLost)
-				// The relay reads the access event too. Held, it leaves the change to the notice or to the check.
 				var held atomic.Bool
 				resumed := make(chan struct{})
 				resume := sync.OnceFunc(func() { close(resumed) })
@@ -301,7 +296,6 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			rig := prepared(t, tc.limited)
 			since := apitest.EventHead(t, rig.Database)
 			pages := map[string]*feedPage{}
-			// A limited member opens no new live socket, so only one from before the limit resumes.
 			if tc.limited {
 				pages[bob] = rig.open(t, bob)
 			}

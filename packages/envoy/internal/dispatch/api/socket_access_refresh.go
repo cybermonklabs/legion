@@ -10,8 +10,6 @@ import (
 
 const socketAccessRefreshInterval = 5 * time.Second
 
-// startSocketAccessRefresh ends the kept access of every open socket at each interval, so that a lost notice of an
-// access change is made good. While every project is public and nobody is limited there is no loss to find.
 func (s *server) startSocketAccessRefresh(ctx context.Context) {
 	ticker := clock.NewTicker(s.Clock(), socketAccessRefreshInterval, false)
 	go func() {

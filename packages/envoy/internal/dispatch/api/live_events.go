@@ -172,16 +172,14 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 }
 
 type socketEventDelivery struct {
-	server *server
-	stream core.LiveStreamer
-	sub    string
-	start  int64
-	ctx    context.Context
-	viewer model.Viewer
-	epoch  <-chan struct{}
-	ended  <-chan struct{}
-
-	// readsAgain is set while events from before the start are sent to a page that was told to read all again.
+	server     *server
+	stream     core.LiveStreamer
+	sub        string
+	start      int64
+	ctx        context.Context
+	viewer     model.Viewer
+	epoch      <-chan struct{}
+	ended      <-chan struct{}
 	readsAgain bool
 }
 

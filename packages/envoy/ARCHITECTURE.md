@@ -767,7 +767,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
   The event that took the project away names the project, so it goes only to those who still see it.
+  The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
+  That read keeps the epoch of the reader before it, so the notice still makes the view send again what it left out.
   A page that was away learns of the loss from the event log at its resume.
+  A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
   No event records when a person's limit began, so a limited member's page reads all again at each resume.
   The access notice of the database can get lost, so each process with an open socket also asks every five seconds whether anything is restricted, and if so each socket reads its reader again (`internal/dispatch/api/socket_access_refresh.go`).
 
