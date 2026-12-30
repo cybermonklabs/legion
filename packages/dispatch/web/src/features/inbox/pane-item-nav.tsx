@@ -68,36 +68,37 @@ export function PaneItemHead({
     return () => observer.disconnect();
   }, []);
   return (
-    <div className="contents" data-ask-card-actions="" data-ask-card-head="" data-ask-copy={copy}>
+    <div
+      className={
+        wide ? `${STUCK_LINE} grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2` : "contents"
+      }
+      data-ask-card-actions=""
+      data-ask-card-head=""
+      data-ask-copy={copy}
+    >
       <div
-        className={
-          wide ? `${STUCK_LINE} grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2` : "contents"
-        }
+        className={wide ? "col-span-full row-start-1 grid grid-cols-subgrid" : STUCK_LINE}
+        data-pane-head-line=""
+        ref={line}
       >
         <div
-          className={wide ? "col-span-full row-start-1 grid grid-cols-subgrid" : STUCK_LINE}
-          data-pane-head-line=""
-          ref={line}
+          className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
+          ref={frame}
         >
-          <div
-            className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
-            ref={frame}
-          >
-            {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
-            <HeadKindPlace drawn={drawn} />
-            <HeadRefusalPlace drawn={drawn} />
-          </div>
+          {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
+          <HeadKindPlace drawn={drawn} />
+          <HeadRefusalPlace drawn={drawn} />
         </div>
-        <div
-          className={
-            wide
-              ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
-              : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
-          }
-          data-pane-head-second={wide ? undefined : ""}
-        >
-          <HeadControlsPlace drawn={drawn} />
-        </div>
+      </div>
+      <div
+        className={
+          wide
+            ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
+            : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
+        }
+        data-pane-head-second={wide ? undefined : ""}
+      >
+        <HeadControlsPlace drawn={drawn} />
       </div>
     </div>
   );
