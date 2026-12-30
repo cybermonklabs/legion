@@ -80,17 +80,19 @@ func workNamed(t *testing.T, name string) Work {
 	return Work{}
 }
 
-var plantedByTheServer = map[string]string{
-	"block_index_documents":   "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"comment_block_index":     "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"message_block_index":     "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"ask_block_index":         "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"document_windows":        "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"comment_windows":         "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"message_windows":         "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"ask_windows":             "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-	"doc_settlements_pending": "cmd/dispatch's TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
-}
+const (
+	plantProject = `insert into projects (key, name, default_assignee) values ('BOOT', 'Boot', 'alice')`
+	plantIssue   = `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('BOOT-1', 'BOOT', 1, 'Boot', '{"kind":"user","id":"alice"}', 'U')`
+	plantDocument = `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('BOOT', 'boot', 'boot.md', 'doc', '{"kind":"user","id":"alice"}')`
+	plantComment = `insert into comments (issue_key, author, body)
+		values ('BOOT-1', '{"kind":"user","id":"alice"}', 'A comment.')`
+	plantMessage = `insert into messages (issue_key, author, body)
+		values ('BOOT-1', '{"kind":"user","id":"alice"}', 'A message.')`
+	plantAsk = `insert into asks (issue_key, author, question, options)
+		values ('BOOT-1', '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]')`
+)
 
 var owe = map[string][]string{
 	"meaning_vectors":              {`update meaning_vectors_fill set done = false, paused = false`},
@@ -115,18 +117,36 @@ var owe = map[string][]string{
 	"block_grammar_owed":             {`insert into block_grammar_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"reference_excerpt_owed":         {`insert into reference_excerpt_owed (artifact_id, version) values (gen_random_uuid(), 1)`},
 	"meaning_vectors_owner_repairs":  {`insert into meaning_vectors_owner_repairs (kind, owner_id) values ('issue', 'BOOT-1')`},
+	"search_word_projects": {plantProject,
+		`insert into search_word_projects (project_key, items, listed) values ('BOOT', 0, true)
+			on conflict (project_key) do update set listed = true`},
+	"block_index_documents": {plantProject, plantDocument,
+		`insert into document_block_versions (artifact_id) select id from artifacts`},
+	"document_windows": {plantProject, plantDocument,
+		`insert into document_block_versions (artifact_id, version, windows_owed_at) select id, 1, now() from artifacts`},
+	"doc_settlements_pending": {plantProject, plantDocument,
+		`insert into doc_settlements_pending (artifact_id) select id from artifacts`},
+	"comment_block_index": {plantProject, plantIssue, plantComment,
+		`update comment_block_state set owed_at = now(), windows_owed_at = null`},
+	"message_block_index": {plantProject, plantIssue, plantMessage,
+		`update message_block_state set owed_at = now(), windows_owed_at = null`},
+	"ask_block_index": {plantProject, plantIssue, plantAsk,
+		`update ask_block_state set owed_at = now(), windows_owed_at = null`},
+	"comment_windows": {plantProject, plantIssue, plantComment,
+		`update comment_block_state set body_sha256 = 'sum', owed_at = null, windows_owed_at = now()`},
+	"message_windows": {plantProject, plantIssue, plantMessage,
+		`update message_block_state set body_sha256 = 'sum', owed_at = null, windows_owed_at = now()`},
+	"ask_windows": {plantProject, plantIssue, plantAsk,
+		`update ask_block_state set body_sha256 = 'sum', owed_at = null, windows_owed_at = now()`},
 }
 
 // TestOwedNamesEachBootWorkTheDatabaseStillOwes: a database the server's boot work ran on owes
-// none, and each Work made owed on it, by the state its read finds owed, is named. A Work this
-// test cannot owe without a server's rows is one plantedByTheServer names.
+// none, and each Work made owed on it, by the state its read finds owed, is named.
 func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
 	t.Parallel()
 	for _, work := range Works {
-		_, planted := owe[work.Name]
-		_, elsewhere := plantedByTheServer[work.Name]
-		if planted == elsewhere {
-			t.Errorf("%s: owe it here or name the test that does in plantedByTheServer, one of the two", work.Name)
+		if len(owe[work.Name]) == 0 {
+			t.Errorf("%s: owe holds no statement that makes it owed", work.Name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(owe)) {

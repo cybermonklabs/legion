@@ -111,6 +111,7 @@ go_test(
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
+        "commit_to_ack_test.go",
         "controller_feed_test.go",
         "controller_wake_test.go",
         "copy_rule_snapshot_test.go",
