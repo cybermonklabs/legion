@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -19,14 +20,15 @@ import (
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	evaluator := &mergewindow.Evaluator{
-		Pool:       pool,
-		GitHub:     gitHub,
-		Worker:     worker,
-		Repos:      repos,
-		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
-		QueueCaps:  boot.MergeWindowQueueCaps,
-		Log:        slog.Default(),
-		CIGate:     boot.MergeWindowCIGate,
+		Pool:                pool,
+		GitHub:              gitHub,
+		Worker:              worker,
+		Repos:               repos,
+		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:           boot.MergeWindowQueueCaps,
+		Log:                 slog.Default(),
+		CIGate:              boot.MergeWindowCIGate,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
@@ -45,7 +47,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	return evaluator
 }
 
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)

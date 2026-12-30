@@ -1,4 +1,5 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,7 +14,6 @@ import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
 import { pageRowAct } from "../../theme/classes";
@@ -27,6 +27,7 @@ import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
   type DeliveryOutcome,
   deliveryMode,
@@ -162,21 +163,32 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const title = asker.origin?.session_title?.trim();
   const tmux = asker.origin?.tmux;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-      <CopyButton value={asker.id} what="session ID">
-        <span {...pageChrome}>{CONTROL_LABELS.session_id}</span>
-      </CopyButton>
-      {title === undefined || title === "" ? null : (
-        <CopyButton value={title} what="session title">
-          <span {...pageChrome}>{CONTROL_LABELS.session_title}</span>
-        </CopyButton>
-      )}
-      {tmux === undefined || tmux === "" ? null : (
-        <CopyButton value={tmux} what="tmux target">
-          <span {...authorText}>{tmux}</span>
-        </CopyButton>
-      )}
-    </span>
+    <PaletteScope name="page">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-1 md:pb-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:pt-1">
+        <CopyWordsButton
+          label={`Copy session ID ${asker.id}`}
+          marks={pageChrome}
+          text={asker.id}
+          words={CONTROL_LABELS.session_id}
+        />
+        {title === undefined || title === "" ? null : (
+          <CopyWordsButton
+            label={`Copy session title ${title}`}
+            marks={pageChrome}
+            text={title}
+            words={CONTROL_LABELS.session_title}
+          />
+        )}
+        {tmux === undefined || tmux === "" ? null : (
+          <CopyWordsButton
+            label={`Copy tmux target ${tmux}`}
+            marks={authorText}
+            text={tmux}
+            words={tmux}
+          />
+        )}
+      </span>
+    </PaletteScope>
   );
 }
 
@@ -239,6 +251,7 @@ interface Delivery extends DeliveryOutcome {
   readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
+  readonly reached: string | null;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -330,6 +343,7 @@ function ItemControls({
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
+  const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -343,6 +357,7 @@ function ItemControls({
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, comment?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -363,6 +378,7 @@ function ItemControls({
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, message?.deliveries ?? []),
+        reached: row.session_id,
         recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -474,7 +490,7 @@ function ItemControls({
                 {...authorText}
               >
                 <span>
-                  <AgentParts parts={[delivery.recipient]} /> · {}
+                  <DeliveryRecipient reached={delivery.reached} recipient={delivery.recipient} /> ·{" "}
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
@@ -507,14 +523,14 @@ function ItemControls({
           })}
         </ul>
       )}
-      {actions.actionFailure?.id === item.id ? (
+      {actionFailure === undefined ? null : (
         <div {...authorText}>
           <DetailsErrorLine
-            message={actions.actionFailure.message}
-            onRetry={actions.actionFailure.retryable ? actions.retryItem : undefined}
+            message={actionFailure.message}
+            onRetry={actionFailure.retryable ? actions.retryItem : undefined}
           />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

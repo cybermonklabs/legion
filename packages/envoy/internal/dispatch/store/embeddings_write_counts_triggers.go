@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
@@ -146,8 +146,7 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		return time.Time{}, false, fmt.Errorf("bound the install's lock waits: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share row exclusive mode`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return time.Time{}, false, ErrEmbeddingsWriteCountsTriggersHeld
 		}
 		return time.Time{}, false, fmt.Errorf("lock embeddings for the write counts' triggers: %w", err)

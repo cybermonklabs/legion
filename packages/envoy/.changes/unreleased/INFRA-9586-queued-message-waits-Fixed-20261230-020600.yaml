@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's message to a session that Envoy does not know no longer ends as failed when NATS gives
+  Dispatch no answer: Dispatch tries it again, with its usual pauses, until the message's time to be
+  sent is over.
+time: 2026-12-30T02:06:00Z
+custom:
+    Issue: INFRA-9586
