@@ -6,6 +6,7 @@
       "entry": [
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
+        "packages/daemon/docker/workspace-manifests.mjs",
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
         "packages/daemon/internal/daemon/probe.mjs",
         "packages/daemon/internal/daemon/agents-probe.mjs",

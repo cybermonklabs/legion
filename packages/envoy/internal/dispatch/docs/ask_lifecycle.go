@@ -12,8 +12,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -116,25 +119,25 @@ func (s *Service) writeDocumentAskStates(
 	}
 }
 
-const reopenOwedAskDocuments = `
+var reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
-				select from asks k
+				select from ` + askrows.Unchecked(askrows.ID, askrows.BlockArtifactID, askrows.BlockID, askrows.RowOpen) + ` k
 				where k.block_artifact_id = a.id and k.block_id is not null
-					and (k.state = 'open' or k.id = any($5::uuid[])))
+					and (k.row_open or k.id = any($5::uuid[])))
 			or exists (
-				select from asks k
-				where k.block_artifact_id = a.id and k.block_id is not null and k.state = 'resolved'
-					and k.resolution->>'kind' = 'retracted'
-					and ((k.resolution->'actor'->>'kind' = $2 and k.resolution->'actor'->>'id' = $3)
-						or starts_with(k.resolution->>'reason', $4))))
+				select from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID, askrows.RowState, askrows.RowResolution) + ` k
+				where k.block_artifact_id = a.id and k.block_id is not null and k.row_state = 'resolved'
+					and k.row_resolution->>'kind' = 'retracted'
+					and ((k.row_resolution->'actor'->>'kind' = $2 and k.row_resolution->'actor'->>'id' = $3)
+						or starts_with(k.row_resolution->>'reason', $4))))
 	order by a.id`
 
-func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error {
+func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -147,8 +150,8 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 			}
 		}
 	}
-	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		unsentAsks(ctx, tx).Restored(), authored)
+	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, asks.SettlementRetractionReason,
+		reopened, authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}
@@ -241,6 +244,69 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
 
+// versionsAReopenReads is one row for each stored version that a reopen may read: the latest one of
+// each live document that stands approved at an earlier version, by the rule of NewestReview, or
+// that a restored request names, and the versions that the approval and the request name.
+const versionsAReopenReads = `
+	with followed as (
+		select a.id, latest.number, case when review.state = 'approved' then review.version end as approved
+		from artifacts a
+		cross join lateral (select max(v.number) as number from artifact_versions v where v.artifact_id = a.id) latest
+		left join lateral (
+			select state, version from artifact_reviews
+			where artifact_id = a.id and ` + CurrentReviewAuthoritySQL + `
+			order by ` + ReviewOrder + `
+			limit 1
+		) review on true
+		where a.issue_key = $1 and a.kind = 'doc'
+			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))
+	), named as (
+		select id, number from followed
+		union select id, approved from followed
+		union select f.id, r.version from followed f join unnest($2::text[], $3::integer[]) r(artifact_id, version) on r.artifact_id = f.id::text
+	)
+	select v.artifact_id::text, v.number
+	from named n join artifact_versions v on v.artifact_id = n.id and v.number = n.number
+	order by v.artifact_id, v.number desc`
+
+// ReopenReadsNewerContent says whether a reopen of issueKey, which restores requests that name the
+// documents of requested, may read a version that holds what this build does not know, and so be
+// refused (followVersion).
+func ReopenReadsNewerContent(ctx context.Context, q store.Queryer, issueKey string, requested []model.AskApprovalDocument) (bool, error) {
+	ids, numbers := make([]string, len(requested)), make([]int, len(requested))
+	for index, document := range requested {
+		ids[index], numbers[index] = document.ArtifactID, document.Version
+	}
+	rows, err := q.Query(ctx, versionsAReopenReads, issueKey, ids, numbers)
+	if err != nil {
+		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
+	}
+	type storedVersion struct {
+		ArtifactID string
+		Number     int
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedVersion])
+	if err != nil {
+		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
+	}
+	for _, version := range read {
+		stored, err := versions.Text(ctx, q, version.ArtifactID, version.Number)
+		if err != nil {
+			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
+		}
+		if stored.File {
+			continue
+		}
+		if _, err := stored.Tree(); holdsNewerContent(err) {
+			return true, nil
+		} else if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
+			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
+		}
+	}
+	return false, nil
+}
+
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
@@ -260,7 +326,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -357,6 +423,25 @@ const (
 	issueSettleBudget     = 3 * time.Second
 	issueSettleRetryPause = 20 * time.Millisecond
 )
+
+// IssueOwesSettlement reports whether a stored row holds a settlement that SettleIssueDocuments would
+// run for the issue. An edit that its room has not yet appended has no row.
+func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) (bool, error) {
+	rows, err := q.Query(ctx, issueDocumentRooms, issueKey)
+	if err != nil {
+		return false, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	rooms, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	for _, room := range rooms {
+		if owes, err := settlementPending(ctx, q, room); err != nil || owes {
+			return owes, err
+		}
+	}
+	return false, nil
+}
 
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
