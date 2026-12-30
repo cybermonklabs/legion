@@ -40,6 +40,7 @@ import {
   statesRegistry,
   TextNames,
 } from "./agent-registry-store";
+import { buildIssuePath, parseIssuePath, threadsTabOn } from "./page-routes";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
 export {
@@ -402,22 +403,28 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   return useMemo(() => ({ name, registry }), [name, registry]);
 }
 
+function namingPage(pathname: string, search: string): string {
+  const route = threadsTabOn(search) ? parseIssuePath(pathname) : undefined;
+  return route?.kind === "threads" ? buildIssuePath({ key: route.key, kind: "threads" }) : pathname;
+}
+
 export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const naming = namingPage(pathname, search);
   const restarting = useRef<(() => void) | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger: each route change holds the page's set until the restart below, and the hold reads nothing of it
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page holds the page's set until the restart below, and the hold reads nothing of it
   useLayoutEffect(() => {
     const release = page.awaitHold();
     restarting.current = release;
     return release;
-  }, [page, pathname]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger: each route change restarts the page's set, and the restart reads nothing of it
+  }, [page, naming]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page restarts the page's set, and the restart reads nothing of it
   useEffect(() => {
     page.restart();
     restarting.current?.();
-  }, [page, pathname]);
+  }, [page, naming]);
   const { chunks, full, states } = useSyncExternalStore(
     page.subscribe,
     page.pollState,
