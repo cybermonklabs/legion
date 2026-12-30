@@ -7,6 +7,9 @@
 -- listener's and the intake receiver's added together, so the program is a column.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- A request whose signature fails has no line, so `refused` holds signed deliveries alone.
+-- Count repeated check runs by `observation`. A delivery with `redelivery` there can have the
+-- result `stored`, where another message of that delivery was stored.
 
 SET TimeZone = 'UTC';
 

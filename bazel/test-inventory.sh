@@ -47,9 +47,9 @@ packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it s
 packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go
 packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds and starts the release that BASELINE_SHA names, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> BASELINE_SHA=<commit> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestTheStoreCensus
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
-packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job
-packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
-packages/envoy/cmd/dispatch/versions_repack_check_timeouts_test.go the repack source-timeout check runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
+packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
+packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
+packages/envoy/cmd/dispatch/versions_repack_check_timeouts_test.go the repack source-timeout check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
@@ -374,6 +374,12 @@ done < "$scratch/go-missing"
 while IFS= read -r path; do
   inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
+
+# Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
+python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
+while IFS= read -r path; do
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so no target runs it without that tag: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
+done < "$scratch/needs-testhooks-off"
 
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }

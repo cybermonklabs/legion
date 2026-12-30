@@ -78,6 +78,22 @@ func fileAtRefsQuery(count int) string {
 	return query.String()
 }
 
+type fileAtRefsVariables struct {
+	owner, name string
+	candidates  []RefFile
+}
+
+func (v fileAtRefsVariables) MarshalJSON() ([]byte, error) {
+	variables := make(map[string]string, 2+2*len(v.candidates))
+	variables["owner"] = v.owner
+	variables["name"] = v.name
+	for index, candidate := range v.candidates {
+		variables["e"+strconv.Itoa(index)] = candidate.Ref
+		variables["p"+strconv.Itoa(index)] = candidate.Path
+	}
+	return json.Marshal(variables)
+}
+
 type fileAtRefsCandidate struct {
 	OID  string `json:"oid"`
 	File *struct {
@@ -97,11 +113,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 	if len(candidates) == 0 {
 		return FileAtRef{}, fmt.Errorf("%w: no ref and path to read in %s/%s", ErrNoBranch, owner, repo)
 	}
-	variables := map[string]any{"owner": owner, "name": repo}
-	for index, candidate := range candidates {
-		variables["e"+strconv.Itoa(index)] = candidate.Ref
-		variables["p"+strconv.Itoa(index)] = candidate.Path
-	}
+	variables := fileAtRefsVariables{owner: owner, name: repo, candidates: candidates}
 	body, status, _, _, err := c.graphQLAs(ctx, as, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates), GraphQLTargeted)
 	if err != nil {
 		return FileAtRef{}, err
