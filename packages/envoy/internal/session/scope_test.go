@@ -425,7 +425,7 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 	if _, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, held, []string{"INFRA"}); narrows || err != nil {
 		t.Fatalf("control: the narrowing of no entry wrote %t, %v", narrows, err)
 	}
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: "admission-a"}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: "admission-a"}, nil); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	if _, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, held, []string{"INFRA"}); narrows || !errors.Is(err, ErrCredentialReplaced) {
