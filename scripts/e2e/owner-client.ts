@@ -40,7 +40,7 @@ import { DEFAULT_STALL_LIMITS } from "../../packages/pi-shared/src/stall-limits"
 // biome-ignore lint/suspicious/noExplicitAny: the test hands the client untyped JSON, as a model does.
 type Loose = any;
 
-interface Request {
+interface DriverRequest {
   readonly daemon: string;
   readonly claim: Loose;
   readonly call: string;
@@ -53,7 +53,7 @@ if (raw === undefined || raw === "") {
   console.error("owner-client: OWNER_STEPS_CLIENT_REQUEST is unset");
   process.exit(2);
 }
-const request = JSON.parse(raw) as Request;
+const request = JSON.parse(raw) as DriverRequest;
 const pluginDir = resolve(import.meta.dir, "../../packages/pi-legion");
 const claim = request.claim;
 const args = request.args;
@@ -111,10 +111,9 @@ async function reportNews(input: Loose, signal: AbortSignal): Promise<Loose> {
   return answer;
 }
 
-async function hostReminder(host: string): Promise<{
-  readonly waitDeclared: (id: string) => void;
-  readonly news: (deliveryKey?: string) => Promise<void>;
-}> {
+async function hostReminder(
+  host: string
+): Promise<{ readonly waitDeclared: (id: string) => void }> {
   const dir = stateDirectory();
   const readOwed = (input: Loose, signal: AbortSignal) => client.owed(input, { signal });
   const readTask = (input: Loose, signal: AbortSignal) => client.task(input, { signal });
@@ -232,11 +231,6 @@ async function call(): Promise<unknown> {
     }
     case "tool":
       return hostTool(String(args.host), args.input);
-    case "news": {
-      const reminder = await hostReminder(String(args.host));
-      await reminder.news(typeof args.deliveryKey === "string" ? args.deliveryKey : undefined);
-      return null;
-    }
     default:
       throw new Error(`owner-client: no call ${request.call}`);
   }
