@@ -634,7 +634,7 @@ func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
 	hold.On(tree.Child)
 	written := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "testing"})
+		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "in_progress"})
 	})
 	testwait.Receive(t, "the status write to reach its hold, once it has read the child under its locks", hold.reached)
 	created := make(chan *httptest.ResponseRecorder, 1)
