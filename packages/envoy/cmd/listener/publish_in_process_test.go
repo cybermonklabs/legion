@@ -739,13 +739,12 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			for _, msg := range awaitHanded(t, heard, 2) {
 				var exception contracts.Envelope
 				if err := json.Unmarshal(msg.Data, &exception); err != nil {
-					t.Fatalf("decode the exception: %v", err)
+					t.Fatalf("decode the exception on %s: %v", msg.Subject, err)
 				}
-				msgID := msg.Header.Get(natsgo.MsgIdHdr)
-				if want := bus.ForwardMsgID(exception.EventID, lane); msgID != want {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want its own event's, %q", msgID, want)
+				if msgID, want := msg.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(exception, lane); msgID != want {
+					t.Errorf("an exception was published under Nats-Msg-Id %q, want its own, %q", msgID, want)
 				}
-				ids[msgID] = true
+				ids[msg.Header.Get(natsgo.MsgIdHdr)] = true
 			}
 			if len(ids) != 2 {
 				t.Errorf("the two exceptions were published under the ids %v, want one of its own for each", ids)

@@ -99,9 +99,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 		{"an envelope under a key its caller chose, its id its event id", contracts.AgentSubject(contracts.NoProject, "ses_lost_event_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
 			return StoredAck{}, c.PublishWithin(ctx, contracts.Envelope{EventID: "lost-event-id", Topic: subject, Source: "agent", DedupeKey: "caller.event-id"})
 		}, false, false, 1},
-		{"a delivery exception, its id its event id", ExceptionTopicPrefix + contracts.AgentSubject(contracts.NoProject, "ses_lost_exception"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			return StoredAck{}, c.PublishWithin(ctx, contracts.Envelope{EventID: "lost-exception", Topic: subject, Source: "envoy", DedupeKey: "envoy.exception.lost-exception"})
-		}, false, false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

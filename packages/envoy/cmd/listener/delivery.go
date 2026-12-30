@@ -48,6 +48,8 @@ const (
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
+const exceptionTries = 3
+
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
 
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
@@ -416,6 +418,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 		return nil, false
 	}
 	attrs := []slog.Attr{slog.String("topic", item.Topic), slog.String("event_id", item.EventID)}
+	core := client.UsesCoreTransport(exception.Topic)
 	return &listenerReport{
 		kind:      kind,
 		topic:     exception.Topic,
@@ -425,11 +428,17 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 		lostLine:  exceptionPublishFailedLine,
 		lostLevel: slog.LevelError,
 		bytes:     reportBytes(exception, item.Topic, item.EventID, item.DedupeKey, recipientSession),
-		core:      client.UsesCoreTransport(exception.Topic),
+		core:      core,
 		send: func(ctx context.Context) error {
 			ctx, cancel := clock.WithShownTimeout(clk, ctx, bus.PublishBound)
 			defer cancel()
-			if err := client.PublishWithin(ctx, exception); err != nil {
+			var err error
+			if core {
+				err = client.PublishWithin(ctx, exception)
+			} else {
+				err = storeException(ctx, clk, client, exception)
+			}
+			if err != nil {
 				return fmt.Errorf("publish delivery exception: %w", err)
 			}
 			return nil
@@ -441,6 +450,20 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 		},
 		lost: lost,
 	}, true
+}
+
+func storeException(whole context.Context, clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	for try := 1; ; try++ {
+		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
+		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
+			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+		})
+		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
+		cancel()
+		if err == nil || !unanswered || try == exceptionTries || whole.Err() != nil {
+			return err
+		}
+	}
 }
 
 type deliveryOutcome struct {
