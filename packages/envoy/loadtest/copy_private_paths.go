@@ -301,7 +301,7 @@ func (p *copyPathPlan) image(name string, rank int) (string, bool) {
 }
 
 func copyPathCuts(name string, whole bool) []int {
-	var cuts []int
+	cuts := []int{0}
 	for at := range name {
 		if at > 0 {
 			cuts = append(cuts, at)
