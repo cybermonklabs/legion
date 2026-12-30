@@ -683,11 +683,12 @@ func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPri
 func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	r.t.Helper()
 	r.board.place(issue, "todo", parent, false)
+	r.board.sequence(issue, "V", 2)
 	r.mu.Lock()
 	apply := r.apply
 	r.mu.Unlock()
 	_, err := apply(context.Background(), "dispatch", "paced-child-todo-"+issue, intake.DispatchIssue{
-		Key: issue, ResolvedRepo: liveRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		Key: issue, ResolvedRepo: liveRepo, Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true,
 		Title: issue, Parent: parent, Rank: "V",
 	})
 	if err != nil {
