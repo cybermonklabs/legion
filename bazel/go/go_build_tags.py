@@ -155,7 +155,7 @@ def constraint_lines(path: Path) -> list:
         raise SystemExit(f"go_build_tags.py: {path} is no UTF-8 Go source ({broken}), so its "
                          f"build constraint cannot be read; the go command refuses such a file too")
     text = text[1:] if text.startswith("\ufeff") else text
-    for raw in [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]:
+    for raw in text.split("\n"):
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)
