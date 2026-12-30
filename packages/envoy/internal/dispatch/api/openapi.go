@@ -370,11 +370,10 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
-		nullable := p.Field.Tag.Get("nullable")
-		if p.PropertySchema != nil && (nullable == "false" || nullable == "v1" && e.version != core.ApiV1) {
+		openAPIAllowNullEnum(p.PropertySchema)
+		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
-		openAPIAllowNullEnum(p.PropertySchema)
 		return nil
 	}
 	if p.PropertySchema != nil {
@@ -459,6 +458,9 @@ func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.
 	}
 	if e.version == core.ApiV1 && option != "v1" {
 		return nil
+	}
+	if field.Tag.Get("required") == "true" {
+		schema.RemoveType(jsonschema.Null)
 	}
 	schema.Enum = make([]any, len(values))
 	for index, value := range values {
