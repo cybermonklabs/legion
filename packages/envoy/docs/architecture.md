@@ -1109,7 +1109,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
 - `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.
   A process starts relays only within its receive term, and it judges a `binding` move by what it read when it bound.
   Where its bind found another process holding the binding, every relay that gain starts counts, the sessions registered through this process before its bind among them, since `/v1` opens before the bind and the holder relays a registration made through any process of its machine.
-  At a process's first bind, where it found no holder, a relay counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
+  At a process's first bind, where it found no holder, a relay that the gain starts counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
   At a later rebind of the same process whose read found no other holder, none counts.
   Where a lease decides which process receives, a bind also reads the lease record that it replaces (`leaseBetween`).
   The listener takes a record of another process to mean that that process held the binding between, except at a first bind that finds the durable not push-bound, which stays a first bind that found no holder; either way it ends the marks made before it.
@@ -1133,12 +1133,12 @@ The `machine` count is an estimate in two classes of windows:
   The relay loop acts only on a session's newest value when several changes reach it together, so a session that left and came back while its relay here ran on ends no relay and counts no move.
 - A mark rests on the session's previous entry and on reads of holders, not on which process or machine relayed the session.
   The previous entry can name a machine whose listener never started the session's relay: it was unbound, or the session moved back before a relay started there.
-  A holder this process read after the mark was made may never have relayed the session, or may be this process's own subscription (`holder-never-relayed`, below); a holder it never read, or read only before the mark was made, may have relayed it.
+  A holder this process read after the mark was made may never have relayed the session, or may be this process's own subscription (`holder-never-relayed`, below); a holder it never read, or read only before the mark was made or before an unreadable lease record replaced its own, may have relayed it.
 
 The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
-It is wrong in eight windows:
+It is wrong in nine windows:
 
 <!-- binding-move-windows:begin -->
 
@@ -1152,8 +1152,10 @@ It is wrong in eight windows:
 
 - `holder-never-relayed`: it counts a false move for a session whose relay the holder this process's bind found never started, as when this process relayed the session, lost the binding to that holder, and bound again before the holder's gain reached its relay loop, or where the subscription that the bind found was this process's own: one of a bind whose answer was lost with its connection, at the process's first bind or at a later one on a new deliver subject, as after the durable was deleted; or, at a later bind on the same subject, any earlier one that the server still shows, where the lease record before that bind could not be read, or was gone and the last one that this process had read there was no other process's, where this process takes no lease, or where the durable then has another build's settings.
 
-- `rebind-unseen-holder`: it misses a move at a rebind of the same process whose read found no holder, where another process relayed the session after this process's last relay of it, or at all where this process never relayed it: a process that held the binding unseen between this process's loss of the binding and that read, one that relayed the session before this process's first bind, whose gain never started the session's relay, or a holder that this process saw and then lost from its evidence: the bind that saw it did not finish, or this process lost the binding again before that gain started the session's relay.
+- `rebind-unseen-holder`: it misses a move at a rebind of the same process whose read found no holder, where another process relayed the session after this process's last relay of it, or at all where this process never relayed it: a process that held the binding unseen between this process's loss of the binding and that read, one that relayed the session before this process's first bind, whose gain never started the session's relay, or a holder that this process saw and then lost from its evidence: the bind that saw it did not finish, this process lost the binding again before that gain started the session's relay, or a lease record that it could not read replaced the one that named that holder.
   Where a lease decides which process receives, a holder that it never saw needs a lease record that the process never read, as when the bucket that holds it was lost, a process of this build whose NATS grant lacks that bucket, which no lease record names and whose subscription reads as this process's own earlier one, or a subscriber without a lease that bound and left between two of the reads that judge the bind.
+
+- `started-after-gain`: it misses a move where another process of the machine relayed the session and this process's relay of it starts only after the gain's pass, since only a relay that the gain starts is judged by the bind: the session was `unresponsive` when the relay loop listed the sessions, or this process's session cache did not hold it yet.
 
 - `lease-without-binding`: it counts a false move for a session where another process took the lease and never bound, as while its NATS grant refuses it the durable or the durable fails it (`cmd/listener/README.md`, "A holder that cannot use the durable"), and this process, which had relayed the session, took the lease back; the lease record does not tell a process that never bound from one that released its binding.
 
@@ -1630,7 +1632,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 `envoy_session_consumer_restarts_total` counts the restarts of session consumers (`consumerLooks`).
 The listener that relays a session counts one each time it finds that the session's consumer is not the one it last found, whoever made the new one, by whichever call, and whether or not that call got its answer.
 A consumer is known by its creation time.
-A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names its machine, whether or not a relay of the session runs.
+A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names consumer delivery on its machine and the listener is not configured without the grant for session consumers, whether or not a relay of the session runs.
 
 It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
 The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only while no call of this listener on that consumer ended since the list began.
@@ -1713,7 +1715,7 @@ It is wrong in these cases:
 - `two-listeners`: a replacement counts twice where two listeners relay the session at once, also where one of them did not hear that the session had moved, as when it was cut off, and another process of its machine served the registration that brought the session back.
 
 - `same-binding`: a replacement counts twice where the process loses the binding, another process replaces the consumer and counts it, and the first binds again and finds no other holder.
-  With a lease this needs a process that no bind handed to the relay loop had found: one whose lease record it never read, one without a lease that it never saw or whose subscription it took for its own, or one that it saw only in a bind that ended before that.
+  With a lease this needs a process that no bind handed to the relay loop had found: one whose lease record it never read, or read only before a record that it could not read replaced it, one without a lease that it never saw or whose subscription it took for its own, or one that it saw only in a bind that ended before that.
 
 - `first-consumer`: a session's first consumer counts one where the relay looked before that consumer was made, as after a first registration whose create failed once it had been answered.
 

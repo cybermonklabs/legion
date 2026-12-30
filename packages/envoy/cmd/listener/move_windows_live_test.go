@@ -27,6 +27,7 @@ var bindingMoveWindows = []string{
 	"second-unbound-process",
 	"holder-never-relayed",
 	"rebind-unseen-holder",
+	"started-after-gain",
 	"lease-without-binding",
 	"clustered-clock-skew",
 }
