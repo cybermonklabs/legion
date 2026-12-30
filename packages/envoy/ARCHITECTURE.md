@@ -247,6 +247,8 @@ The three share one module, which pins their dependency versions, and one image;
   A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
   At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
 
+- The ask lists, the Inbox and My threads show their rows, and the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) its recorded plans, by the access that chose them (`core.WithSnapshotViewer`, `core.SnapshotViewerOf`, `core.EventLogSelect`), because the caller's access can change after the request first read it.
+
 - A references read loads the nodes at the far ends of its edges in one round trip: `internal/dispatch/refs` queues one statement for each kind of node and sends them as one batch (`nodeRead`).
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
@@ -895,6 +897,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Clean progress, no-Unknown completion, cancellation, database errors and a stall without earlier eligible debt keep their other checkpoint behavior.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.
+
+- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks.
+  The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
+  A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
+  Only a writer that waits for another process stands at a lock in Postgres, and at most eight do, for all locks together.
+  `store.TurnLimits` can refuse a request that has committed nothing, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
+  While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
+  A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
+  No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
+  Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
+  A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
+  A write that publishes to an open document keeps its turn until the publish is over (`store.HoldTurn`).
+  `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.

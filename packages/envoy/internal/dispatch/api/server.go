@@ -970,7 +970,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }

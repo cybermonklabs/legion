@@ -372,7 +372,7 @@ func requireV2ApprovalRefusal(
 	}
 }
 
-func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsNoVersion(t *testing.T) {
+func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsItRemoved(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	first, second := rig.backends(t)
@@ -402,7 +402,9 @@ func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsNoVersion(t *testing.
 				if answers[0].Code != http.StatusNoContent {
 					t.Fatalf("the removal: status=%d body=%s, want 204", answers[0].Code, answers[0].Body.String())
 				}
-				requireAgreementRefusal(t, write.name, answers[1], http.StatusConflict, "NO_VERSION")
+				requireAgreementRefusal(t, write.name, answers[1], http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+				after := write.caller.Send(t, rig.handler, http.MethodPost, at+"/"+write.route, write.body)
+				requireAgreementRefusal(t, write.name+" sent after the removal", after, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 				if asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
 					t.Errorf("the refusal leaves the asks %s, want none", apitest.AsJSON(t, asks))
 				}

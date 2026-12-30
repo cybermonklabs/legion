@@ -10,6 +10,8 @@ REQUEST_ROLE_TESTS = [
     "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
     "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
     "TestAWorkersRequestPoolHoldsRowSecurity",
+    "TestAWriterOnTheRequestPoolKeepsItsViewerAndWaitsInTheServersOrder",
+    "TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",
