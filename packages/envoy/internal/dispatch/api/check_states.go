@@ -470,10 +470,8 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if !computed.ciOnly {
-			if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
-				return false, err
-			}
+		if err := c.settleWholeReads(ctx, computed.wholeReads, !computed.ciOnly); err != nil {
+			return false, err
 		}
 		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, marks, failures, computed)
@@ -961,11 +959,13 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+func (c *checkStatesSettler) settleWholeReads(ctx context.Context, wholeReads []checkStateWholeReads, requestMissing bool) error {
 	var asks []delivery.CIWholeRead
-	for _, subject := range wholeReads {
-		for _, row := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+	if requestMissing {
+		for _, subject := range wholeReads {
+			for _, row := range subject.reads.ask {
+				asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+			}
 		}
 	}
 	if len(asks) > 0 {

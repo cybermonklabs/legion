@@ -2505,6 +2505,79 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRunsInLegacyMode(t *testing.T) {
 	}
 }
 
+func TestAStoredCIRefreshClearsAnAnsweredWholeRead(t *testing.T) {
+	t.Parallel()
+	const number = 70
+	const head = apitest.EachHeadH1
+	for _, name := range []string{"ordinary mark", "CI-only mark"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+			standIn, client := newReconcileStandIn(t)
+			reconciler := rig.Reconciler(t, client, nil)
+			reconciler.Pass(t.Context())
+			before := standIn.RequestCount()
+			t.Logf("the App probe before the head was added sent %d GitHub requests", before)
+			owner, repo := apitest.CiSettlementOwner, apitest.CiSettlementName
+			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, number, head, "open", rig.Issue)
+			rig.ageHead(t, number)
+			rig.Exec(t, `update pull_request_heads set ci_read_sha = head_sha, ci_read_version = ci_head_version
+				where repo = $1 and number = $2`, apitest.CiJobRepository, number)
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			asked := func() bool {
+				t.Helper()
+				var pending bool
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select ci_read_whole_sha is not distinct from head_sha
+					from pull_request_heads where repo = $1 and number = $2`, apitest.CiJobRepository, number).Scan(&pending); err != nil {
+					t.Fatal(err)
+				}
+				return pending
+			}
+			rig.Listener.ActionsRun(owner, repo, number, head, apitest.CheckStatesJob, 901, 901,
+				"completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
+			if err := cievents.MarkOpenHeadsCIStateOwed(t.Context(), rig.Database.Pool); err != nil {
+				t.Fatal(err)
+			}
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			if asked() {
+				t.Fatal("a CI-only settle requested a whole read of the incomplete listener record")
+			}
+			rig.Owe(t, rig.Issue)
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			if !asked() {
+				t.Fatal("the incomplete listener record did not lead the ordinary settle to ask for a whole read")
+			}
+			rig.Listener.Unmarked(owner, repo, number, head, apitest.CheckStatesJob, 901, "completed", "success")
+			if held := rig.Listener.State(owner, repo, number, head); !held.RunsWhole || !held.HoldsEverySuite() {
+				t.Fatalf("the listener's record is %+v, want a whole record answering the pending request", held)
+			}
+
+			mark := cievents.MarkOpenHeadsOwed
+			if name == "CI-only mark" {
+				mark = cievents.MarkOpenHeadsCIStateOwed
+			}
+			if err := mark(t.Context(), rig.Database.Pool); err != nil {
+				t.Fatal(err)
+			}
+			if due := dueMarksHeld(t, rig.Database, rig.Issue); due != 1 {
+				t.Fatalf("the gap wake left %d due marks, want only its own", due)
+			}
+			testserver.SettleOwed(t, rig.CheckStatesRig)
+			pending := asked()
+			if sent := standIn.RequestCount(); sent != before {
+				t.Fatalf("test setup sent %d GitHub requests after the App probe", sent-before)
+			}
+			standIn.Set(head, checkRunAnswer(head, apitest.CheckStatesJob, 901, "completed", "success"))
+			reconciler.Pass(t.Context())
+			sent := standIn.RequestCount() - before
+			t.Logf("after the %s settled, pending whole read = %t, reconcile sent %d GitHub requests", name, pending, sent)
+			if pending || sent != 0 {
+				t.Fatal("want no pending whole read and zero GitHub requests")
+			}
+		})
+	}
+}
+
 type reconcileStandIn struct {
 	mu       sync.Mutex
 	runs     map[string][]map[string]any
