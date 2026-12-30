@@ -163,8 +163,9 @@ function tabStopsIn(root: HTMLElement, backwards: boolean): HTMLElement[] {
 
 function stopsAbove(modal: HTMLElement, backwards: boolean): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(ABOVE_MODAL)]
-    .filter((part) => !modal.contains(part) && part.closest(PANEL) === null)
-    .flatMap((part) => tabStopsIn(part, backwards));
+    .filter((part) => !modal.contains(part))
+    .flatMap((part) => tabStopsIn(part, backwards))
+    .filter((stop) => stop.closest(PANEL) === null);
 }
 
 function stopsBefore(control: HTMLElement, stops: readonly HTMLElement[]): number {

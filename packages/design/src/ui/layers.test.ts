@@ -105,6 +105,20 @@ test("Tab goes on from a control that is out of the Tab order to the stop beside
   expect(from("cancel", true)).toEqual([true, "retry"]);
 });
 
+test("a popup opened from a dialog keeps its own Tab, and a notice beside it stays in the ring", () => {
+  document.body.innerHTML = `<div id="modal"><button id="view">View</button></div>
+    <div class="z-(--layer-popup-in-modal)"><div data-anchored-panel><button id="choice">Newest</button></div></div>
+    <div class="z-(--layer-notice)"><button id="retry">Retry</button></div>`;
+  const modal = open("modal");
+  byId("choice").focus();
+  for (const backwards of [false, true]) {
+    expect(moveAcrossModal(modal, byId("choice"), backwards)).toBe(false);
+    expect(document.activeElement?.id).toBe("choice");
+  }
+  expect(moveAcrossModal(modal, byId("view"), false)).toBe(true);
+  expect(document.activeElement?.id).toBe("retry");
+});
+
 const OUT_OF_REACH = {
   "not visible": 'style="visibility: hidden"',
   "out of the Tab order": 'tabindex="-1"',
