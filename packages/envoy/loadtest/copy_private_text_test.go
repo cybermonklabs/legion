@@ -19,12 +19,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -47,10 +50,10 @@ type copyDecisionsView struct {
 	} `json:"decisions"`
 }
 
-func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries, decisions []string) {
+func readCopyDecisions(t *testing.T, handler http.Handler, reader, key string) (entries, decisions []string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/decisions", nil)
-	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set("X-Dispatch-User", reader)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -76,6 +79,17 @@ func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries,
 	slices.Sort(entries)
 	slices.Sort(decisions)
 	return entries, decisions
+}
+
+// copiedWriter answers the login that the copy holds for the person who wrote an issue: a person whom no
+// public row names has a made-up one there.
+func copiedWriter(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	var login string
+	if err := database.Pool.QueryRow(t.Context(), `select actor->>'id' from events where issue_key = $1 and actor->>'kind' = 'user' order by seq limit 1`, issue).Scan(&login); err != nil {
+		t.Fatalf("read who wrote %s: %v", issue, err)
+	}
+	return login
 }
 
 // TestAPrivateProjectsDecisionsReadTheSameFromTheCopy writes, through the server, a private
@@ -119,7 +133,7 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 
 	var entriesBefore, decisionsBefore []string
 	t.Run("read the source", func(t *testing.T) {
-		entriesBefore, decisionsBefore = readCopyDecisions(t, newCopyTestServer(t, database), "PRIVD-1")
+		entriesBefore, decisionsBefore = readCopyDecisions(t, newCopyTestServer(t, database), "alice", "PRIVD-1")
 	})
 	wantEntries := []string{"d1 high false", "d2 none true", "d3 low false"}
 	wantDecisions := []string{"d1 true false", "d2 false true", "d3 false false"}
@@ -155,7 +169,7 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	t.Run("read the copy", func(t *testing.T) {
 		handler := newCopyTestServer(t, database)
 		for _, key := range []string{rec.PrivateProjects[0] + "-1", rec.PrivateProjects[0] + "-2"} {
-			entries, decisions := readCopyDecisions(t, handler, key)
+			entries, decisions := readCopyDecisions(t, handler, copiedWriter(t, database, key), key)
 			if !slices.Equal(valuesOf(entries), valuesOf(wantEntries)) || !slices.Equal(valuesOf(decisions), valuesOf(wantDecisions)) || !slices.Equal(blocks(entries), blocks(decisions)) {
 				t.Errorf("the copy's decisions read of %s answers entries %v and decisions %v, want the source's %v and %v under one block each", key, entries, decisions, wantEntries, wantDecisions)
 			}
@@ -602,6 +616,180 @@ func TestPrivateOwnerPlanDeclarationsKeepWorkflowConsumerJoins(t *testing.T) {
 			t.Errorf("%s's owner plan keeps private prose", key)
 		}
 	}
+}
+
+// TestAPrivateNodesJSONValuesKeepTheirForm writes a private plan twice, the second time as an edit of
+// its text, and two private asks, one answered and one resolved. The scrub replaces the texts in each
+// value that is JSON and keeps its fields, numbers, literals and lists, so the server still reads the
+// plan's versions and the asks. One private word stands only in the plan's older value, behind an escape.
+func TestAPrivateNodesJSONValuesKeepTheirForm(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const project, issue = "JVAL", "JVAL-1"
+	const planID, documentID = "34671590-1234-4234-8234-123456789abc", "44671590-1234-4234-8234-123456789abc"
+	var answered, resolved string
+	t.Run("write", func(t *testing.T) {
+		writeSmallCopySource(t, database, project, 1)
+		handler := newCopyTestServer(t, database)
+		for question, id := range map[string]*string{"Quokka lane?": &answered, "Quokka gate?": &resolved} {
+			var ask struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(copyTestPost(t, handler, "/api/v1/issues/"+issue+"/asks",
+				`{"question":"`+question+`","urgency":"low","options":[{"label":"Quokka & first","description":"Go on"}]}`), &ask); err != nil {
+				t.Fatal(err)
+			}
+			*id = ask.ID
+		}
+		copyTestPost(t, handler, "/api/v1/asks/"+answered+"/answer", `{"expected_edited_at":null,"selected":["Quokka & first"]}`)
+		copyTestPost(t, handler, "/api/v1/asks/"+resolved+"/resolve", `{"kind":"resolved","reason":"Quokka gate.\nQuokka lane."}`)
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	at := time.Now().UTC().Add(-time.Minute)
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + project, Proven: true}
+	write := workflowstore.PlanWrite{
+		ID: planID, Issue: issue, Project: new(project), Source: new("owner"), Generation: new(int64(1)),
+		Document: workflowstore.PlanDocument{ArtifactID: documentID, Version: 1},
+		Tasks: []workflowstore.PlanTask{
+			{ID: "build", Role: "implementer", Agent: "main&wrenfold", Merges: new(false), Repository: "example/repo", PullRequest: 7, Text: "Quokka build.\nQuokka <second> line."},
+			{ID: "check", Role: "tester", Needs: new([]string{"build"}), RolePrompt: new("Quokka prompt.\nQuokka end.")},
+		},
+	}
+	if _, _, err := workflowstore.PutPlan(ctx, tx, write, actor, at); err != nil {
+		t.Fatal(err)
+	}
+	write.Document.Version, write.TextEditBaseVersion = 2, new(1)
+	write.Tasks = slices.Clone(write.Tasks)
+	write.Tasks[0].Agent = ""
+	if _, _, err := workflowstore.PutPlan(ctx, tx, write, actor, at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, project); err != nil {
+		t.Fatal(err)
+	}
+	documents := func() map[string]string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select kind || ' ' || seq, to_id from workflow_tuples where to_kind = 'value' and from_id = any($1::text[])
+			union all
+			select kind || ' ' || seq, to_id from graph_tuples where to_kind = 'value' and from_id = any($1::text[])`,
+			[]string{planID, answered, resolved})
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var name, value string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &value}, func() error {
+			held[name] = value
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	written := documents()
+	counts := map[string]int{}
+	for name, value := range written {
+		if copyJSONForm(value) == "" {
+			delete(written, name)
+			continue
+		}
+		kind, _, _ := strings.Cut(name, " ")
+		counts[kind]++
+	}
+	for kind, want := range map[string]int{"tasks": 2, "text_edit_receipt": 1, "selected": 1, "resolution": 1} {
+		if counts[kind] != want {
+			t.Fatalf("the source holds %d %s values that are JSON, want %d", counts[kind], kind, want)
+		}
+	}
+
+	_, ids, err := scrubPrivateData(ctx, database, nil, 11, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scrubbed := documents()
+	for name, value := range written {
+		got := scrubbed[name]
+		if want := copyJSONForm(value); copyJSONForm(got) != want {
+			t.Errorf("the scrub made the %s value\n%s\nof\n%s\nwant the form %s", name, got, value, want)
+		}
+		if held := strings.ToLower(got); strings.Contains(held, "quokka") || strings.Contains(held, "wrenfold") {
+			t.Errorf("the %s value keeps a private word: %s", name, got)
+		}
+	}
+
+	key := ids.key(project) + "-1"
+	plans, err := workflowstore.IssuesPlans(ctx, database.Pool, []string{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := plans[key].Versions; len(held) != 2 || len(held[1].Plan.Tasks) != 2 || held[1].Plan.Tasks[0].PullRequest != 7 {
+		t.Errorf("the copy reads the plan's versions as %+v, want 2 of 2 tasks, with pull request 7", held)
+	}
+	var owner string
+	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = $1`, ids.key(project)).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	handler := newCopyTestServer(t, database)
+	type askRead struct {
+		Ask struct {
+			State  string `json:"state"`
+			Answer struct {
+				Selected []string `json:"selected"`
+			} `json:"answer"`
+			Resolution struct {
+				Kind string `json:"kind"`
+			} `json:"resolution"`
+		} `json:"ask"`
+	}
+	var answer, resolution askRead
+	copyProtocolRead(t, handler, "/api/v1/asks/"+answered, owner, &answer)
+	if answer.Ask.State != "answered" || len(answer.Ask.Answer.Selected) != 1 {
+		t.Errorf("the copy reads the answered ask as %+v, want one option selected", answer.Ask)
+	}
+	copyProtocolRead(t, handler, "/api/v1/asks/"+resolved, owner, &resolution)
+	if resolution.Ask.State != "resolved" || resolution.Ask.Resolution.Kind != "resolved" {
+		t.Errorf("the copy reads the resolved ask as %+v, want its resolution", resolution.Ask)
+	}
+}
+
+// copyJSONForm answers the JSON document value with "text" for each string, or "" where value is none.
+func copyJSONForm(value string) string {
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.UseNumber()
+	var document any
+	if !strings.HasPrefix(value, "{") && !strings.HasPrefix(value, "[") || !json.Valid([]byte(value)) || decoder.Decode(&document) != nil {
+		return ""
+	}
+	var form func(any) any
+	form = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return "text"
+		case []any:
+			for i := range v {
+				v[i] = form(v[i])
+			}
+		case map[string]any:
+			for name := range v {
+				v[name] = form(v[name])
+			}
+		}
+		return v
+	}
+	out, _ := json.Marshal(form(document))
+	return string(out)
 }
 
 func TestPrivateMarkdownKeepsParsedNestedAndLegacyContainers(t *testing.T) {

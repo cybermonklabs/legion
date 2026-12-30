@@ -30,3 +30,5 @@ func TestMain(m *testing.M) {
 		return storetest.MainEager(m, eagerTemplates...)
 	}))
 }
+
+func TestPhasesAreShown(t *testing.T) { t.Error("this case fails so that the phases are shown") }
