@@ -165,6 +165,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
+		process.awaitLoggedLine(t, process.listeningWant())
 		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
 			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
 		}

@@ -119,7 +119,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 				t.Fatal(err)
 			}
 			var revision int64
-			if err := db.Pool.QueryRow(ctx, `select `+IssueRankRevisionOf("'MIG-1'")).Scan(&revision); err != nil || revision != 0 {
+			if err := db.Pool.QueryRow(ctx, `select `+StoredIssueRankRevision("'MIG-1'")).Scan(&revision); err != nil || revision != 0 {
 				t.Fatalf("pre-trigger old writer left revision %d, want 0: %v", revision, err)
 			}
 		}
@@ -128,7 +128,7 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	var revision int64
-	if err := db.Pool.QueryRow(ctx, `select `+IssueRankRevisionOf("'MIG-1'")).Scan(&revision); err != nil || revision != 1 {
+	if err := db.Pool.QueryRow(ctx, `select `+StoredIssueRankRevision("'MIG-1'")).Scan(&revision); err != nil || revision != 1 {
 		t.Fatalf("old writer left revision %d, want 1: %v", revision, err)
 	}
 	t.Logf("an old writer after trigger installation advanced the issue revision to %d", revision)
