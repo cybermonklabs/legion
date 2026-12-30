@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,11 @@ import (
 const (
 	laterMigrationsStart        = startingStateVersion
 	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
+
+	// The later migrations are sent again in three tests, each of which starts at one of these versions
+	// or at laterMigrationsStart and ends before the next. The last one has no end.
+	runAgainFromDerivedViews = 20261229030000
+	runAgainFromCITimeouts   = repositoryCITimeoutsVersion
 )
 
 func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
@@ -111,21 +117,25 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	requireParsedFieldsHiddenFromTheReader(t, store)
 }
 
-// TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
-// statement of its file, so after a statement that failed it sends the whole file again. The store
-// holds no row: a second send can repair what the first did wrong to rows, so
-// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
-func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
+// runMigrationsAgain sends each migration whose version is at least from and less than before a second
+// time, over what the file made: the runner records a version after the last statement of its file, so
+// after a statement that failed it sends the whole file again. The store holds no row: a second send can
+// repair what the first did wrong to rows, so TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which
+// reads them, sends each file once.
+func runMigrationsAgain(t *testing.T, from, before int) {
+	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
+	sent := 0
 	for _, migration := range migrations {
-		if migration.Version < laterMigrationsStart {
+		if migration.Version < from || migration.Version >= before {
 			continue
 		}
+		sent++
 		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
@@ -140,4 +150,19 @@ func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 			}
 		}
 	}
+	if sent == 0 {
+		t.Errorf("no migration from %d to before %d ran again", from, before)
+	}
+}
+
+func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
+	runMigrationsAgain(t, laterMigrationsStart, runAgainFromDerivedViews)
+}
+
+func TestEachMigrationFromTheDerivedViewsRunsAgainOverWhatItMade(t *testing.T) {
+	runMigrationsAgain(t, runAgainFromDerivedViews, runAgainFromCITimeouts)
+}
+
+func TestEachMigrationFromTheCITimeoutsRunsAgainOverWhatItMade(t *testing.T) {
+	runMigrationsAgain(t, runAgainFromCITimeouts, math.MaxInt)
 }

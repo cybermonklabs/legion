@@ -177,11 +177,12 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 	}
 }
 
+const publicRepositoryDay = "repository = 'pub/repo', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00'"
+
 // Each public view of a repository's CI, but the two that the test above reads, returns its source's rows
-// for a public repository, equal in each column.
+// for a public repository, equal in each column. The test below reads the views of its waits.
 func TestAPublicViewOfARepositorysCIReturnsItsSourcesRows(t *testing.T) {
 	store := derivedViewsStore(t)
-	const day = "repository = 'pub/repo', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00'"
 	for _, view := range []string{
 		"repository_ci_runs",
 		"repository_ci_jobs",
@@ -194,14 +195,18 @@ func TestAPublicViewOfARepositorysCIReturnsItsSourcesRows(t *testing.T) {
 		"repository_ci_rework_summary",
 		"repository_ci_runner_minutes",
 	} {
-		comparePublicRows(t, store, view, "("+day+")", "*", "1")
+		comparePublicRows(t, store, view, "("+publicRepositoryDay+")", "*", "1")
 	}
+}
+
+func TestAPublicViewOfARepositorysCIWaitsReturnsItsSourcesRows(t *testing.T) {
+	store := derivedViewsStore(t)
 	for _, view := range []string{
 		"repository_ci_wait_summary",
 		"repository_ci_wait_part_ranks",
 		"repository_ci_wait_parts",
 		"repository_ci_waits",
 	} {
-		comparePublicRows(t, store, view, "("+day+", required = ['job'])", "*", "1")
+		comparePublicRows(t, store, view, "("+publicRepositoryDay+", required = ['job'])", "*", "1")
 	}
 }

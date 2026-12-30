@@ -1,0 +1,37 @@
+kind: Fixed
+body: |-
+  The event store's repository CI views say how each job ended, keep a job whose run has no row, and
+  count a run with no job. Migration `20261229231500_repository_ci_timeouts_and_missing_runs` makes
+  `events.repository_ci_jobs`, `_job_times`, `_waits`, `_wait_summary`, `_wait_parts`,
+  `_wait_part_ranks`, `_double_runs`, `_rework`, `_rework_summary`, `_ceilings` and `_completeness`
+  again, and the `_public` views whose columns changed. A job that GitHub ended `timed_out` reads
+  timed out with no record of its workflow, and is a `timed-out job` of the rework, never a
+  cancelled one; its minutes leave the `cancelled run` of its attempt. A job that got a runner and
+  ended cancelled is no longer judged by a fixed 360 minutes: `timeout_reading` says `not read`,
+  `timed_out` is null, and `timeout_not_read` counts it apart, until the store holds the workflow
+  file at its run's head. A job whose own delivery names the repository is kept with its run's
+  columns null (`run_held` 0) while its run has no row, and `_runner_minutes` holds its minutes; a
+  job whose delivery names no repository is in none of these views, and `withheld_jobs` of
+  `_completeness` counts it. `events.ci_jobs_public` and `events.ci_job_steps_public` hold no such
+  job either, so `events.bus_freshness` no longer counts it. A run whose workflow file posted a
+  required check in the 7 days before counts in its head's `runs` from the start: before the check's
+  own job is queued, where it was cancelled before then, and where it holds no job, which
+  `jobless_runs` counts. So a head whose check is still to come reads `open`. A wait ends with the
+  last job of a run that holds a required check, so a run cancelled before its check never ends one.
+  A head reads `not measured` in `state` with a null wait where a completed run lacks a required
+  check that its workflow file posted in those days, one of several included. The wait is measured
+  from that run where the same check of the same file ran on the head in another run, and either the
+  run was cancelled, or the other run was made later and its check ended no earlier than the run
+  completed, as where a draft is marked ready at the same commit. A check of another workflow file or
+  name does not stand for it. `checks` gives a reading for each required check's name. `is_open` is 1
+  only while a run or job has not completed, and a kind with no measured wait reads `not measured` in
+  `_wait_summary` where it read `measured`.
+
+  Column types that change, in each view and its `_public` form: in `events.repository_ci_jobs`,
+  `workflow`, `path`, `event`, `kind`, `pull_request`, `run_status` and `edit_triggered` become
+  nullable, and `event` and `run_status` are no longer `LowCardinality`; in
+  `events.repository_ci_rework`, `workflow`, `path` and `pull_request` become nullable; in
+  `events.repository_ci_rework_summary`, `timed_out` becomes `UInt64` from `Nullable(UInt64)`.
+time: 2026-12-29T23:15:00.000000000Z
+custom:
+    Issue: INFRA-979

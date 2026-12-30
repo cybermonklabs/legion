@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -14,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const repositoryCIVersion = 20261222110830
+const (
+	repositoryCIVersion         = 20261222110830
+	repositoryCITimeoutsVersion = 20261229231500
+)
 
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
@@ -146,7 +153,7 @@ func repositoryCIViewStatement(t *testing.T, migration, view string) string {
 
 func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
 	t.Helper()
-	original := repositoryCIViewStatement(t, fmt.Sprintf("%d_repository_ci.up.sql", repositoryCIVersion), view)
+	original := repositoryCIViewStatement(t, newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n"), view)
 	if !strings.Contains(original, old) {
 		t.Fatalf("control: events.%s's statement does not hold %q", view, old)
 	}
@@ -253,8 +260,8 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 
-	waits := "SELECT kind, substring(head_sha, 1, 4), pull_request, ifNull(toString(wait_seconds), 'open'), is_open, runs FROM events.repository_ci_waits(" + repositoryCIRequired + ") ORDER BY first_run_at"
-	if got, want := query(waits), "pull_request\taaaa\t7\t1560\t0\t2\nmerge_group\tbbbb\t7\t1260\t0\t1\npull_request\tdddd\t8\topen\t1\t1\npull_request\teeee\t9\t300\t0\t1\npull_request\tffff\t10\t3000\t0\t2"; got != want {
+	waits := "SELECT kind, substring(head_sha, 1, 4), pull_request, ifNull(toString(wait_seconds), state), is_open, runs FROM events.repository_ci_waits(" + repositoryCIRequired + ") ORDER BY first_run_at"
+	if got, want := query(waits), "pull_request\taaaa\t7\t1560\t0\t2\nmerge_group\tbbbb\t7\t1260\t0\t1\npull_request\tdddd\t8\topen\t1\t1\npull_request\teeee\t9\t300\t0\t1\npull_request\tffff\t10\t3000\t0\t2\npull_request\t1111\t12\tnot measured\t0\t1"; got != want {
 		t.Errorf("events.repository_ci_waits:\n%s\nwant:\n%s", got, want)
 	}
 	summary := "SELECT kind, state, waits, open, median_seconds, p90_seconds, max_seconds, reaches_bar FROM events.repository_ci_wait_summary(" + repositoryCIRequired + ") ORDER BY kind"
@@ -324,7 +331,6 @@ func TestRepositoryCIReads(t *testing.T) {
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
 		storeCase{"TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow", repositoryCIHeads},
-		storeCase{"TestRepositoryCIPricesListCountsCeilingsAndCompleteness", repositoryCIPrices},
 		storeCase{"TestTheRequestOfARunOutlivesItsCompletedDelivery", repositoryCIRunRequest},
 	)
 }
@@ -358,15 +364,17 @@ func repositoryCIHeads(t *testing.T, store *telemetrytest.Store) {
 	} else {
 		t.Log("control: with the delivery received last deciding the trigger, head 5555's push run reads edit-triggered and the head drops out")
 	}
-	replaceRepositoryCIView(t, store, "repository_ci_heads", "SELECT min(created_at) FROM events.ci_runs", "SELECT max(created_at) FROM events.ci_runs")
-	if got, want := query(fmt.Sprintf(later, "2026-12-12 00:00:00", "2026-12-13 00:00:00")), "2026-12-12 09:00:01.000\t599\t1"; got != want {
+	replaceRepositoryCIView(t, store, "repository_ci_heads", "SELECT (min(created_at), max(created_at)) FROM events.ci_runs", "SELECT (max(created_at), max(created_at)) FROM events.ci_runs")
+	if got, want := query(fmt.Sprintf(later, "2026-12-12 00:00:00", "2026-12-13 00:00:00")), "2026-12-12 09:00:01.000\t\\N\t1"; got != want {
 		t.Errorf("control: with a head's history read from its latest run, the query of 2026-12-12 reads %q, want %q", got, want)
 	} else {
-		t.Log("control: with a head's history read from its latest run, the query of 2026-12-12 takes head 6666 with a start that day and a wait of 599 s")
+		t.Log("control: with a head's history read from its latest run, the query of 2026-12-12 takes head 6666 with a start that day, and its first run as one with no row")
 	}
 }
 
-func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
+func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	const later12 = "repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
@@ -378,7 +386,7 @@ func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 		{"prices", "SELECT runner_kind, price_class, jobs, runner_minutes, dollars_per_minute, dollars FROM events.repository_ci_runner_minutes(" + repositoryCIDay + ") ORDER BY runner_kind, price_class",
 			"GitHub-hosted larger\tlinux-16core\t1\t60\t0.042\t2.52\nGitHub-hosted standard\tlinux-2core\t10\t85\t0.006\t0.51\nnot collected\tlinux-2core\t1\t5\t0.006\t0.03\nself-hosted\tlinux-4core\t3\t377\t0.012\t4.524"},
 		{"unpriced", "SELECT runner_kind, price_class, runner_minutes, ifNull(toString(dollars), 'null') FROM events.repository_ci_runner_minutes(repository = 'acme/later', since = '2026-12-06 00:00:00', until = '2026-12-13 00:00:00') ORDER BY price_class",
-			"GitHub-hosted standard\tlinux-2core\t15\t0.09\nself-hosted\tunpriced:linux-ci-lane\t10\tnull"},
+			"GitHub-hosted standard\tlinux-2core\t16\t0.096\nself-hosted\tunpriced:linux-ci-lane\t10\tnull"},
 		{"R5", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + repositoryCIDay + ") ORDER BY figure",
 			"double run over 10 minutes\t2\t6\njob on a push to the default branch\t3\t361\nrun a label started\t0\t0\nrun by hand of a pull-request workflow\t0\t0"},
 		{"R5 of acme/later", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + later12 + ") ORDER BY figure",
@@ -392,7 +400,7 @@ func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
 		}
 	}
-	replaceRepositoryCIView(t, store, "repository_ci_ceilings", "WHERE ran = 1 AND conclusion != 'cancelled'", "WHERE ran = 1")
+	replaceRepositoryCIView(t, store, "repository_ci_ceilings", "WHERE ran = 1 AND conclusion NOT IN ('cancelled', 'timed_out')", "WHERE ran = 1")
 	apply := "SELECT longest_seconds, r7_ceiling_minutes FROM events.repository_ci_ceilings(" + repositoryCIDay + ") WHERE name = 'apply'"
 	if got := query(apply); got != "21600\t360" {
 		t.Errorf("control: with cancelled jobs among the ended runs, the apply job reads %q, want 21600 s and 360 minutes", got)
@@ -443,17 +451,17 @@ func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 			"7\t2026-12-10 11:40:00.000\t2026-12-10 12:21:02.000\t2161.5\t2\t1\n9\t2026-12-10 14:30:00.000\t2026-12-10 14:40:01.000\t600\t1\t0"},
 		{"queue removals", "SELECT pull_request, removed_at, reason, merged_later FROM events.repository_ci_queue_removals(" + repositoryCIDay + ") ORDER BY removed_at",
 			"7\t2026-12-10 11:50:00.000\tCI_FAILURE\t1\n8\t2026-12-10 13:30:00.000\tMANUAL\t0"},
-		{"rework", "SELECT item, run_id, run_attempt, job_id, name, jobs, runner_minutes, timed_out, over_ten FROM events.repository_ci_rework(" + repositoryCIDay + ") ORDER BY item, run_id, job_id",
-			"cancelled job\t700\t1\t7001\tapply\t1\t360\t1\t0\ncancelled job\t700\t1\t7002\tnotify\t1\t1\t0\t0\ncancelled run\t600\t1\t0\t\t0\t0\t0\t0\ncancelled run\t700\t1\t0\t\t3\t361\t0\t0\n" +
+		{"rework", "SELECT item, run_id, run_attempt, job_id, name, jobs, runner_minutes, ifNull(toString(timed_out), 'null'), over_ten FROM events.repository_ci_rework(" + repositoryCIDay + ") ORDER BY item, run_id, job_id",
+			"cancelled job\t700\t1\t7001\tapply\t1\t360\tnull\t0\ncancelled job\t700\t1\t7002\tnotify\t1\t1\tnull\t0\ncancelled run\t600\t1\t0\t\t0\t0\t0\t0\ncancelled run\t700\t1\t0\t\t3\t361\t0\t0\n" +
 				"double run\t200\t1\t2001\tbuild\t1\t20\t0\t0\ndouble run\t200\t1\t2002\tci-ok\t1\t1\t0\t1\ndouble run\t200\t1\t2003\ttest\t1\t5\t0\t1\nre-run\t100\t2\t0\t\t1\t5\t0\t0"},
-		{"rework summary", "SELECT item, items, runner_minutes, jobless, timed_out, over_ten FROM events.repository_ci_rework_summary(" + repositoryCIDay + ") ORDER BY item",
-			"cancelled job\t2\t361\t0\t1\t0\ncancelled run\t2\t361\t1\t0\t0\ndouble run\t3\t26\t0\t0\t2\nre-run\t1\t5\t0\t0\t0"},
+		{"rework summary", "SELECT item, items, runner_minutes, jobless, timed_out, timeout_not_read, over_ten FROM events.repository_ci_rework_summary(" + repositoryCIDay + ") ORDER BY item",
+			"cancelled job\t2\t361\t0\t0\t2\t0\ncancelled run\t2\t361\t1\t0\t0\t0\ndouble run\t3\t26\t0\t0\t0\t2\nre-run\t1\t5\t0\t0\t0\t0"},
 		{"runner minutes", "SELECT runner_kind, jobs, runner_minutes FROM events.repository_ci_runner_minutes(" + repositoryCIDay + ") ORDER BY runner_kind",
 			"GitHub-hosted larger\t1\t60\nGitHub-hosted standard\t10\t85\nnot collected\t1\t5\nself-hosted\t3\t377"},
 		{"merges", "SELECT default_branch, merged, merged_into_default, runs, runs_per_merged FROM events.repository_ci_merges(" + repositoryCIDay + ")",
 			"main\t3\t2\t11\t5.5"},
 		{"job times", "SELECT path, name, kind, jobs, median_seconds, p90_seconds, max_seconds, reaches_bar FROM events.repository_ci_job_times(" + repositoryCIDay + ") WHERE name IN ('build', 'apply', 'notify') ORDER BY path, name, kind",
-			".github/workflows/ci.yml\tbuild\tmerge_group\t1\t1200\t1200\t1200\t0\n.github/workflows/ci.yml\tbuild\tpull_request\t2\t300\t600\t600\t0\n.github/workflows/deploy.yml\tapply\tpush\t1\t21600\t21600\t21600\t1"},
+			".github/workflows/ci.yml\tbuild\tmerge_group\t1\t1200\t1200\t1200\t0\n.github/workflows/ci.yml\tbuild\tpull_request\t2\t300\t600\t600\t0"},
 	} {
 		if got := query(check.sql); got != check.want {
 			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
@@ -500,7 +508,7 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 			"(SELECT count() FROM events.repository_ci_queue_times%[1]s(%[3]s)), (SELECT count() FROM events.repository_ci_runner_minutes%[1]s(%[3]s)), "+
 			"(SELECT count() FROM events.ci_job_steps%[1]s WHERE repository = 'acme/widgets')", suffix, repositoryCIRequired, repositoryCIDay))
 	}
-	const all = "5\t11\t2\t4\t5"
+	const all = "6\t11\t2\t4\t5"
 	snapshot := func(visibilities ...telemetry.Visibility) {
 		t.Helper()
 		store.AwaitLaterVisibilityWrite(t)
@@ -572,4 +580,825 @@ func repositoryCIRunRequest(t *testing.T, store *telemetrytest.Store) {
 	} else {
 		t.Log("control: events.ci_runs after the merge holds the completed row alone, updated at 09:07:00, with no request time")
 	}
+}
+
+// ciRun and ciJob are a run attempt and a job as GitHub's deliveries give them. A time is a day of
+// December 2026 and a clock time, "10 10:00:00".
+type ciRun struct {
+	id, attempt                                    int
+	name, event, branch, head, created, conclusion string
+	pullRequest                                    int
+	ended                                          string
+}
+
+type ciJob struct {
+	id, run, attempt                   int
+	name, head, runner                 string
+	queued, started, ended, conclusion string
+	step                               string
+}
+
+func decemberTime(clock string) any {
+	if clock == "" {
+		return nil
+	}
+	return "2026-12-" + strings.Replace(clock, " ", "T", 1) + "Z"
+}
+
+func ciLaneDelivery(t *testing.T, repository, event, action string, id, attempt int, object map[string]any) telemetrytest.Publish {
+	t.Helper()
+	payload := map[string]any{"action": action, event: object}
+	if repository != "" {
+		payload["repository"] = map[string]any{"full_name": repository, "default_branch": "main"}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"` + event + `"`), Body: body,
+		Delivery: uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "%s %s %s %d %d", repository, event, action, id, attempt)).String()}
+}
+
+func (r ciRun) delivery(t *testing.T, repository, action string) telemetrytest.Publish {
+	t.Helper()
+	run := map[string]any{"id": r.id, "run_attempt": max(r.attempt, 1), "name": r.name, "path": ".github/workflows/" + r.name + ".yml", "event": r.event,
+		"head_branch": r.branch, "head_sha": r.head, "pull_requests": []any{}, "created_at": decemberTime(r.created), "run_started_at": decemberTime(r.created),
+		"updated_at": decemberTime(r.created), "status": "queued", "conclusion": nil}
+	if r.pullRequest > 0 {
+		run["pull_requests"] = []any{map[string]any{"number": r.pullRequest}}
+	}
+	if action == "completed" {
+		run["status"], run["conclusion"], run["updated_at"] = "completed", r.conclusion, decemberTime(r.ended)
+	}
+	return ciLaneDelivery(t, repository, "workflow_run", action, r.id, max(r.attempt, 1), run)
+}
+
+func (j ciJob) delivery(t *testing.T, repository, action string) telemetrytest.Publish {
+	t.Helper()
+	job := map[string]any{"id": j.id, "run_id": j.run, "run_attempt": max(j.attempt, 1), "name": j.name, "head_sha": j.head, "labels": []string{"ubuntu-24.04"},
+		"created_at": decemberTime(j.queued), "status": action, "conclusion": nil, "runner_name": nil, "steps": []any{}}
+	if action == "completed" {
+		job["conclusion"], job["runner_name"], job["started_at"], job["completed_at"] = j.conclusion, j.runner, decemberTime(j.started), decemberTime(j.ended)
+	}
+	if j.step != "" {
+		job["steps"] = []any{map[string]any{"number": 1, "name": j.step, "status": "completed", "conclusion": j.conclusion, "started_at": decemberTime(j.started), "completed_at": decemberTime(j.ended)}}
+	}
+	return ciLaneDelivery(t, repository, "workflow_job", action, j.id, max(j.attempt, 1), job)
+}
+
+func ciRunsCompleted(t *testing.T, repository string, runs ...ciRun) (publishes []telemetrytest.Publish) {
+	t.Helper()
+	for _, run := range runs {
+		publishes = append(publishes, run.delivery(t, repository, "completed"))
+	}
+	return publishes
+}
+
+func ciJobsCompleted(t *testing.T, repository string, jobs ...ciJob) (publishes []telemetrytest.Publish) {
+	t.Helper()
+	for _, job := range jobs {
+		publishes = append(publishes, job.delivery(t, repository, "completed"))
+	}
+	return publishes
+}
+
+var repositoryCIViewRead = regexp.MustCompile(`events\.(repository_ci_\w+)\(`)
+
+// withEarlierRepositoryCIViews runs read, which reads the views that sql names, with each view of
+// migration repositoryCITimeoutsVersion that they read, directly or through another, as the
+// migrations before it leave it, and then makes the migration's own again.
+func withEarlierRepositoryCIViews(t *testing.T, store *telemetrytest.Store, sql string, read func()) {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, current, earlier := map[string]string{}, map[string]string{}, map[string]string{}
+	for _, migration := range migrations {
+		if migration.Version > repositoryCITimeoutsVersion {
+			break
+		}
+		statements, err := telemetry.Statements(migration.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			_, named, isView := strings.Cut(statement, "CREATE OR REPLACE VIEW events.")
+			if !isView {
+				continue
+			}
+			view, _, _ := strings.Cut(named, "\n")
+			if migration.Version == repositoryCITimeoutsVersion {
+				current[view], earlier[view] = statement, latest[view]
+			}
+			latest[view] = statement
+		}
+	}
+	var remade []string
+	for unread := []string{sql}; len(unread) > 0; unread = unread[1:] {
+		for _, match := range repositoryCIViewRead.FindAllStringSubmatch(unread[0], -1) {
+			if view := match[1]; current[view] != "" && !slices.Contains(remade, view) {
+				remade, unread = append(remade, view), append(unread, current[view], earlier[view])
+			}
+		}
+	}
+	schema := store.Client(telemetrytest.Schema)
+	defer func() {
+		for _, view := range remade {
+			if err := schema.Exec(t.Context(), current[view]); err != nil {
+				t.Fatalf("make the migration's %s again: %v", view, err)
+			}
+		}
+	}()
+	for _, view := range remade {
+		if err := schema.Exec(t.Context(), earlier[view]); err != nil {
+			t.Fatalf("control: make the earlier %s: %v", view, err)
+		}
+	}
+	read()
+}
+
+// ciRule is a rule of the views: the answer of sql under it, and the answer the earlier views gave.
+type ciRule struct{ name, sql, want, earlier string }
+
+func requireCIRules(t *testing.T, store *telemetrytest.Store, login telemetry.Login, rules ...ciRule) {
+	t.Helper()
+	var read strings.Builder
+	for _, rule := range rules {
+		read.WriteString(rule.sql + "\n")
+		if got := store.Query(t, login, rule.sql); got != rule.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", rule.name, got, rule.want)
+		}
+	}
+	withEarlierRepositoryCIViews(t, store, read.String(), func() {
+		for _, rule := range rules {
+			if got := store.Query(t, login, rule.sql); got != rule.earlier || got == rule.want {
+				t.Errorf("control: %s: the earlier views read:\n%s\nwant:\n%s\nand not the rule's answer", rule.name, got, rule.earlier)
+			} else {
+				t.Logf("control: %s: the earlier views read %q", rule.name, got)
+			}
+		}
+	})
+}
+
+// requireCIControl fails unless sql answers want over view with new in place of old, and another answer
+// over the view as it is.
+func requireCIControl(t *testing.T, store *telemetrytest.Store, login telemetry.Login, name, view, old, new, sql, want string) {
+	t.Helper()
+	if got := store.Query(t, login, sql); got == want {
+		t.Errorf("%s: the view as it is reads %q too", name, got)
+	}
+	restore := changedView(t, store, view, old, new)
+	defer restore()
+	if got := store.Query(t, login, sql); got != want {
+		t.Errorf("control: %s: %q, want %q", name, got, want)
+	} else {
+		t.Logf("control: %s: %q", name, got)
+	}
+}
+
+func repositoryCIArguments(repository, since, until string) string {
+	return fmt.Sprintf("(repository = '%s', since = '2026-12-%s 00:00:00', until = '2026-12-%s 00:00:00')", repository, since, until)
+}
+
+func repositoryCIHeadArguments(repository, since, until, required string) string {
+	return strings.TrimSuffix(repositoryCIArguments(repository, since, until), ")") + ", required = [" + required + "])"
+}
+
+const (
+	stoppedHead = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+	queueBranch = "gh-readonly-queue/main/pr-61-a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+)
+
+func TestRepositoryCISaysHowAJobEnded(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/ends"
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		ciRun{id: 3000, name: "nightly", event: "push", branch: "main", head: stoppedHead, created: "10 10:00:00", ended: "10 16:02:00", conclusion: "cancelled"},
+		ciRun{id: 3100, name: "ci", event: "pull_request", branch: "work", head: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", pullRequest: 61, created: "10 11:00:00", ended: "10 11:05:00", conclusion: "success"},
+		ciRun{id: 3200, name: "ci", event: "merge_group", branch: queueBranch, head: "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", created: "10 12:00:00", ended: "10 12:08:20", conclusion: "failure"}),
+		ciRun{id: 3300, name: "nightly", event: "push", branch: "main", head: stoppedHead, created: "10 13:00:00"}.delivery(t, repository, "requested"),
+		ciJob{id: 33001, run: 3300, name: "running", head: stoppedHead, queued: "10 13:00:05"}.delivery(t, repository, "in_progress"))...)
+	insertBusIn(t, store, ciJobsCompleted(t, repository,
+		ciJob{id: 30001, run: 3000, name: "limited", head: stoppedHead, runner: "r1", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:10:10", conclusion: "timed_out"},
+		ciJob{id: 30002, run: 3000, name: "stopped after 361 minutes", head: stoppedHead, runner: "r2", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 16:01:10", conclusion: "cancelled"},
+		ciJob{id: 30003, run: 3000, name: "stopped after 5 minutes", head: stoppedHead, runner: "r3", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:05:10", conclusion: "cancelled"},
+		ciJob{id: 30004, run: 3000, name: "never started", head: stoppedHead, queued: "10 10:00:05", started: "10 10:00:05", ended: "10 16:02:00", conclusion: "cancelled"},
+		ciJob{id: 30005, run: 3000, name: "passed", head: stoppedHead, runner: "r4", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:07:10", conclusion: "success"},
+		ciJob{id: 30006, run: 3000, name: "limited without a runner", head: stoppedHead, queued: "10 10:00:05", started: "10 10:00:05", ended: "10 10:20:05", conclusion: "timed_out"},
+		ciJob{id: 31001, run: 3100, name: "build", head: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", runner: "r5", queued: "10 11:00:05", started: "10 11:00:10", ended: "10 11:04:10", conclusion: "success"},
+		ciJob{id: 32001, run: 3200, name: "build", head: "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", runner: "r6", queued: "10 12:00:05", started: "10 12:00:10", ended: "10 12:08:10", conclusion: "timed_out"})...)
+
+	day := repositoryCIArguments(repository, "10", "11")
+	requireCIRules(t, store, telemetrytest.Admin,
+		// A job that GitHub ended timed_out timed out with no record of its workflow, and counts where it ran.
+		// One that got a runner and ended cancelled is not judged by a fixed limit.
+		ciRule{"what a job's conclusion says of its time limit",
+			"SELECT job_id, conclusion, ifNull(toString(timed_out), 'null'), ifNull(toString(counted), 'null') FROM events.repository_ci_jobs" + day +
+				" WHERE conclusion = 'timed_out' OR conclusion = 'cancelled' AND runner_name != '' ORDER BY job_id",
+			"30001\ttimed_out\t1\t1\n30002\tcancelled\tnull\tnull\n30003\tcancelled\tnull\tnull\n30006\ttimed_out\t1\t0\n32001\ttimed_out\t1\t1",
+			"30001\ttimed_out\t0\t1\n30002\tcancelled\t1\t1\n30003\tcancelled\t0\t0\n30006\ttimed_out\t0\t0\n32001\ttimed_out\t0\t1"},
+		ciRule{"the rework holds a timed-out job as one, and its minutes in no cancellation's row",
+			"SELECT item, run_id, job_id, jobs, runner_minutes, ifNull(toString(timed_out), 'null') FROM events.repository_ci_rework" + day + " ORDER BY item, job_id",
+			"cancelled job\t3000\t30002\t1\t361\tnull\ncancelled job\t3000\t30003\t1\t5\tnull\ncancelled run\t3000\t0\t6\t373\t0\ndouble run\t3200\t32001\t1\t8\t1\ntimed-out job\t3000\t30001\t1\t10\t1\ntimed-out job\t3000\t30006\t1\t0\t1\ntimed-out job\t3200\t32001\t1\t8\t1",
+			"cancelled job\t3000\t30002\t1\t361\t1\ncancelled job\t3000\t30003\t1\t5\t0\ncancelled run\t3000\t0\t6\t383\t0\ndouble run\t3200\t32001\t1\t8\t0"},
+		ciRule{"a timed-out job reached no end that sets a ceiling", "SELECT name, longest_seconds FROM events.repository_ci_ceilings" + day + " ORDER BY name, longest_seconds",
+			"build\t240\npassed\t420", "build\t480\nlimited\t600\npassed\t420"},
+		ciRule{"a job whose timeout is not read has no counted time", "SELECT name FROM events.repository_ci_job_times" + day + " WHERE name LIKE 'stopped%'", "", "stopped after 361 minutes"})
+
+	readings := "SELECT job_id, timeout_reading, ifNull(toString(timed_out), 'null') FROM events.repository_ci_jobs" + day + " ORDER BY job_id"
+	const wantReadings = "30001\ttimed out\t1\n30002\tnot read\tnull\n30003\tnot read\tnull\n30004\tnot timed out\t0\n30005\tnot timed out\t0\n30006\ttimed out\t1\n" +
+		"31001\tnot timed out\t0\n32001\ttimed out\t1\n33001\tnot ended\tnull"
+	if got := store.Query(t, telemetrytest.Admin, readings); got != wantReadings {
+		t.Errorf("how each job ended:\n%s\nwant:\n%s", got, wantReadings)
+	}
+	counts := "SELECT item, items, runner_minutes, timed_out, not_timed_out, timeout_missing, timeout_not_read FROM events.repository_ci_rework_summary" + day + " ORDER BY item"
+	const wantCounts = "cancelled job\t2\t366\t0\t0\t0\t2\ncancelled run\t1\t373\t0\t0\t0\t0\ndouble run\t1\t8\t1\t0\t0\t0\ntimed-out job\t3\t18\t3\t0\t0\t0"
+	if got := store.Query(t, telemetrytest.Admin, counts); got != wantCounts {
+		t.Errorf("the rework by how its jobs ended:\n%s\nwant:\n%s", got, wantCounts)
+	}
+	started := "SELECT groupUniqArray(timeout_reading) FROM events.repository_ci_jobs" + day + " WHERE conclusion = 'cancelled' AND runner_name != ''"
+	for _, control := range []struct{ name, old, new, want string }{
+		{"GitHub's default limit in place of the record that is not read", "'not timed out', 'not read') AS timeout_reading",
+			"'not timed out', job_seconds >= 21600, 'timed out', 'not timed out') AS timeout_reading", "['timed out','not timed out']"},
+		{"a record that is not read taken for a file that does not exist", "'not timed out', 'not read') AS timeout_reading", "'not timed out', 'missing') AS timeout_reading", "['missing']"},
+	} {
+		requireCIControl(t, store, telemetrytest.Admin, control.name, "repository_ci_jobs", control.old, control.new,
+			strings.Replace(started, "groupUniqArray(timeout_reading)", "arrayReverseSort(groupUniqArray(timeout_reading))", 1), control.want)
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "a cancellation before a runner taken for one that ran", "repository_ci_jobs",
+		"j.conclusion != 'cancelled' OR j.runner_name = ''", "j.conclusion != 'cancelled'",
+		"SELECT timeout_reading FROM events.repository_ci_jobs"+day+" WHERE job_id = 30004", "not read")
+	requireCIControl(t, store, telemetrytest.Admin, "a job not read counted with those that did not time out", "repository_ci_rework_summary",
+		"countIf(timeout_reading = 'not timed out')", "countIf(timeout_reading IN ('not timed out', 'not read'))",
+		"SELECT not_timed_out FROM events.repository_ci_rework_summary"+day+" WHERE item = 'cancelled job'", "2")
+}
+
+const (
+	lateHead   = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+	otherHead  = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	runColumns = "ifNull(workflow, 'null'), ifNull(path, 'null'), ifNull(event, 'null'), ifNull(kind, 'null'), ifNull(toString(pull_request), 'null'), " +
+		"ifNull(toString(run_created_at), 'null'), ifNull(run_status, 'null'), ifNull(toString(run_completed_at), 'null'), ifNull(toString(edit_triggered), 'null')"
+	noRunColumns = "\tnull\tnull\tnull\tnull\tnull\tnull\tnull\tnull\tnull"
+	lateRun      = "\tci\t.github/workflows/ci.yml\tpull_request\tpull_request\t51\t2026-12-10 10:00:00.000\tcompleted\t2026-12-10 10:12:00.000\t0"
+)
+
+func ciSnapshot(t *testing.T, store *telemetrytest.Store, public, private []string) {
+	t.Helper()
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic, Repositories: public},
+		{Project: "PRV", EventID: 2, Visibility: model.ProjectPrivate, Repositories: private},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireCIAnswer(t *testing.T, store *telemetrytest.Store, name, sql, want string) {
+	t.Helper()
+	if got := store.Query(t, telemetrytest.Reader, sql); got != want {
+		t.Errorf("%s:\n%s\nwant:\n%s", name, got, want)
+	}
+}
+
+// The jobs of one run reach acme/jobfirst before the run and acme/runfirst after it, each delivery
+// twice and an older one last. legion_reader reads both.
+func TestRepositoryCIJobIsOneRowBeforeAndAfterItsRun(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	ciSnapshot(t, store, []string{"acme/jobfirst", "acme/runfirst", "acme/midnight"}, nil)
+	run := ciRun{id: 5000, name: "ci", event: "pull_request", branch: "late", head: lateHead, pullRequest: 51, created: "10 10:00:00", ended: "10 10:12:00", conclusion: "failure"}
+	jobs := []ciJob{
+		{id: 50001, run: 5000, name: "ci-ok", head: lateHead, runner: "r1", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:10:00", conclusion: "success"},
+		{id: 50002, run: 5000, name: "build", head: lateHead, runner: "r2", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:05:10", conclusion: "cancelled"},
+		{id: 50003, run: 5000, name: "probe", head: lateHead, runner: "r3", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:06:10", conclusion: "timed_out"},
+	}
+	sendRun := func(repository string) {
+		completed := run.delivery(t, repository, "completed")
+		insertBusIn(t, store, run.delivery(t, repository, "requested"), completed, completed)
+		insertBusIn(t, store, run.delivery(t, repository, "in_progress"))
+	}
+	sendJobs := func(repository string) {
+		insertBusIn(t, store, ciJobsCompleted(t, repository, jobs...)...)
+		insertBusIn(t, store, append(ciJobsCompleted(t, repository, jobs...), jobs[0].delivery(t, repository, "queued"))...)
+	}
+	of := func(repository string) string { return repositoryCIArguments(repository, "10", "11") }
+	jobRows := func(repository string) string {
+		return "SELECT job_id, conclusion, runner_minutes, " + runColumns + " FROM events.repository_ci_jobs_public" + of(repository) + " ORDER BY job_id"
+	}
+	reworkRows := func(repository string) string {
+		return "SELECT item, run_id, job_id, runner_minutes, ifNull(workflow, 'null'), ifNull(path, 'null'), ifNull(toString(pull_request), 'null') FROM events.repository_ci_rework_public" + of(repository) + " ORDER BY item, job_id"
+	}
+	coverage := func(repository string) string {
+		return "SELECT hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended, orphan_jobs FROM events.repository_ci_completeness_public" + of(repository) + " ORDER BY hour"
+	}
+	wait := func(repository string) string {
+		return "SELECT head_sha, runs, state, ifNull(toString(wait_seconds), 'null') FROM events.repository_ci_waits_public" + repositoryCIHeadArguments(repository, "10", "11", "'ci-ok'")
+	}
+
+	sendJobs("acme/jobfirst")
+	requireCIRules(t, store, telemetrytest.Reader,
+		ciRule{"a job whose run has no row is one row with every column of the run null", jobRows("acme/jobfirst"),
+			"50001\tsuccess\t10" + noRunColumns + "\n50002\tcancelled\t5" + noRunColumns + "\n50003\ttimed_out\t6" + noRunColumns, ""},
+		ciRule{"the rework holds a job whose run has no row, and no item of the run", reworkRows("acme/jobfirst"),
+			"cancelled job\t5000\t50002\t5\tnull\tnull\tnull\ntimed-out job\t5000\t50003\t6\tnull\tnull\tnull", ""})
+	requireCIAnswer(t, store, "jobs whose run has no row make no run and no completed run", coverage("acme/jobfirst"), "2026-12-10 10:00:00\t0\t0\t0\t0\t3")
+	requireCIAnswer(t, store, "jobs whose run has no row are no run of the repository", "SELECT count() FROM events.repository_ci_runs_public"+of("acme/jobfirst"), "0")
+	requireCIAnswer(t, store, "jobs whose run has no row make no head's wait", wait("acme/jobfirst"), "")
+
+	sendRun("acme/runfirst")
+	requireCIAnswer(t, store, "a run before its jobs", coverage("acme/runfirst"), "2026-12-10 10:00:00\t1\t1\t1\t0\t0")
+	sendJobs("acme/runfirst")
+	sendRun("acme/jobfirst")
+	for _, repository := range []string{"acme/jobfirst", "acme/runfirst"} {
+		requireCIAnswer(t, store, repository+"'s jobs once their run is there", jobRows(repository),
+			"50001\tsuccess\t10"+lateRun+"\n50002\tcancelled\t5"+lateRun+"\n50003\ttimed_out\t6"+lateRun)
+		requireCIAnswer(t, store, repository+"'s rework once the run is there", reworkRows(repository),
+			"cancelled job\t5000\t50002\t5\tci\t.github/workflows/ci.yml\t51\ntimed-out job\t5000\t50003\t6\tci\t.github/workflows/ci.yml\t51")
+		requireCIAnswer(t, store, repository+"'s coverage once the run is there", coverage(repository), "2026-12-10 10:00:00\t1\t1\t0\t1\t0")
+		requireCIAnswer(t, store, repository+"'s wait once the run is there", wait(repository), lateHead+"\t1\tmeasured\t600")
+	}
+
+	insertBusIn(t, store, append(ciRunsCompleted(t, "acme/midnight",
+		ciRun{id: 5050, name: "ci", event: "push", branch: "main", head: otherHead, created: "09 23:59:50", ended: "10 00:06:00", conclusion: "success"}),
+		ciJobsCompleted(t, "acme/midnight",
+			ciJob{id: 50501, run: 5050, name: "build", head: otherHead, runner: "r4", queued: "10 00:00:05", started: "10 00:00:10", ended: "10 00:05:10", conclusion: "success"})...)...)
+	held := func(since, until string) string {
+		return "SELECT job_id, run_held FROM events.repository_ci_jobs_public" + repositoryCIArguments("acme/midnight", since, until)
+	}
+	requireCIAnswer(t, store, "a job queued the day after its run's creation, on the run's day", held("09", "10"), "50501\t1")
+	requireCIAnswer(t, store, "that job on its own day", held("10", "11"), "")
+	requireCIControl(t, store, telemetrytest.Reader, "a job of a held run taken for one whose run has no row", "repository_ci_jobs",
+		"NOT IN (\n        SELECT run_id, run_attempt FROM events.ci_runs\n        WHERE ", "NOT IN (\n        SELECT run_id, run_attempt FROM events.ci_runs\n        WHERE run_attempt = 0 AND ",
+		held("10", "11"), "50501\t0")
+}
+
+// acme/late holds attempt 1 of run 5000. Jobs reach it of attempt 2 and of run 5001 on the same head,
+// and a job on that head reaches acme/twin, each with no row of its run.
+func TestRepositoryCIJobTakesNoOtherRunsColumns(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	ciSnapshot(t, store, []string{"acme/late", "acme/twin"}, nil)
+	insertBusIn(t, store, append(ciRunsCompleted(t, "acme/late",
+		ciRun{id: 5000, name: "ci", event: "pull_request", branch: "late", head: lateHead, pullRequest: 51, created: "10 10:00:00", ended: "10 10:12:00", conclusion: "success"}),
+		ciJobsCompleted(t, "acme/late",
+			ciJob{id: 50001, run: 5000, name: "ci-ok", head: lateHead, runner: "r1", queued: "10 10:00:05", started: "10 10:00:10", ended: "10 10:10:00", conclusion: "success"},
+			ciJob{id: 50011, run: 5000, attempt: 2, name: "ci-ok", head: lateHead, runner: "r2", queued: "10 11:00:05", started: "10 11:00:10", ended: "10 11:07:10", conclusion: "cancelled"})...)...)
+	insertBusIn(t, store, ciJobsCompleted(t, "acme/twin",
+		ciJob{id: 60001, run: 6000, name: "ci-ok", head: lateHead, runner: "r3", queued: "10 10:20:05", started: "10 10:20:10", ended: "10 10:30:10", conclusion: "cancelled"})...)
+	late, twin := repositoryCIArguments("acme/late", "10", "11"), repositoryCIArguments("acme/twin", "10", "11")
+	jobRows := func(arguments string) string {
+		return "SELECT job_id, run_attempt, run_held, " + runColumns + " FROM events.repository_ci_jobs_public" + arguments + " ORDER BY job_id"
+	}
+	const secondAttempt = "50011\t2\t0" + noRunColumns
+	requireCIAnswer(t, store, "a job of an attempt that has no row, beside attempt 1", jobRows(late), "50001\t1\t1"+lateRun+"\n"+secondAttempt)
+	requireCIAnswer(t, store, "a job of another repository on the same head", jobRows(twin), "60001\t1\t0"+noRunColumns)
+	rework := "SELECT item, run_attempt, job_id, ifNull(workflow, 'null') FROM events.repository_ci_rework"
+	requireCIRules(t, store, telemetrytest.Admin,
+		ciRule{"a job of an attempt that has no row is rework, and its attempt is no re-run", rework + late, "cancelled job\t2\t50011\tnull", ""},
+		ciRule{"a job on another repository's head is its own repository's rework", rework + twin, "cancelled job\t1\t60001\tnull", ""})
+	wait := "SELECT head_sha, runs, state, ifNull(toString(wait_seconds), 'null') FROM events.repository_ci_waits_public" + repositoryCIHeadArguments("acme/late", "10", "11", "'ci-ok', 'title'")
+	const measured = lateHead + "\t1\tmeasured\t600"
+	requireCIAnswer(t, store, "the wait of attempt 1, beside a second attempt and another repository's job on its head", wait, measured)
+	requireCIAnswer(t, store, "the other repository has no head of its own", "SELECT count() FROM events.repository_ci_waits_public"+repositoryCIHeadArguments("acme/twin", "10", "11", "'ci-ok'"), "0")
+	requireCIControl(t, store, telemetrytest.Reader, "a job joined to its run by the run alone", "repository_ci_jobs",
+		"ON r.run_id = j.run_id AND r.run_attempt = j.run_attempt", "ON r.run_id = j.run_id",
+		"SELECT ifNull(workflow, 'null') FROM events.repository_ci_jobs_public"+late+" WHERE job_id = 50011", "ci")
+	requireCIControl(t, store, telemetrytest.Reader, "a head's jobs read from every repository", "repository_ci_heads",
+		"WHERE repository = lower({repository:String}) AND run_attempt = 1 AND has({required:Array(String)}, name) AND head_sha IN",
+		"WHERE run_attempt = 1 AND has({required:Array(String)}, name) AND head_sha IN", wait, lateHead+"\t1\tnot measured\tnull")
+
+	title := ciJob{id: 50101, run: 5001, name: "title", head: lateHead, runner: "r4", queued: "10 10:20:05", started: "10 10:20:10", ended: "10 10:20:35", conclusion: "success"}
+	insertBusIn(t, store, ciJobsCompleted(t, "acme/late", title)...)
+	seconds := "SELECT ifNull(toString(wait_seconds), 'null') FROM events.repository_ci_waits" + repositoryCIHeadArguments("acme/late", "10", "11", "'ci-ok', 'title'")
+	requireCIRules(t, store, telemetrytest.Admin,
+		ciRule{"a head's wait is not measured while a required check's job on it has no row of its run", seconds, "null", "600"})
+	requireCIAnswer(t, store, "the head while a required check's job has no row of its run", wait, lateHead+"\t1\tnot measured\tnull")
+	insertBusIn(t, store, ciRunsCompleted(t, "acme/late",
+		ciRun{id: 5001, name: "title", event: "pull_request_target", branch: "late", head: lateHead, pullRequest: 51, created: "10 10:20:00", ended: "10 10:20:40", conclusion: "success"})...)
+	requireCIAnswer(t, store, "the head once that run is there", wait, lateHead+"\t2\tmeasured\t1235")
+}
+
+func publicJobRows(arguments string) string {
+	return "SELECT job_id, name, run_held, " + runColumns + " FROM events.repository_ci_jobs_public" + arguments + " ORDER BY job_id"
+}
+
+func publicCoverage(repository string) string {
+	return "SELECT toHour(assumeNotNull(hour)), runs, jobless_runs, orphan_jobs, withheld_jobs FROM events.repository_ci_completeness_public" + repositoryCIArguments(repository, "10", "11") + " ORDER BY hour"
+}
+
+// A run of acme/secret, which a project not marked public names, holds a job that names the public
+// acme/late, and a run of acme/late holds a job that names acme/secret.
+func TestRepositoryCIMissingRunGivesNoReaderAJob(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	ciSnapshot(t, store, []string{"acme/late", "acme/twin"}, []string{"acme/secret"})
+	insertBusIn(t, store, append(ciRunsCompleted(t, "acme/secret",
+		ciRun{id: 5200, name: "hidden-deploy", event: "push", branch: "hidden", head: otherHead, created: "10 12:00:00", ended: "10 12:10:00", conclusion: "success"}),
+		append(ciRunsCompleted(t, "acme/late",
+			ciRun{id: 5300, name: "nightly", event: "push", branch: "main", head: otherHead, created: "10 13:00:00", ended: "10 13:10:00", conclusion: "success"}),
+			append(ciJobsCompleted(t, "acme/late",
+				ciJob{id: 52001, run: 5200, name: "deploy", head: otherHead, runner: "r1", queued: "10 12:00:05", started: "10 12:00:10", ended: "10 12:09:10", conclusion: "success"}),
+				ciJobsCompleted(t, "acme/secret",
+					ciJob{id: 53001, run: 5300, name: "hidden-job", head: otherHead, runner: "r2", queued: "10 13:00:05", started: "10 13:00:10", ended: "10 13:09:10", conclusion: "success"})...)...)...)...)
+	late, secret := repositoryCIArguments("acme/late", "10", "11"), repositoryCIArguments("acme/secret", "10", "11")
+	requireCIAnswer(t, store, "a job of a public repository whose run is a hidden one's, and none of the run's columns", publicJobRows(late), "52001\tdeploy\t0"+noRunColumns)
+	requireCIAnswer(t, store, "the coverage of a public repository beside a hidden run and a hidden job", publicCoverage("acme/late"), "12\t0\t0\t1\t0\n13\t1\t1\t0\t0")
+	for _, view := range []string{"jobs", "runs", "completeness", "rework", "runner_minutes"} {
+		requireCIAnswer(t, store, "legion_reader's "+view+" of the hidden repository", "SELECT count() FROM events.repository_ci_"+view+"_public"+secret, "0")
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT count() FROM events.repository_ci_jobs"+secret); got != "1" {
+		t.Errorf("control: legion_dispatch_reader reads %s jobs of the hidden repository, want 1", got)
+	}
+	requireCIControl(t, store, telemetrytest.Reader, "a job's run looked for in every repository", "repository_ci_jobs",
+		"    SELECT *, toUInt8(1) AS held\n    FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})\n",
+		"    SELECT run_id, run_attempt, name AS workflow, path, event, event AS kind, toUInt64(0) AS pull_request, created_at, status, updated_at AS completed_at, toUInt8(0) AS edit_triggered, "+
+			"toUInt8(1) AS held\n    FROM events.ci_runs FINAL\n",
+		"SELECT ifNull(workflow, 'null') FROM events.repository_ci_jobs_public"+late+" WHERE job_id = 52001", "hidden-deploy")
+}
+
+// A job on the 10th names no repository, and its run has no row, then one of the public acme/late: no view
+// shows the job, and the coverage counts it. On the 11th neither a required check's job nor its run names
+// one: no public view of jobs or of waits shows them.
+func TestRepositoryCIShowsNoJobThatNamesNoRepository(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	ciSnapshot(t, store, []string{"acme/late", "acme/twin"}, nil)
+	late, unnamed := repositoryCIArguments("acme/late", "10", "11"), repositoryCIArguments("", "10", "11")
+	nameless := ciJob{id: 54001, run: 5400, name: "unnamed-repository", head: otherHead, runner: "r3", queued: "10 14:00:05", started: "10 14:00:10", ended: "10 14:09:10", conclusion: "success"}
+	insertBusIn(t, store, append(ciJobsCompleted(t, "", nameless), ciJobsCompleted(t, "", nameless)...)...)
+	requireNoNamelessJob := func(when string) {
+		t.Helper()
+		requireCIAnswer(t, store, when+", the repository's jobs", publicJobRows(late), "")
+		for _, view := range []string{"jobs", "rework", "runner_minutes"} {
+			requireCIAnswer(t, store, when+", the "+view+" of no repository", "SELECT count() FROM events.repository_ci_"+view+"_public"+unnamed, "0")
+		}
+	}
+	requireNoNamelessJob("while the job's run has no row")
+	requireCIAnswer(t, store, "the coverage while no repository holds the run of a job that names none", publicCoverage("acme/late"), "14\t0\t0\t0\t1")
+	requireCIAnswer(t, store, "another repository's coverage meanwhile", publicCoverage("acme/twin"), "14\t0\t0\t0\t1")
+	insertBusIn(t, store, ciRunsCompleted(t, "acme/late",
+		ciRun{id: 5400, name: "nightly", event: "push", branch: "main", head: otherHead, created: "10 15:00:00", ended: "10 15:10:00", conclusion: "success"})...)
+	requireNoNamelessJob("once the job's run is the public repository's")
+	requireCIAnswer(t, store, "the coverage of the repository that holds the run", publicCoverage("acme/late"), "15\t1\t1\t0\t1")
+	requireCIAnswer(t, store, "another repository's coverage then", publicCoverage("acme/twin"), "")
+	requireCIControl(t, store, telemetrytest.Reader, "a job that names no repository read as one of a repository", "repository_ci_jobs", " AND repository != ''", "",
+		"SELECT name FROM events.repository_ci_jobs_public"+unnamed, "unnamed-repository")
+
+	const freshRows = "SELECT sum(row_count) FROM events.bus_freshness WHERE lane = 'ci'"
+	fresh := count(t, store, freshRows)
+	insertBusIn(t, store, append(ciJobsCompleted(t, "", ciJob{id: 55001, run: 5500, name: "ci-ok", head: lateHead, runner: "r4", step: "report",
+		queued: "11 09:00:05", started: "11 09:00:10", ended: "11 09:10:00", conclusion: "success"}),
+		ciRun{id: 5500, name: "ci", event: "pull_request", branch: "work", head: lateHead, pullRequest: 71, created: "11 09:00:00"}.delivery(t, "acme/twin", "requested"))...)
+	if got := count(t, store, freshRows) - fresh; got != 1 {
+		t.Errorf("events.bus_freshness counts %d more rows of the CI lane after a run of a public repository and a job that names none, want the run's alone", got)
+	}
+	for _, raw := range []struct{ view, rows string }{
+		{"ci_jobs_public", "SELECT count() FROM events.ci_jobs_public WHERE job_id = 55001"},
+		{"ci_job_steps_public", "SELECT count() FROM events.ci_job_steps_public WHERE job_id = 55001"},
+	} {
+		requireCIAnswer(t, store, raw.view+"'s rows of a job that names no repository", raw.rows, "0")
+		requireCIControl(t, store, telemetrytest.Reader, "events."+raw.view+" with no rule on a job's name of a repository", raw.view, "    AND repository != ''\n", "", raw.rows, "1")
+	}
+	insertBusIn(t, store, ciRunsCompleted(t, "",
+		ciRun{id: 5500, name: "ci", event: "pull_request", branch: "work", head: lateHead, pullRequest: 71, created: "11 09:00:00", ended: "11 09:10:05", conclusion: "success"})...)
+	unnamedHeads := repositoryCIHeadArguments("", "11", "12", "'ci-ok'")
+	waits := "SELECT (SELECT count() FROM events.repository_ci_waits_public" + unnamedHeads + "), (SELECT count() > 0 FROM events.repository_ci_wait_parts_public" + unnamedHeads + ")"
+	requireCIAnswer(t, store, "the waits of no repository, whose run and required check are held", waits, "0\t0")
+	requireCIControl(t, store, telemetrytest.Reader, "a head of no repository", "repository_ci_heads", "{repository:String} != '' AND ", "", waits, "1\t1")
+}
+
+// headRun is a pull request's run on the head named by headName, two characters repeated to a commit's 40.
+func headRun(id int, name, headName, created, ended, conclusion string) ciRun {
+	return ciRun{id: id, name: name, event: "pull_request", branch: headName, head: strings.Repeat(headName, 20), pullRequest: 70, created: created, ended: ended, conclusion: conclusion}
+}
+
+func headJob(id, run int, name, headName, queued, ended string) ciJob {
+	return ciJob{id: id, run: run, name: name, head: strings.Repeat(headName, 20), runner: "r", queued: queued, started: queued, ended: ended, conclusion: "success"}
+}
+
+// The heads e1 to e5, e7 and e8 of acme/jobless each hold a run of ci.yml, whose ci-ok is a required
+// check, with no job, and the heads e9 to ec one that holds a build and no ci-ok. The run on e0 holds a
+// ci-ok, so the store knows what the file posts. The run on e6 is of a workflow file that posts no
+// required check, so e6 is no head of the waits.
+func TestRepositoryCICountsARunWithNoJobInItsHeadsWait(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/jobless"
+	run, job := headRun, headJob
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		run(7000, "ci", "e0", "10 09:00:00", "10 09:05:10", "success"),
+		run(7001, "ci", "e1", "10 10:00:00", "10 10:00:30", "cancelled"),
+		run(7002, "ci", "e2", "10 11:00:00", "10 11:00:09", "cancelled"), run(7003, "ci", "e2", "10 11:00:10", "10 11:10:05", "success"),
+		run(7004, "ci", "e3", "10 12:00:00", "10 12:10:00", "success"), run(7005, "title", "e3", "10 12:00:00", "10 12:00:35", "success"),
+		run(7006, "ci", "e4", "10 13:00:00", "10 13:00:20", "cancelled"), run(7007, "title", "e4", "10 13:00:00", "10 13:00:35", "success"),
+		run(7009, "title", "e5", "10 14:00:00", "10 14:00:35", "success"),
+		run(7010, "docs", "e6", "10 15:00:00", "10 15:00:20", "cancelled"),
+		run(7011, "ci", "e7", "17 10:00:00", "17 10:00:30", "cancelled"),
+		run(7012, "ci", "e8", "18 10:00:00", "18 10:00:30", "cancelled"),
+		run(7014, "title", "e9", "10 16:00:00", "10 16:00:35", "success"),
+		run(7015, "ci", "ea", "10 17:00:00", "10 17:05:00", "cancelled"), run(7016, "ci", "ea", "10 17:05:00", "10 17:15:05", "success"),
+		run(7017, "ci", "eb", "10 18:00:00", "10 18:05:10", "success"),
+		run(7018, "ci", "ec", "10 19:00:00", "10 19:05:00", "cancelled"), run(7019, "title", "ec", "10 19:00:00", "10 19:00:35", "success")),
+		run(7008, "ci", "e5", "10 14:00:00", "", "").delivery(t, repository, "requested"),
+		run(7013, "ci", "e9", "10 16:00:00", "", "").delivery(t, repository, "requested"),
+		job(70131, 7013, "build", "e9", "10 16:00:05", "").delivery(t, repository, "in_progress"))...)
+	insertBusIn(t, store, ciJobsCompleted(t, repository,
+		job(70001, 7000, "ci-ok", "e0", "10 09:00:05", "10 09:05:00"),
+		job(70031, 7003, "ci-ok", "e2", "10 11:00:15", "10 11:10:00"),
+		job(70051, 7005, "title", "e3", "10 12:00:05", "10 12:00:30"),
+		job(70071, 7007, "title", "e4", "10 13:00:05", "10 13:00:30"),
+		job(70091, 7009, "title", "e5", "10 14:00:05", "10 14:00:30"),
+		job(70141, 7014, "title", "e9", "10 16:00:05", "10 16:00:30"),
+		job(70151, 7015, "build", "ea", "10 17:00:05", "10 17:04:50"),
+		job(70161, 7016, "build", "ea", "10 17:05:05", "10 17:10:00"), job(70162, 7016, "ci-ok", "ea", "10 17:10:05", "10 17:15:00"),
+		job(70171, 7017, "build", "eb", "10 18:00:05", "10 18:05:00"),
+		job(70181, 7018, "build", "ec", "10 19:00:05", "10 19:04:50"), job(70191, 7019, "title", "ec", "10 19:00:05", "10 19:00:30"))...)
+
+	const required = "'ci-ok', 'title', 'external'"
+	waits := func(since, until string) string {
+		return "events.repository_ci_waits" + repositoryCIHeadArguments(repository, since, until, required)
+	}
+	day := waits("10", "11")
+	named := func(columns, view, order string) string {
+		return "SELECT substring(head_sha, 1, 2), " + columns + " FROM " + view + " ORDER BY " + order
+	}
+	summary := "events.repository_ci_wait_summary" + repositoryCIHeadArguments(repository, "10", "11", required)
+	requireCIRules(t, store, telemetrytest.Admin,
+		// e1 holds one run and no job. e2 is waited for from its cancelled run, 10 seconds before the run
+		// that posted the check. The jobs of e3's successful run are not held, e4's cancelled run has no
+		// other run of its file, and e5's run has not completed, so what ended on them is not their wait.
+		// GitHub queues ci-ok once build has ended: e9's build runs, so its head is open. ea is waited for
+		// from its run cancelled during build. No run on eb and ec that posts ci-ok ended with one.
+		ciRule{"a run whose file posts a check counts in its head's runs before the check has a job, and no wait stands for it", named("is_open, runs, job_count, ifNull(toString(wait_seconds), 'null')", day, "first_run_at"),
+			"e0\t0\t1\t1\t300\ne1\t0\t1\t0\tnull\ne2\t0\t2\t1\t600\ne3\t0\t2\t1\tnull\ne4\t0\t2\t1\tnull\ne5\t1\t2\t1\tnull\n" +
+				"e9\t1\t2\t1\tnull\nea\t0\t2\t2\t900\neb\t0\t1\t0\tnull\nec\t0\t2\t1\tnull",
+			"e0\t0\t1\t1\t300\ne2\t0\t1\t1\t590\ne3\t0\t1\t1\t30\ne4\t0\t1\t1\t30\ne5\t0\t1\t1\t30\n" +
+				"e9\t0\t1\t1\t30\nea\t0\t1\t2\t600\nec\t0\t1\t1\t30"},
+		ciRule{"the summary's waits are the measured ones, and a kind with none reads not measured",
+			"SELECT kind, state, waits, open, ifNull(toString(median_seconds), 'null'), ifNull(toString(max_seconds), 'null') FROM " + summary + " ORDER BY kind",
+			"merge_group\tnot measured\t0\t0\tnull\tnull\npull_request\tmeasured\t3\t2\t600\t900", "merge_group\tmeasured\t0\t0\tnull\tnull\npull_request\tmeasured\t8\t0\t30\t600"})
+
+	for _, answer := range []struct{ name, sql, want string }{
+		{"what each head's wait is", named("state, jobless_runs, ifNull(toString(last_job_at), 'null'), checks['ci-ok'], checks['title'], checks['external']", day, "first_run_at"),
+			"e0\tmeasured\t0\t2026-12-10 09:05:00.000\tmeasured\tnot measured\tnot measured\n" +
+				"e1\tnot measured\t1\tnull\tnot measured\tnot measured\tnot measured\n" +
+				"e2\tmeasured\t1\t2026-12-10 11:10:00.000\tmeasured\tnot measured\tnot measured\n" +
+				"e3\tnot measured\t1\tnull\tnot measured\tmeasured\tnot measured\n" +
+				"e4\tnot measured\t1\tnull\tnot measured\tmeasured\tnot measured\n" +
+				"e5\topen\t1\tnull\topen\tmeasured\topen\n" +
+				"e9\topen\t0\tnull\topen\tmeasured\topen\n" +
+				"ea\tmeasured\t0\t2026-12-10 17:15:00.000\tmeasured\tnot measured\tnot measured\n" +
+				"eb\tnot measured\t0\tnull\tnot measured\tnot measured\tnot measured\n" +
+				"ec\tnot measured\t0\tnull\tnot measured\tmeasured\tnot measured"},
+		{"the summary of the pull requests' waits", "SELECT not_measured, jobless_runs, checks['ci-ok'], checks['title'], checks['external'] FROM " + summary + " WHERE kind = 'pull_request'",
+			"5\t5\tmeasured\tmeasured\topen"},
+		{"the heads whose waits have parts", "SELECT DISTINCT substring(head_sha, 1, 2) AS head FROM events.repository_ci_wait_parts" + repositoryCIHeadArguments(repository, "10", "11", required) + " ORDER BY head", "e0\ne2\nea"},
+		// e7 is 7 days after a run of ci.yml that held the check and e8 is 8 days after it.
+		{"a run with no job 7 days after its file posted the check", named("runs, state", waits("17", "18"), "first_run_at"), "e7\t1\tnot measured"},
+		{"a run with no job 8 days after its file posted the check", named("runs, state", waits("18", "19"), "first_run_at"), ""},
+		{"the heads of a window that holds every day", named("runs", waits("09", "20"), "first_run_at"), "e0\t1\ne1\t1\ne2\t2\ne3\t2\ne4\t2\ne5\t2\ne9\t2\nea\t2\neb\t1\nec\t2\ne7\t1"},
+	} {
+		if got := store.Query(t, telemetrytest.Admin, answer.sql); got != answer.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", answer.name, got, answer.want)
+		}
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "a run with no job timed as a wait of its own", "repository_ci_heads",
+		"empty(jobs) OR unheld_job = 1 OR arrayExists(run -> arrayExists(", "arrayExists(run -> run.cancelled = 0 AND arrayExists(",
+		"SELECT state, toYear(assumeNotNull(last_job_at)) FROM "+day+" WHERE startsWith(head_sha, 'e1')", "measured\t1970")
+	requireCIControl(t, store, telemetrytest.Admin, "a run with jobs known by its own check's job alone", "repository_ci_heads",
+		"has_check = 1 OR notEmpty(lacking)", "if(j.has_job = 1, has_check = 1, notEmpty(lacking))",
+		"SELECT groupArray((state, runs)) FROM (SELECT state, runs FROM "+day+" WHERE substring(head_sha, 1, 2) IN ('e9', 'ea') ORDER BY first_run_at)", "[('measured',1),('measured',1)]")
+	requireCIControl(t, store, telemetrytest.Admin, "a run that ended with another job in place of its check's", "repository_ci_heads",
+		"notEmpty(lacking) AND edit_triggered = 0", "has_job = 0 AND edit_triggered = 0",
+		"SELECT state FROM "+day+" WHERE startsWith(head_sha, 'ec')", "measured")
+	requireCIControl(t, store, telemetrytest.Admin, "a check that no job posts read as measured", "repository_ci_heads",
+		"arrayExists(x -> x.4 = check, jobs), 'measured'", "notEmpty(jobs), 'measured'",
+		"SELECT checks['external'] FROM "+day+" WHERE startsWith(head_sha, 'e0')", "measured")
+}
+
+// skipped is j as GitHub skips it: no runner takes it.
+func skipped(j ciJob) ciJob {
+	j.runner, j.conclusion = "", "skipped"
+	return j
+}
+
+// requireHeadWaits fails unless each head of repository made on the days from since to until has the wait
+// that want gives.
+func requireHeadWaits(t *testing.T, store *telemetrytest.Store, repository, since, until, required, want string) {
+	t.Helper()
+	sql := "SELECT substring(head_sha, 1, 2), state, runs, job_count, toString(first_run_at, 'UTC'), ifNull(toString(wait_seconds), 'null'), arrayStringConcat(mapValues(checks), ', ') " +
+		"FROM events.repository_ci_waits" + repositoryCIHeadArguments(repository, since, until, required) + " ORDER BY first_run_at"
+	if got := store.Query(t, telemetrytest.Admin, sql); got != want {
+		t.Errorf("the waits of %s's heads:\n%s\nwant:\n%s", repository, got, want)
+	}
+}
+
+// provesARun is what a job must be for the head's wait to count from a run that lacks one of its required
+// checks. endsNoEarlier and runMadeLater are the parts of it that a run cancelled needs no proof of.
+const (
+	endsNoEarlier = "ifNull(job.7 >= run.ended, false)"
+	runMadeLater  = "arrayExists(x -> x.1 = job.1 AND x.2 > run.made, run_times)"
+	provesARun    = "job.3 = run.path AND job.4 = check AND job.8 = 1 AND (run.cancelled = 1 OR " + endsNoEarlier + "\n                AND " + runMadeLater + ")"
+)
+
+// ci-ok is acme/producers' required check. old.yml posts it on the 10th. From the 11th new.yml posts it too,
+// and old.yml's runs on f2 and f3 hold none: nothing in the store tells a check that moved to new.yml from
+// one of old.yml's that was lost, so neither head has a measured wait. Both files post it on f5, which waits
+// for the later one. f1's check ends after 600 seconds, and a second run on it, made 40 minutes after the
+// first, is cancelled during build. On f4 a run of new.yml completed 12 minutes after the one ci-ok that its
+// file posted there, so a lost one could have ended later.
+func TestRepositoryCIRunWithoutItsCheckEndsNoWait(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/producers"
+	run, job := headRun, headJob
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		run(8000, "old", "f0", "10 09:00:00", "10 09:05:05", "success"),
+		run(8001, "old", "f1", "10 10:00:00", "10 10:10:05", "success"), run(8002, "old", "f1", "10 10:40:00", "10 10:45:00", "cancelled"),
+		run(8003, "old", "f2", "11 09:00:00", "11 09:09:05", "success"), run(8004, "new", "f2", "11 09:00:00", "11 09:07:55", "success"),
+		run(8005, "old", "f3", "11 10:00:00", "11 10:05:00", "cancelled"), run(8006, "new", "f3", "11 10:00:00", "11 10:07:55", "success"),
+		run(8007, "new", "f4", "11 11:00:00", "11 11:20:00", "success"), run(8008, "new", "f4", "11 11:01:00", "11 11:08:00", "success"),
+		run(8009, "old", "f5", "11 12:00:00", "11 12:12:05", "success"), run(8010, "new", "f5", "11 12:00:00", "11 12:07:55", "success")),
+		ciJobsCompleted(t, repository,
+			job(80001, 8000, "ci-ok", "f0", "10 09:00:05", "10 09:05:00"),
+			job(80011, 8001, "build", "f1", "10 10:00:05", "10 10:05:00"), job(80012, 8001, "ci-ok", "f1", "10 10:05:05", "10 10:10:00"),
+			job(80021, 8002, "build", "f1", "10 10:40:05", "10 10:44:50"),
+			job(80031, 8003, "other", "f2", "11 09:00:05", "11 09:09:00"), job(80041, 8004, "ci-ok", "f2", "11 09:00:05", "11 09:07:50"),
+			job(80051, 8005, "other", "f3", "11 10:00:05", "11 10:04:50"), job(80061, 8006, "ci-ok", "f3", "11 10:00:05", "11 10:07:50"),
+			job(80071, 8007, "build", "f4", "11 11:00:05", "11 11:05:00"), job(80081, 8008, "ci-ok", "f4", "11 11:01:05", "11 11:07:50"),
+			job(80091, 8009, "ci-ok", "f5", "11 12:00:05", "11 12:12:00"), job(80101, 8010, "ci-ok", "f5", "11 12:00:05", "11 12:07:50"))...)...)
+
+	requireHeadWaits(t, store, repository, "10", "12", "'ci-ok'", "f0\tmeasured\t1\t1\t2026-12-10 09:00:00.000\t300\tmeasured\n"+
+		"f1\tmeasured\t2\t2\t2026-12-10 10:00:00.000\t600\tmeasured\n"+
+		"f2\tnot measured\t2\t1\t2026-12-11 09:00:00.000\tnull\tmeasured\n"+
+		"f3\tnot measured\t2\t1\t2026-12-11 10:00:00.000\tnull\tmeasured\n"+
+		"f4\tnot measured\t2\t1\t2026-12-11 11:00:00.000\tnull\tmeasured\n"+
+		"f5\tmeasured\t2\t2\t2026-12-11 12:00:00.000\t720\tmeasured")
+	arguments := repositoryCIHeadArguments(repository, "10", "12", "'ci-ok'")
+	parts := "SELECT sum(seconds), countIf(part = 'later run') FROM events.repository_ci_wait_parts" + arguments + " WHERE startsWith(head_sha, 'f1')"
+	if got := store.Query(t, telemetrytest.Admin, parts); got != "600\t0" {
+		t.Errorf("the critical path of f1 adds up to, and has later runs: %q, want 600 seconds and none", got)
+	}
+	waits := func(column, heads string) string {
+		return "SELECT " + column + " FROM events.repository_ci_waits" + arguments + " WHERE substring(head_sha, 1, 2) IN (" + heads + ") ORDER BY first_run_at"
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "the wait ended by a job of the run cancelled after the check", "repository_ci_heads",
+		"has_check = 1 AND status = 'completed'", "has_job = 1 AND status = 'completed'", waits("wait_seconds", "'f1'"), "2690")
+	requireCIControl(t, store, telemetrytest.Admin, "a file's check read from another file's by its name", "repository_ci_heads",
+		provesARun, "job.4 = check", waits("wait_seconds", "'f2', 'f3'"), "470\n470")
+	requireCIControl(t, store, telemetrytest.Admin, "a completed run's check read from one that ended before the run", "repository_ci_heads",
+		endsNoEarlier, "true", waits("wait_seconds", "'f4'"), "470")
+}
+
+// ci.yml posts both of acme/twochecks' required checks, ci-ok and lint-ok, on h0. A run cancelled during
+// build starts the waits of h1 and h2, and the full run after it posts both checks on h1 and ci-ok alone on
+// h2: ci-ok says whose run was cancelled, and does not stand for lint-ok. h3 holds one run, with ci-ok
+// alone. On h4 the cancelled run follows the full one. On h5 and h6 the first run completed with neither
+// check, and the later run posts ci-ok alone on h5 and both on h6.
+func TestRepositoryCICheckStandsForNoOtherCheck(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/twochecks"
+	run, job := headRun, headJob
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		run(8100, "ci", "h0", "10 09:00:00", "10 09:10:05", "success"),
+		run(8101, "ci", "h1", "10 10:00:00", "10 10:05:00", "cancelled"), run(8102, "ci", "h1", "10 10:05:00", "10 10:15:05", "success"),
+		run(8103, "ci", "h2", "10 11:00:00", "10 11:05:00", "cancelled"), run(8104, "ci", "h2", "10 11:05:00", "10 11:15:05", "success"),
+		run(8105, "ci", "h3", "10 12:00:00", "10 12:10:05", "success"),
+		run(8106, "ci", "h4", "10 13:00:00", "10 13:10:05", "success"), run(8107, "ci", "h4", "10 13:40:00", "10 13:45:00", "cancelled"),
+		run(8108, "ci", "h5", "10 14:00:00", "10 14:05:00", "success"), run(8109, "ci", "h5", "10 14:10:00", "10 14:20:05", "success"),
+		run(8110, "ci", "h6", "10 15:00:00", "10 15:05:00", "success"), run(8111, "ci", "h6", "10 15:10:00", "10 15:20:05", "success")),
+		ciJobsCompleted(t, repository,
+			job(81001, 8100, "lint-ok", "h0", "10 09:00:05", "10 09:02:00"), job(81002, 8100, "ci-ok", "h0", "10 09:05:05", "10 09:10:00"),
+			job(81011, 8101, "build", "h1", "10 10:00:05", "10 10:04:50"),
+			job(81021, 8102, "lint-ok", "h1", "10 10:05:05", "10 10:07:00"), job(81022, 8102, "ci-ok", "h1", "10 10:10:05", "10 10:15:00"),
+			job(81031, 8103, "build", "h2", "10 11:00:05", "10 11:04:50"), job(81041, 8104, "ci-ok", "h2", "10 11:10:05", "10 11:15:00"),
+			job(81051, 8105, "ci-ok", "h3", "10 12:05:05", "10 12:10:00"),
+			job(81061, 8106, "lint-ok", "h4", "10 13:00:05", "10 13:02:00"), job(81062, 8106, "ci-ok", "h4", "10 13:05:05", "10 13:10:00"),
+			job(81071, 8107, "build", "h4", "10 13:40:05", "10 13:44:50"),
+			job(81081, 8108, "build", "h5", "10 14:00:05", "10 14:04:50"), job(81091, 8109, "ci-ok", "h5", "10 14:15:05", "10 14:20:00"),
+			job(81101, 8110, "build", "h6", "10 15:00:05", "10 15:04:50"),
+			job(81111, 8111, "lint-ok", "h6", "10 15:10:05", "10 15:12:00"), job(81112, 8111, "ci-ok", "h6", "10 15:15:05", "10 15:20:00"))...)...)
+
+	requireHeadWaits(t, store, repository, "10", "11", "'ci-ok', 'lint-ok'", "h0\tmeasured\t1\t2\t2026-12-10 09:00:00.000\t600\tmeasured, measured\n"+
+		"h1\tmeasured\t2\t2\t2026-12-10 10:00:00.000\t900\tmeasured, measured\n"+
+		"h2\tnot measured\t2\t1\t2026-12-10 11:00:00.000\tnull\tmeasured, not measured\n"+
+		"h3\tnot measured\t1\t1\t2026-12-10 12:00:00.000\tnull\tmeasured, not measured\n"+
+		"h4\tmeasured\t2\t2\t2026-12-10 13:00:00.000\t600\tmeasured, measured\n"+
+		"h5\tnot measured\t2\t1\t2026-12-10 14:00:00.000\tnull\tmeasured, not measured\n"+
+		"h6\tmeasured\t2\t2\t2026-12-10 15:00:00.000\t1200\tmeasured, measured")
+	requireCIControl(t, store, telemetrytest.Admin, "one check of a file read for each that it posts", "repository_ci_heads",
+		provesARun, "job.3 = run.path", "SELECT wait_seconds FROM events.repository_ci_waits"+repositoryCIHeadArguments(repository, "10", "11", "'ci-ok', 'lint-ok'")+
+			" WHERE substring(head_sha, 1, 2) IN ('h2', 'h3', 'h5') ORDER BY first_run_at", "900\n600\n1200")
+}
+
+// ci.yml posts acme/drafts' required check, ci, as d0 shows. The first run on each other head but d7 is a
+// draft's: GitHub skips its job, whose name is then not ci. d1 is marked ready an hour later on the same
+// commit, and the second run posts ci: the head has waited since the draft's run. The others hold no proof of
+// a wait: d2 is a draft still; d3's ci has not ended; no row holds the run of d4's ci; other.yml posts d5's;
+// and d6's was skipped, as was d7's after a cancelled run.
+func TestRepositoryCIDraftMarkedReadyWaitsFromItsFirstRun(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/drafts"
+	run, job := headRun, headJob
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		run(8200, "ci", "d0", "10 08:00:00", "10 08:05:05", "success"),
+		run(8201, "ci", "d1", "10 09:00:00", "10 09:00:05", "skipped"), run(8202, "ci", "d1", "10 10:00:00", "10 10:10:05", "success"),
+		run(8203, "ci", "d2", "10 11:00:00", "10 11:00:05", "skipped"),
+		run(8204, "ci", "d3", "10 12:00:00", "10 12:00:05", "skipped"),
+		run(8206, "ci", "d4", "10 14:00:00", "10 14:00:05", "skipped"),
+		run(8208, "ci", "d5", "10 16:00:00", "10 16:00:05", "skipped"), run(8209, "other", "d5", "10 17:00:00", "10 17:10:05", "success"),
+		run(8210, "ci", "d6", "10 18:00:00", "10 18:00:05", "skipped"), run(8211, "ci", "d6", "10 19:00:00", "10 19:00:10", "skipped"),
+		run(8212, "ci", "d7", "10 20:00:00", "10 20:05:00", "cancelled"), run(8213, "ci", "d7", "10 20:05:00", "10 20:05:10", "skipped")),
+		run(8205, "ci", "d3", "10 13:00:00", "", "").delivery(t, repository, "requested"),
+		job(82051, 8205, "ci", "d3", "10 13:00:05", "").delivery(t, repository, "in_progress"))...)
+	insertBusIn(t, store, ciJobsCompleted(t, repository,
+		job(82001, 8200, "ci", "d0", "10 08:00:05", "10 08:05:00"),
+		skipped(job(82011, 8201, "ci (not run)", "d1", "10 09:00:05", "10 09:00:05")), job(82021, 8202, "ci", "d1", "10 10:00:05", "10 10:10:00"),
+		skipped(job(82031, 8203, "ci (not run)", "d2", "10 11:00:05", "10 11:00:05")),
+		skipped(job(82041, 8204, "ci (not run)", "d3", "10 12:00:05", "10 12:00:05")),
+		skipped(job(82061, 8206, "ci (not run)", "d4", "10 14:00:05", "10 14:00:05")), job(82071, 8207, "ci", "d4", "10 15:00:05", "10 15:10:00"),
+		skipped(job(82081, 8208, "ci (not run)", "d5", "10 16:00:05", "10 16:00:05")), job(82091, 8209, "ci", "d5", "10 17:00:05", "10 17:10:00"),
+		skipped(job(82101, 8210, "ci (not run)", "d6", "10 18:00:05", "10 18:00:05")), skipped(job(82111, 8211, "ci", "d6", "10 19:00:05", "10 19:00:05")),
+		job(82121, 8212, "build", "d7", "10 20:00:05", "10 20:04:50"), skipped(job(82131, 8213, "ci", "d7", "10 20:05:05", "10 20:05:05")))...)
+
+	requireHeadWaits(t, store, repository, "10", "11", "'ci'", "d0\tmeasured\t1\t1\t2026-12-10 08:00:00.000\t300\tmeasured\n"+
+		"d1\tmeasured\t2\t1\t2026-12-10 09:00:00.000\t4200\tmeasured\n"+
+		"d2\tnot measured\t1\t0\t2026-12-10 11:00:00.000\tnull\tnot measured\n"+
+		"d3\topen\t2\t0\t2026-12-10 12:00:00.000\tnull\topen\n"+
+		"d4\tnot measured\t1\t0\t2026-12-10 14:00:00.000\tnull\tnot measured\n"+
+		"d5\tnot measured\t2\t1\t2026-12-10 16:00:00.000\tnull\tmeasured\n"+
+		"d6\tnot measured\t2\t1\t2026-12-10 18:00:00.000\tnull\tmeasured\n"+
+		"d7\tnot measured\t2\t1\t2026-12-10 20:00:00.000\tnull\tmeasured")
+	arguments := repositoryCIHeadArguments(repository, "10", "11", "'ci'")
+	parts := "SELECT part, job, seconds FROM events.repository_ci_wait_parts" + arguments + " WHERE startsWith(head_sha, 'd1') ORDER BY part_index"
+	const wantParts = "later run\t\t3600\nrun queue\t\t5\nrunner wait\tci\t0\njob\tci\t595"
+	if got := store.Query(t, telemetrytest.Admin, parts); got != wantParts {
+		t.Errorf("the critical path of d1:\n%s\nwant:\n%s", got, wantParts)
+	}
+	waits := func(heads string) string {
+		return "SELECT ifNull(toString(wait_seconds), state) FROM events.repository_ci_waits" + arguments + " WHERE substring(head_sha, 1, 2) IN (" + heads + ") ORDER BY first_run_at"
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "a completed run excused by no other run", "repository_ci_heads",
+		endsNoEarlier, "false", waits("'d1'"), "not measured")
+	requireCIControl(t, store, telemetrytest.Admin, "a draft's check read from another file's", "repository_ci_heads",
+		"job.3 = run.path AND job.4 = check", "job.4 = check", waits("'d5'"), "4200")
+	requireCIControl(t, store, telemetrytest.Admin, "a check read from a job that GitHub skipped", "repository_ci_heads",
+		"job.4 = check AND job.8 = 1", "job.4 = check", waits("'d6', 'd7'"), "3605\n305")
+}
+
+// ci.yml posts acme/bounds' required check, ci, as b0 shows. On each other head a run of it completed with a
+// build and no ci. That run's completion bounds the ci it lacks, so another ci stands for it only from a
+// first attempt of a run made later, and only where it ended at that completion (b1) or after it (b5, whose
+// wait ends with the job after ci). The others give no wait: b2's ci ended a second before the completion;
+// b3's is of the run made first; the run on b4 has no completion time; b6's is of the run's second attempt;
+// and b7's is of a push to the same commit.
+func TestRepositoryCIMissingCheckIsBoundedByItsRunsEnd(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	const repository = "acme/bounds"
+	run, job := headRun, headJob
+	again := func(r ciRun) ciRun { r.attempt = 2; return r }
+	pushed := func(r ciRun) ciRun { r.event = "push"; return r }
+	retried := func(j ciJob) ciJob { j.attempt = 2; return j }
+	insertBusIn(t, store, append(ciRunsCompleted(t, repository,
+		run(8300, "ci", "b0", "10 08:00:00", "10 08:05:05", "success"),
+		run(8301, "ci", "b1", "10 09:00:00", "10 09:10:00", "success"), run(8302, "ci", "b1", "10 09:01:00", "10 09:10:05", "success"),
+		run(8303, "ci", "b2", "10 10:00:00", "10 10:10:01", "success"), run(8304, "ci", "b2", "10 10:01:00", "10 10:10:05", "success"),
+		run(8305, "ci", "b3", "10 11:00:00", "10 11:20:05", "success"), run(8306, "ci", "b3", "10 11:01:00", "10 11:05:00", "success"),
+		run(8307, "ci", "b4", "10 12:00:00", "", "success"), run(8308, "ci", "b4", "10 12:01:00", "10 12:10:05", "success"),
+		run(8309, "ci", "b5", "10 13:00:00", "10 13:05:00", "success"), run(8310, "ci", "b5", "10 13:10:00", "10 13:22:05", "success"),
+		run(8311, "ci", "b6", "10 14:00:00", "10 14:05:00", "success"), again(run(8311, "ci", "b6", "10 14:00:00", "10 14:30:05", "success")),
+		run(8312, "ci", "b7", "10 15:00:00", "10 15:05:00", "success"), pushed(run(8313, "ci", "b7", "10 15:10:00", "10 15:20:05", "success"))),
+		ciJobsCompleted(t, repository,
+			job(83001, 8300, "ci", "b0", "10 08:00:05", "10 08:05:00"),
+			job(83011, 8301, "build", "b1", "10 09:00:05", "10 09:05:00"), job(83021, 8302, "ci", "b1", "10 09:01:05", "10 09:10:00"),
+			job(83031, 8303, "build", "b2", "10 10:00:05", "10 10:05:00"), job(83041, 8304, "ci", "b2", "10 10:01:05", "10 10:10:00"),
+			job(83051, 8305, "ci", "b3", "10 11:00:05", "10 11:20:00"), job(83061, 8306, "build", "b3", "10 11:01:05", "10 11:04:50"),
+			job(83071, 8307, "build", "b4", "10 12:00:05", "10 12:04:50"), job(83081, 8308, "ci", "b4", "10 12:01:05", "10 12:10:00"),
+			job(83091, 8309, "build", "b5", "10 13:00:05", "10 13:04:50"),
+			job(83101, 8310, "ci", "b5", "10 13:10:05", "10 13:20:00"), job(83102, 8310, "report", "b5", "10 13:20:05", "10 13:22:00"),
+			job(83111, 8311, "build", "b6", "10 14:00:05", "10 14:04:50"), retried(job(83112, 8311, "ci", "b6", "10 14:20:05", "10 14:30:00")),
+			job(83121, 8312, "build", "b7", "10 15:00:05", "10 15:04:50"), job(83131, 8313, "ci", "b7", "10 15:10:05", "10 15:20:00"))...)...)
+
+	requireHeadWaits(t, store, repository, "10", "11", "'ci'", "b0\tmeasured\t1\t1\t2026-12-10 08:00:00.000\t300\tmeasured\n"+
+		"b1\tmeasured\t2\t1\t2026-12-10 09:00:00.000\t600\tmeasured\n"+
+		"b2\tnot measured\t2\t1\t2026-12-10 10:00:00.000\tnull\tmeasured\n"+
+		"b3\tnot measured\t2\t1\t2026-12-10 11:00:00.000\tnull\tmeasured\n"+
+		"b4\tnot measured\t2\t1\t2026-12-10 12:00:00.000\tnull\tmeasured\n"+
+		"b5\tmeasured\t2\t2\t2026-12-10 13:00:00.000\t1320\tmeasured\n"+
+		"b6\tnot measured\t1\t0\t2026-12-10 14:00:00.000\tnull\tnot measured\n"+
+		"b7\tnot measured\t1\t0\t2026-12-10 15:00:00.000\tnull\tnot measured")
+	waits := func(heads string) string {
+		return "SELECT ifNull(toString(wait_seconds), state) FROM events.repository_ci_waits" + repositoryCIHeadArguments(repository, "10", "11", "'ci'") +
+			" WHERE substring(head_sha, 1, 2) IN (" + heads + ") ORDER BY first_run_at"
+	}
+	requireCIControl(t, store, telemetrytest.Admin, "a check that ended with the run held to have ended before it", "repository_ci_heads",
+		endsNoEarlier, "ifNull(job.7 > run.ended, false)", waits("'b1'"), "not measured")
+	requireCIControl(t, store, telemetrytest.Admin, "a run that lacks its check read with no bound", "repository_ci_heads",
+		endsNoEarlier, "true", waits("'b2', 'b4'"), "600\n600")
+	requireCIControl(t, store, telemetrytest.Admin, "a check read from a run made first", "repository_ci_heads",
+		runMadeLater, "true", waits("'b3'"), "1200")
 }
