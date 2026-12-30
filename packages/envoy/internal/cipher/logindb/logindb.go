@@ -32,11 +32,12 @@ const versionTable = "nats_login_schema_migrations"
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+var migrations = store.MigrationSet{Files: migrationFiles, Table: versionTable, OneQuery: true}
+
 // Migrations is the list that the login's database records, apart from the broker's own list also
-// where both stand in one database.
-func Migrations() store.MigrationSet {
-	return store.MigrationSet{Files: migrationFiles, Table: versionTable}
-}
+// where both stand in one database. Each of them is one short query: a sign-in at a running copy waits
+// while it runs (pgmigrate.Locking.ExecOneQuery).
+func Migrations() store.MigrationSet { return migrations }
 
 // Database is the login's tables, which stand in Schema of the database behind Pool. Its methods know
 // the login's list of migrations alone, never the broker's.
@@ -44,7 +45,8 @@ type Database struct {
 	Pool   *pgxpool.Pool
 	Schema string
 
-	store *store.Store
+	store      *store.Store
+	migrations store.MigrationSet
 
 	mu    sync.Mutex
 	pools []preparedPool
@@ -58,13 +60,13 @@ type preparedPool struct {
 
 // In is the login's tables in schema of st, a database that is open already. Whoever opened st closes it.
 func In(st *store.Store, schema string) *Database {
-	return &Database{Pool: st.Pool, Schema: schema, store: st}
+	return &Database{Pool: st.Pool, Schema: schema, store: st, migrations: Migrations()}
 }
 
 // MigrationDue says whether Migrate has something to do or to refuse. It waits for no lock of a broker
 // that is migrating.
 func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	migrations, err := pgmigrate.LoadBuilt(d.migrations.Files, "migrations")
 	if err != nil {
 		return false, fmt.Errorf("the migrations of the NATS login: %w", err)
 	}
@@ -76,12 +78,11 @@ func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 	return len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0, nil
 }
 
-// Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx
-// ends leaves none of its changes, and the next one makes them all. That one waits for the lock of the
-// migrations until the server has ended the first one's connection: at the latest idleInTransaction after
-// the last statement that came over it.
+// Migrate makes the login's tables, and takes the ones that are there as they are. Each migration is
+// made whole or not at all, and none holds up a sign-in at another copy for longer than its own query
+// takes. Where another copy has made one first, Migrate goes on with the next.
 func (d *Database) Migrate(ctx context.Context) error {
-	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
+	if err := d.store.MigrateSet(ctx, d.migrations); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
 	}
 	return nil
@@ -89,7 +90,32 @@ func (d *Database) Migrate(ctx context.Context) error {
 
 // CheckVersions reads what the login's database records against this release's list, and writes nothing.
 func (d *Database) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
-	return d.store.CheckSetVersions(ctx, Migrations())
+	return d.store.CheckSetVersions(ctx, d.migrations)
+}
+
+const servesWithin = 10 * time.Second
+
+// Serve records that process, one copy of the auth service, lets sign-ins in at this moment. A copy that
+// does so calls it every few seconds.
+func (d *Database) Serve(ctx context.Context, process string) error {
+	table := pgx.Identifier{d.Schema, "login_copies"}.Sanitize()
+	if _, err := d.Pool.Exec(ctx, `with gone as (delete from `+table+` where copy <> $1 and served_at < clock_timestamp() - interval '1 day')
+		insert into `+table+` as c (copy, served_at) values ($1, clock_timestamp())
+		on conflict (copy) do update set served_at = excluded.served_at`, process); err != nil {
+		return fmt.Errorf("record that this copy lets sign-ins in: %w", err)
+	}
+	return nil
+}
+
+// AnotherServes says whether another copy than process has let sign-ins in within the last 10 seconds. It
+// fails where the table of the copies is not made yet: then nobody can say.
+func (d *Database) AnotherServes(ctx context.Context, process string) (bool, error) {
+	var serves bool
+	if err := d.Pool.QueryRow(ctx, `select exists (select from `+pgx.Identifier{d.Schema, "login_copies"}.Sanitize()+`
+		where copy <> $1 and served_at > clock_timestamp() - $2::interval)`, process, servesWithin).Scan(&serves); err != nil {
+		return false, fmt.Errorf("ask whether another copy lets sign-ins in: %w", err)
+	}
+	return serves, nil
 }
 
 // LabelKey reads the key of the connections' labels. Its error wraps pgx.ErrNoRows where the key's row
