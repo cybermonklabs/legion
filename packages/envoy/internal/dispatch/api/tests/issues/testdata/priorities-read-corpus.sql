@@ -110,6 +110,10 @@
 --     by an index here, and the read's statements take the same plan over them.
 --   * route and repo are null on every issue, where production holds them on some (pg_stats
 --     avg_width 38 and 27).
+--   * No issue this file writes has an embedding or a search coverage row, which the priorities
+--     read does not read. The triggers that write them scan embeddings for each row where it is
+--     this small, so a statement that adds many issues over this corpus turns them off
+--     (growFlatCostFixture).
 
 create temp table corpus_counts as
 select now() as written_at, 14 as priorities, 6 as gone,
@@ -419,30 +423,14 @@ cross join lateral generate_series(1, c.multiple - 1) copies(n);
 
 create index corpus_issues_key on corpus_issues (key);
 
--- The issues, made by alice through an agent token as every seeded row is (seededWriter's actor
--- widened to production's, pg_stats avg_width 271). Each row's board key is its number and the
--- md5 of it, which is production's width for a rank, and its last_seq is the seq of its newest
--- event, below; a claimed issue is held by a session since its last change. The search vector and
--- the newest-event pair are left for the second write of each row, at the end of this file.
-create temp view corpus_issue_rows as
-select i.key, i.project, i.number, i.title, i.status,
-       '{"kind":"user","id":"alice","act":{"session":"session-0f2a4c6e8b1d3f57","token_id":"agent-token-4c6e8b1d","scopes":["issues:write","comments:write"]},"origin":{"host":"work-host-07","cwd":"/work/legion/packages"},"proven":true}'::jsonb as created_by,
-       lpad(i.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || i.key) as rank,
-       i.parent_key, i.created_at, i.updated_at, i.closed_at, i.events,
-       case when i.claimed then ('{"kind":"session","id":"session-0123456789abcdef","owner":"alice","proven":true,'
-         || '"origin":{"host":"work-host-07","cwd":"/work/legion/packages/envoy","session_title":"the step that holds this issue now"},'
-         || '"service":"system:serviceaccount:legion-work:legion-runner"}')::jsonb end as claimed_by,
-       case when i.claimed then i.updated_at end as claimed_at
-from corpus_issues i;
-
--- Five per-row triggers are off while this file writes issues and priority_tuples, as
--- seedSpeedCorpus's are while it copies its rows.
--- Three of them keep priority_members and issue_resolved. Deferred to the end of this file, they
--- would run once for each row written: priority_members' recompute of each issue with a parent and
--- its subtree (13,585 calls), issue_resolved's of each issue (17,623), and priority_members'
--- recompute of each `advances` relation's issue and its subtree (1,279), 20 to 26 s of the build at
--- 7b04cd31 (pg_stat_statements, two hosted runs). The end of this file turns them on again and
--- makes the same recomputes in the same order, 20 issues a call instead of one.
+-- Five per-row triggers are off while this file writes issues and priority_tuples.
+-- Three of them keep priority_members and issue_resolved; seedSpeedCorpus turns the same three off
+-- while it copies its rows. Deferred to the end of this file, they would run once for each row
+-- written: priority_members' recompute of each issue with a parent and its subtree (13,585 calls),
+-- issue_resolved's of each issue (17,623), and priority_members' recompute of each `advances`
+-- relation's issue and its subtree (1,279), 20 to 26 s of the build at 7b04cd31
+-- (pg_stat_statements, two hosted runs). The end of this file turns them on again and makes the
+-- same recomputes in the same order, 20 issues a call instead of one.
 -- The other two write each issue's embedding and its search coverage. The priorities read reads
 -- neither, so the corpus leaves them out.
 -- Every other trigger runs as before, the parent's key and the twins that mark the lock exclusive
@@ -459,12 +447,23 @@ select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
        i.created_at, i.updated_at, i.last_seq
 from corpus_first_issue_copies copy join issues i on i.key = copy.source_key;
 
+-- The issues, made by alice through an agent token as every seeded row is (seededWriter's actor
+-- widened to production's, pg_stats avg_width 271). Each row's board key is its number and the
+-- md5 of it, which is production's width for a rank, and its last_seq is the seq of its newest
+-- event, below; a claimed issue is held by a session since its last change. The search vector and
+-- the newest-event pair are left for the second write of each row, at the end of this file.
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
                     closed_at, last_seq, claimed_by, claimed_at)
-select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
-       claimed_by, claimed_at
-from corpus_issue_rows
-order by project, number;
+select i.key, i.project, i.number, i.title, i.status,
+       '{"kind":"user","id":"alice","act":{"session":"session-0f2a4c6e8b1d3f57","token_id":"agent-token-4c6e8b1d","scopes":["issues:write","comments:write"]},"origin":{"host":"work-host-07","cwd":"/work/legion/packages"},"proven":true}'::jsonb,
+       lpad(i.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || i.key),
+       i.parent_key, i.created_at, i.updated_at, i.closed_at, i.events,
+       case when i.claimed then ('{"kind":"session","id":"session-0123456789abcdef","owner":"alice","proven":true,'
+         || '"origin":{"host":"work-host-07","cwd":"/work/legion/packages/envoy","session_title":"the step that holds this issue now"},'
+         || '"service":"system:serviceaccount:legion-work:legion-runner"}')::jsonb end,
+       case when i.claimed then i.updated_at end
+from corpus_issues i
+order by i.project, i.number;
 
 update projects p set next_number = (select max(number) + 1 from issues i where i.project_key = p.key)
 where p.key = any (string_to_array(current_setting('priorities_read_corpus.projects'), ','));
@@ -779,13 +778,13 @@ where i.key = c.key;
 -- takes one. So a row of priority_members is written about as many times as the triggers write it:
 -- a call writes a row once where the subtrees of two of its issues share it, as those of an issue
 -- and its parent do. Each version goes to places as scattered through the table's indexes. That
--- leaves the table about as loosely packed as the triggers leave it, 790 heap pages against their
--- 791, and the corpus's census holds it to a least count of them (readCorpusMemberPagesLeast). One
--- recompute over every issue instead writes each row once, in key order, and leaves 250, so the
--- read would read up to a quarter fewer buffers than over the corpus the triggers build. Every
--- recompute reads the rows as they stand now, so it writes the rows of priority_members and
--- issue_resolved that the three would have written. The block runs in this file's transaction, so a
--- failure leaves no template with a trigger off.
+-- leaves the table about as loosely packed as the triggers leave it, 790 heap pages against the 791
+-- they left at 2692a7b3, and the corpus's census holds it to a least count of them
+-- (readCorpusMemberPagesLeast). One recompute over every issue instead writes each row once, in key
+-- order, and left 250 at 9bf8194b, so the read would read up to a quarter fewer buffers than over
+-- the corpus the triggers build. Every recompute reads the rows as they stand now, so it writes the
+-- rows of priority_members and issue_resolved that the three would have written. The block runs in
+-- this file's transaction, so a failure leaves no template with a trigger off.
 set constraints all immediate;
 alter table issues enable trigger issues_priority_members_insert,
                    enable trigger issues_issue_resolved_insert,
@@ -840,8 +839,6 @@ begin
     raise exception 'an issue has no issue_resolved row after the corpus write';
   end if;
 end $$;
-
-drop view corpus_issue_rows;
 
 drop table corpus_counts, corpus_projects, corpus_levels, corpus_blocks, corpus_gen, corpus_seeds,
   corpus_block_nodes, corpus_tree, corpus_shares, corpus_roles, corpus_broods,

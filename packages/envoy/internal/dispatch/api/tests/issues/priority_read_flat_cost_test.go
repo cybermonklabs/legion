@@ -91,6 +91,9 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 	t.Helper()
 	var added int64
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `alter table issues disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`); err != nil {
+			return err
+		}
 		result, err := tx.Exec(t.Context(), `
 		with project as (
 			select key, greatest(next_number, coalesce((
@@ -123,7 +126,13 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 		), false, created_at, created_at
 		from added
 	`, extra, apitest.SeededWriter)
+		if err != nil {
+			return err
+		}
 		added = result.RowsAffected()
+		_, err = tx.Exec(t.Context(), `
+			set constraints all immediate;
+			alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 		return err
 	}); err != nil {
 		t.Fatalf("add the unrelated issues and their creation events: %v", err)

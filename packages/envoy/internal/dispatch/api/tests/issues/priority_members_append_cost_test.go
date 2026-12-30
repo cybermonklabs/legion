@@ -62,6 +62,7 @@ func TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost(t *testing.T) {
 		t.Fatalf("read the issues with the most rows: %d keys, %v", len(keys), err)
 	}
 	appends := &appendCostClients{handler: handler, keys: keys}
+	appends.writeFirstEmbeddings(t)
 
 	serial := map[bool][]time.Duration{}
 	for round := range appendCostRounds {
@@ -101,6 +102,13 @@ func (c *appendCostClients) one(t *testing.T, key string) time.Duration {
 		t.Errorf("append to %s: status=%d body=%.300s", key, response.Code, response.Body.String())
 	}
 	return took
+}
+
+func (c *appendCostClients) writeFirstEmbeddings(t *testing.T) {
+	t.Helper()
+	for _, key := range c.keys {
+		c.one(t, key)
+	}
 }
 
 func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Duration) bool) []time.Duration {
