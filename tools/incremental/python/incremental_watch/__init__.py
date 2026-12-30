@@ -9,6 +9,11 @@ words. In the process that loads the project it calls `load_begins` and `load_is
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
 
+What a stage looks at after it changed that itself, it takes for its own, and its lists leave it out.
+Another stage that runs at the same time can have changed the same place in between. So the record
+says where that was (`own_changed`, `own_seen`, `own_listed`), and from when to when the stage ran,
+for whoever has the records of all stages of a run.
+
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
@@ -41,6 +46,8 @@ Nothing names these:
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
+- that two names are one file, where they were before the stage: it writes `one` and reads that
+  again, and a stage beside it writes `other`, after `ln one other` before the run;
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;

@@ -171,8 +171,9 @@ for line in sys.stdin.buffer:
 """
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def watcher(library: str) -> Iterator[Watcher]:
+    """Over with these tests: others look at what this process started."""
     made = Watcher(library)
     yield made
     made.process.communicate()
@@ -1390,7 +1391,8 @@ def test_what_python_announced_from_an_open_directory_is_left_out(
     os.remove("c.txt", dir_fd=here)
     """
     (notes, _), _ = host(library, tmp_path, look)
-    assert [n for n in notes if str(tmp_path) in n[1]] == []
+    one_file = f"{tmp_path}/d/a.txt\0{tmp_path}/d/b.txt"
+    assert [n for n in notes if str(tmp_path) in n[1]] == [("H", one_file)]
 
 
 POOL = (

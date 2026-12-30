@@ -24,7 +24,7 @@
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
 //                          it worked. A truncate is w where it cut to nothing, else b
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
-//   H <old>\0<new>         two names of one file, after a link that worked
+//   H <old>\0<new>         two names of one file, after a link that worked, also where Python announced it
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
 //   D                      a directory listed, as d, where the code of a started Python itself asked for it (os.listdir,
