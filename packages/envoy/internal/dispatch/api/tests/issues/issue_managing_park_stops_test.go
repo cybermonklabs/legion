@@ -316,7 +316,7 @@ func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 				return managingParkFixture(t, initial+" before the stop", project.Serving, func(t *testing.T, rig *testserver.LegionStatusRig) parkTree {
 					parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 					rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
-					return parkTree{parent, rig.Issue(t, []string{"legion"}, parent, initial)}
+					return parkTree{parent, rig.Issue(t, []string{"legion"}, parent, "triage")}
 				})
 			}
 			active, backlog := open("in_progress"), open("backlog")
