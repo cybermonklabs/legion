@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// TestARestoreThatNoScrubHasWrittenTakesTheRulesFirst stops a copy at the first write of its scrub,
+// TestARestoreThatNoScrubHasWrittenTakesTheRulesFirst stops a copy at the first stage of its scrub,
 // which leaves its census and its rules recorded and no row changed. So the copy may still take
 // other private projects and another seed, and so may one whose older build recorded the census
 // alone: each keeps its census under its own copy id, and ends with both projects' words replaced.
@@ -20,9 +20,16 @@ func TestARestoreThatNoScrubHasWrittenTakesTheRulesFirst(t *testing.T) {
 		t.Run(fmt.Sprintf("a census alone: %t", older), func(t *testing.T) {
 			t.Parallel()
 			c, opts := openScrubRulesCopy(t), scrubRulesOptions()
-			c.stopAt(orderedScrubTables()[0], opts)
+			if err := (copyProgress{pool: c.database.Pool, copyID: opts.CopyID}).ensure(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			c.exec(`alter table public.loadtest_copy_progress add constraint loadtest_stop check (step <> '` + copyStepScrubStage + `')`)
+			if err := c.run(opts); err == nil || !strings.Contains(err.Error(), "loadtest_stop") {
+				t.Fatalf("the copy to stop at its scrub's first stage ended with %v", err)
+			}
+			c.exec(`alter table public.loadtest_copy_progress drop constraint loadtest_stop`)
 			if steps := c.steps(); steps != "scrub-rules" {
-				t.Errorf("the copy stopped at its scrub's first write records the steps %q, want its rules alone", steps)
+				t.Errorf("the copy stopped at its scrub's first stage records the steps %q, want its rules alone", steps)
 			}
 			if older {
 				c.exec(`delete from public.loadtest_copy_progress where step = 'scrub-rules'`)

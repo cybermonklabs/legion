@@ -6,13 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 	t.Parallel()
+	if copyReservedKindsHere(t) {
+		return
+	}
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "SCM", 1)
@@ -55,11 +57,7 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 			$$ begin raise exception 'the copy looked for the comments that read items %', items; end $$`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("copyDatabase: %v", err)
-	}
+	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 2, PrivateProjects: []string{}})
 	if _, err := database.Pool.Exec(ctx, marking); err != nil {
 		t.Fatal(err)
 	}

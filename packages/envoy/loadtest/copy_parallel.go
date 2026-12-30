@@ -71,12 +71,14 @@ var copyBoundaryTriggers = map[string]string{"workflow_run_launches": "workflow_
 // boundary is among them only where the multiply maps that boundary: elsewhere its pause would leave
 // a replica the source's own number.
 func (mp *copyMultiplier) namedTriggers() []string {
-	names := slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)
+	names := slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyWrittenVersionTriggers)
 	for _, table := range mp.boundaries {
 		names = append(names, copyBoundaryTriggers[table])
 	}
 	return names
 }
+
+var copyStepOrderTriggers = []string{"workflow_step_link_insert", "workflow_step_node_insert"}
 
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.

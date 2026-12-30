@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -73,6 +74,9 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 		"source_head":       {Why: "a commit, 40 hex digits, the attested task's head the step read"},
 		"read_head":         {Why: "a commit, 40 hex digits, the head the step read it at"},
 		"verdict":           {Why: "one of an attestation's verdicts, pass, fail or read (workflowstore.VerdictPass, VerdictFail, VerdictRead)"},
+		"plan_group":        {Why: "a plan's experiment group, owner, default or owner-alone, any other of which workflowstore.PutPlan refuses"},
+
+		"production_check_role": {Why: "the role that checks a plan's work in production, tester or empty, any other of which workflowstore.PutPlan refuses"},
 	},
 	"priority_nodes": {
 		"title":       copyProse,
@@ -98,21 +102,7 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 }
 
 func copyPlanTasksJSON(raw []byte, seed uint64) ([]byte, error) {
-	var tasks []workflowstore.PlanTask
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&tasks); err != nil {
-		return nil, err
-	}
-	for i := range tasks {
-		if len(tasks[i].Steps) == 0 {
-			return nil, fmt.Errorf("plan task %s has no steps", tasks[i].ID)
-		}
-		for j, word := range tasks[i].Steps {
-			tasks[i].Steps[j] = copyPlanStepRoles(word, seed)
-		}
-	}
-	return json.Marshal(tasks)
+	return copyJSONList(copyPlanTask).rewrite(raw, privateJSONText(seed))
 }
 
 func copyPlanStepRoles(word string, seed uint64) string {
@@ -211,10 +201,37 @@ func directiveValueNamesIDs(attribute pmdoc.BlockAttributeSchema) bool {
 	return false
 }
 
+func authorIssueWhere(key string) string {
+	return "exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = " + key + " and gn.visibility = 'author')"
+}
+
+func hiddenPartiesWhere(parties string) string {
+	return `(cardinality($1::text[]) > 0 and exists (
+		with outsider as materialized (
+			select jsonb_build_object('open', true, 'private', true, 'sees', coalesce(jsonb_agg(p.key), '[]')) as viewer
+			from projects p where p.key <> all($1::text[]))
+		select 1 from outsider where not ` + access.PartyClause(parties, "outsider.viewer") + ` offset 0))`
+}
+
+func hiddenFileWhere(alias string) string {
+	return "(" + alias + ".session_id is not null and " + hiddenPartiesWhere("array['session:' || "+alias+".session_id]") + ")"
+}
+
+func hiddenMessageWhere(alias string) string {
+	return "(" + alias + ".issue_key is null and " + hiddenPartiesWhere(access.MessagePartiesSQL(alias+".id::text")) + ")"
+}
+
+func hiddenNodeWhere(alias string) string {
+	return "(" + alias + ".project_key is null and cardinality(" + alias + ".parties) > 0 and " + hiddenPartiesWhere(alias+".parties") + ")"
+}
+
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	clauses := []string{`n.visibility = 'author'`}
 	if hasProjectKey {
 		clauses = append(clauses, `n.project_key = any($1::text[])`)
+	}
+	if tuples == "graph_tuples" {
+		clauses = append(clauses, hiddenNodeWhere("n"))
 	}
 	clauses = append(clauses, fmt.Sprintf(`exists (
 			select 1 from %s p join issues i on i.key = p.to_id
@@ -478,7 +495,7 @@ func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
 }
 
-func repositoryOwnersSQL(selection string) string {
+func repositoryOwnersSQL(byTable map[string][]copyRepoColumn, selection string) string {
 	var owners []string
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
@@ -490,6 +507,9 @@ func repositoryOwnersSQL(selection string) string {
 			continue
 		}
 		for _, col := range rule.RepoCols {
+			if !copyHoldsColumn(byTable, table, col) {
+				continue
+			}
 			c := "t." + quoteIdent(col)
 			owners = append(owners, fmt.Sprintf("select %s, %s from %s t where %s and %s <> ''", copyRepoNameSQL(c), private, quoteIdent(table), owned, c))
 		}
@@ -507,15 +527,68 @@ forks as (
 ` + selection
 }
 
-func privateRepositoriesSQL() string {
-	return repositoryOwnersSQL(`select repo from named where private
+func privateRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
+	return repositoryOwnersSQL(byTable, `select repo from named where private
 union
 select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
 order by 1`)
 }
 
-func publicRepositoriesSQL() string {
-	return repositoryOwnersSQL(`select repo from named where not private order by 1`)
+func publicRepositoriesSQL(byTable map[string][]copyRepoColumn) string {
+	return repositoryOwnersSQL(byTable, `select repo from named where not private order by 1`)
+}
+
+func refuseMissingRepoColumns(ctx context.Context, pool *store.Pool) error {
+	var tables, columns []string
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal {
+			continue
+		}
+		for _, column := range rule.RepoCols {
+			tables, columns = append(tables, table), append(columns, column)
+		}
+	}
+	var missing []string
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(n.tab || '.' || n.col order by n.tab, n.col), '{}')
+		from unnest($1::text[], $2::text[]) n (tab, col) join pg_class c on c.relname = n.tab and c.relnamespace = 'public'::regnamespace
+		where not exists (select from pg_attribute a where a.attrelid = c.oid and a.attname = n.col and a.attnum > 0 and not a.attisdropped)`,
+		tables, columns).Scan(&missing); err != nil {
+		return fmt.Errorf("read the repository columns: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the copy rules name the repository columns %v, which their tables do not hold: the copy would neither find a private repository in one nor rename it, so name each column as its table does", missing)
+	}
+	return nil
+}
+
+func readCopyRepositories(ctx context.Context, pool *store.Pool, byTable map[string][]copyRepoColumn, privateProjects []string) (private, public []string, documented map[string]bool, err error) {
+	if err := refuseMissingRepoColumns(ctx, pool); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if private, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if documented, err = privateDocumentRepositories(ctx, pool, privateProjects); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(byTable), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	if public, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	stored, named, err := jsonRepositories(ctx, pool, privateProjects)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	maps.Copy(documented, stored)
+	return private, append(public, named...), documented, nil
 }
 
 const copyRepositoryImageDraws = 64
@@ -529,59 +602,13 @@ func copyRepositoryImage(seed uint64, repo string, attempt int) string {
 	return "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
 }
 
-func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
-	const stage = "repositories"
-	var saved struct {
-		Repos  []string `json:"repos"`
-		Names  []string `json:"names"`
-		Reseed []string `json:"reseed"`
+func nameCopyRepositories(seed uint64, private, public []string, documented map[string]bool) ([]copyRename, error) {
+	renames, held := make([]copyRename, len(private)), map[string]bool{}
+	for i, repo := range private {
+		renames[i] = copyRename{old: repo, new: copyRepositoryImage(seed, repo, 0)}
+		held[repo], held[renames[i].new] = true, true
 	}
-	renamesOf := func() []copyRename {
-		renames := make([]copyRename, len(saved.Repos))
-		for i, repo := range saved.Repos {
-			renames[i] = copyRename{old: repo, new: saved.Names[i]}
-		}
-		return renames
-	}
-	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
-		return nil, err
-	} else if done {
-		if len(saved.Repos) != len(saved.Names) {
-			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
-		}
-		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
-	}
-	pool := database.Pool
-	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	documented, err := privateDocumentRepositories(ctx, pool, privateProjects)
-	if err != nil {
-		return nil, err
-	}
-	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	byTable, err := keptTextColumns(ctx, pool)
-	if err != nil {
-		return nil, err
-	}
-	saved.Repos, saved.Names = repos, make([]string, len(repos))
-	for i, repo := range repos {
-		saved.Names[i] = copyRepositoryImage(seedBase, repo, 0)
-	}
-	held := map[string]bool{}
-	for _, repo := range slices.Concat(repos, public, saved.Names) {
+	for _, repo := range public {
 		held[repo] = true
 	}
 	for _, repo := range slices.Sorted(maps.Keys(documented)) {
@@ -589,16 +616,53 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 			continue
 		}
 		attempt := 0
-		for held[copyRepositoryImage(seedBase, repo, attempt)] {
+		for held[copyRepositoryImage(seed, repo, attempt)] {
 			if attempt++; attempt == copyRepositoryImageDraws {
 				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", repo, copyRepositoryImageDraws)
 			}
 		}
-		name := copyRepositoryImage(seedBase, repo, attempt)
+		name := copyRepositoryImage(seed, repo, attempt)
 		held[repo], held[name] = true, true
-		saved.Repos, saved.Names = append(saved.Repos, repo), append(saved.Names, name)
+		renames = append(renames, copyRename{old: repo, new: name})
 	}
-	renames := renamesOf()
+	return renames, nil
+}
+
+func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
+	const stage = "repositories"
+	var saved struct {
+		Repos  []string `json:"repos"`
+		Names  []string `json:"names"`
+		Reseed []string `json:"reseed"`
+	}
+	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
+		return nil, err
+	} else if done {
+		if len(saved.Repos) != len(saved.Names) {
+			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
+		}
+		renames := make([]copyRename, len(saved.Repos))
+		for i, repo := range saved.Repos {
+			renames[i] = copyRename{old: repo, new: saved.Names[i]}
+		}
+		return renames, reseedDocuments(ctx, database, saved.Reseed)
+	}
+	pool := database.Pool
+	byTable, err := keptTextColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	repos, public, documented, err := readCopyRepositories(ctx, pool, byTable, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	renames, err := nameCopyRepositories(seedBase, repos, public, documented)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range renames {
+		saved.Repos, saved.Names = append(saved.Repos, repo.old), append(saved.Names, repo.new)
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -609,7 +673,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, err
 	}
-	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
+	if err := blankUnnamedRepoValues(ctx, tx, byTable, privateProjects); err != nil {
 		return nil, err
 	}
 	saved.Reseed = reseed
@@ -619,7 +683,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	return renames, reseedDocuments(ctx, database, reseed)
 }
 
-func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
+func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, privateProjects []string) error {
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
 		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.RepoCols) == 0 {
@@ -630,6 +694,9 @@ func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []st
 			continue
 		}
 		for _, col := range rule.RepoCols {
+			if !copyHoldsColumn(byTable, table, col) {
+				continue
+			}
 			c := quoteIdent(col)
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`update %[1]s t set %[2]s = regexp_replace(t.%[2]s, '[^\n]', 'x', 'g')
 				where %[3]s and t.%[2]s <> '' and t.%[2]s !~ $2 and t.%[2]s !~* $3`, quoteIdent(table), c, private),
