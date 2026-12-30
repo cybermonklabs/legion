@@ -556,7 +556,7 @@ describe("EnvoyClient", () => {
   test("an unsubscribe names no topic that the session still follows, and is not sent where none is left", async () => {
     const wildcard = "notifications.team.deploys.>";
     const base = "notifications.team.deploys";
-    const recorded = recordFetch([new Response("ok")]);
+    const recorded = recordFetch([new Response("ok"), new Response("ok")]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard], followed: [base] });
