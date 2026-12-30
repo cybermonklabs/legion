@@ -45,6 +45,23 @@ pub struct Form {
     pub is_root: bool,
 }
 
+/// The calls that only x86_64 has: aarch64 knows each only by its newer form (`src/calls.rs`), which has forms of its own.
+/// The test program makes them by the ways that name a call.
+#[rustfmt::skip]
+const ONLY_X86: &[&str] = &[
+    "open", "stat", "lstat", "access", "readlink", "getdents", "creat", "mkdir", "mknod", "symlink", "link", "rename", "unlink",
+    "rmdir", "chmod", "chown", "lchown", "utime", "utimes", "futimesat", "alarm",
+];
+
+/// Whether this machine has what a command of the test program does: one of the calls above, or the 32-bit entry, is only
+/// on x86_64.
+pub fn is_here(command: &[String]) -> bool {
+    let calls = |pair: &[String]| {
+        ["raw", "tries", "may", "timed-lock"].contains(&pair[0].as_str()) && ONLY_X86.contains(&pair[1].as_str())
+    };
+    cfg!(target_arch = "x86_64") || !(command.iter().any(|word| word == "int80") || command.windows(2).any(calls))
+}
+
 /// A command of the test program.
 pub fn odd(name: &'static str, words: &[&str], must: Must) -> Form {
     let command = [&["{odd}"], words].concat().iter().map(|word| (*word).to_owned()).collect();

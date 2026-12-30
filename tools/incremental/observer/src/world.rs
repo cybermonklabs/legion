@@ -15,6 +15,8 @@
 use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+#[cfg(target_arch = "aarch64")]
+use crate::calls::*;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};

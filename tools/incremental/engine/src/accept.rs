@@ -58,8 +58,10 @@ pub fn takes(accepted: &[String], what: &str) -> bool {
 /// Each comes once in a process, which can do many runs.
 pub fn unfit() -> Vec<(String, String)> {
     let mut tally = TALLY.lock().unwrap_or_else(PoisonError::into_inner);
+    // Only the recorder's tally is added to them, and only where there is a recorder.
+    #[cfg_attr(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))), allow(unused_mut))]
     let (mut took, mut began) = (tally.took.clone(), tally.began.clone());
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let seen = observer::accept::tally();
         took.extend(seen.took);
@@ -127,7 +129,7 @@ mod tests {
     }
 
     /// The engine and the recorder each decide what an accept takes; they must decide the same.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
     fn the_engine_and_the_recorder_have_the_same_rule() {
         for (one, what, _, _) in CASES {
