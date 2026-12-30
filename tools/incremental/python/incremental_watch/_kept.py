@@ -97,7 +97,7 @@ class Kept:
             if kind == _LIBRARY:
                 askers.add(at)
                 if at not in self._libraries:
-                    before = None if _is_being_imported(space) else _state(space)
+                    before = None if _is_being_imported(space) else state(space)
                     self._libraries[at] = space, before
             is_for_import |= kind == _PROJECT and _is_being_imported(space)
             frame = frame.f_back
@@ -162,7 +162,7 @@ class Kept:
     def _is_other(self, at: int) -> bool:
         if at not in self._others:
             space, before = self._libraries[at]
-            self._others[at] = before is None or _state(space) != before
+            self._others[at] = before is None or state(space) != before
         return self._others[at]
 
     def has_left(self) -> bool:
@@ -176,9 +176,10 @@ class Kept:
         """Whether the stage left something that a later one gets by a name. None where that can be
         without one, as for the `variables` that the project's own code set."""
         is_by_name = self._reach.leaves()
-        if not self._changed.isdisjoint(map(os.fsencode, variables)) or self._sent != _of_sent():
-            return None
-        return is_by_name
+        # A class that is gone holds nothing for anybody.
+        is_in_sent = any(self._sent.get(at) != state for at, state in _of_sent().items())
+        is_in_variable = not self._changed.isdisjoint(map(os.fsencode, variables))
+        return None if is_in_sent or is_in_variable else is_by_name
 
     def is_left_to_all(self) -> None:
         """What was left by a name so far, each later stage takes from now on."""
@@ -225,17 +226,13 @@ def _is_being_imported(space: Space) -> bool:
     return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
-def _state(space: Space) -> object:
-    return state([space], space.get("__name__"))
-
-
 def _of_sent() -> dict[int, object]:
     """The states of the classes that cloudpickle sent without their module. It knows them again,
     and fills them anew each time it takes one out. They must not live longer for this look."""
     pickles = sys.modules.get("cloudpickle.cloudpickle")
     sent: Mapping[Any, Any] = getattr(pickles, "_DYNAMIC_CLASS_TRACKER_BY_ID", {})
     classes = [one for one in list(sent.values()) if isinstance(one, type)]  # or a `TypeVar`
-    return {address(one): _state(names_of(one)) for one in classes}
+    return {address(one): state(names_of(one)) for one in classes}
 
 
 def _variables() -> dict[bytes, bytes]:
