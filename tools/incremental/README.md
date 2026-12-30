@@ -28,6 +28,14 @@ A tool has to bring it about by how it works, and to test that it does.
 - **The same answers always give the same result, and the work ends.**
   What else can change the result has to be noted too, or stay as it is: the version of the work itself, a clock, a random number, the order in which threads run.
   Only the result that is kept is covered, not what the work does beside it.
+- **Nothing that a unit starts has to outlive the run.**
+  The engine ends all that is still there of a plug-in when the run ends, whether somebody watches or not, also what left its parent and its session.
+  What has to live longer, such as a server for many units, is started outside of the units and of the plug-in, and the plug-in names it as something that the unit uses.
+  This holds on Linux x86-64, also where the engine is killed: a process between the engine and the plug-in sees to it.
+  It does not hold where that process itself is killed, as by a plug-in that kills its own parent.
+  Then the plug-in ends with it, the run fails and says why, and no result of the units that were open is kept.
+  But what the plug-in had started before can stay.
+  On other systems a process that left the session of the plug-in can stay, and where the engine is killed nobody ends anything.
 
 - **The notes are complete.**
   Each thing that the run looked at is in the notes, with what that run found, or the tool says why the entry may not be used.

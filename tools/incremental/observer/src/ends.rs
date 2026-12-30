@@ -91,10 +91,9 @@ impl Ends {
 
     /// The process of a thread and all above it, and those of them for which a descriptor is new, each with the one below it.
     fn walk(&mut self, tid: i32, is_open: &impl Fn(i32, Now) -> bool) -> (Vec<(i32, Option<Now>)>, Vec<i32>) {
-        let me = std::process::id().cast_signed();
         let (mut chain, mut new): (Vec<(i32, Option<Now>)>, _) = (Vec::new(), Vec::new());
         let mut at = if self.all.contains_key(&tid) { tid } else { mem::group(tid) };
-        while at > 1 && at != me && chain.len() < 64 {
+        while at > 1 && !mem::is_client(at) && chain.len() < 64 {
             let now = match self.all.get_mut(&at) {
                 Some(one) if !is_open(at, one.now) => Some((one.parent, one.now)),
                 Some(one) => mem::look(at).map(|(_, now)| {

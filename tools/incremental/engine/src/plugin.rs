@@ -464,12 +464,16 @@ impl Program {
             Some(until) => self.from.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
         drop(span);
+        self.process.hand_on_errors();
         match said {
             Ok(Ok(Reply::Failed(why))) => Err(self.wrong(&why)),
             Ok(Ok(reply)) => Ok(Some(reply)),
             Ok(Err(error)) => Err(self.wrong(&error.to_string())),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(self.wrong("it ended before it had answered")),
+            Err(RecvTimeoutError::Disconnected) => {
+                let why = self.process.lost().map(|why| format!(": {why}")).unwrap_or_default();
+                Err(self.wrong(&format!("it ended before it had answered{why}")))
+            }
         }
     }
 

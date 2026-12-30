@@ -455,8 +455,9 @@ pub struct Spans {
     starts: Vec<Start>,
     /// The files that some process sent to another one. `None` where nobody can tell which.
     sent: Option<Files>,
-    /// The first process, once it is there.
+    /// The first process, once it is there, and the keeper above it.
     first: i32,
+    keeper: i32,
     /// Whether the client answers for what one family hands to another.
     by_family: bool,
     families: HashMap<Root, usize>,
@@ -501,6 +502,7 @@ impl Spans {
             starts: vec![Start::default()],
             sent: Some(Files::new()),
             first: 0,
+            keeper: -1,
             by_family,
             families: HashMap::new(),
             groups: HashMap::new(),
@@ -527,8 +529,8 @@ impl Spans {
     }
 
     /// The first process of the work is there.
-    pub fn begins(&mut self, first: i32) {
-        self.first = first;
+    pub fn begins(&mut self, first: i32, keeper: i32) {
+        (self.first, self.keeper) = (first, keeper);
         self.lines.clear();
     }
 
@@ -779,7 +781,8 @@ impl Spans {
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| self.is_others(root, orphan);
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others };
+        let orphans =
+            mem::Orphans { first: self.first, keeper: self.keeper, is_adopted: &is_adopted, is_others: &is_others };
         mem::started_below(by, at, &orphans)
     }
 
@@ -920,7 +923,9 @@ impl Spans {
         let roots: BTreeSet<Option<Root>> = units.iter().map(|one| self.targets[*one].root).collect();
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| roots.iter().all(|root| self.is_others(*root, orphan));
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all()?;
+        let orphans =
+            mem::Orphans { first: self.first, keeper: self.keeper, is_adopted: &is_adopted, is_others: &is_others }
+                .all()?;
         let makers =
             roots.iter().flatten().filter(|(who, began)| mem::process(*who).is_some_and(|(_, now)| now == *began));
         let around = makers.map(|(who, _)| *who).chain(orphans).collect();
@@ -1026,11 +1031,6 @@ impl Spans {
             return !self.by_family && self.open.values().all(Vec::is_empty) && mem::whose(who) == mem::Whose::Work;
         }
         units(who) == asking
-    }
-
-    /// Every process of the work that was ever seen.
-    pub fn known(&self) -> Vec<i32> {
-        self.known.iter().copied().collect()
     }
 
     /// Whether what is kept of where a thread is holds still.
@@ -1403,7 +1403,7 @@ mod tests {
             let mut says = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
             let tid: i32 = says.next().unwrap().unwrap().parse().unwrap();
             let mut spans = Spans::new(None, by_family, "process".to_owned());
-            spans.begins(by);
+            spans.begins(by, -1);
             spans.begins_or_ends(by, "one".to_owned(), true);
             waits();
             let unit = spans.target(tid);
@@ -1456,7 +1456,7 @@ mod tests {
         for by_family in [false, true] {
             let (three, mut spans) = (Three::new(), Spans::new(None, by_family, "process".to_owned()));
             let [top, middle, last] = three.pids;
-            spans.begins(top);
+            spans.begins(top, -1);
             assert_eq!(spans.line(last).chain, [last, middle, top]);
             spans.fork(top);
             assert!(spans.holds(last), "another new process changes nothing for this one");
@@ -1495,7 +1495,7 @@ mod tests {
         assert!(spans.line(last).root.is_none());
         spans.fork(top);
         assert!(!spans.holds(last));
-        spans.begins(top);
+        spans.begins(top, -1);
         assert!(spans.line(last).root.is_some());
         // A process that takes in orphans is above it now.
         spans.reaps(three.pids[1]);
@@ -1506,7 +1506,7 @@ mod tests {
     fn a_program_that_is_asked_for_is_looked_for_each_time() {
         let (three, mut spans) = (Three::new(), Spans::new(None, true, "process".to_owned()));
         let [top, middle, last] = three.pids;
-        spans.begins(top);
+        spans.begins(top, -1);
         assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top));
         spans.exec(middle);
         assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top), "the kernel has not started it");

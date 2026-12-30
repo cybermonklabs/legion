@@ -18,6 +18,7 @@ mod child;
 mod ends;
 mod filter;
 mod guard;
+mod keeper;
 mod looks;
 mod mem;
 mod name;
@@ -35,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
+pub use child::Lost;
 pub use span::Mark;
 use world::World;
 
@@ -171,6 +173,12 @@ pub struct Settings {
     pub sockets: Option<PathBuf>,
     /// Whether a piped process writes its standard error into its output too, for a client that keeps the two as one log.
     pub errors_into_output: bool,
+    /// Whether the work has the session of this process, with its terminal. Else it gets a session of its own, which has none, and
+    /// what a piped one writes to its standard error comes out of [`Watched::errors`]. Then no terminal is in what it can see.
+    pub terminal: bool,
+    /// A file whose lock (`flock`) is held as long as anything of the work is there, also once this process was killed. So who takes
+    /// that lock next finds nobody of the work at what it is about.
+    pub lock: Option<Arc<std::fs::File>>,
 }
 
 impl Default for Settings {
@@ -188,6 +196,8 @@ impl Default for Settings {
             blind: Vec::new(),
             sockets: None,
             errors_into_output: false,
+            terminal: true,
+            lock: None,
         }
     }
 }
@@ -276,6 +286,8 @@ pub struct Watched {
 ///
 /// `command` is the program and its arguments, `dir` the directory to start it in, and `env` its whole environment. With
 /// `piped`, [`Watched::pipes`] gives its input and its output; else it has those of this process.
+///
+/// It ends when this process ends, however that is, with all that it started. A process beside it sees to that, which is its parent.
 pub fn start(
     command: &[OsString],
     dir: &Path,
@@ -288,8 +300,6 @@ pub fn start(
         Way::Either => Way::Trace,
         way => way,
     };
-    // An orphan of the work is given to this process, so that the chain of its parents never breaks.
-    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     // The kernel uses its numbers again, and a client can keep the lists of several processes.
     static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
@@ -308,17 +318,77 @@ pub fn start(
     } else {
         None
     };
-    let keeper = watching.as_ref().map(|watching| &watching.keeper);
-    let mut process = child::start(command, dir, env, keeper, filter(), piped, settings.errors_into_output)?;
+    let Settings { errors_into_output, terminal, ref lock, .. } = *settings;
+    let how = child::How { piped, errors_into_output, terminal, lock: lock.as_deref() };
+    let mut process = child::start(command, dir, env, filter(), way == Way::Notify, how)?;
     // Until it is let go, it makes no call that stops.
     if let Some((watching, listener)) = watching.as_ref().zip(process.listener.take()) {
         watching.serve(listener, &world);
     }
-    world.begins(process.pid);
+    world.begins(process.pid, process.keeper.unwrap_or(-1));
     let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
     process.go()?;
     Ok(Watched { world, process, way, watching, tracing, ended: None })
+}
+
+/// A process that nobody watches. It starts and ends as one that is watched.
+pub struct Unwatched {
+    process: child::Child,
+    ended: Option<i32>,
+}
+
+/// Starts a process with an input and an output of its own, and does not watch it. `terminal` and `lock` are as in [`Settings`].
+///
+/// It fails where nothing that may be started is at the place of the program, or in no directory of the `PATH` in `env`.
+pub fn start_unwatched(
+    command: &[OsString],
+    dir: &Path,
+    env: &[(OsString, OsString)],
+    terminal: bool,
+    lock: Option<&std::fs::File>,
+) -> Result<Unwatched> {
+    child::may_start(command, dir, env)?;
+    let how = child::How { piped: true, errors_into_output: false, terminal, lock };
+    let mut process = child::start(command, dir, env, None, false, how)?;
+    process.go()?;
+    Ok(Unwatched { process, ended: None })
+}
+
+impl Unwatched {
+    /// Takes its input and its output ([`Watched::pipes`]).
+    pub fn pipes(&mut self) -> Option<(std::fs::File, std::fs::File)> {
+        self.process.pipes.take()
+    }
+
+    /// Takes what comes out of its standard error ([`Watched::errors`]).
+    pub fn errors(&mut self) -> Option<std::fs::File> {
+        self.process.errors.take()
+    }
+
+    /// Ends it and all that it started.
+    pub fn kill(&mut self) {
+        self.process.kill();
+    }
+
+    /// Asks it and all that it started to end, as [`Watched::interrupt`].
+    pub fn interrupt(&mut self) {
+        self.process.interrupt();
+    }
+
+    /// Why something that it started can still be there, where that is so. Of a process that goes on, `None`.
+    pub fn lost(&mut self) -> Option<Lost> {
+        self.process.lost()
+    }
+
+    /// Waits for it to end, ends what it left running, and gives how it ended.
+    pub fn wait(&mut self) -> i32 {
+        if self.ended.is_none() {
+            self.ended = Some(self.process.wait());
+            self.process.kill();
+        }
+        self.ended.unwrap_or_default()
+    }
 }
 
 impl Watched {
@@ -331,6 +401,12 @@ impl Watched {
     /// second. They can be taken once.
     pub fn pipes(&mut self) -> Option<(std::fs::File, std::fs::File)> {
         self.process.pipes.take()
+    }
+
+    /// Takes what comes out of its standard error, where it has a pipe of its own for that ([`Settings::terminal`]). It can be taken
+    /// once.
+    pub fn errors(&mut self) -> Option<std::fs::File> {
+        self.process.errors.take()
     }
 
     /// What this unit used. The plug-in must have said that it ended, so that its end mark came before this. `results` are
@@ -427,19 +503,12 @@ impl Watched {
     /// Ends the process and everything that it started, also what left its process group or its session.
     pub fn kill(&mut self) {
         self.process.kill();
-        // Those that lost their parent before this. The recorder is the one that they were given to.
-        for _ in 0..100 {
-            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::has_ended(*pid);
-            let left: Vec<i32> = self.world.known().into_iter().filter(is_left).collect();
-            if left.is_empty() {
-                return;
-            }
-            for pid in left {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            mem::bury();
-        }
+    }
+
+    /// Asks the process and what it started to end, as Ctrl-C at a terminal does. What does not is ended two seconds later. It comes
+    /// back when nothing is left.
+    pub fn interrupt(&mut self) {
+        self.process.interrupt();
     }
 
     /// Waits for the process to end, lets the watching end, and asks every answer again. Gives how it ended.
@@ -449,7 +518,7 @@ impl Watched {
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
             (Some(mut watching), _) => {
-                let (ended, lives_on) = watching.wait(self.process.pid);
+                let (ended, lives_on) = watching.wait(&mut self.process);
                 if !lives_on {
                     self.world.is_over();
                 }
@@ -457,20 +526,25 @@ impl Watched {
             }
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
-            (None, None) => (child::wait(self.process.pid), false),
+            (None, None) => (self.process.wait(), false),
         };
-        // Each of these waited for the first process. What it started went to this process then, and `kill` finds that
-        // among the processes of the work.
-        self.process.waited();
         if lives_on {
             self.world.blind("a process of the work was still running at its end".to_owned());
         }
         self.kill();
+        if let Some(why) = self.process.lost() {
+            self.world.blind(why.to_string());
+        }
         if self.way != Way::None {
             let _ = self.save();
         }
         self.ended = Some(ended);
         Ok(ended)
+    }
+
+    /// The same as [`Unwatched::lost`]. The record has a gap then.
+    pub fn lost(&mut self) -> Option<Lost> {
+        self.process.lost()
     }
 
     /// How many calls stopped, and how many of them asked something that was not asked before.
