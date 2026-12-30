@@ -854,9 +854,10 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 		{name: cutBlockedRead, text: apitest.BoundAtCut(t, issueBlocksStatementAtCutKeepingLaterMatches(t), cut)},
 	}}
 
-	cutBulk{project: "AOBU", first: 1, count: boundedSeedIssues, title: `'An unrelated issue ' || n`, states: []cutBulkState{
-		{at: before(3), parent: groupParent("AOBU", 1), blocked: nextBlocker("AOBU", 1, boundedSeedIssues)},
-	}}.Write(t, database, rig.template)
+	baseline := cutBulk{project: "AOBU", first: 1, count: boundedSeedIssues, title: `'An unrelated issue ' || n`, states: []cutBulkState{
+		{at: before(3), parent: `case when n = 2 then 'AOBU-2147483647' else ` + groupParent("AOBU", 1) + ` end`, blocked: nextBlocker("AOBU", 1, boundedSeedIssues)},
+	}}
+	baseline.Write(t, database, rig.template)
 	rig.settleTables()
 	issues, events := apitest.CountRows(t, database, `select count(*) from issues`), apitest.CountRows(t, database, `select count(*) from events`)
 	t.Logf("before the noise the database holds %d issues and %d events", issues, events)
