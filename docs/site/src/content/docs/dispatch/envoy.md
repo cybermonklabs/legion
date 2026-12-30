@@ -1436,6 +1436,7 @@ delete, with the hub's denies of protected consumers. `permissions` names the ta
 delete and a copy of those denies. A user sets one of the two.
 
 The NATS client library chooses the `$JS.API` subjects.
+Before you start the daemon under a new or changed NATS credential, stop and ask the Legion owner which seed to use and where to mount it.
 To check a grant, run the daemon under that grant against a real server.
 Create the consumers, restart onto them, check that the daemon acknowledges a Dispatch event, a
 wake report and a stored notice, and read their lag with `legion state`.

@@ -1183,8 +1183,9 @@ What each part is for:
   which needs `impersonate_service_account`, is a workload identity provider's full resource
   name. With it, each pod's proxy impersonates the account with a token that only the pod's
   launcher reads, in place of the pod's own credentials, and the proxy's socket admits only the
-  launcher and the role's Oh My Pi process. The paragraph "A token that only the launcher reads"
-  in the same section lists what a deployment makes true for it, and the order to turn it on.
+  launcher and the role's Oh My Pi process. Before you set `impersonate_service_account` or
+  `writer_audience`, stop and ask the Legion owner which grants, APIs and pod checks this
+  deployment needs.
   Each kind refuses the other's key. An omitted `session_store` and `pvc`, the file store of
   earlier releases, are refused with the same line and its reason: an issue pod's disk is deleted
   with the pod, so a conversation kept as a file on it dies with the pod, and the next launch
@@ -1198,7 +1199,9 @@ What each part is for:
   string of its own, never the operator's, and give Dispatch the same value for this project
   (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
   (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
-  reads the state. A file that cannot be read refuses the start.
+  reads the state. A file that cannot be read refuses the start. A daemon of an earlier release
+  refuses this key: where you cannot mount the file first and add the key in the same change as
+  the daemon release, stop and ask the Legion owner.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
@@ -1399,6 +1402,14 @@ What each part is for:
     merger: [/etc/legion-operator-roles/fallback.yml]
   ```
 
+  ```yaml
+  # fallback.yml: kubectl -n legion create configmap legion-operator-roles --from-file=fallback.yml
+  retry:
+    modelFallback: true
+    fallbackChains:
+      default: [anthropic/claude-opus-5:xhigh]
+  ```
+
   Each key is a role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, or
   `controller` under `controller: daemon`), each value a list of absolute paths. The role's
   `PI_CONFIG_FILES` names them after the overlays every role names (`PI_CONFIG_FILES` in
@@ -1592,7 +1603,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
-  Envoy token.
+  Envoy token. Before you leave `envoy_token_file` out of a running deployment, stop and ask the
+  Legion owner.
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
   `session_store: postgres`, the key `session_dsn_secret` names, with the session database's
@@ -1856,6 +1868,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)). Before rolling that
    change, read the header of `packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql`
    in the repository, whose step 0 says which branch of its drain applies.
+   If the deployment runs `legion-v10.1.0` through `legion-v10.2.x` and its issue Sandboxes own their volumes, stop and ask the Legion owner before you apply the new image.
    A later reaping of an older Sandbox-owned volume reads the retiring Sandbox's pod template.
    The providers volume's `OMP_SESSION_SQL_DSN` item under `postgres`, or the launcher's three
    Cloud SQL session flags under `cloudsql-iam`, proves that the Sandbox used the session database
@@ -2490,9 +2503,6 @@ These two commands read the records of an issue pod whose workspace no reader ca
 record a person's confirmation that its workspace may go.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
 says how to find such a pod.
-Before recording a confirmation, read `legion issue pod-release-records <KEY>` (below).
-Take the pod's uid from those records.
-Where you cannot show that the workspace may go, stop and ask the Legion owner.
 
 ```sh
 legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token

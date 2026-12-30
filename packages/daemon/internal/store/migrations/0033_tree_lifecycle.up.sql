@@ -40,7 +40,7 @@
 --    written after its copy would resume from the older row without a word. The copy path exists
 --    only from the release before issue pods (`legion-v10.0.0`): a deployment running one pod per
 --    issue on a tree volume has none, and its switch is a drain at a pushed boundary with those
---    sessions lost.
+--    sessions lost. Stop and ask the Legion owner for the copy pod's manifest before step (a).
 --
 --    a. Stop every writer, keeping the linger as it is. Tell every agent to push its work, then
 --       suspend every claim with the earlier release's own `legion claims suspend` until each tree

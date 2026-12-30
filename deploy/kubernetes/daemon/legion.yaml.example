@@ -462,6 +462,7 @@ runtime:
     #                                  # addresses their cache signs, falling back to /tar, and hold no grant.
     #                                  # Create the bucket and the account before setting them; remove both
     #                                  # before rolling back to a daemon that does not know them.
+    #                                  # Before you set either key, stop and ask the Legion owner which bucket, grants and lifecycle rules to use.
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
