@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,16 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-type mergeBotFirstReadinessReads interface {
-	FirstReadiness(context.Context, string, []int) (*time.Time, []mergebotstore.FirstReadiness, error)
-	ActiveStagingsAt(context.Context, string, time.Time) ([]mergebot.Staging, error)
-}
 
 type mergeBotFirstReadinessQuery struct {
 	Repo    string `query:"repo" required:"true"`
@@ -47,18 +40,18 @@ type mergeBotFirstReadinessReportV2 struct {
 }
 
 func (s *server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if s.deps.MergeBot == nil {
-		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	if s.Deps.MergeBot == nil {
+		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	q := v2Query[mergeBotFirstReadinessQuery](r)
-	owner, name, err := parseSourceRepo(q.Repo)
+	q := core.V2Query[mergeBotFirstReadinessQuery](r)
+	owner, name, err := core.ParseSourceRepo(q.Repo)
 	if err != nil {
-		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
+		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
 		return
 	}
 	var numbers []int
@@ -66,7 +59,7 @@ func (s *server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		for part := range strings.SplitSeq(q.Numbers, ",") {
 			number, err := strconv.ParseInt(part, 10, 32)
 			if err != nil || number <= 0 || len(numbers) == 100 {
-				writeError(w, r, apicode.InvalidQuery, "numbers must give up to 100 positive pull request numbers separated by commas")
+				core.WriteError(w, r, apicode.InvalidQuery, "numbers must give up to 100 positive pull request numbers separated by commas")
 				return
 			}
 			numbers = append(numbers, int(number))
@@ -76,27 +69,27 @@ func (s *server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 	if q.At != "" {
 		at, err = time.Parse(time.RFC3339, q.At)
 		if err != nil {
-			writeError(w, r, apicode.InvalidQuery, "at must give an RFC 3339 time")
+			core.WriteError(w, r, apicode.InvalidQuery, "at must give an RFC 3339 time")
 			return
 		}
-		if at.Before(s.clock().Now().Add(-delivery.MergeBotRecordRetention)) {
-			writeError(w, r, apicode.MergeBotDayNotKept, "merge bot group history at the window start is not kept")
+		if at.Before(s.Clock().Now().Add(-delivery.MergeBotRecordRetention)) {
+			core.WriteError(w, r, apicode.MergeBotDayNotKept, "merge bot group history at the window start is not kept")
 			return
 		}
 	}
-	if _, err := s.readyPool(); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.ReadyPool(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx, repo := r.Context(), owner+"/"+name
-	viewer, err := s.viewerAt(ctx, caller)
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	firstAt, rows, err := s.deps.MergeBot.FirstReadiness(ctx, repo, numbers)
+	firstAt, rows, err := s.Deps.MergeBot.FirstReadiness(ctx, repo, numbers)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := mergeBotFirstReadinessReportV2{FirstGroupAt: firstAt, FirstReadiness: make([]mergeBotFirstReadinessV2, 0, len(rows)), ActiveStagings: []mergeBotStagingV2{}}
@@ -119,20 +112,20 @@ func (s *server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		answer.FirstReadiness = append(answer.FirstReadiness, entry)
 	}
 	if !at.IsZero() {
-		group, found, err := s.deps.MergeBot.GroupAtOrBefore(ctx, repo, at, nil, nil)
+		group, found, err := s.Deps.MergeBot.GroupAtOrBefore(ctx, repo, at, nil, nil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if found {
 			answer.GroupAt = new(mergeBotGroupV2Of(group, viewer))
 		}
-		stagings, err := s.deps.MergeBot.ActiveStagingsAt(ctx, repo, at)
+		stagings, err := s.Deps.MergeBot.ActiveStagingsAt(ctx, repo, at)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		answer.ActiveStagings = mergeBotStagingRows(stagings, nil, viewer, repo)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

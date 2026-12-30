@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/groups", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:    sightOpenOnly,
-		Resource: "groups", Kind: kindReport, Read: readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/merge-bot/groups", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightOpenOnlyForAPI,
+		Resource: "groups", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "The groups the merge bot chose for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC), oldest first. " +
 			"Each group gives its id, pass time, base, ordered members and delivery ranks. " +
 			"Its fixed maximum size N comes from DISPATCH_MERGE_BOT_GROUP_SIZES at that pass. " +
@@ -19,9 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
-		Handler:  s.getMergeBotGroups,
+		Handler:  (&server{Server: s}).getMergeBotGroups,
 		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
 		Refusals: mergeBotGroupDayRefusals,
 	}
 })
