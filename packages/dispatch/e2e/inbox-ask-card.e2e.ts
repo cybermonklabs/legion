@@ -1238,7 +1238,7 @@ test.describe("on a touch screen", () => {
     const box = foot.getByRole("textbox").first();
     const buttonTops = () =>
       foot
-        .locator("button:not([data-ask-box-head] *)")
+        .locator("button:not([data-ask-box-head] *):not([data-ask-reaches])")
         .evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().top)));
     const before = await buttonTops();
     expect(before.length, "the foot draws its buttons").toBeGreaterThan(0);
@@ -1695,9 +1695,10 @@ for (const type of CARD_TYPES) {
       await box.evaluate((node) => (node as HTMLElement).focus());
       expect(await read(), "the reader's line once the box takes the focus again").toEqual(place);
       await sendFromFoot(page, foot, async () => {
-        expect(await footRow(foot), "the box and its buttons while the Inbox's read is held").toEqual(
-          row
-        );
+        expect(
+          await footRow(foot),
+          "the box and its buttons while the Inbox's read is held"
+        ).toEqual(row);
         expect(await read(), "the reader's line while the Inbox's read is held").toEqual(place);
       });
       expect(await read(), "the reader's line once the reply is sent and the reads land").toEqual(

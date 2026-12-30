@@ -581,7 +581,12 @@ for (const host of ["split pane", "drawer"] as const) {
     await expect(kind).toHaveAttribute("data-ask-kind", "question");
     await expect.poll(() => kind.ariaSnapshot()).toBe("- text: Question");
     const gaps = await head.evaluate((element) => {
-      const mark = element.querySelector("[data-ask-kind]");
+      const kindMark = element.querySelector("[data-ask-kind]");
+      const steps = element.querySelector("[data-pane-head-steps]");
+      if (steps !== null && steps.firstElementChild?.contains(kindMark) !== true) {
+        throw new Error("The pane head's steps do not start with the kind mark");
+      }
+      const mark = steps ?? kindMark;
       const line =
         mark === null ? null : mark.closest("[data-pane-head-line] > *, [data-ask-card-head]");
       if (mark === null || line === null)
