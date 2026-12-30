@@ -1,0 +1,14 @@
+# nats-session-path-login-statement-of-a-change-without-an-end: a statement of a change that takes long holds each sign-in up until it is done.
+# package: ./internal/pgmigrate/
+# must fail: TestAMigrationInOneQueryIsMadeWholeOrLeavesNoLock/a_statement_takes_too_long
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -11,7 +11,7 @@
+ 
+ const (
+ 	oneQueryLockTimeout      = 50 * time.Millisecond
+-	oneQueryStatementTimeout = 150 * time.Millisecond
++	oneQueryStatementTimeout = time.Minute
+ )
+ 
+ // ExecOneQuery applies one migration, its record in table and its commit in one simple query on conn, which is

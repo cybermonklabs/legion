@@ -22,6 +22,7 @@ type Migration struct {
 	Replaces         []Identity
 	AppliedAs        string
 	NonTransactional bool
+	OneQuery         bool
 	StatementTimeout time.Duration
 	Baseline         *Baseline
 	Down             string
@@ -46,6 +47,8 @@ type Migration struct {
 //     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
+//   - a -- pgmigrate:one-query marker (OneQueryMarker) stands, as a comment of its own, on another
+//     line than the first (misplacedMarker);
 //   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
 //     alone on its line with one Go duration, its duration is not a positive whole number of
 //     milliseconds Postgres takes as a statement_timeout, or the file declares two
@@ -159,6 +162,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		migration.OneQuery = headerLine(migration.SQL) == OneQueryMarker
 		var declaredLine int
 		if migration.StatementTimeout, declaredLine, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
 			problems = append(problems, err)
