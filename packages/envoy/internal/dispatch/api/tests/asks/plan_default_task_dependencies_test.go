@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -314,16 +315,22 @@ func TestAPlanningTaskWaitsOnASessionsCloseThroughAPersonScopedToken(t *testing.
 	c.wantWaiting(t, "was closed done by the session "+answer.Session+" through a person-scoped token, under the planned delivery rule")
 }
 
-func TestAPlanningTaskWaitsOnAPersonalTokensCloseOfAPlanlessBlocker(t *testing.T) {
-	c := openPlanningBlocker(t, false)
-	c.closeAs(t, testserver.TourBearer(testserver.PersonalTokenOwnedBy(t, c.tour.Database, "alice", model.ScopePerson)))
-	actor, disposition, _ := c.recordedClose(t)
-	if actor.Kind != "user" || actor.Act == nil || actor.Act.TokenID == "" || disposition != model.IssueCloseOrdinary {
-		t.Fatalf("premise: the close of %s recorded actor %+v, act %+v and disposition %q; want alice's ordinary close through her personal token",
+func TestAPlanningTaskWaitsOnAPersonsCloseThatCarriesAnAct(t *testing.T) {
+	c := closedPlanningBlocker(t, false)
+	acted, err := json.Marshal(model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{
+		TokenID: uuid.NewString(), TokenName: "command runner", Scopes: []string{model.ScopePerson}, Run: uuid.NewString(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.rewriteClose(t, `actor = $2::text::jsonb, payload = jsonb_set(payload, '{close,actor}', $2::text::jsonb)`, string(acted))
+	if actor, disposition, _ := c.recordedClose(t); actor.Kind != "user" || actor.Act == nil || actor.Act.TokenID == "" || actor.Act.Run == "" ||
+		disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor %+v, act %+v and disposition %q; want alice's ordinary close by a command run through her personal token",
 			c.blocker.Issue.Key, actor, actor.Act, disposition)
 	}
 	c.admissionUnmet(t)
-	c.wantWaiting(t, "was closed done through alice's personal token")
+	c.wantWaiting(t, "was closed done as alice by a command run through her personal token")
 }
 
 func TestATaskThatProducesWorkWaitsOnAPersonsOwnCloseOfAPlanlessBlocker(t *testing.T) {
