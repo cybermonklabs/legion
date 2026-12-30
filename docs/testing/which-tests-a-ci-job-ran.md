@@ -19,6 +19,7 @@ The check reports other removed or renamed tests without blocking the change.
 When a change selects the write-fence model, the issue key census part, the guide layout test or the natsgrant render tests (`CONTRIBUTING.md` says which changes select them), the check fails if the change removes that test's package or if Bazel does not list that test as a small, non-manual test.
 It also fails if a change to the package of one of these tests drops that test, or if a change selects the census part and the census package does not exist.
 Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
+The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
