@@ -395,6 +395,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, 
 	case err == nil:
 		return nil
 	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+		w.started = time.Now()
 		return errTurnBusy
 	}
 	return fmt.Errorf("wait in line for %s: %w", locks[0].name(), err)
