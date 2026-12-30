@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -95,6 +96,9 @@ func readCIFile(ctx context.Context, root string, args []string, stdout, stderr 
 	if err != nil {
 		return ciFileUnknown(stderr, err)
 	}
+	if selected.uncached {
+		return fetch(ctx, download, stdout, stderr).status
+	}
 	if selected.file != nil {
 		defer selected.file.Close()
 		_, err := io.Copy(stdout, selected.file)
@@ -108,9 +112,10 @@ func readCIFile(ctx context.Context, root string, args []string, stdout, stderr 
 }
 
 type ciFileSelection struct {
-	path string
-	file *os.File
-	wait bool
+	path     string
+	file     *os.File
+	wait     bool
+	uncached bool
 }
 
 func selectCIFile(ctx context.Context, root string, requested ghrepo.Repository, nameOnDisk string) (ciFileSelection, error) {
@@ -137,45 +142,23 @@ func selectCIFile(ctx context.Context, root string, requested ghrepo.Repository,
 		return ciFileSelection{}, errGhReplaced
 	}
 
-	alias, err := ciFilePartner(requested, os.Getenv("LEGION_GH_OWNERS_DIR"))
-	if err != nil {
-		return ciFileSelection{}, err
+	uncached, err := ciFileUncached(root, requested, os.Getenv("LEGION_GH_OWNERS_DIR"))
+	if err != nil || uncached {
+		return ciFileSelection{uncached: uncached}, err
 	}
-	var copies []string
-	for _, repo := range []ghrepo.Repository{requested, alias} {
-		if repo.IsZero() {
-			continue
-		}
-		dir, err := ciFileRepoDir(root, repo, checkCIFileDirectory)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return ciFileSelection{}, err
-		}
-		path := filepath.Join(dir, nameOnDisk)
-		if file, err := openCIFile(path); err == nil {
-			return ciFileSelection{path: path, file: file}, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return ciFileSelection{}, err
-		}
-		copies = append(copies, path)
-	}
-	for _, path := range copies {
-		if _, err := os.Lstat(path + ".claim"); err == nil {
-			return ciFileSelection{path: path, wait: true}, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return ciFileSelection{}, err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return ciFileSelection{}, err
-	}
-	dir, err := ciFileRepoDir(root, requested, ciFileDirectory)
+	dir, err := ciFileRepoDir(root, requested)
 	if err != nil {
 		return ciFileSelection{}, err
 	}
 	path := filepath.Join(dir, nameOnDisk)
+	if file, err := openCIFile(path); err == nil {
+		return ciFileSelection{path: path, file: file}, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return ciFileSelection{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ciFileSelection{}, err
+	}
 	claim := path + ".claim"
 	if err := os.Mkdir(claim, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -190,29 +173,59 @@ func selectCIFile(ctx context.Context, root string, requested ghrepo.Repository,
 	return ciFileSelection{path: path, file: file}, nil
 }
 
-func ciFilePartner(requested ghrepo.Repository, owners string) (ghrepo.Repository, error) {
-	if owners == "" {
-		return ghrepo.Repository{}, nil
+func ciFileUncached(root string, requested ghrepo.Repository, owners string) (bool, error) {
+	var pairs []ghrepo.Rename
+	if owners != "" {
+		var err error
+		pairs, err = ghconfig.ReadPairs(owners)
+		if err != nil {
+			return false, err
+		}
+		if _, err := ghrepo.NewRenames(pairs); err != nil {
+			return false, err
+		}
 	}
-	pairs, err := ghconfig.ReadPairs(owners)
-	if err != nil {
-		return ghrepo.Repository{}, err
+
+	path := filepath.Join(root, ".ci-file-renames")
+	var names []string
+	if file, err := openCIFile(path); err == nil {
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil {
+			return false, err
+		}
+		names = strings.Fields(string(data))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	renames, err := ghrepo.NewRenames(pairs)
-	if err != nil {
-		return ghrepo.Repository{}, err
+	prior := len(names)
+	for _, pair := range pairs {
+		for _, repo := range []ghrepo.Repository{pair.From, pair.To} {
+			name := ciFileRenameKey(repo)
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
 	}
-	partner, _ := renames.Partner(requested.String())
-	return partner, nil
+	if len(names) > prior {
+		if err := ghReplaceFile(path, ".ci-file-renames-", []byte(strings.Join(names, "\n")+"\n")); err != nil {
+			return false, err
+		}
+	}
+	return slices.Contains(names, ciFileRenameKey(requested)), nil
 }
 
-func ciFileRepoDir(root string, repo ghrepo.Repository, directory func(string) error) (string, error) {
+func ciFileRenameKey(repo ghrepo.Repository) string {
+	return strings.ToLower(repo.Owner()) + "/" + ghconfig.RepositoryName(repo.Name())
+}
+
+func ciFileRepoDir(root string, repo ghrepo.Repository) (string, error) {
 	owner := filepath.Join(root, strings.ToLower(repo.Owner()))
-	if err := directory(owner); err != nil {
+	if err := ciFileDirectory(owner); err != nil {
 		return "", err
 	}
 	dir := filepath.Join(owner, strings.ToLower(repo.Name()))
-	return dir, directory(dir)
+	return dir, ciFileDirectory(dir)
 }
 
 func ciFileUsage(stderr io.Writer) int {

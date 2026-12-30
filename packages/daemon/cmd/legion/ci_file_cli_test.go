@@ -110,7 +110,7 @@ func TestCIFileCommandRetriesAfterMissingProgram(t *testing.T) {
 	}
 }
 
-func TestCIFileCommandReusesOldRepositoryName(t *testing.T) {
+func TestCIFileCommandIgnoresCopiesAndClaimsForRenamedRepositories(t *testing.T) {
 	env, proxy := ghRelayRig(t)
 	env["TMPDIR"] = t.TempDir()
 	env["POD_UID"] = "fixture-pod"
@@ -133,16 +133,95 @@ func TestCIFileCommandReusesOldRepositoryName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(claim, "error"), []byte("42\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, repo := range []string{"Acme/Widgets", "Old_Owner/Old-Widgets"} {
-		if code, body, stderr := legionIn(t, dir, env, "", "ci-file", "artifact-zip", repo, "123"); code != 0 || body != "old copy" {
-			t.Errorf("%s old copy: exit %d, stdout %q, stderr %q", repo, code, body, stderr)
-		}
-		if code, body, stderr := legionIn(t, dir, env, "", "ci-file", "job-log", repo, "123"); code != 42 || body != "" {
-			t.Errorf("%s old claim: exit %d, stdout %q, stderr %q", repo, code, body, stderr)
+	for _, repo := range []string{"Acme/Widgets", "Old_Owner/Old-Widgets", "Acme/Widgets.GIT", "Old_Owner/Old-Widgets.GIT"} {
+		for _, fixture := range []struct{ kind, tail string }{
+			{"artifact-zip", "artifacts/123/zip"},
+			{"job-log", "jobs/123/logs"},
+		} {
+			endpoint := "/repos/" + repo + "/actions/" + fixture.tail
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: endpoint})
+			proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{Body: "original bytes"})
+			for range 2 {
+				if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, repo, "123"); code != 0 || body != "original bytes" {
+					t.Fatalf("%s: exit %d, stdout %q, stderr %q", endpoint, code, body, stderr)
+				}
+				if calls := proxy.relayTake(); len(calls) != 1 || calls[0].method != "GET" || calls[0].uri != endpoint {
+					t.Fatalf("%s: requests %v, want one direct GET", endpoint, calls)
+				}
+			}
 		}
 	}
-	if calls := proxy.relayTake(); len(calls) != 0 {
-		t.Fatalf("legacy copy and claim sent requests: %v", calls)
+}
+
+func TestCIFileCommandRenamedRepositoryMatchesDirectDownloadsAfterRefresh(t *testing.T) {
+	for _, fixture := range []struct{ name, first, after string }{
+		{"old-name", "example-org/widgets", "old_owner/widgets"},
+		{"destination-name", "old_owner/widgets", "example-org/widgets"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			env, proxy := ciFileRealGhFixture(t)
+			dir := t.TempDir()
+			renames := filepath.Join(env["LEGION_GH_OWNERS_DIR"], "renames.txt")
+			const host = "api.github.com"
+			const downloadHost = "results-receiver.actions.githubusercontent.com"
+			const signed = "/fixture/download?signature=example&file=123"
+			const wantBody = "build \x1b[32mpassed\x1b[0m\n"
+			endpoint := func(repo string) string { return "/repos/" + repo + "/actions/jobs/123/logs" }
+			for _, repo := range []string{fixture.first, fixture.after} {
+				proxy.relayReplies(host, "GET", endpoint(repo), ghRelayReply{Status: http.StatusFound, Headers: http.Header{"Location": {"https://" + downloadHost + signed}}})
+			}
+			proxy.relayReplies(downloadHost, "GET", signed, ghRelayReply{Body: wantBody})
+
+			run := func(cachedCommand bool) [][3]string {
+				t.Helper()
+				if err := os.WriteFile(renames, []byte("old_owner/widgets example-org/widgets\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var requests [][3]string
+				for i, repo := range []string{fixture.first, fixture.first, fixture.after, fixture.after} {
+					if i == 2 {
+						if err := os.WriteFile(renames, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					args := []string{"gh", "api", "--allow-escape-sequences", endpoint(repo)[1:]}
+					if cachedCommand {
+						args = []string{"ci-file", "job-log", repo, "123"}
+					}
+					if code, body, stderr := legionIn(t, dir, env, "", args...); code != 0 || body != wantBody {
+						t.Fatalf("%q: exit %d, stdout %q, stderr %q", args, code, body, stderr)
+					}
+					for _, request := range proxy.relayTake() {
+						requests = append(requests, [3]string{request.method, request.host, request.uri})
+					}
+				}
+				return requests
+			}
+			want := [][3]string{
+				{"GET", host, endpoint(fixture.first)}, {"GET", downloadHost, signed},
+				{"GET", host, endpoint(fixture.first)}, {"GET", downloadHost, signed},
+				{"GET", host, endpoint(fixture.after)}, {"GET", downloadHost, signed},
+				{"GET", host, endpoint(fixture.after)}, {"GET", downloadHost, signed},
+			}
+			main := run(false)
+			if !slices.Equal(main, want) {
+				t.Fatalf("direct download control sent %v, want %v", main, want)
+			}
+			got := run(true)
+			if !slices.Equal(got, want) {
+				t.Fatalf("renamed repository sent %v, direct downloads sent %v", got, want)
+			}
+			for _, repo := range []string{fixture.first, fixture.after} {
+				path := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), repo, "job-123.log")
+				for _, name := range []string{path, path + ".claim"} {
+					if _, err := os.Lstat(name); !os.IsNotExist(err) {
+						t.Fatalf("uncached download left %s: %v", name, err)
+					}
+				}
+			}
+			t.Logf("direct rename read requests: %v", main)
+			t.Logf("ci-file rename read requests: %v", got)
+		})
 	}
 }
 
@@ -176,7 +255,8 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 			const host = "api.github.com"
 			const downloadHost = "results-receiver.actions.githubusercontent.com"
 			const signed = "/fixture/download?signature=example&file=123"
-			endpoint := "/repos/old_owner/widgets/actions" + fixture.tail
+			const repo = "example-org/downloads"
+			endpoint := "/repos/" + repo + "/actions" + fixture.tail
 			proxy.relayReplies(host, "GET", endpoint, ghRelayReply{Status: http.StatusFound, Headers: http.Header{"Location": {"https://" + downloadHost + signed}}})
 			proxy.relayReplies(downloadHost, "GET", signed, ghRelayReply{Headers: http.Header{"Content-Type": {fixture.contentType}}, Body: fixture.body})
 
@@ -219,19 +299,21 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(holdDir, "stamp-a"), []byte(strconv.FormatInt(past.Unix(), 10)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, "old_owner/widgets", "123"); code != 1 || body != "" || !strings.Contains(stderr, "budget for example-org is held") {
-				t.Fatalf("routed hold: exit %d, body %q, stderr %q", code, body, stderr)
+			for _, held := range []string{"old_owner/widgets", repo} {
+				if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, held, "123"); code != 1 || body != "" || !strings.Contains(stderr, "budget for example-org is held") {
+					t.Fatalf("routed hold for %s: exit %d, body %q, stderr %q", held, code, body, stderr)
+				}
 			}
 			assertRequests("held cold read")
 			if err := os.Remove(longest); err != nil {
 				t.Fatal(err)
 			}
-			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, "old_owner/widgets", "123"); code != 0 || body != fixture.body {
+			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, repo, "123"); code != 0 || body != fixture.body {
 				t.Fatalf("cold read: exit %d, body %q, stderr %q", code, body, stderr)
 			}
 			assertRequests("cold read", path...)
-			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, "example-org/widgets", "123"); code != 0 || body != fixture.body {
-				t.Fatalf("warm read under alias: exit %d, body %q, stderr %q", code, body, stderr)
+			if code, body, stderr := legionIn(t, dir, env, "", "ci-file", fixture.kind, repo, "123"); code != 0 || body != fixture.body {
+				t.Fatalf("warm read: exit %d, body %q, stderr %q", code, body, stderr)
 			}
 			assertRequests("warm read")
 		})
@@ -241,14 +323,14 @@ func TestCIFileCommandStockGhFollowsRedirectsAndRoutedHolds(t *testing.T) {
 func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 	env, proxy := ciFileRealGhFixture(t)
 	dir := t.TempDir()
-	const endpoint = "/repos/old_owner/widgets/actions/jobs/321/logs"
+	const endpoint = "/repos/example-org/downloads/actions/jobs/321/logs"
 	arrived := make(chan struct{}, 1)
 	finish := make(chan struct{})
 	defer close(finish)
 	proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{
 		Arrived: arrived, Prefix: "partial log", After: finish, Body: "complete",
 	})
-	args := []string{"ci-file", "job-log", "old_owner/widgets", "321"}
+	args := []string{"ci-file", "job-log", "example-org/downloads", "321"}
 	cmd := legionCommand(t, dir, env, args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -268,7 +350,7 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 		t.Fatalf("interrupted process sent %v, want one GET %s", calls, endpoint)
 	}
 
-	claim := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), "old_owner", "widgets", "job-321.log.claim")
+	claim := filepath.Join(env["TMPDIR"], "gh-"+strconv.Itoa(os.Getuid()), "example-org", "downloads", "job-321.log.claim")
 	past := time.Now().Add(-10 * time.Minute)
 	if err := os.Chtimes(claim, past, past); err != nil {
 		t.Fatal(err)
@@ -286,9 +368,9 @@ func TestCIFileCommandStockGhInterruptedClaim(t *testing.T) {
 func TestCIFileCommandStockGhRetriesAfterLocalGuardFailure(t *testing.T) {
 	env, proxy := ciFileRealGhFixture(t)
 	dir := t.TempDir()
-	const endpoint = "/repos/old_owner/widgets/actions/jobs/322/logs"
+	const endpoint = "/repos/example-org/downloads/actions/jobs/322/logs"
 	proxy.relayReplies("api.github.com", "GET", endpoint, ghRelayReply{Body: "the completed log\n"})
-	args := []string{"ci-file", "job-log", "old_owner/widgets", "322"}
+	args := []string{"ci-file", "job-log", "example-org/downloads", "322"}
 
 	check := env["PUBLIC_LEAK_CHECK"]
 	env["PUBLIC_LEAK_CHECK"] = filepath.Join(dir, "missing-check")
@@ -311,12 +393,12 @@ func TestCIFileCommandStockGhRetriesAfterLocalGuardFailure(t *testing.T) {
 func TestCIFileCommandStockGhRetainsAGitHubFailure(t *testing.T) {
 	env, proxy := ciFileRealGhFixture(t)
 	dir := t.TempDir()
-	const endpoint = "/repos/old_owner/widgets/actions/jobs/323/logs"
+	const endpoint = "/repos/example-org/downloads/actions/jobs/323/logs"
 	proxy.relayReplies("api.github.com", "GET", endpoint,
 		ghRelayReply{Status: http.StatusNotFound, Body: `{"message":"missing job log"}`},
 		ghRelayReply{Body: "a second download would succeed"},
 	)
-	args := []string{"ci-file", "job-log", "old_owner/widgets", "323"}
+	args := []string{"ci-file", "job-log", "example-org/downloads", "323"}
 	if code, body, stderr := legionIn(t, dir, env, "", args...); code != 1 || body != "" || !strings.Contains(stderr, "HTTP 404") {
 		t.Fatalf("GitHub failure: exit %d, body %q, diagnostic %q", code, body, stderr)
 	}

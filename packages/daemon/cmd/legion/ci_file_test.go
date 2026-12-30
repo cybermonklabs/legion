@@ -151,55 +151,64 @@ func TestCIFileRecordsAbandonedClaimAndReadsLateCopy(t *testing.T) {
 	}
 }
 
-func TestCIFileRenameRefreshReusesTheActiveClaim(t *testing.T) {
-	root, owners := t.TempDir(), t.TempDir()
-	t.Setenv("LEGION_GH_OWNERS_DIR", owners)
-	pairs := filepath.Join(owners, "renames.txt")
-	if err := os.WriteFile(pairs, []byte("old_owner/widgets example-org/widgets\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctx := testwait.Context(t)
-	started, finished := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(finished) })
-	defer release()
-	type result struct {
-		status           int
-		body, diagnostic string
-	}
-	read := func(ctx context.Context, fetch ciFileFetch) <-chan result {
-		out := make(chan result, 1)
-		go func() {
-			var body, diagnostic bytes.Buffer
-			status := readCIFile(ctx, root, []string{"job-log", "old_owner/widgets", "123"}, &body, &diagnostic, fetch)
-			out <- result{status, body.String(), diagnostic.String()}
-		}()
-		return out
-	}
-	first := read(ctx, func(_ context.Context, _ []string, stdout, _ io.Writer) ciFileResult {
-		close(started)
-		<-finished
-		io.WriteString(stdout, "the completed log")
-		return ciFileResult{mayHaveSent: true}
-	})
-	testwait.Receive(t, "the original caller to start the download", started)
-	if err := os.WriteFile(pairs, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waiting := make(chan struct{})
-	second := read(&ghLockWaitContext{Context: ctx, waiting: waiting}, func(context.Context, []string, io.Writer, io.Writer) ciFileResult {
-		return ciFileResult{status: 19, mayHaveSent: true}
-	})
-	select {
-	case <-waiting:
-	case got := <-second:
-		t.Fatalf("the second caller tried another download after the alias map changed: %+v", got)
-	case <-ctx.Done():
-		t.Fatal("the second caller neither joined the claim nor returned")
-	}
-	release()
-	for _, read := range []<-chan result{first, second} {
-		if got := testwait.Receive(t, "the shared file after the refresh", read); got.status != 0 || got.body != "the completed log" {
-			t.Fatalf("reading the shared claim: %+v", got)
-		}
+func TestCIFileRenameRefreshKeepsBothNamesUncachedDuringDownload(t *testing.T) {
+	for _, after := range []string{"old_owner/widgets", "example-org/widgets"} {
+		t.Run(after, func(t *testing.T) {
+			root, owners := t.TempDir(), t.TempDir()
+			t.Setenv("LEGION_GH_OWNERS_DIR", owners)
+			pairs := filepath.Join(owners, "renames.txt")
+			if err := os.WriteFile(pairs, []byte("old_owner/widgets example-org/widgets\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			started, finished := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(finished) })
+			defer release()
+			read := func(ctx context.Context, repo string, fetch ciFileFetch) <-chan error {
+				out := make(chan error, 1)
+				go func() {
+					var body, diagnostic bytes.Buffer
+					status := readCIFile(ctx, root, []string{"job-log", repo, "123"}, &body, &diagnostic, fetch)
+					if status != 0 || body.String() != "the completed log" || diagnostic.Len() != 0 {
+						out <- fmt.Errorf("%s: status %d, stdout %q, stderr %q", repo, status, &body, &diagnostic)
+						return
+					}
+					out <- nil
+				}()
+				return out
+			}
+			first := read(ctx, "old_owner/widgets", func(_ context.Context, _ []string, stdout, _ io.Writer) ciFileResult {
+				close(started)
+				<-finished
+				io.WriteString(stdout, "the completed log")
+				return ciFileResult{mayHaveSent: true}
+			})
+			testwait.Receive(t, "the original caller to start the download", started)
+			if err := os.WriteFile(pairs, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waiting := make(chan struct{})
+			second := read(&ghLockWaitContext{Context: ctx, waiting: waiting}, after, func(_ context.Context, args []string, stdout, _ io.Writer) ciFileResult {
+				if !slices.Equal(args, []string{"api", "--allow-escape-sequences", "repos/" + after + "/actions/jobs/123/logs"}) {
+					t.Errorf("download args %q", args)
+				}
+				io.WriteString(stdout, "the completed log")
+				return ciFileResult{mayHaveSent: true}
+			})
+			select {
+			case <-waiting:
+				t.Fatal("the second caller waited for a cache claim")
+			case err := <-second:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("the second caller did not complete its direct download")
+			}
+			release()
+			if err := testwait.Receive(t, "the original download to complete", first); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
