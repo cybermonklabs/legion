@@ -1,17 +1,22 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -57,8 +62,8 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 				switch step {
 				case "park":
 					r.moves("backlog")
+					r.reportLastLookPending()
 					r.drain()
-					r.lookBoundComes()
 					if got := readIssue(t, r.pool, parkOrderChild).StoppedBy; got != parkOrderChild {
 						t.Fatalf("the controller's backlog of %s left it stopped by %q, want its stop recorded by itself", parkOrderChild, got)
 					}
@@ -129,6 +134,8 @@ type parkOrderRig struct {
 	sup     *supervisor
 	runner  *outbox
 	engine  *workflow.Engine
+	board   *nativeStopBoard
+	queue   *taskIssueQueue
 	token   claim.Token
 	facts   int
 	moved   int64
@@ -146,6 +153,7 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
 	r := &parkOrderRig{t: t, pool: pool, st: outboxTreeStore(t, pool, root.Key), records: records, rt: fake.NewRuntime(),
+		board: &nativeStopBoard{events: make(map[int64]json.RawMessage)},
 		token: mustClaimToken(t, child.Key, claim.RoleImplementer), moved: 1}
 	r.boot()
 
@@ -181,7 +189,8 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 	if !found {
 		t.Fatalf("the look start of %s stored no claim", child.Key)
 	}
-	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: r.token, Generation: machine.Claim().Generation, Session: "ses-checker", SessionFile: "/tmp/checker.jsonl"}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: r.token, Generation: machine.Claim().Generation,
+		Session: "ses-checker", SessionFile: "/tmp/checker.jsonl", CapabilityHash: []byte("checker-capability")}); err != nil {
 		t.Fatalf("register the checker of %s: %v", child.Key, err)
 	}
 	return r
@@ -204,6 +213,7 @@ func (r *parkOrderRig) boot() {
 	r.sup = sup
 	r.engine = workflow.New(r.records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer},
 		quietLogger(), workflowtest.Core)
+	r.queue = nativeStopQueue(r.t, r.pool, r.records, r.board, r.engine)
 	r.runner = &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st, tokens: outboxTokens{},
 		stateDir: r.t.TempDir(), handlers: []intake.Handler{r.engine}, log: quietLogger(), now: time.Now,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
@@ -243,12 +253,14 @@ func (r *parkOrderRig) fact(fact intake.Fact) {
 
 func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
 	r.t.Helper()
-	event, err := json.Marshal(map[string]any{"id": seq, "issue_key": parkOrderChild, "seq": seq, "notify": true, "type": "result.recorded",
+	eventID := 1000 + seq
+	event, err := json.Marshal(map[string]any{"id": eventID, "issue_key": parkOrderChild, "seq": seq, "notify": true, "type": "result.recorded",
 		"created_at": time.Now().UTC(), "actor": map[string]string{"kind": "user", "id": "a-checker"},
 		"payload": map[string]string{"result_id": "result-late", "check_block_id": "c-after", "verdict": "fail", "check_issue": parkOrderChild, "issue": parkOrderChild}})
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.board.events[eventID] = event
 	fact, unread, err := intake.DecodeDispatchEvent("LEGION", parkOrderChild, event)
 	result, ok := fact.(intake.DispatchResultChanged)
 	if err != nil || len(unread) != 0 || !ok || result.Seq != seq || result.Verdict != "fail" || !result.RecordsOwnCheck() {
@@ -260,19 +272,42 @@ func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
 
 func (r *parkOrderRig) moves(status string) {
 	r.t.Helper()
-	seq := r.seq()
-	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: "issue.updated", Status: status, Title: parkOrderChild,
-		Parent: parkOrderRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusChanged: true, StatusMoveSeq: seq})
+	r.move(status, dispatch.Actor{Kind: "session", ID: "ses-controller"}, string(claim.RoleController))
 }
 
 func (r *parkOrderRig) personMoves(status string) {
 	r.t.Helper()
-	seq, kind := r.seq(), "issue.updated"
+	r.move(status, dispatch.Actor{Kind: "user", ID: "a-person"}, "")
+}
+
+func (r *parkOrderRig) move(status string, actor dispatch.Actor, role string) {
+	r.t.Helper()
+	seq := r.seq()
+	hint := nativeLifecycleHint(parkOrderChild, seq)
 	if status == record.DoneStatus {
-		kind = "issue.closed"
+		hint.Kind = "issue.closed"
 	}
-	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: kind, Status: status, Title: parkOrderChild, Parent: parkOrderRoot, Rank: "V",
-		PersonActor: "a-person", StatusChanged: true, StatusMoveSeq: seq})
+	fields := map[string]any{
+		"key": parkOrderChild, "title": parkOrderChild, "parent": parkOrderRoot, "rank": "V", "labels": []string{},
+		"status": status, "changed": []string{"status"}, "resolved_repo": "acme/widgets",
+	}
+	if role != "" {
+		fields["status_role"] = role
+	}
+	r.board.events[hint.Event] = issueEvent(parkOrderChild, seq, hint.Kind, actor, fields)
+	if status == "backlog" || status == "todo" {
+		snapshot := dispatch.WorkflowSnapshot{Issue: parkOrderChild, Project: "LEGION", Open: true, Status: status, Revision: seq,
+			Parent: &dispatch.WorkflowTaskReference{Issue: parkOrderRoot, TaskKey: "default/child"}}
+		if _, err := r.queue.applyLifecycle(r.t.Context(), snapshot, hint); err != nil {
+			r.t.Fatalf("apply %s's move to %s through the issue worker: %v", parkOrderChild, status, err)
+		}
+		return
+	}
+	_, fact, err := intake.ReadTaskIssueLifecycle(r.t.Context(), r.board.IssueEvent, hint)
+	if err != nil {
+		r.t.Fatalf("read %s's move to %s: %v", parkOrderChild, status, err)
+	}
+	r.fact(fact)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, parkOrderChild)
 		if err != nil || issue == nil || issue.Outdates(record.EventSeq, seq) {
@@ -290,7 +325,7 @@ func (r *parkOrderRig) readFailedResult() {
 	issue := readIssue(r.t, r.pool, parkOrderChild)
 	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
 	snapshot := deliveredSnapshot(issue.Key, func(s *dispatch.WorkflowSnapshot) {
-		s.Revision, s.Status, s.Labeled = r.seq(), issue.DispatchStatus, false
+		s.Revision, s.Status, s.Labeled = r.moved, issue.DispatchStatus, false
 		s.Parent = &dispatch.WorkflowTaskReference{Issue: parkOrderRoot}
 		s.PullRequests[0].Repository, s.PullRequests[0].Number, s.PullRequests[0].Merge = check.Repo, check.Number, check.MergeSHA
 		s.Checks[0].Repository, s.Checks[0].Head = check.Repo, check.MergeSHA
@@ -310,12 +345,41 @@ func (r *parkOrderRig) readFailedResult() {
 	}
 }
 
-func (r *parkOrderRig) lookBoundComes() {
+func (r *parkOrderRig) reportLastLookPending() {
 	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
-		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
+	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
+	if !check.Open() || !check.Last || !check.LookOpen {
+		r.t.Fatalf("the check at the controller's park = %+v, want the last look still open for its pending report", check)
 	}
-	r.drain()
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		r.t.Fatalf("no checker claim for %s before the queued release runs", parkOrderChild)
+	}
+	grants := credential.New(nil)
+	grant, err := grants.Mint(machine.Claim())
+	if err != nil {
+		r.t.Fatalf("mint a grant for the checker of %s: %v", parkOrderChild, err)
+	}
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Project: "legion", DispatchProject: "LEGION", Pool: r.pool, Record: r.records,
+		Supervisor: r.sup, Grants: grants, Handlers: r.runner.handlers, Log: quietLogger(),
+	}).Handler
+	body, err := json.Marshal(api.HandoffCompleteRequest{
+		GrantID: grant.ID, CheckOpenedAt: &check.OpenedAt, LookID: parkOrderLookID,
+		Verdict: "pending", Summary: "the production check is still pending",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)).WithContext(r.t.Context())
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		r.t.Fatalf("pending report for look %d of %s = %d %s, want 200", check.Looks, parkOrderChild, response.Code, response.Body)
+	}
+	if ended := readProductionCheck(r.t, r.pool, r.records, parkOrderChild); !ended.Open() || !ended.Last || ended.LookOpen || ended.Looks != check.Looks {
+		r.t.Fatalf("the check after the pending report while parked = %+v, want it open with its last look %d ended", ended, check.Looks)
+	}
 }
 
 func (r *parkOrderRig) launches() int {
