@@ -20,18 +20,21 @@ import (
 // /api/v2/issues/{key}/node-operations): a node of either is its own supertag, project-visible, in
 // its issue's project, and proposed, settled or gone. Its text, rank and check fields are value
 // tuples; it stands under its source by part_of, names its issue by of_issue, which never moves,
-// and a check names each requirement it serves by serves.
+// a check names each requirement it serves by serves, and a requirement names each further node of
+// its issue that informed it by informed_by.
 const (
 	KindRequirement = "requirement"
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and AttributeRank are the tuples only a requirement or a check carries:
-// the issue it belongs to, a requirement a check serves, and its place among its siblings.
+// TupleOfIssue, TupleServes, TupleInformedBy and AttributeRank are the tuples only a requirement or
+// a check carries: the issue it belongs to, a requirement a check serves, an ask, comment, message
+// or constraint that informed a requirement beside its source, and its place among its siblings.
 const (
-	TupleOfIssue  = "of_issue"
-	TupleServes   = "serves"
-	AttributeRank = "rank"
+	TupleOfIssue    = "of_issue"
+	TupleServes     = "serves"
+	TupleInformedBy = "informed_by"
+	AttributeRank   = "rank"
 )
 
 // IsConversationKind reports whether kind is a requirement or a check.
@@ -178,13 +181,14 @@ func ReadConversationNode(ctx context.Context, q store.Queryer, kind, id string)
 
 // ConversationStateRefusal is the refusal of a write by writer that moves the requirement or
 // check held to state to, changing its text, fields, place or serves where content is true; held
-// is nil for a node the write creates. It is the one rule of these two kinds' states: the store's
-// writer holds every write to it, and a route that answers before it writes asks it too. A writer
-// without approve deletes only a node it wrote itself that was never settled, and restores only
-// such a node whose delete it wrote. Itself is one author, kind and id acting through one session
-// that its credential proved on both acts, or, with no proved session, through one token, or, with
-// neither, one person at the browser on both acts: a token never undoes what its person did there,
-// nor the person at the browser what a token or an agent did.
+// is nil for a node the write creates. A change of informed_by alone is no content: it notes where
+// the words came from and leaves the words a person settled. It is the one rule of these two kinds'
+// states: the store's writer holds every write to it, and a route that answers before it writes
+// asks it too. A writer without approve deletes only a node it wrote itself that was never
+// settled, and restores only such a node whose delete it wrote. Itself is one author, kind and id
+// acting through one session that its credential proved on both acts, or, with no proved session,
+// through one token, or, with neither, one person at the browser on both acts: a token never undoes
+// what its person did there, nor the person at the browser what a token or an agent did.
 func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string, writer model.Actor, content bool) error {
 	approve := MaySettleConversationNode(writer)
 	permission := func(from string) error { return &ConversationPermissionError{Kind: kind, ID: id, From: from, To: to} }
@@ -304,7 +308,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		}
 		held := change(tuple.FromKind, tuple.FromID, tuple.Who)
 		switch tuple.Kind {
-		case TupleAuthoredBy:
+		case TupleAuthoredBy, TupleInformedBy:
 		case TupleOfIssue:
 			if tuple.ToKind != KindIssue || !tuple.Asserted {
 				return nil, nil, fmt.Errorf("the %s %s names its issue once, by an of_issue to an issue", tuple.FromKind, tuple.FromID)

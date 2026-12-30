@@ -64,4 +64,5 @@ var (
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
 	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
+	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
 )
