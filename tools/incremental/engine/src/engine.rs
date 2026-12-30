@@ -611,6 +611,11 @@ impl<'a> Engine<'a> {
         &self.store
     }
 
+    /// What the engine looks at, with the key of its store.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
     /// Who runs this engine, as each record that it writes says.
     pub fn maker(&self) -> &Maker {
         &self.maker

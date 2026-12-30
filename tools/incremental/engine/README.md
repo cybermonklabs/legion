@@ -548,7 +548,7 @@ Name such programs in a file and give it with `--answers <file>`:
 
 - `accept` is the very text of an `--accept` of the run. A line for any other text is refused at the start, in one line, and its program does not run: only `--accept` accepts.
 - The program's path counts from the root. It runs in the root, with `PATH` and the variables of `--give` and no others, once before the first unit and once after the last, never for each unit.
-- A record that rests on the accept has the answer `accepted <digest>` in place of `accepted`. The digest is of the program's bytes, its arguments and what it said; the store has never what it said. So the record holds only while the same program with the same arguments says the same.
+- A record that rests on the accept has the answer `accepted <digest>` in place of `accepted`. The digest is of the program's bytes, its arguments and what it said, and it is made with the key of `--key`, or with the store's own key where the run has none, as for a variable. The store has neither what the program said nor a plain digest of it: whoever reads the store can not try outputs against it. So the record holds only while the same program with the same arguments says the same, and a run with another key runs it once more.
   A record made with the plain answer `accepted`, before the file had that line, runs once more.
 - Where the program fails, says nothing or takes more than 10 seconds, one line says why, and no unit that rests on the accept is kept in that run.
   For a program that failed, the line gives its exit status or signal, how long it ran and the `says` of its line, and never what it printed on either output: a connection string with a password can stand there.
