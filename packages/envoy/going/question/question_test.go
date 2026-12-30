@@ -555,6 +555,29 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 	}
 }
 
+func TestAGroupingThatTheWordsNameGivesWayOnlyToASureWishForTheIssues(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Backups", "status": "todo", "assignee": "femi@example.com"},
+		{"key": "OPS-2", "title": "Alerts", "status": "todo", "assignee": "ana@example.com"},
+	}
+	for _, c := range []struct {
+		noul  float64
+		group string
+		items bool
+	}{{0.5, "assignee", false}, {0.55, "assignee", false}, {0.84, "assignee", true}, {0.55, "none", true}} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: "table of open issues by assignee", Now: noon})
+		l := a.shapeListing(decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}, pickItems: {Noul: c.noul}}, false, "", "")
+		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 || slices.Contains(run.drawn[0].Columns, "key") != c.items {
+			t.Errorf("a wish for the issues of %.2f, grouped by %s, drew %+v; want the issues: %v", c.noul, c.group, run.drawn, c.items)
+		}
+	}
+}
+
 func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
 	rows := []map[string]any{
 		{"key": "OPS-2", "title": "Queue latency alert", "status": "in_progress", "priority": 1.0, "route": "session:session-oncall-01"},

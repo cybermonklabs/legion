@@ -297,6 +297,9 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
 	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
 		query: url.Values{}, countable: true}
+	if groupings[l.group].field != "" {
+		l.items = found[pickItems].Noul > sure
+	}
 	if scope != "" {
 		l.query.Set("project", scope)
 	}

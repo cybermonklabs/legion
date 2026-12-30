@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-const likely = 0.5
+const (
+	likely = 0.5
+	sure   = 0.6
+)
 
 type decisions map[string]agentloop.Decision
 
