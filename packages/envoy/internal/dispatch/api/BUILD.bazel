@@ -187,7 +187,6 @@ _TEST_MEMBERSHIP = {
     ]
     for group in [
         "access_cases",
-        "access_plan",
         "bm25_ranker",
         "alone",
         "builtin_hidden_rows",
@@ -211,6 +210,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_totals",
         "listener_sends",
         "listing_blocks",
+        "long_queue",
         "norace",
         "on_request",
         "pg_stat",
@@ -274,9 +274,9 @@ go_test(
         anchored(
             NO_DATABASE +
             _TEST_MEMBERSHIP["dispatch_cli"] +
-            _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
+            _TEST_MEMBERSHIP["long_queue"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["round_trips"] +
             _TEST_MEMBERSHIP["round_trips_at_a_cut"] +
@@ -367,6 +367,7 @@ go_test(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -585,23 +586,6 @@ _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
 go_test_part(
-    name = "api_access_plan_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["access_plan"]),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
-    shared = True,
-    tags = _API_PART_TAGS,
-)
-
-# keep
-go_test_part(
     name = "api_contracts_test",
     size = "small",
     timeout = "short",
@@ -757,6 +741,22 @@ go_test_part(
         "bun",
         "git",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_long_queue_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["long_queue"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -994,7 +994,6 @@ go_test_part(
             _TEST_MEMBERSHIP["issue_list_scale"],
         ),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(
