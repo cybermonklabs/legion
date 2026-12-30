@@ -121,7 +121,7 @@ func unscrubbedProjects(ctx context.Context, pool *store.Pool) ([]string, error)
 	if err := pool.QueryRow(ctx, `select to_regclass('public.loadtest_copy_progress') is not null`).Scan(&copied); err != nil {
 		return nil, fmt.Errorf("look up public.loadtest_copy_progress: %w", err)
 	}
-	private := `p.visibility = 'private'`
+	private := store.HiddenProjectSQL
 	if copied {
 		private = `case when exists (select 1 from public.loadtest_copy_progress where step in ('` + copyStepScrub + `', '` + copyStepScrubIDs + `'))
 			then exists (select 1 from public.loadtest_copy_progress where step = '` + copyStepCensus + `' and record->'private_projects' ? p.key)
