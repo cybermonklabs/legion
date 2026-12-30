@@ -1426,10 +1426,12 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "importlib_metadata/__init__.py").write_text("__import__('os').listdir('.')\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
+    own = stage.kinds("D")
     project = [
-        path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")
+        path for path in stage.kinds("d") + own if path == str(root) or path.startswith(f"{root}/")
     ]
     assert project == ([] if listed is None else [os.path.normpath(root / listed)])
+    assert all(path in own for path in project), "its own code asked for it"
     assert read is None or str(root / read) in stage.kinds("r")
 
 
@@ -1446,7 +1448,7 @@ def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place
     (tmp_path / "tool.py").write_text(code)
     stage.run(sys.executable, "tool.py", cwd=tmp_path)
     assert f"{tmp_path}/importlib.metadata" in stage.kinds("i")
-    assert str(tmp_path) not in stage.kinds("d")
+    assert str(tmp_path) not in stage.kinds("d") + stage.kinds("D")
 
 
 # case: (the program's code, the places noted for a module, the places not noted); helper.py is in the program's directory.
