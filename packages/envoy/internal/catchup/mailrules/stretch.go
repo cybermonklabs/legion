@@ -37,7 +37,8 @@ type Stretch struct {
 }
 
 // StartEntry is the answer of the one read at the number where a page begins. An entry that has
-// ended or cannot be read is not Readable. A nil StartEntry is a read without an answer.
+// ended or cannot be read is not Readable. A nil StartEntry is a read without an answer, and
+// after ten minutes without one the caller supplies an entry that is not Readable.
 type StartEntry struct {
 	Readable       bool
 	SessionMatches bool
@@ -65,7 +66,7 @@ func CopyPassedBy(start, named uint64, at *StartEntry) (passed, known bool) {
 // notedLost belongs to this session's record under mailboxID.
 // start is the entry at after. The first copy or fan-out gap entry can name a number below after:
 // that takes the answer of CopyPassedBy, and notedLost must cover a number that was passed by.
-// A lost number names no other, so its Before is after.
+// A lost first step names no copy, so its Before is after.
 func NewStretch(session, mailboxID string, place uint64, after, through Position, steps []PageStep, stop StretchStop, notedLost []NumberRange, start *StartEntry) (Stretch, error) {
 	if session == "" || mailboxID == "" || !validPosition(after) || !validPosition(through) {
 		return Stretch{}, errors.New("mailrules: stretch identity or ends are invalid")

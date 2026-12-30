@@ -157,7 +157,7 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 	last := Position{8, "l", 80}
 	record := MailboxNumbers{MailboxID: "m", Place: after}
 	loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 5, Since: 100}, Previous: 3, LostThrough: 5}
-	noted := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{loss}})
+	noted := NoteMailboxLoss(record, after, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{loss}})
 	if !noted.Write || len(noted.Record.Gaps) != 1 || !slices.Equal(noted.Record.NotedLost, []NumberRange{{4, 5}}) {
 		t.Fatalf("the initial loss has no gap and range: %+v", noted)
 	}
@@ -170,12 +170,12 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first page did not deliver the gap: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Place: after, Read: true, Newest: 8, NotedLost: record.NotedLost}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != after || !slices.Equal(receipt.Mailboxes[0].NotedLost, []NumberRange{{4, 5}}) {
-		t.Fatalf("the gap-only receipt changed place or lost its evidence: %+v", receipt)
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Place: after, Read: true, Newest: 8}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != after {
+		t.Fatalf("the gap-only receipt changed place: %+v", receipt)
 	}
-	record.Gaps, record.Place, record.NotedLost = receipt.Gaps, receipt.Mailboxes[0].Place, receipt.Mailboxes[0].NotedLost
-	again := NoteMailboxLoss(record, MailboxLossFacts{ID: gapTwo, JoinedID: gapOne, Losses: []MailboxLoss{loss}})
+	record.Gaps, record.Place = receipt.Gaps, receipt.Mailboxes[0].Place
+	again := NoteMailboxLoss(record, record.Place, MailboxLossFacts{ID: gapTwo, JoinedID: gapOne, Losses: []MailboxLoss{loss}})
 	if again.Write || len(again.Record.Gaps) != 0 || !slices.Equal(again.Record.NotedLost, []NumberRange{{4, 5}}) {
 		t.Fatalf("the confirmed loss got a second gap: %+v", again)
 	}
@@ -193,7 +193,7 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 	entry, last := Position{Seq: 7}, Position{9, "l", 12}
 	loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: 100, OpenStart: true}, Fanout: &entry}
-	noted := NoteMailboxLoss(MailboxNumbers{MailboxID: "m"}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{loss}})
+	noted := NoteMailboxLoss(MailboxNumbers{MailboxID: "m"}, Position{}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{loss}})
 	if !noted.Write || len(noted.Record.Gaps) != 1 || !slices.Equal(noted.Record.NotedLost, []NumberRange{{7, 7}}) {
 		t.Fatalf("the gap entry was not noted by its own number: %+v", noted)
 	}
@@ -206,12 +206,12 @@ func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first page did not deliver the gap: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 9, NotedLost: record.NotedLost}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != (Position{}) || !slices.Equal(receipt.Mailboxes[0].NotedLost, []NumberRange{{7, 7}}) {
-		t.Fatalf("the gap-only receipt changed place or lost its evidence: %+v", receipt)
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 9}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != (Position{}) {
+		t.Fatalf("the gap-only receipt changed place: %+v", receipt)
 	}
-	record.Gaps, record.NotedLost = receipt.Gaps, receipt.Mailboxes[0].NotedLost
-	if again := NoteMailboxLoss(record, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{loss}}); again.Write {
+	record.Gaps = receipt.Gaps
+	if again := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{loss}}); again.Write {
 		t.Fatalf("the confirmed gap entry got a second gap: %+v", again)
 	}
 	steps := []PageStep{{Position: entry, Disposition: "noted_fanout_gap"}, {Position: last, Before: 7, Disposition: "copy", AnswerBytes: 10}}
@@ -263,7 +263,7 @@ func TestAConnectionBehindTheSavedPlacePassesALossThatThePlaceHasPassed(t *testi
 	}{{10, false, []NumberRange{{11, 12}}}, {11, false, []NumberRange{{12, 12}}}, {12, true, nil}, {15, true, nil}} {
 		record := MailboxNumbers{MailboxID: "m", Place: Position{tc.place, "l", 100}}
 		loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 12}, Previous: 10, LostThrough: 12}
-		noted := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, PageStart: 10, Losses: []MailboxLoss{loss}})
+		noted := NoteMailboxLoss(record, Position{Seq: 10}, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{loss}})
 		if !slices.Equal(noted.Record.NotedLost, tc.noted) {
 			t.Fatalf("at place %d: noted %v, want %v without a number that the place passed", tc.place, noted.Record.NotedLost, tc.noted)
 		}

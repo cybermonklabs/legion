@@ -215,7 +215,7 @@ func TestPersistedLossEvidencePreventsAnotherGapAfterRestart(t *testing.T) {
 	record := MailboxNumbers{MailboxID: "m"}
 	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 7, Since: 100}
 	for range 10 {
-		decision := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{{Gap: gap, Fanout: &Position{Seq: 7, LogSeq: 900}}}})
+		decision := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{{Gap: gap, Fanout: &Position{Seq: 7, LogSeq: 900}}}})
 		record = decision.Record
 	}
 	if !reflect.DeepEqual(record.Gaps, []Gap{gap}) {
@@ -403,7 +403,7 @@ func TestALowerLossIsNotCoveredByAHigherNotedNumber(t *testing.T) {
 		for _, confirm := range []bool{false, true} {
 			record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: first.later.From - 1}}
 			gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100, LastLost: first.last}
-			got := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapThree, Losses: []MailboxLoss{{Gap: gap, Previous: first.previous, LostThrough: first.last, Fanout: first.fanout}}})
+			got := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapOne, JoinedID: gapThree, Losses: []MailboxLoss{{Gap: gap, Previous: first.previous, LostThrough: first.last, Fanout: first.fanout}}})
 			if !got.Write || len(got.Record.NotedLost) != 1 {
 				t.Fatalf("%s: gap and ranges were not one write: %+v", first.name, got)
 			}
@@ -416,7 +416,7 @@ func TestALowerLossIsNotCoveredByAHigherNotedNumber(t *testing.T) {
 				t.Fatalf("%s confirmed=%v: a higher loss covered %v", first.name, confirm, first.later)
 			}
 			gap.ID, gap.LastLost, gap.Since = gapTwo, first.later.To, 200
-			next := NoteMailboxLoss(record, MailboxLossFacts{ID: gapTwo, JoinedID: gapFour, Losses: []MailboxLoss{{Gap: gap, Previous: first.later.From - 1, LostThrough: first.later.To}}})
+			next := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, JoinedID: gapFour, Losses: []MailboxLoss{{Gap: gap, Previous: first.later.From - 1, LostThrough: first.later.To}}})
 			if !next.Write || len(next.Record.Gaps) != len(record.Gaps)+1 || !GapAlreadyNoted(GapCauseFacts{MailboxID: "m", RecordMailboxID: "m", Place: record.Place.Seq, Previous: first.later.From - 1, LostThrough: first.later.To, NotedLost: next.Record.NotedLost}) {
 				t.Fatalf("%s: the lower loss was not stored: %+v", first.name, next)
 			}
@@ -441,7 +441,7 @@ func TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound(t *testing.T) {
 	for i := uint64(256); i > 0; i-- {
 		record.NotedLost = append(record.NotedLost, NumberRange{2 * i, 2 * i})
 	}
-	got := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, Fanout: &Position{Seq: 514}}}})
+	got := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, Fanout: &Position{Seq: 514}}}})
 	if !got.Write || len(got.Record.NotedLost) != 256 || got.Record.NotedLost[0] != (NumberRange{2, 4}) || got.Record.NotedLost[255] != (NumberRange{514, 514}) {
 		t.Fatalf("overflow did not join the lowest ranges: %+v", got.Record.NotedLost)
 	}
@@ -449,7 +449,7 @@ func TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound(t *testing.T) {
 	for i := range full {
 		full[i] = Gap{ID: gapOne, Kind: "went_to"}
 	}
-	refused := NoteMailboxLoss(MailboxNumbers{MailboxID: "m", Gaps: full}, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, LostThrough: 1}}})
+	refused := NoteMailboxLoss(MailboxNumbers{MailboxID: "m", Gaps: full}, Position{}, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, LostThrough: 1}}})
 	if refused.Write || !refused.GapsFull || refused.Record.NotedLost != nil {
 		t.Fatalf("ranges were noted without their gap: %+v", refused)
 	}
@@ -458,13 +458,13 @@ func TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound(t *testing.T) {
 func TestALossAtOrBelowThePageStartIsNotedAloneSoThatALowerOneIsStillTold(t *testing.T) {
 	for _, place := range []uint64{0, 7, 9} {
 		record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: place}}
-		facts := MailboxLossFacts{ID: gapOne, JoinedID: gapThree, PageStart: 7, Losses: []MailboxLoss{passedByLoss(6), passedByLoss(3), passedByLoss(7)}}
-		noted := NoteMailboxLoss(record, facts)
+		facts := MailboxLossFacts{ID: gapOne, JoinedID: gapThree, Losses: []MailboxLoss{passedByLoss(6), passedByLoss(3), passedByLoss(7)}}
+		noted := NoteMailboxLoss(record, Position{Seq: 7}, facts)
 		if !noted.Write || len(noted.Record.Gaps) != 1 || noted.Record.Gaps[0].LastLost != 7 || !slices.Equal(noted.Record.NotedLost, []NumberRange{{3, 3}, {6, 7}}) {
 			t.Fatalf("place %d: single losses took in the numbers below them: %+v", place, noted)
 		}
 		facts.ID, facts.Losses = gapTwo, []MailboxLoss{passedByLoss(5)}
-		next := NoteMailboxLoss(noted.Record, facts)
+		next := NoteMailboxLoss(noted.Record, Position{Seq: 7}, facts)
 		if !next.Write || len(next.Record.Gaps) != 2 || next.Record.Gaps[1].LastLost != 5 || !slices.Equal(next.Record.NotedLost, []NumberRange{{3, 3}, {5, 7}}) {
 			t.Fatalf("place %d: 5 was hidden by the ranges around it: %+v", place, next)
 		}
@@ -474,11 +474,11 @@ func TestALossAtOrBelowThePageStartIsNotedAloneSoThatALowerOneIsStillTold(t *tes
 func TestALossAboveThePageStartDoesNotTakeInANumberThatThePageBeforePassedBy(t *testing.T) {
 	record := MailboxNumbers{MailboxID: "m"}
 	eight := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 8, Since: 100}, LostThrough: 8}
-	noted := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapThree, PageStart: 7, Losses: []MailboxLoss{eight}})
+	noted := NoteMailboxLoss(record, Position{Seq: 7}, MailboxLossFacts{ID: gapOne, JoinedID: gapThree, Losses: []MailboxLoss{eight}})
 	if !noted.Write || !slices.Equal(noted.Record.NotedLost, []NumberRange{{8, 8}}) {
 		t.Fatalf("the range of 8 reached below the page: %+v", noted)
 	}
-	if six := NoteMailboxLoss(noted.Record, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, PageStart: 7, Losses: []MailboxLoss{passedByLoss(6)}}); !six.Write {
+	if six := NoteMailboxLoss(noted.Record, Position{Seq: 7}, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{passedByLoss(6)}}); !six.Write {
 		t.Fatalf("the loss of 8 hid that of 6: %+v", six)
 	}
 }
@@ -500,7 +500,7 @@ func TestANotedRangeStaysUntilThePlacePassedItAndTheMailboxBeginsAboveThePlace(t
 		t.Run(tc.name, func(t *testing.T) {
 			record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: tc.place}, OthersPlace: Position{Seq: tc.others}, NotedLost: slices.Clone(noted)}
 			loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 30}, Previous: 29, LostThrough: 30}
-			got := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, PageStart: 28, First: tc.first, Losses: []MailboxLoss{loss}})
+			got := NoteMailboxLoss(record, Position{Seq: 28}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, First: tc.first, Losses: []MailboxLoss{loss}})
 			if !got.Write || !slices.Equal(got.Record.NotedLost, tc.want) || !slices.Equal(record.NotedLost, noted) {
 				t.Fatalf("got %+v, want %v and the input as it was", got.Record.NotedLost, tc.want)
 			}
@@ -536,11 +536,11 @@ func TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsI
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: 7}, NotedLost: tc.noted}
-			got := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, PageStart: 7, Losses: []MailboxLoss{tc.loss}})
+			got := NoteMailboxLoss(record, Position{Seq: 7}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{tc.loss}})
 			if !got.Write || !slices.Equal(got.Record.NotedLost, tc.want) {
 				t.Fatalf("got %d ranges %v, want %v", len(got.Record.NotedLost), got.Record.NotedLost, tc.want)
 			}
-			eight := NoteMailboxLoss(got.Record, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, PageStart: 7, Losses: []MailboxLoss{at(8)}})
+			eight := NoteMailboxLoss(got.Record, Position{Seq: 7}, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{at(8)}})
 			if !eight.Write || len(eight.Record.Gaps) != 2 || eight.Record.Gaps[1].LastLost != 8 {
 				t.Fatalf("8 stood unread between two ranges, ended, and nobody was told: %+v", eight.Record.Gaps)
 			}
@@ -548,18 +548,23 @@ func TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsI
 	}
 }
 
-func TestOneWriteOfMoreLossesThanTheBoundKeepsEachOneToldAndJoinsNoneWithOneAboveThePlace(t *testing.T) {
+func TestOneWriteOfMoreLossesThanTheBoundKeepsEachOneToldAndHidesNoneAboveThePlace(t *testing.T) {
 	record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: 700}, NotedLost: []NumberRange{{702, 702}, {704, 704}}}
-	facts := MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, PageStart: 700}
+	facts := MailboxLossFacts{ID: gapOne, JoinedID: gapTwo}
 	for number := uint64(2); number <= 600; number += 2 {
 		facts.Losses = append(facts.Losses, passedByLoss(number))
 	}
-	got := NoteMailboxLoss(record, facts)
-	if !got.Write || len(got.Record.NotedLost) != 256 || got.Record.NotedLost[255] != (NumberRange{702, 704}) || got.Record.NotedLost[254] != (NumberRange{600, 600}) {
+	got := NoteMailboxLoss(record, Position{Seq: 700}, facts)
+	if !got.Write || len(got.Record.NotedLost) != 256 || got.Record.NotedLost[255] != (NumberRange{704, 704}) || got.Record.NotedLost[254] != (NumberRange{702, 702}) || got.Record.NotedLost[253] != (NumberRange{600, 600}) {
 		t.Fatalf("300 losses of one write left %d ranges: %v", len(got.Record.NotedLost), got.Record.NotedLost)
 	}
-	if again := NoteMailboxLoss(got.Record, facts); again.Write {
+	if again := NoteMailboxLoss(got.Record, Position{Seq: 700}, facts); again.Write {
 		t.Fatalf("each read of the page told its losses anew: %+v", again.Record.Gaps)
+	}
+	unread := passedByLoss(703)
+	unread.Previous = 702
+	if next := NoteMailboxLoss(got.Record, Position{Seq: 702}, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{unread}}); !next.Write {
+		t.Fatalf("703 stood unread between two ranges, ended, and nobody was told: %v", got.Record.NotedLost[254:])
 	}
 }
 
@@ -678,18 +683,6 @@ func TestAReceiptDoesNotWriteOrEndGapsAboveTheFanoutRow(t *testing.T) {
 	}
 }
 
-func TestAReceiptLeavesTheNotedRangesAsTheyAreEvenBelowItsPlace(t *testing.T) {
-	facts := ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: []Gap{{ID: gapOne}}, Mailboxes: []ReceiptMailbox{{Session: "a", Newest: 10, Read: true, NotedLost: []NumberRange{{2, 4}, {7, 9}}}}}
-	got := ApplyReceipt(facts, Receipt{MailboxID: "m", ContextID: "c", Gaps: []GapReceipt{{ID: gapOne}}})
-	if len(got.Gaps) != 0 || !slices.Equal(got.Mailboxes[0].NotedLost, []NumberRange{{2, 4}, {7, 9}}) {
-		t.Fatalf("the gap receipt forgot which loss was noted: %+v", got)
-	}
-	got = ApplyReceipt(facts, Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{Session: "a", Position: Position{Seq: 8}}}})
-	if got.Mailboxes[0].Place.Seq != 8 || !slices.Equal(got.Mailboxes[0].NotedLost, []NumberRange{{2, 4}, {7, 9}}) {
-		t.Fatalf("the receipt that moved the place took a range: %+v", got)
-	}
-}
-
 func TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand(t *testing.T) {
 	gaps := fullGapRecord()
 	for _, reason := range []string{"no_list", "sign_in", "lost_base", "write_back", "backup", "new_log"} {
@@ -799,7 +792,7 @@ func TestOneCallsMailboxLossesShareOneGapAndAllRanges(t *testing.T) {
 	loss := func(since int64, last uint64) Gap {
 		return Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: since, LastLost: last}
 	}
-	got := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{
+	got := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{
 		{Gap: loss(90, 3), Fanout: &Position{Seq: 3}},
 		{Gap: loss(100, 7), Previous: 5, LostThrough: 7},
 		{Gap: loss(80, 10), Previous: 9, LostThrough: 10},
@@ -815,7 +808,7 @@ func TestOneCallsMailboxLossesShareOneGapAndAllRanges(t *testing.T) {
 func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing.T) {
 	record := MailboxNumbers{MailboxID: "m"}
 	loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 1, Since: 100}, LostThrough: 1}
-	first := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{loss}})
+	first := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{loss}})
 	if !first.Write || !slices.Equal(first.Record.NotedLost, []NumberRange{{1, 1}}) || len(first.Record.Gaps) != 1 {
 		t.Fatalf("the first loss was not noted with its range: %+v", first)
 	}
@@ -828,11 +821,11 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
 		t.Fatalf("the first gap was not delivered: %+v, %v", page, err)
 	}
-	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 1, NotedLost: record.NotedLost}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
-	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place.Seq != 0 || !slices.Equal(receipt.Mailboxes[0].NotedLost, []NumberRange{{1, 1}}) {
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 1}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place.Seq != 0 {
 		t.Fatalf("confirming the gap advanced place or forgot its range: %+v", receipt)
 	}
-	record.Gaps, record.NotedLost, record.Place = receipt.Gaps, receipt.Mailboxes[0].NotedLost, receipt.Mailboxes[0].Place
+	record.Gaps, record.Place = receipt.Gaps, receipt.Mailboxes[0].Place
 	found, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1, LogID: "l", LogSeq: 1}, []PageStep{{Position: Position{Seq: 1, LogID: "l", LogSeq: 1}, Disposition: "copy"}}, StretchComplete, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -841,19 +834,15 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 	if err != nil || len(page.Copies) != 1 || len(page.Gaps) != 0 || record.Place.Seq != 0 {
 		t.Fatalf("the copy did not return without a receipt of its place: %+v, %v", page, err)
 	}
-	again := NoteMailboxLoss(record, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{loss}})
+	again := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{loss}})
 	if again.Write || len(again.Record.Gaps) != 0 || !slices.Equal(again.Record.NotedLost, []NumberRange{{1, 1}}) {
 		t.Fatalf("the same unread number got a second gap after its receipt: %+v", again)
 	}
 	nextLoss := loss
 	nextLoss.Gap.LastLost, nextLoss.LostThrough = 2, 2
-	next := NoteMailboxLoss(record, MailboxLossFacts{ID: gapThree, Losses: []MailboxLoss{nextLoss}})
+	next := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapThree, Losses: []MailboxLoss{nextLoss}})
 	if !next.Write || len(next.Record.Gaps) != 1 || !slices.Equal(next.Record.NotedLost, []NumberRange{{1, 2}}) {
 		t.Fatalf("a newly lost number was suppressed with the old one: %+v", next)
-	}
-	passed := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 1, NotedLost: record.NotedLost}}}, Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{Session: "a", Position: Position{Seq: 1}}}})
-	if passed.Status != "stored" || passed.Mailboxes[0].Place.Seq != 1 || !slices.Equal(passed.Mailboxes[0].NotedLost, []NumberRange{{1, 1}}) {
-		t.Fatalf("passing the number took the range that proves it was told: %+v", passed)
 	}
 }
 

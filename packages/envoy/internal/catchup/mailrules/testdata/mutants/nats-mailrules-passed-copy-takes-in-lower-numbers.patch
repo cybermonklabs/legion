@@ -4,12 +4,12 @@
 # must fail: TestALossAboveThePageStartDoesNotTakeInANumberThatThePageBeforePassedBy
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -228,7 +228,7 @@
- 		} else {
- 			discovery = joinLostGaps(discovery, loss.Gap, f.ID)
- 		}
--		if lost := mailboxLossRange(max(place, f.PageStart), loss.Previous, loss.LostThrough, loss.Fanout); lost.To != 0 {
-+		if lost := mailboxLossRange(place, loss.Previous, loss.LostThrough, loss.Fanout); lost.To != 0 {
- 			noted = append(noted, lost)
- 		}
- 	}
+@@ -223,7 +223,7 @@
+ 	found := false
+ 	var noted, named []NumberRange
+ 	for _, loss := range f.Losses {
+-		lost := mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
++		lost := mailboxLossRange(place, loss.Previous, loss.LostThrough, loss.Fanout)
+ 		named = append(named, lost)
+ 		cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
+ 		if GapAlreadyNoted(cause) {
