@@ -104,7 +104,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			  and (item.issue_key is null or exists (select 1 from issues issue where issue.key = item.issue_key))
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+		return access.StoredProjectClause(`item.project_key`, bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)

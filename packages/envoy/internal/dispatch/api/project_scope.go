@@ -50,29 +50,29 @@ func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResol
 	return nil
 }
 
-func (s *server) projectOfIssue(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfIssue(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return core.IssueProject(ctx, q, path.PathValue("key"))
 }
 
-func resolveProjectScope(ctx context.Context, q store.Queryer, path core.PathValues, resolve core.ProjectResolver) (project string, private bool, err error) {
+func resolveProjectScope(ctx context.Context, q store.Queryer, path core.PathValues, resolve core.ProjectResolver) (project string, private, found bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		project, private, err = resolve(ctx, q, path)
+		project, private, found, err = resolve(ctx, q, path)
 		return err
 	})
-	return project, private, err
+	return project, private, found, err
 }
 
-func (s *server) projectOfProject(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfProject(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return core.ScanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
 }
 
-func (s *server) projectOfArtifact(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfArtifact(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
-func artifactProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
+func artifactProject(ctx context.Context, q store.Queryer, id string) (project string, private, found bool, err error) {
 	if _, ok := access.CanonicalID(id); !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
@@ -82,77 +82,77 @@ func artifactProject(ctx context.Context, q store.Queryer, id string) (string, b
 	`, id))
 }
 
-func (s *server) projectOfMarkedDocument(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfMarkedDocument(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	if path.PathValue("kind") != "document" {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
-func (s *server) projectOfAsk(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfAsk(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return askProject(ctx, q, path.PathValue("id"))
 }
 
-func askProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
+func askProject(ctx context.Context, q store.Queryer, id string) (project string, private, found bool, err error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
-		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
+		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.IssueTitle, askrows.ProjectKey)+` a
 		left join projects p on p.key = a.project_key
-		where a.id = $1
+		where a.id = $1 and (a.issue_key is null or a.issue_title is not null)
 	`, id))
 }
 
-func (s *server) projectOfComment(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfComment(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return commentProject(ctx, q, path.PathValue("id"))
 }
 
-func commentProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
+func commentProject(ctx context.Context, q store.Queryer, id string) (project string, private, found bool, err error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts ar on ar.id = c.artifact_id`+askrows.OwnerProjectJoin+`
-		where c.id = $1
+		where c.id = $1 and (c.issue_key is null or i.key is not null)
 	`, id))
 }
 
-func (s *server) projectOfMessage(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfMessage(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	return messageProject(ctx, q, path.PathValue("id"))
 }
 
-func messageProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
+func messageProject(ctx context.Context, q store.Queryer, id string) (project string, private, found bool, err error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
 		left join issues i on i.key = m.issue_key
 		left join projects p on p.key = i.project_key
-		where m.id = $1
+		where m.id = $1 and (m.issue_key is null or i.key is not null)
 	`, id))
 }
 
-func (s *server) projectOfCheckResult(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfCheckResult(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
 		left join issues i on i.key = c.issue_key
 		left join projects p on p.key = i.project_key
-		where c.id = $1
+		where c.id = $1 and (c.issue_key is null or i.key is not null)
 	`, id))
 }
 
@@ -218,7 +218,7 @@ func (s *server) projectScopeRefusal(
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
-	belongsTo, private, err := resolveProjectScope(ctx, q, path, resolve)
+	belongsTo, private, _, err := resolveProjectScope(ctx, q, path, resolve)
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
@@ -229,7 +229,7 @@ func (s *server) projectScopeRefusal(
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
-		checkProject, checkPrivate, err := resolveProjectScope(ctx, q, path, second)
+		checkProject, checkPrivate, _, err := resolveProjectScope(ctx, q, path, second)
 		if err != nil {
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}

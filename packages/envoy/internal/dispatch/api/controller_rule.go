@@ -44,7 +44,7 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 	if q == nil {
 		return controllerAdmission{}, false, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	project, _, err := resolve(ctx, q, path)
+	project, _, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
 		return controllerAdmission{}, false, err
 	}

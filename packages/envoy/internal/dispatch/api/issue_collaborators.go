@@ -253,7 +253,7 @@ func (record collaboratorRoleHolderRecord) takenAfter(at time.Time) time.Time {
 
 type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
 
-func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
+func (held collaboratorRoleHolders) add(pairs ...core.IssueRoleHolderRecord) {
 	for _, pair := range pairs {
 		held.keep(issueRoleHolder{Role: pair.Role, Session: pair.Session}, pair.RecordedAt, false)
 	}
