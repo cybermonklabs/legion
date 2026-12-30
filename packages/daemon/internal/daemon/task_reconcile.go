@@ -1467,10 +1467,6 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
 	// observed view of a recorded issue applies nothing (intake.settleObserved).
 	fact.Observed, fact.Delivered = false, nil
-	if park := managingParentParkOfRead(snapshot, *local); change.Parked && park != nil {
-		change.ParentParked = true
-		fact.ManagingParentPark, fact.StatusMoveSeq, fact.ActorSession = true, park.Sequence, park.Actor.ID
-	}
 	if snapshot.Parent == nil {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
 		if err != nil {
@@ -1494,38 +1490,17 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 // the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
 // weaken a person's or the controller's stop (R35, R36).
 func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
-	source := unseenStatusMove(snapshot, local)
-	if source == nil {
-		return record.StopActorDispatch
-	}
-	role := snapshot.People.Status.WriterRole
-	controller := role != nil && *role == record.StopActorController
-	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
-}
-
-func unseenStatusMove(snapshot dispatch.WorkflowSnapshot, local record.Issue) *dispatch.WorkflowPeopleSource {
 	if snapshot.People == nil {
-		return nil
+		return record.StopActorDispatch
 	}
 	status := snapshot.People.Status
 	source := status.Changed
 	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
 		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
-		return nil
+		return record.StopActorDispatch
 	}
-	return source
-}
-
-func managingParentParkOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) *dispatch.WorkflowPeopleSource {
-	source := unseenStatusMove(snapshot, local)
-	if source == nil || snapshot.Status != "backlog" || source.Actor.Kind != "session" || source.Actor.ID == "" ||
-		source.Actor.ID == dispatch.DaemonSession(snapshot.Issue) {
-		return nil
-	}
-	if role := snapshot.People.Status.WriterRole; role == nil || *role != intake.ManagingParentStatusRole {
-		return nil
-	}
-	return source
+	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
+	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
