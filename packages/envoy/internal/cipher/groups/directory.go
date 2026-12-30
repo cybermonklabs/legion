@@ -274,7 +274,6 @@ func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[stri
 	if result.Changed {
 		lists := make(map[string][]string, len(set))
 		for name, members := range set {
-			// A group told with no member is an empty list, never JSON null.
 			lists[name] = append([]string{}, slices.Sorted(maps.Keys(members))...)
 		}
 		payload, err := json.Marshal(lists)

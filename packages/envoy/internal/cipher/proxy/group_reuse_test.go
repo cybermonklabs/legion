@@ -23,19 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// These rows ask what the airlock proxy does with a stored value it holds once the full release
-// checks would refuse the grant, while the grant's connection read (AirlockConnection) still finds
-// it live: a sync tells the broker that the person left a group the secret's requesters tag names,
-// that the group is no longer in the set, or no sync tells the broker anything for longer than
-// groups.StaleAfter. Each row wants the next call after that event refused, and fails where the
-// proxy keeps carrying the value; the failure line holds the whole timeline, every call the walk
-// made, moving the proxy's clock, until the first one the proxy refused.
-//
-// The broker is the real one (requests.Machine over Postgres) and the proxy is the real one
-// (Server over the rig), wired as cmd/cipherd wires them but for AirlockPod. The group members are
-// the real groups.Directory over the rig's database, told as PUT /v1/groups tells it (Replace),
-// read through the policy set, Machine.Groups and the chain verifier.
-
 // The one secret these rows grant: REUSE_TOKEN, a stored value (no expiry of its own), shared and
 // agent tier, behind reuseKind on the bound host, whose requesters tag names reuseGroup. A session
 // of reuseMember is granted it at once while the group lists them.
