@@ -169,7 +169,7 @@ export function useAnsweredAsks(
       : {
           pending: pinnedQuery.isPending,
           retry: pinnedFailed ? () => void pinnedQuery.refetch() : undefined,
-          retrying: pinnedQuery.isFetching,
+          retrying: pinnedQuery.fetchStatus !== "idle",
         };
 
   return {

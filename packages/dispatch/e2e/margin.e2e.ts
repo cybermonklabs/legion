@@ -978,8 +978,10 @@ test.describe("margin ask reads", () => {
     });
     const field = composer(page).getByRole("textbox", { name: "Comment" });
     const words = "Unsaved notes for this report.";
-    await field.fill(words);
-    await expectNothingLater(page, capture.traffic, () => expect(field).toHaveValue(words));
+    await capture.expectNoWholeRead("typing the draft read the issue's asks", async () => {
+      await field.fill(words);
+      await expect(field).toHaveValue(words);
+    });
     await page.mouse.move(0, 0);
     await page.setViewportSize({ width: 1440, height: 900 });
     capture.traffic.reset();

@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
@@ -4084,6 +4084,7 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     .mockReturnValueOnce(refusedPinned.promise)
     .mockResolvedValueOnce(pinnedRows);
   const answerAsk = answerAskAnswers().mockReturnValue(write.promise);
+  const wasOnline = onlineManager.isOnline();
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -4132,7 +4133,18 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     expect(problem).toBeVisible();
     expect(emptyWhileLoading).toBeNull();
     expect(margin.queryByText("No pinned items.")).not.toBeInTheDocument();
-    await user.click(within(margin.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    const retry = within(margin.getByRole("alert")).getByRole("button", { name: "Retry" });
+    act(() => {
+      onlineManager.setOnline(false);
+      retry.focus();
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(queryClient.getQueryState(pinnedKey)?.fetchStatus).toBe("paused"));
+    await act(nextFrame);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveFocus();
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall]);
+    act(() => onlineManager.setOnline(true));
     expect(await margin.findByText(answered.question)).toBeVisible();
     expect(margin.getByRole("button", { name: "Unpin" })).toBeVisible();
     expect(margin.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
@@ -4144,6 +4156,7 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     refresh.resolve(openRows);
     view.unmount();
     queryClient.clear();
+    onlineManager.setOnline(wasOnline);
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
