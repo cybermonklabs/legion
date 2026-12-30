@@ -116,6 +116,12 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 	return session, err
 }
 
+// Ask asks for the list of the conversations, which the adapter reads from Codex.
+func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
+	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
+	return err
+}
+
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
 // a picture, which the adapter would write into the message in base64.
 func (c *Codex) Takes(block acp.ContentBlock) bool {

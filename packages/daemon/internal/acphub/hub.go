@@ -15,6 +15,9 @@
 // is full, the hub drops all but the newest quarter. A line that still finds no room is lost, and its
 // number stays free, so a client sees that it misses one. The agent does not wait for it.
 //
+// Answers wait in memory for a client that does not take them. When 64 of them wait, or one to a large
+// request, the hub reads no further from that client.
+//
 // One connection is one client. What it says of the person behind it, and of the right to write, is
 // believed, so only programs that may say this can reach the socket.
 package acphub
@@ -24,7 +27,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,8 +40,10 @@ import (
 )
 
 const (
-	acceptAgain       = time.Second
-	updateUserMessage = "user_message_chunk"
+	acceptAgain        = time.Second
+	rememberedMessages = 1000
+	updateUserMessage  = "user_message_chunk"
+	updateCompaction   = "compaction_update"
 )
 
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
@@ -60,8 +67,11 @@ type Hub struct {
 	program acp.InitializeResponse
 	turn    string
 	state   map[topic]standing
+	told    []string
 	losing  bool
 	closed  bool
+
+	compaction string
 }
 
 // New gives a hub that keeps its lines in files in dir.
@@ -100,13 +110,15 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session, h.program = session, program
+	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
 	}
 	h.notify()
 }
 
-// Update adds the params of a session/update of the program, also from before Open.
+// Update adds the params of a session/update of the program, also from before Open. It adds no line
+// for one that changes nothing of what a join says still holds.
 func (h *Hub) Update(params json.RawMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -122,27 +134,49 @@ func (h *Hub) TurnStarted(turn, message string) {
 	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
 }
 
-// Message adds a message that went into the conversation, and who wrote it. The program does not send
-// it itself before the next start.
+// Message adds a message that went into the conversation, and who wrote it, which is empty when the
+// launcher does not know. The program does not send the message itself before the next start. A message
+// that goes in again, for a new try, is added once. The hub knows the newest 1,000 for this.
 func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if slices.Contains(h.told, message) {
+		return
+	}
+	h.told = append(h.told[max(0, len(h.told)+1-rememberedMessages):], message)
 	for _, block := range blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
-			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block,
-			Meta: metaOf(legionacp.KeyActingFor, actor),
+			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block, Meta: writtenBy(actor),
 		})
 	}
 }
 
-// TurnEnded adds the end of the turn that runs.
+func writtenBy(actor string) acp.Meta {
+	if actor == "" {
+		return nil
+	}
+	return metaOf(legionacp.KeyActingFor, actor)
+}
+
+// TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did
+// not send ends as failed.
 func (h *Hub) TurnEnded(turn, message string, reason acp.StopReason) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.turn = ""
+	if reason == legionacp.StopReasonInterrupted {
+		h.endCompaction()
+	}
 	h.say(legionacp.TurnComplete{
 		SessionUpdate: legionacp.UpdateTurnComplete, StopReason: reason, Message: message, Meta: metaOf(legionacp.KeyTurn, turn),
 	})
+}
+
+// ProgramState adds that the program does not answer, or answers again, since that time.
+func (h *Hub) ProgramState(state string, since time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ProgramState{SessionUpdate: legionacp.UpdateProgramState, State: state, Since: since.UTC()})
 }
 
 // Close adds the end of the session as the last line. Each connection closes when its client has it.
@@ -152,9 +186,17 @@ func (h *Hub) Close(reason string) {
 	if h.closed {
 		return
 	}
+	h.endCompaction()
 	h.say(legionacp.SessionEnded{SessionUpdate: legionacp.UpdateSessionEnded, Reason: reason})
 	h.closed = true
 	h.notify()
+}
+
+func (h *Hub) endCompaction() {
+	if h.compaction == "" {
+		return
+	}
+	h.say(compactionUpdate{Kind: updateCompaction, ID: h.compaction, Status: "failed", Error: "the program ended before the compaction did"})
 }
 
 func (h *Hub) forget() {
@@ -162,7 +204,7 @@ func (h *Hub) forget() {
 	defer h.mu.Unlock()
 	h.closed = true
 	for _, p := range h.lines.parts {
-		_ = p.file.Close()
+		p.close()
 	}
 }
 
@@ -181,7 +223,9 @@ func (h *Hub) say(update any) {
 }
 
 func (h *Hub) add(params json.RawMessage) {
-	if h.closed {
+	line := about(params)
+	name, now, changes := h.change(line, params)
+	if h.closed || !changes {
 		return
 	}
 	var at time.Time
@@ -198,7 +242,9 @@ func (h *Hub) add(params json.RawMessage) {
 		h.log.Error("a line for the agent's clients is lost, and more until one can be written", "line", h.lines.last(), "error", err)
 	}
 	h.losing = err != nil
-	h.keep(params, at)
+	h.compacts(line)
+	now.line, now.at = h.lines.last(), at
+	h.keep(name, now)
 	h.notify()
 }
 

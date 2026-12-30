@@ -29,6 +29,7 @@ type hub struct {
 	session      string
 	away         bool
 	noSteering   bool
+	greeted      int
 	noPictures   bool
 	unsure       bool
 	starts       int
@@ -143,6 +144,7 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	}()
 	switch method {
 	case acp.AgentMethodInitialize:
+		h.greeted++
 		answer := acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}
 		answer.AgentCapabilities.PromptCapabilities.Image = !h.noPictures
 		if !h.noForks {
@@ -171,7 +173,7 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		case known:
 		case h.turn == "":
 			if h.held[message] {
-				h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": messageDropped})
+				h.dropLocked(message)
 			}
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired}, nil)
 			idle, h.idle = h.idle, nil
@@ -340,6 +342,10 @@ func (h *hub) sayLocked(update map[string]any) {
 	}
 }
 
+func (h *hub) dropLocked(message string) {
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": messageDropped})
+}
+
 func (h *hub) beginLocked(message string) {
 	h.turns++
 	h.turn = fmt.Sprint("turn-", h.turns)
@@ -398,17 +404,17 @@ func (h *hub) shortTurn() {
 
 func (h *hub) endLocked(reason acp.StopReason) {
 	h.turn = ""
-	if endsWell(reason) {
-		clear(h.held)
-	} else {
+	switch reason {
+	case acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted:
 		for _, message := range h.waiting {
 			h.held[message] = true
-			if h.unsure {
-				continue
+			if !h.unsure {
+				h.dropLocked(message)
 			}
-			h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": messageDropped})
 		}
 		h.waiting = nil
+	default:
+		clear(h.held)
 	}
 	h.sayLocked(map[string]any{"sessionUpdate": legionacp.UpdateTurnComplete, "stopReason": reason})
 	for c := range h.clients {

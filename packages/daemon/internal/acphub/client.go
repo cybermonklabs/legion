@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,8 +21,11 @@ import (
 
 const (
 	takeTimeout = 30 * time.Second
+	takeStep    = time.Second
 	largestLine = 10 << 20
 	liveBytes   = 64 << 10
+	mostAnswers = 64
+	largeLine   = 64 << 10
 	partBytes   = 1 << 20
 )
 
@@ -32,6 +36,7 @@ type client struct {
 	writes bool
 	next   int64
 	out    []answer
+	open   int
 }
 
 type answer struct {
@@ -70,19 +75,57 @@ func (c *client) read(ctx context.Context) {
 			c.hub.log.Warn("a client of the agent sent a line that is no request, and is disconnected", "error", err)
 			return
 		}
+		c.works(1)
 		c.handle(ctx, asked)
+		c.works(-1)
+		most := mostAnswers
+		if len(lines.Bytes()) > largeLine {
+			most = 1
+		}
+		if !c.room(ctx, most) {
+			return
+		}
+	}
+	if errors.Is(lines.Err(), bufio.ErrTooLong) {
+		c.hub.log.Warn("a client of the agent sent a line that is too long, and is disconnected", "most", largestLine)
+	}
+}
+
+func (c *client) works(change int) {
+	c.hub.mu.Lock()
+	defer c.hub.mu.Unlock()
+	c.open += change
+	if c.hub.closed {
+		c.hub.notify()
+	}
+}
+
+func (c *client) room(ctx context.Context, most int) bool {
+	for {
+		c.hub.mu.Lock()
+		waiting, changed := len(c.out), c.hub.changed
+		c.hub.mu.Unlock()
+		if waiting < most {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
 	}
 }
 
 func (c *client) handle(ctx context.Context, asked request) {
 	switch asked.Method {
-	case acp.AgentMethodInitialize:
-		if c.hub.opened(ctx) {
-			c.answer(asked, c.hub.hello(), nil)
-		}
-	case legionacp.MethodAttach:
-		if c.hub.opened(ctx) {
+	case acp.AgentMethodInitialize, legionacp.MethodAttach:
+		switch {
+		case !c.hub.opened(ctx):
+			c.answer(asked, nil, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded}))
+		case asked.Method == legionacp.MethodAttach:
 			c.attach(asked)
+		default:
+			c.answer(asked, c.hub.hello(), nil)
 		}
 	case legionacp.MethodSessionHistory:
 		c.history(asked)
@@ -163,12 +206,17 @@ func (c *client) history(asked request) {
 		c.reply(asked, nil, invalid(fmt.Errorf("the lines %d to %d are not in 1 to %d", params.From, params.To, last)))
 		return
 	case params.To < first:
-		c.reply(asked, nil, acp.NewInvalidParams(map[string]any{"error": "these lines are gone", legionacp.KeyFirst: first}))
+		c.reply(asked, nil, gone(first))
 		return
 	}
 	from, part := h.lines.newest(params.From, params.To, partBytes)
-	c.queue(answer{text: func() ([]byte, error) {
+	c.queue(answer{after: last, text: func() ([]byte, error) {
 		data, err := part.read()
+		if errors.Is(err, os.ErrClosed) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return response(asked, nil, gone(h.lines.first()))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -181,6 +229,10 @@ func (c *client) history(asked request) {
 		}
 		return response(asked, result, nil)
 	}})
+}
+
+func gone(first int64) *acp.RequestError {
+	return acp.NewInvalidParams(map[string]any{"error": "these lines are gone", legionacp.KeyFirst: first})
 }
 
 func (c *client) cancel(asked request) {
@@ -262,11 +314,12 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 	h := c.hub
 	for {
 		h.mu.Lock()
-		last, changed, closed := h.lines.last(), h.changed, h.closed
+		last, changed, over := h.lines.last(), h.changed, h.closed && c.open == 0
 		behind := c.joined && c.next <= last
 		if len(c.out) > 0 && (!behind || c.out[0].after < c.next) {
 			next := c.out[0]
-			c.out = c.out[1:]
+			c.out = slices.Delete(c.out, 0, 1)
+			h.notify()
 			h.mu.Unlock()
 			return next.text, nil
 		}
@@ -281,7 +334,7 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 			return part.read, nil
 		}
 		h.mu.Unlock()
-		if closed {
+		if over {
 			return nil, nil
 		}
 		select {
@@ -293,18 +346,19 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 }
 
 func (c *client) send(data []byte) error {
-	for len(data) > 0 {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(takeTimeout)); err != nil {
+	for idle := time.Duration(0); len(data) > 0; {
+		if err := c.conn.SetWriteDeadline(time.Now().Add(takeStep)); err != nil {
 			return err
 		}
 		written, err := c.conn.Write(data)
-		if err != nil && written == 0 {
-			return fmt.Errorf("it took nothing for %v: %w", takeTimeout, err)
-		}
 		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return err
 		}
-		data = data[written:]
+		if data = data[written:]; written > 0 {
+			idle = 0
+		} else if idle += takeStep; idle >= takeTimeout {
+			return fmt.Errorf("it took nothing for %v: %w", idle, err)
+		}
 	}
 	return nil
 }

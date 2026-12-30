@@ -115,7 +115,6 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 							Strict      bool                `json:"strictMcpConfig"`
 							Permissions string              `json:"permissionPrompts"`
 							Model       string              `json:"model"`
-							Without     []string            `json:"disallowedTools"`
 						} `json:"options"`
 						Raw []map[string]string `json:"emitRawSDKMessages"`
 					} `json:"claudeCode"`
@@ -129,9 +128,6 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
-			}
-			if !slices.Equal(options.Without, []string{"AskUserQuestion", "EnterPlanMode", "ExitPlanMode"}) {
-				t.Errorf("the model has each tool but %q, want none that asks a person or plans", options.Without)
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
@@ -438,6 +434,25 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		if got := claude.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+	conn := agentruntest.Connect(t, agent)
+	session, err := claude.Open(t.Context(), conn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := agent.Requests()
+	if err := claude.Ask(t.Context(), conn, session); err != nil {
+		t.Fatal(err)
+	}
+	asked := agent.Requests()[len(opened):]
+	if last := opened[len(opened)-1]; len(asked) != 1 || asked[0].Method != acp.AgentMethodSessionSetConfigOption || string(asked[0].Params) != string(last.Params) {
+		t.Fatalf("the program got %s, want only its mode again, as at the start: %s", asked, last)
 	}
 }
 

@@ -31,13 +31,13 @@ func (t *turn) messageID() string {
 	return cmp.Or(t.message, t.id)
 }
 
-func stopReason(reason launcherwire.EndReason) acp.StopReason {
-	switch reason {
-	case launcherwire.EndReasonCompleted:
-		return acp.StopReasonEndTurn
-	case launcherwire.EndReasonStopped:
+func (t *turn) stopReason() acp.StopReason {
+	switch {
+	case t.stopped:
 		return acp.StopReasonCancelled
-	case launcherwire.EndReasonFailed:
+	case t.ending.Reason == launcherwire.EndReasonCompleted:
+		return cmp.Or(t.reason, acp.StopReasonEndTurn)
+	case t.ending.Reason == launcherwire.EndReasonFailed:
 		return legionacp.StopReasonFailed
 	default:
 		return legionacp.StopReasonInterrupted

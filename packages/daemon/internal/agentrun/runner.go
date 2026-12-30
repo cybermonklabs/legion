@@ -42,8 +42,9 @@ import (
 const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
+	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
-	leaveTimeout = time.Second
+	leaveTimeout = 5 * time.Second
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -192,6 +193,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
 	if ran {
+		work.Go(func() { r.ask(conn, r.session) })
 		err = r.watch(ctx, conn, exited)
 	}
 
@@ -200,7 +202,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.notify()
 	r.mu.Unlock()
 	if process != nil {
-		r.kill(process)
+		r.kill(process, conn)
 	}
 	if conn != nil {
 		_ = conn.Close()
@@ -210,10 +212,15 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.prompts.Wait()
 	r.interrupt()
 	r.caughtUp(life)
-	r.letGo(ctx, clients, left)
+	r.letGo(ctx, clients)
+	leave := time.After(leaveTimeout)
 	r.tellOnce(life)
 	if ran {
 		r.tellReports(ctx)
+	}
+	select {
+	case <-left:
+	case <-leave:
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -221,17 +228,13 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	return err
 }
 
-func (r *runner) letGo(ctx context.Context, clients net.Listener, left <-chan struct{}) {
+func (r *runner) letGo(ctx context.Context, clients net.Listener) {
 	reason := legionacp.EndedProgram
 	if ctx.Err() != nil {
 		reason = legionacp.EndedStopped
 	}
 	r.hub.Close(reason)
 	_ = clients.Close()
-	select {
-	case <-left:
-	case <-time.After(leaveTimeout):
-	}
 }
 
 func (r *runner) tellReports(ctx context.Context) {
@@ -381,7 +384,7 @@ func (r *runner) gone(reason error) {
 	}
 }
 
-func (r *runner) kill(process Process) {
+func (r *runner) kill(process Process, conn *acpclient.Conn) {
 	for failures := 1; ; failures++ {
 		attempt, done := context.WithTimeout(r.life, killTimeout)
 		err := process.End(attempt)
@@ -391,6 +394,13 @@ func (r *runner) kill(process Process) {
 		}
 		r.log.Error("a process of the agent program is still there", "error", err)
 		_ = backoff.Sleep(r.life, backoff.Wait(time.Second, failures))
+	}
+	if conn != nil {
+		select {
+		case <-conn.Drained():
+		case <-time.After(drainTimeout):
+			r.log.Warn("the output of the agent program did not end with it, so its last lines can be missing")
+		}
 	}
 	if err := process.Close(); err != nil {
 		r.log.Debug("close the pipes of the agent program", "error", err)

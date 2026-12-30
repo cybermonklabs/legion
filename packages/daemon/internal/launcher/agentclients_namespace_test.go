@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,8 +22,13 @@ const openSocketsEnv = "LEGION_LAUNCHER_TEST_OPEN_SOCKETS"
 func init() { mainHelpers[openSocketsEnv] = openSockets }
 
 func openSockets() {
-	for _, path := range filepath.SplitList(os.Getenv(openSocketsEnv)) {
-		fmt.Printf("%s %s\n", filepath.Base(path), openSocket(path))
+	for _, root := range filepath.SplitList(os.Getenv(openSocketsEnv)) {
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.Type()&fs.ModeSocket != 0 {
+				fmt.Printf("%s %s\n", filepath.Base(path), openSocket(path))
+			}
+			return nil
+		})
 	}
 }
 
@@ -56,10 +62,11 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "role.md"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			state := t.TempDir()
 			settings, _, err := r.m.agentSettings(shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{
 				Program: shimwire.AgentProgramClaudeCode, Role: r.role,
 				RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
-			}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
+			}}, []string{"XDG_STATE_HOME=" + state}, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +92,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				t.Fatal(err)
 			}
 			paths := []string{
-				filepath.Join(r.cover.FixedRoot, RolePrivateDir, filepath.Base(dir), filepath.Base(onlyMode)),
+				r.cover.FixedRoot, r.cover.RolesDir, state,
 				settings.Clients,
 				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
 			}

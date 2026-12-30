@@ -20,6 +20,8 @@ var (
 	ErrConversationGone = errors.New("the program does not hold the agent's conversation")
 	// ErrProgramEnded says that the program ended without an order.
 	ErrProgramEnded = errors.New("the agent program ended")
+	// ErrNoFurtherTurn says that the program can run no further turn.
+	ErrNoFurtherTurn = errors.New("it can run no further turn")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )
@@ -159,6 +161,11 @@ type Daemon interface {
 // conversation again, and has sent all of them when Open returns. When the program does not know the
 // conversation, the error is ErrConversationGone.
 //
+// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
+// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
+// not return. When the adapter answers that the program behind it has ended, Ask returns an
+// ErrNoFurtherTurn, and the runner ends the program.
+//
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
@@ -178,6 +185,7 @@ type Program interface {
 	Skills() (host, directory string)
 	Command() Command
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
+	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool

@@ -164,6 +164,15 @@ func (c *Claude) meta() map[string]any {
 	}
 }
 
+// Ask sets the permission mode that Claude Code has already.
+func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
+	err := session.SetOption(ctx, modeOption, modeAllowed)
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+	}
+	return err
+}
+
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
 func (c *Claude) Takes(block acp.ContentBlock) bool {
