@@ -1747,7 +1747,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var words json.RawMessage
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
-		err = tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words)
+		words, err = rankWordsAtACut(ctx, tx, parameters)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
