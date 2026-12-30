@@ -416,10 +416,23 @@ func TestEachRecordKindTakesItsLimitAndRefusesOneMoreByte(t *testing.T) {
 		fields: func(value Duty) Fields { return value.Fields },
 	}.check(t)
 	limitedCodec[Comparison]{
-		kind: "compare", name: "lists", limit: 4_096, body: `{"v":1,"session":"ses_a","list_seq":9,"since":7}`,
+		kind: "compare", name: "lists", limit: 4_096, body: `{"v":1,"session":"ses_a","list_seq":9,"since":7,"begun":8}`,
 		decode: DecodeComparison, encode: EncodeComparison, write: (*Store).WriteComparison,
 		fields: func(value Comparison) Fields { return value.Fields },
 	}.check(t)
+}
+
+func TestARunThatBeganBeforeTheEpochIsRefused(t *testing.T) {
+	_, err := DecodeComparison([]byte(`{"v":1,"session":"ses_a","list_seq":9,"since":7,"begun":-1}`))
+	require.Error(t, err)
+}
+
+func TestTheEndOfTheLogMakesNoOtherStores(t *testing.T) {
+	done := &Compared{LogID: "log-a", RecordsID: "records-a"}
+	require.True(t, done.SameStores(Compared{LogID: "log-a", RecordsID: "records-a", LogLast: 7}))
+	require.False(t, done.SameStores(Compared{LogID: "log-b", RecordsID: "records-a"}))
+	require.False(t, done.SameStores(Compared{LogID: "log-a", RecordsID: "records-b"}))
+	require.False(t, (*Compared)(nil).SameStores(*done))
 }
 
 func TestAReceiptAfterAGapMayLeaveTheLogPlaceUnknown(t *testing.T) {

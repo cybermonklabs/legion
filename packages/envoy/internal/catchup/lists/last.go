@@ -27,7 +27,7 @@ func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, e
 }
 
 func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, log, records string) (*dutyFacts, error) {
-	at, duty, err := store.ReadDuty(ctx, "lists")
+	at, duty, err := store.ReadDuty(ctx, stores.DutyLists)
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
@@ -46,14 +46,14 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, 
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
-	present := func(of *stores.Compared) bool { return of != nil && of.LogID == log && of.RecordsID == records }
+	now := stores.Compared{LogID: log, RecordsID: records}
 	open := slices.Contains(duty.Open, session)
 	facts := &dutyFacts{
-		done:         present(done) && !open,
-		uncopiedDone: present(uncopied) && !open,
+		done:         done.SameStores(now) && !open,
+		uncopiedDone: uncopied.SameStores(now) && !open,
 		restored:     done == nil || done.LogID != log && done.RecordsID != records,
 	}
-	if present(first) {
+	if first.SameStores(now) {
 		facts.first = &first.LogLast
 	}
 	return facts, nil
@@ -77,14 +77,22 @@ func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State,
 	if err := facts.withoutCopy(); err != nil {
 		return err
 	}
-	copyAt, _, err := store.ReadListCopy(ctx, session)
+	came, err := k.copied(ctx, store, session)
 	if err != nil {
-		return k.failed(session, "the copy of the list was not read", err)
+		return err
 	}
-	if copyAt.Value.Data != nil {
+	if came {
 		return &TryAgain{Why: "the session's list was found just now"}
 	}
 	return nil
+}
+
+func (k *Keeper) copied(ctx context.Context, store *stores.Store, session string) (bool, error) {
+	at, _, err := store.ReadListCopy(ctx, session)
+	if err != nil {
+		return false, k.failed(session, "the copy of the list was not read", err)
+	}
+	return stands(at), nil
 }
 
 func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64) (*mailrules.ListEntry, error) {

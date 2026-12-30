@@ -3,10 +3,10 @@
 # must fail: TestTheWholeListIsAskedForAfterBothStoresLostIt
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -67,7 +67,7 @@
+@@ -66,7 +66,7 @@
+ 	if d.Gap {
+ 		r.owes = r.lost(d.GapSince, d.OpenStart)
  	}
- 	answer := mailrules.ClassifyListBase(baseFacts(facts))
- 	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
 -	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
 +	r.Base, r.BaseWrite, r.BaseLost = c.ask.Base, d.BaseWrite, d.BaseLost
  	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {

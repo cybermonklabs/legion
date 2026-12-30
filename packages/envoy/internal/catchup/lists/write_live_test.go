@@ -3,6 +3,7 @@
 package lists
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -323,7 +326,7 @@ func TestAListThatTheLogLacksGoesBackAboveItsNumber(t *testing.T) {
 	late, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(lost), BaseWrite: lost.Newest.WriteID})
 	require.NoError(t, err)
 	require.True(t, late.BaseLost)
-	require.False(t, late.NoList)
+	require.True(t, aListCounts(late))
 }
 
 func TestALossThatATakeoverFindsConcernsAllLists(t *testing.T) {
@@ -360,6 +363,95 @@ func TestALossThatATakeoverFindsConcernsAllLists(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ses_b", asked.Session)
 	require.Equal(t, lost.Newest.Number, asked.ListSeq)
+}
+
+func TestALossThatTheComparisonFindsConcernsAllLists(t *testing.T) {
+	t.Parallel()
+	for _, takeover := range []bool{false, true} {
+		t.Run(fmt.Sprintf("takeover=%t", takeover), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			lost := r.stores("ses_a", "one")
+			if takeover {
+				first := r.losing(native.SessionListPrefix+"ses_a", 0)
+				_, err := first.Write(r.short(), first.store, lost, Next{List: lost.NewestList, Kind: "list", Why: Renewal})
+				requireAgain(t, err)
+				r.clock.Advance(writerHas)
+			}
+			r.others(1)
+			require.NoError(t, r.js.DeleteMsg(bus.Stream, lost.Newest.Number))
+			r.row("ses_a", 0, "")
+			r.places(r.last())
+			require.NoError(t, r.Compare(r.ctx(), r.store, "ses_a"))
+			_, _, gaps := r.recordOf("ses_a")
+			require.Len(t, gaps, 1)
+			_, asked, err := r.store.ReadComparison(r.ctx())
+			require.NoError(t, err)
+			require.Equal(t, "ses_a", asked.Session, "the sessions that the run has passed are not compared again")
+			require.Equal(t, lost.Newest.Number, asked.ListSeq)
+		})
+	}
+}
+
+func TestALossAsksForARunThatIsStillToCome(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const request = recordsSubject + "compare.lists"
+	lost := map[string]uint64{}
+	for _, session := range []string{"ses_a", "ses_b", "ses_c"} {
+		lost[session] = r.stores(session, "one").Newest.Number
+	}
+	r.others(1)
+	for session, seq := range lost {
+		require.NoError(t, r.js.DeleteMsg(bus.Stream, seq))
+		r.row(session, 0, "")
+	}
+	r.places(r.last())
+	begun := func() uint64 {
+		t.Helper()
+		now := r.clock.Now().UnixMilli()
+		body, err := stores.EncodeComparison(stores.Comparison{Session: "ses_x", ListSeq: 1, Since: 1, Begun: &now})
+		require.NoError(t, err)
+		return r.put(request, body)
+	}
+	finds := func(by service, session string) (stores.Record, stores.Comparison) {
+		t.Helper()
+		got, err := by.Settle(r.ctx(), by.store, session, Ask{AllSlices: true})
+		require.NoError(t, err)
+		require.Greater(t, got.Newest.Number, lost[session])
+		at, asked, err := r.store.ReadComparison(r.ctx())
+		require.NoError(t, err)
+		return at, asked
+	}
+
+	of := begun()
+	first, asked := finds(r.service, "ses_a")
+	require.Greater(t, first.Value.Seq, of, "the run that has begun can have passed what is lost now")
+	require.Equal(t, "ses_a", asked.Session)
+	require.Equal(t, lost["ses_a"], asked.ListSeq)
+	require.Nil(t, asked.Begun)
+	next, _ := finds(r.service, "ses_b")
+	require.Equal(t, first.Value.Seq, next.Value.Seq, "each loss writes a request of its own for one run")
+
+	of = begun()
+	network := testnats.StartProxy(t, r.cluster.URLs()[0])
+	slow := r.replica(network.URL())
+	held := network.Withhold(request, "")
+	deleted := make(chan error, 1)
+	ctx := r.ctx()
+	go func() {
+		select {
+		case <-held.Held():
+			deleted <- kvpublish.Delete(ctx, r.admin, request, of)
+		case <-ctx.Done():
+			deleted <- ctx.Err()
+		}
+		held.Release()
+	}()
+	_, asked = finds(slow, "ses_c")
+	require.NoError(t, testwait.Receive(t, "the run to delete the request that it has answered", deleted))
+	require.Equal(t, "ses_c", asked.Session, "the run has deleted its request while the loss was found, and nobody asks for the next one")
+	require.Nil(t, asked.Begun)
 }
 
 func TestAStopBeforeTheGapIsTold(t *testing.T) {

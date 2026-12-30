@@ -1,0 +1,14 @@
+# nats-duties-asks-each-session-for-replaced-names: a pass reads the names of the replaced sessions for every session, although most have replaced none.
+# package: ./internal/catchup/duties/
+# must fail: TestAPassReadsTheReplacedNamesOfThoseThatHaveSome
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -80,7 +80,7 @@
+ 	reached := make([]bool, len(sessions))
+ 	each(ctx, len(sessions), func(i int) {
+ 		_, replaced := slices.BinarySearch(replacing, sessions[i])
+-		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced)
++		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced || len(sessions) > 0)
+ 		if reached[i] = ctx.Err() == nil; reached[i] {
+ 			failures.add(err)
+ 		}

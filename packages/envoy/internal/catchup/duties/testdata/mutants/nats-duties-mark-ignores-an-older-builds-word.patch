@@ -3,12 +3,12 @@
 # must fail: TestAnOpenSessionHoldsUpNoRequest/an_older_build_has_compared_all_lists
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -328,7 +328,7 @@
+@@ -343,7 +343,7 @@
  
  func (r *run) mark(ctx context.Context) error {
  	duty := r.held.Duty()
 -	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
 +	for _, said := range []json.RawMessage{duty.UncopiedFor} {
  		of, err := stores.DecodeCompared(said)
- 		if err != nil || sameStores(of, r.stores) {
+ 		if err != nil || of.SameStores(r.stores) {
  			return err

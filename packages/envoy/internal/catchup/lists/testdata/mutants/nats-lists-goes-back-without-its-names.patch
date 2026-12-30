@@ -3,12 +3,12 @@
 # must fail: TestAListThatGoesBackReopensTheMailboxesBehindIt
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -198,7 +198,7 @@
+@@ -186,7 +186,7 @@
  		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
  	}
  	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
 -		reopen(record, names)
 +		reopen(record, names[:0])
  		return nil
- 	}); err != nil {
+ 	}, false); err != nil {
  		return err

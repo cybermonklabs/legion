@@ -3,9 +3,9 @@
 # must fail: TestAPassGoesOnWithTheNextLogin
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -43,7 +43,7 @@
+@@ -44,7 +44,7 @@
  	var next time.Time
- 	var left []string
+ 	var left, replacing []string
  	return func(ctx context.Context, store *stores.Store, held *Held) error {
 -		if held != of {
 +		if held != of || len(left) > 0 {

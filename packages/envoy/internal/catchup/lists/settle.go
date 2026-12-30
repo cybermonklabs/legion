@@ -12,6 +12,7 @@ import (
 
 const (
 	settleRounds  = 8
+	askRounds     = 2
 	passedOverFor = time.Hour
 	writerHas     = 5 * time.Second
 )
@@ -65,8 +66,6 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	if d.Gap {
 		r.owes = r.lost(d.GapSince, d.OpenStart)
 	}
-	answer := mailrules.ClassifyListBase(baseFacts(facts))
-	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
 	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {
 		return false, &TryAgain{Why: "the list is being written"}
@@ -77,7 +76,7 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	case "take_over":
 		return false, k.takeOver(ctx, c, r, d)
 	case "repair":
-		return k.repair(ctx, c, r, d, answer)
+		return k.repair(ctx, c, r, d, mailrules.ClassifyListBase(baseFacts(facts)))
 	}
 	return false, &TryAgain{Why: "the rules know no answer: " + d.Status}
 }
@@ -86,7 +85,7 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	previous, through, _ := r.Log.Previous()
 	f := mailrules.ReconcileFacts{
 		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: r.finished, Before: r.before,
-		Row: r.row, RowID: r.rowID, RowKnown: true, Fanout: r.fanout,
+		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
 		Base: c.ask.Base, BaseWrite: c.ask.BaseWrite, Start: c.ask.Start, Whole: c.ask.Whole,
 		WholeWanted: r.Mark, PreviousLogID: previous, Through: through, LogLossAt: int64(r.Log.Loss.At),
 		LastCount: r.Copy.LastCount, LogLast: r.Log.Info.State.LastSeq, Now: c.now, AllSlicesPlaced: true,
@@ -116,9 +115,6 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	first := r.Log.Info.State.FirstSeq
 	named := r.row.LogID == r.Log.Name && r.row.LogSeq != 0
 	f.RowExpired = named && r.row.LogSeq < first
-	if f.RowExpired && r.counts && stands(r.CopyAt) && r.finished == nil {
-		f.Row, f.RowID, f.RowExpired, named = mailrules.LogPosition{}, "", false, false
-	}
 	if named && !f.RowExpired && !(r.counts && (r.names(r.finished) || r.names(r.before))) {
 		if r.atRow, err = k.readAt(ctx, c, r, r.row.LogSeq); err != nil {
 			return f, err
@@ -148,6 +144,13 @@ func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.R
 	if !stands(r.CopyAt) {
 		unknown := duty.withoutCopy()
 		if unknown == nil {
+			came, err := k.copied(ctx, c.store, r.Session)
+			if err != nil {
+				return err
+			}
+			if came {
+				return ErrChanged
+			}
 			r.counts = true
 			return nil
 		}
@@ -229,7 +232,7 @@ func (k *Keeper) take(ctx context.Context, c *call, r *reading, d mailrules.Reco
 		return true, nil
 	}
 	if r.owes != nil {
-		if err := k.tell(ctx, c, r, r.owes, nil); err != nil {
+		if err := k.tell(ctx, c, r, r.owes, nil, false); err != nil {
 			return false, err
 		}
 	}
@@ -268,10 +271,11 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 		record.ContextID = list.ContextID
 		return nil
 	}
-	if r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID {
+	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
+	if known {
 		rights = nil
 	}
-	if err := k.tell(ctx, c, r, gap, rights); err != nil {
+	if err := k.tell(ctx, c, r, gap, rights, !known); err != nil {
 		return err
 	}
 	kept, err := forms.Kept(entry, list)
@@ -296,7 +300,13 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
 	}
 	foreign := d.Entry.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
-	stood := finished.LogID == r.Log.Name && r.atFinished != nil && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
+	if finished.LogID == r.Log.Name && r.atFinished == nil {
+		var err error
+		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
+			return false, err
+		}
+	}
+	stood := finished.LogID == r.Log.Name && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
 	switch {
 	case d.Alarm && foreign:
 		k.settings.Found(ListForeign, r.Session)
@@ -310,7 +320,7 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 			return k.take(ctx, c, r, d)
 		}
 	}
-	if !stood && !c.holder && finished.LogID == r.Log.Name {
+	if !stood && finished.LogID == r.Log.Name {
 		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
 			return false, err
 		}
@@ -348,15 +358,25 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 }
 
 func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uint64) error {
-	at, _, err := c.store.ReadComparison(ctx)
-	if err == nil && stands(at) {
-		return nil
+	const unasked = "the comparison of all lists was not asked for"
+	for range askRounds {
+		at, asked, err := c.store.ReadComparison(ctx)
+		if err != nil {
+			return k.failed(r.Session, unasked, err)
+		}
+		if stands(at) && asked.Begun == nil {
+			return nil
+		}
+		got, err := c.store.WriteComparison(ctx, writeTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
+		if err == nil && got.Operation != stores.Stored && got.Current.Value.Seq == at.Value.Seq {
+			err = got.WriteError
+		}
+		if err != nil {
+			return k.failed(r.Session, unasked, err)
+		}
+		if got.Operation == stores.Stored {
+			return nil
+		}
 	}
-	if err == nil {
-		_, err = c.store.WriteComparison(ctx, writeTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
-	}
-	if err != nil {
-		return k.failed(r.Session, "the comparison of all lists was not asked for", err)
-	}
-	return nil
+	return ErrChanged
 }

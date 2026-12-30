@@ -38,7 +38,7 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	if r.Copy.Writing != nil {
 		return State{}, &TryAgain{Why: "the list is being written"}
 	}
-	if err := k.tell(ctx, c, r, nil, nil); err != nil {
+	if err := k.tell(ctx, c, r, nil, nil, false); err != nil {
 		return State{}, err
 	}
 	r.Base = next.Base
@@ -84,7 +84,6 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	}
 	out := r.State
 	out.ask, out.Gap = at.ask, c.gap
-	out.NoList = mailrules.ClassifyListBase(mailrules.ListBaseFacts{LogID: r.Log.Name, Finished: r.finished, WholeWanted: r.Mark}).Status == "no_list"
 	out.Base, out.BaseWrite, out.BaseLost = at.Base, at.BaseWrite, at.BaseLost
 	return out, nil
 }
@@ -189,7 +188,7 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
 		reopen(record, names)
 		return nil
-	}); err != nil {
+	}, false); err != nil {
 		return err
 	}
 	r.owes = nil
@@ -282,7 +281,7 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 		return false, err
 	}
 	r.met = true
-	if finished := r.inLog(); finished != nil && !c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
+	if finished := r.inLog(); finished != nil && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
 		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
 			return false, err
 		}

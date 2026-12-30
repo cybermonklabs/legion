@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -30,7 +32,7 @@ func TestALostBaseIsNotedBeforeTheAnswer(t *testing.T) {
 	requireLost := func(t *testing.T, session string, got State, lost bool) {
 		t.Helper()
 		require.Equal(t, lost, got.BaseLost)
-		require.False(t, got.NoList)
+		require.True(t, aListCounts(got))
 		_, _, gaps := r.recordOf(session)
 		if !lost {
 			require.Empty(t, gaps)
@@ -142,7 +144,6 @@ func TestTheWholeListIsAskedForAfterBothStoresLostIt(t *testing.T) {
 
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", ask)
 	require.NoError(t, err)
-	require.True(t, got.NoList)
 	require.True(t, got.BaseLost)
 	require.Equal(t, older.Newest, got.Newest)
 	require.Equal(t, &mailrules.WholeWanted{Above: base, Since: r.clock.Now().UnixMilli()}, got.Mark)
@@ -239,7 +240,7 @@ func TestTheWholeListIsAskedForAfterBothStoresLostIt(t *testing.T) {
 		r.reads("ses_c")
 		got, err := r.Settle(r.ctx(), r.store, "ses_c", Ask{AllSlices: true})
 		require.NoError(t, err)
-		require.True(t, got.NoList)
+		require.False(t, aListCounts(got))
 		require.True(t, got.Mark.Every)
 		require.Equal(t, r.logID(), got.Newest.LogID)
 		r.compared()
@@ -260,14 +261,15 @@ func TestAnOwnEndThatIsTakenOverIsNoEmptyList(t *testing.T) {
 	at, held := r.copyOf("ses_a")
 	ended, err := r.Write(r.ctx(), r.store, open, Next{List: ownEnd(), Kind: "session_end", Why: Change})
 	require.NoError(t, err)
-	require.True(t, ended.NoList)
+	require.False(t, aListCounts(ended))
 	r.rewrites(at, held)
 	r.reads("ses_a")
 	r.heard.take()
 
-	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(open), BaseWrite: open.Newest.WriteID})
+	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(open), BaseWrite: hex32("ff")})
 	require.NoError(t, err)
-	require.True(t, got.NoList)
+	require.False(t, aListCounts(got))
+	require.True(t, got.BaseLost, "the base is judged only by the entry that was taken over")
 	require.Equal(t, "session_end", got.Newest.Kind)
 	require.Equal(t, ended.Newest.WriteID, got.Newest.WriteID)
 	_, did, _ := r.heard.take()
@@ -307,7 +309,7 @@ func TestACopyOfAnOlderRecordStoreDoesNotCount(t *testing.T) {
 		r.compared()
 		got, err := r.Settle(r.ctx(), r.store, "ses_new", Ask{AllSlices: true})
 		require.NoError(t, err)
-		require.True(t, got.NoList)
+		require.False(t, aListCounts(got))
 		require.Zero(t, got.CopyAt.Value.Seq)
 	})
 }
@@ -333,7 +335,7 @@ func TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot(t *testing.T) {
 			requireAgain(t, err)
 			got, err := r.Settle(r.ctx(), r.store, "ses_new", Ask{AllSlices: true})
 			require.NoError(t, err)
-			require.True(t, got.NoList)
+			require.False(t, aListCounts(got))
 			_, err = r.Write(r.ctx(), r.store, got, Next{List: list("two"), Kind: "list", Why: Change})
 			require.NoError(t, err)
 
@@ -344,6 +346,36 @@ func TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot(t *testing.T) {
 			require.Equal(t, []string{"one"}, got.NewestList.Topics)
 		})
 	}
+}
+
+func TestACopyThatComesBeforeTheMarkIsReadIsTheSessionsList(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	own := r.stores("ses_a", "one")
+	body := own.CopyAt.Value.Data
+	r.delete(own.CopyAt.Key)
+	r.says(stores.Duty{})
+	network := testnats.StartProxy(t, r.cluster.URLs()[0])
+	reads := r.replica(network.URL())
+	mark := network.Withhold("", "duty.lists")
+	type settled struct {
+		at  State
+		err error
+	}
+	answer := make(chan settled, 1)
+	ctx := r.ctx()
+	go func() {
+		at, err := reads.Settle(ctx, reads.store, "ses_a", Ask{AllSlices: true})
+		answer <- settled{at, err}
+	}()
+	testwait.Receive(t, "the replica to ask for the mark after it has found no copy", mark.Held())
+	r.put(recordsSubject+own.CopyAt.Key, body)
+	r.uncopied()
+	mark.Release()
+	got := testwait.Receive(t, "the session to be settled", answer)
+	require.NoError(t, got.err)
+	require.NotNil(t, got.at.Newest, "a session with a list hears that it has none")
+	require.Equal(t, own.Newest.WriteID, got.at.Newest.WriteID)
 }
 
 func (r *rig) questions() func() int {
@@ -393,7 +425,7 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	r.compared()
 	got, err := r.Settle(r.ctx(), r.store, "ses_none", ask)
 	require.NoError(t, err)
-	require.True(t, got.NoList)
+	require.False(t, aListCounts(got))
 	require.True(t, got.BaseLost)
 	require.Zero(t, questions())
 
@@ -406,7 +438,8 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	})
 	got, err = r.Settle(r.ctx(), r.store, "ses_a", ask)
 	require.NoError(t, err)
-	require.True(t, got.NoList)
+	require.True(t, got.BaseLost)
+	require.Equal(t, *ask.Base, got.Mark.Above)
 	require.Equal(t, 1, questions())
 
 	t.Run("the holder may ask without a number", func(t *testing.T) {
@@ -480,24 +513,39 @@ func TestAPassedOverListIsWrittenOnceAnHour(t *testing.T) {
 
 func TestAForeignOlderEntryIsWrittenOverWithAnAlarm(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	r.stores("ses_a", "one")
-	newest := r.stores("ses_a", "two")
-	entry := listentry.Entry{Write: hex32("77"), Count: 1, WriteBefore: newest.Newest.WriteID, Before: newest.Newest.Number, List: list("foreign")}
-	header, body, err := listentry.Encode(entry)
-	require.NoError(t, err)
-	_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + "ses_a", Data: body, Header: header})
-	require.NoError(t, err)
-	r.reads("ses_a")
-	r.heard.take()
-	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
-	require.NoError(t, err)
-	require.Equal(t, newest.Newest.WriteID, got.Newest.WriteID)
-	require.Equal(t, r.last(), got.Newest.Number)
-	cases, _, _ := r.heard.take()
-	require.Contains(t, cases, ListForeign)
-	_, _, gaps := r.recordOf("ses_a")
-	require.Len(t, gaps, 1)
+	for _, reading := range []struct {
+		name   string
+		behind uint64
+	}{
+		{"fan-out has passed the list", 0},
+		{"fan-out passes the list between the readings of its place and of its row", 2},
+	} {
+		t.Run(reading.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.stores("ses_a", "one")
+			newest := r.stores("ses_a", "two")
+			entry := listentry.Entry{Write: hex32("77"), Count: 1, WriteBefore: newest.Newest.WriteID, Before: newest.Newest.Number, List: list("foreign")}
+			header, body, err := listentry.Encode(entry)
+			require.NoError(t, err)
+			_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + "ses_a", Data: body, Header: header})
+			require.NoError(t, err)
+			r.reads("ses_a")
+			r.places(r.last() - reading.behind)
+			r.heard.take()
+			got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+			require.NoError(t, err)
+			require.Equal(t, newest.Newest.WriteID, got.Newest.WriteID)
+			require.Equal(t, r.last(), got.Newest.Number)
+			cases, _, _ := r.heard.take()
+			require.Contains(t, cases, ListForeign)
+			_, _, gaps := r.recordOf("ses_a")
+			require.Len(t, gaps, 1)
+			at, _, err := r.store.ReadComparison(r.ctx())
+			require.NoError(t, err)
+			require.Nil(t, at.Value.Data, "the log still has the list, and all lists are to be compared")
+		})
+	}
 }
 
 func TestACallWithoutAPlaceOfEachSliceWaits(t *testing.T) {

@@ -119,8 +119,6 @@ type State struct {
 	BaseLost   bool
 	// Gap is the gap that this call has noted, as the record holds it.
 	Gap *mailrules.Gap
-	// NoList says that no list counts for this call. Newest can stand all the same, as an end does.
-	NoList bool
 
 	ask Ask
 }

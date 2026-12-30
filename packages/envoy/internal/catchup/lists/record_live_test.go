@@ -120,7 +120,7 @@ func TestANewLogKeepsAListThatStillStands(t *testing.T) {
 	require.Equal(t, kept.Newest.Number, got.Newest.Number)
 	require.Equal(t, kept.Newest.WriteID, got.Newest.WriteID)
 	require.False(t, got.BaseLost)
-	require.False(t, got.NoList)
+	require.True(t, aListCounts(got))
 	require.Len(t, r.entries("ses_a"), 1)
 	_, _, gaps = r.recordOf("ses_a")
 	require.Len(t, gaps, 1)
@@ -142,7 +142,7 @@ func TestANewLogKeepsAListThatStillStands(t *testing.T) {
 		got, err := r.Settle(r.ctx(), r.store, "ses_b", Ask{AllSlices: true, Base: position(gone), BaseWrite: gone.Newest.WriteID})
 		require.NoError(t, err)
 		require.False(t, got.BaseLost)
-		require.False(t, got.NoList)
+		require.True(t, aListCounts(got))
 		_, _, after := r.recordOf("ses_b")
 		require.Equal(t, gaps, after)
 	})
@@ -197,6 +197,55 @@ func TestAStoredValueKeepsWhatThisBuildDoesNotKnow(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, newer.Value, still.Value)
 	require.Len(t, r.entries("ses_a"), 2)
+}
+
+func TestEachNewListWritesTheRecord(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.stores("ses_a", "one")
+	t.Run("so that it lives as long as the list", func(t *testing.T) {
+		again := r.stores("ses_a", "one", "two")
+		require.Equal(t, first.RecordAt.Value.Data, again.RecordAt.Value.Data)
+		require.Greater(t, again.RecordAt.Value.Seq, first.RecordAt.Value.Seq, "the 72 hours of the record go on while the list changes")
+	})
+	t.Run("so that it names the rights of the list in force", func(t *testing.T) {
+		older, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		require.NoError(t, err)
+		_, err = r.Note(r.ctx(), r.store, older, func(record *stores.Session) error {
+			record.ContextID = hex32("b") + hex32("b")
+			return nil
+		})
+		require.NoError(t, err)
+		_, err = r.Write(r.ctx(), r.store, older, Next{List: list("three"), Kind: "list", Why: Change})
+		requireAgain(t, err)
+		r.clock.Advance(writerHas)
+		got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+		require.NoError(t, err)
+		require.Equal(t, []string{"three"}, got.NewestList.Topics)
+		_, record, _ := r.recordOf("ses_a")
+		require.Equal(t, got.NewestList.ContextID, record.ContextID)
+	})
+}
+
+func TestARecordIsWrittenAnewWhereNothingChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	at := r.stores("ses_a", "one")
+	keep := func(*stores.Session) error { return nil }
+	same, err := r.Note(r.ctx(), r.store, at, keep)
+	require.NoError(t, err)
+	require.Equal(t, at.RecordAt, same.RecordAt)
+	anew, err := r.NoteAnew(r.ctx(), r.store, at, keep)
+	require.NoError(t, err)
+	require.Greater(t, anew.RecordAt.Value.Seq, at.RecordAt.Value.Seq)
+	require.Equal(t, at.RecordAt.Value.Data, anew.RecordAt.Value.Data)
+	stored, _, _ := r.recordOf("ses_a")
+	require.Equal(t, anew.RecordAt.Value.Seq, stored.Value.Seq)
+	_, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
+		record.Unfinished = []string{"ses_y"}
+		return nil
+	})
+	require.ErrorIs(t, err, ErrChanged)
 }
 
 func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {

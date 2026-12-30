@@ -19,7 +19,7 @@ import (
 
 const (
 	dutyRenewal = "renewal"
-	dutyLists   = "lists"
+	dutyLists   = stores.DutyLists
 )
 
 func (s *Service) keepDuties(ctx context.Context) {

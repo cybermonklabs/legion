@@ -379,3 +379,7 @@ func requireAgain(t *testing.T, err error) *TryAgain {
 func position(at State) *mailrules.LogPosition {
 	return &mailrules.LogPosition{LogID: at.Newest.LogID, LogSeq: at.Newest.Number}
 }
+
+func aListCounts(at State) bool {
+	return mailrules.ClassifyListBase(mailrules.ListBaseFacts{LogID: at.Log.Name, Finished: at.Newest, WholeWanted: at.Mark}).Status != "no_list"
+}

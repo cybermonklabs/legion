@@ -83,7 +83,7 @@ func validSession(session string) bool {
 }
 
 func dutyName(name string) bool {
-	return name == "backlog" || name == "renewal" || name == "lists" || name == "looks"
+	return name == "backlog" || name == "renewal" || name == DutyLists || name == "looks"
 }
 
-func comparisonName(name string) bool { return name == "lists" }
+func comparisonName(name string) bool { return name == DutyLists }

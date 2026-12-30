@@ -3,11 +3,11 @@
 # must fail: TestALossThatATakeoverFindsConcernsAllLists
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -299,7 +299,7 @@
+@@ -281,7 +281,7 @@
  		return false, err
  	}
  	r.met = true
--	if finished := r.inLog(); finished != nil && !c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
+-	if finished := r.inLog(); finished != nil && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
 +	if finished := r.inLog(); finished != nil && c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
  		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
  			return false, err

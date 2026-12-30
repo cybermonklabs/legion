@@ -53,6 +53,10 @@ type Look struct {
 	Fields Fields   `json:"-"`
 }
 
+// DutyLists names the duty that compares the lists. Its holder writes under this name for which stores it has compared
+// them, and whoever finds no copy of a list looks there.
+const DutyLists = "lists"
+
 // Duty retains its lease holder and the list-comparison facts when present.
 type Duty struct {
 	Holder    string          `json:"holder"`
@@ -69,11 +73,13 @@ type Duty struct {
 	Fields Fields   `json:"-"`
 }
 
-// Comparison is a session's request for the lists duty to run.
+// Comparison is a session's request for the lists duty to run. Begun is when the run that answers it began, before it
+// listed the sessions: a loss that is found after that needs a new request.
 type Comparison struct {
 	Session string `json:"session"`
 	ListSeq uint64 `json:"list_seq"`
 	Since   int64  `json:"since"`
+	Begun   *int64 `json:"begun,omitempty"`
 	Fields  Fields `json:"-"`
 }
 
@@ -167,7 +173,7 @@ func DecodeComparison(body []byte) (Comparison, error) {
 	if err != nil {
 		return Comparison{}, err
 	}
-	if !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 {
+	if !validSession(value.Session) || !inRange(value.ListSeq) || value.Since < 0 || (value.Begun != nil && *value.Begun < 0) {
 		return Comparison{}, errors.New("stores: list comparison is malformed")
 	}
 	value.Fields = fields
@@ -259,7 +265,7 @@ func (s *Store) WriteDuty(ctx context.Context, timeout time.Duration, at Record,
 
 // ReadComparison reads the lists duty's pending comparison request.
 func (s *Store) ReadComparison(ctx context.Context) (Record, Comparison, error) {
-	record, err := s.ReadRecord(ctx, "compare.lists")
+	record, err := s.ReadRecord(ctx, "compare."+DutyLists)
 	if err != nil || record.Value.Data == nil {
 		return record, Comparison{}, err
 	}

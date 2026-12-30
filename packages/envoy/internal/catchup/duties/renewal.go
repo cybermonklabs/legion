@@ -33,7 +33,8 @@ type attendance func(ctx context.Context, session string) (lists.Attendance, err
 // then every 5 minutes. A pass has to come within the hour for which a presence stands. After that nobody can tell when
 // a session left, and its last renewal would be missing. A session whose presence cannot be read counts as present.
 // The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it. A pass
-// goes in the order of the log, so that the server loads each block of the log once.
+// goes in the order of the log, so that the server loads each block of the log once. It asks once for all sessions that
+// have replaced others, since most have not.
 func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
 	return renewal(c, k, seen)
 }
@@ -41,7 +42,7 @@ func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, sess
 func renewal(c clock.Clock, k renewer, seen attendance) Work {
 	var of *Held
 	var next time.Time
-	var left []string
+	var left, replacing []string
 	return func(ctx context.Context, store *stores.Store, held *Held) error {
 		if held != of {
 			of, next, left = held, c.Now(), nil
@@ -52,8 +53,11 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 					return nil
 				}
 				began := c.Now()
-				sessions, err := copied(ctx, c, store)
+				sessions, err := recorded(ctx, c, store, "list")
 				if err != nil {
+					return err
+				}
+				if replacing, err = recorded(ctx, c, store, "replaced"); err != nil {
 					return err
 				}
 				sessions = inLogOrder(ctx, sessions, func(session string) uint64 { return copyNumber(ctx, c, store, session) })
@@ -62,7 +66,7 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 				}
 				next, left = began.Add(passEvery), sessions
 			}
-			left = renewAll(ctx, c, k, seen, store, held, left)
+			left = renewAll(ctx, c, k, seen, store, held, left, replacing)
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -71,11 +75,12 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 	}
 }
 
-func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions []string) []string {
+func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions, replacing []string) []string {
 	var failures failures
 	reached := make([]bool, len(sessions))
 	each(ctx, len(sessions), func(i int) {
-		err := renewOne(ctx, c, k, seen, store, sessions[i])
+		_, replaced := slices.BinarySearch(replacing, sessions[i])
+		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced)
 		if reached[i] = ctx.Err() == nil; reached[i] {
 			failures.add(err)
 		}
@@ -92,25 +97,26 @@ func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, st
 	return left
 }
 
-func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string) error {
+func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string, replaced bool) error {
 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
 	defer cancel()
 	here, err := seen(ctx, session)
 	if err != nil {
 		here = lists.Attendance{Present: true}
 	}
+	here.Replaced = replaced
 	_, err = k.Renew(ctx, store, session, here)
 	return err
 }
 
-func copied(ctx context.Context, c clock.Clock, store *stores.Store) ([]string, error) {
+func recorded(ctx context.Context, c clock.Clock, store *stores.Store, kind string) ([]string, error) {
 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
 	defer cancel()
-	const kind = "list"
 	keys, err := store.RecordKeys(ctx, kind)
 	for i, key := range keys {
 		keys[i] = strings.TrimPrefix(key, kind+".")
 	}
+	slices.Sort(keys)
 	return keys, err
 }
 
@@ -218,7 +224,7 @@ func (w *Wanted) renew(ctx context.Context, s Settings, k renewer, seen attendan
 			return
 		}
 		err := s.on(ctx, stepLimit, func(ctx context.Context, store *stores.Store) error {
-			return renewOne(ctx, w.clock, k, seen, store, next.session)
+			return renewOne(ctx, w.clock, k, seen, store, next.session, true)
 		})
 		if err != nil && ctx.Err() == nil {
 			s.Logger.Warn("catch-up could not renew the older list of a session whose whole list is wanted", "session", next.session, "error", err)

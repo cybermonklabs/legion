@@ -30,6 +30,11 @@ func (c Compared) MarshalJSON() ([]byte, error) {
 	return jsonobject.EncodeFrom(c.fields, plain(c))
 }
 
+// SameStores says that both name one log and one store of the records, wherever the log ended.
+func (c *Compared) SameStores(as Compared) bool {
+	return c != nil && c.LogID == as.LogID && c.RecordsID == as.RecordsID
+}
+
 func (c Compared) check() error {
 	if c.LogID == "" || c.RecordsID == "" || c.LogLast > native.JSONSequenceMax {
 		return errors.New("stores: the compared stores of the duty are malformed")

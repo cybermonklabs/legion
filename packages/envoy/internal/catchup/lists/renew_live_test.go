@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -23,18 +24,19 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	require.NoError(t, err)
 
 	r.clock.Advance(6*time.Hour - 5*time.Minute)
-	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+	seen := Attendance{Present: true, Replaced: true}
+	renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
 	require.NoError(t, err)
 	require.False(t, renewed)
 	require.Len(t, r.entries("ses_a"), 1)
 	r.clock.Advance(10 * time.Minute)
-	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+	renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
 	require.NoError(t, err)
 	require.True(t, renewed)
 
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(first), BaseWrite: first.Newest.WriteID})
 	require.NoError(t, err)
-	require.False(t, got.NoList)
+	require.True(t, aListCounts(got))
 	require.False(t, got.BaseLost)
 	require.Greater(t, got.Newest.Number, first.Newest.Number)
 	require.Equal(t, first.Newest.Number, got.Newest.FirstNumber)
@@ -56,17 +58,18 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	_, did, _ := r.heard.take()
 	require.Contains(t, did, Renewed)
 
-	t.Run("a stop after the list leaves the record and the names as they were", func(t *testing.T) {
+	t.Run("a stop at the record leaves the list on its way", func(t *testing.T) {
 		r.clock.Advance(7 * time.Hour)
 		stopped := r.losing(recordsSubject+"session.ses_a", 0)
-		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", Attendance{Present: true})
+		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
 		requireAgain(t, err)
-		require.True(t, renewed)
+		require.False(t, renewed)
 		at, _, _ := r.recordOf("ses_a")
 		require.Equal(t, after.Value, at.Value)
 		names, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
 		require.NoError(t, err)
 		require.Equal(t, kept.Value, names.Value)
+		r.clock.Advance(writerHas)
 		again, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 		require.NoError(t, err)
 		require.Greater(t, again.Newest.Number, got.Newest.Number)
@@ -75,7 +78,7 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 	t.Run("a stop after the record leaves the names for the next renewal", func(t *testing.T) {
 		r.clock.Advance(7 * time.Hour)
 		stopped := r.losing(recordsSubject+"replaced.ses_a", 0)
-		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", Attendance{Present: true})
+		renewed, err := stopped.Renew(r.short(), stopped.store, "ses_a", seen)
 		requireAgain(t, err)
 		require.True(t, renewed)
 		at, _, _ := r.recordOf("ses_a")
@@ -86,7 +89,7 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Equal(t, kept.Value, names.Value)
 
 		r.clock.Advance(7 * time.Hour)
-		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", Attendance{Present: true})
+		renewed, err = r.Renew(r.ctx(), r.store, "ses_a", seen)
 		require.NoError(t, err)
 		require.True(t, renewed)
 		names, _, err = r.store.ReadReplaced(r.ctx(), "ses_a")
@@ -94,6 +97,42 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Greater(t, names.Value.Seq, kept.Value.Seq)
 		require.Equal(t, kept.Value.Data, names.Value.Data)
 	})
+}
+
+func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	written := func() stores.Record {
+		t.Helper()
+		at, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
+		require.NoError(t, err)
+		return at
+	}
+	r.put(recordsSubject+"replaced.ses_a", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
+	names := written()
+	r.stores("ses_a", "one")
+	passes := func(seen Attendance) {
+		t.Helper()
+		renewed, err := r.Renew(r.ctx(), r.store, "ses_a", seen)
+		require.NoError(t, err)
+		require.False(t, renewed)
+		require.Len(t, r.entries("ses_a"), 1)
+	}
+	here := Attendance{Present: true, Replaced: true}
+
+	r.clock.Set(names.Value.StoredAt.Add(6*time.Hour - time.Millisecond))
+	passes(here)
+	require.Equal(t, names.Value, written().Value, "names that are not 6 hours old")
+	r.clock.Set(names.Value.StoredAt.Add(6 * time.Hour))
+	passes(Attendance{Present: true})
+	require.Equal(t, names.Value, written().Value, "names that no pass has found")
+	passes(here)
+	kept := written()
+	require.Greater(t, kept.Value.Seq, names.Value.Seq, "the names end before a list that changes too often to be renewed")
+	require.Equal(t, names.Value.Data, kept.Value.Data)
+	r.clock.Advance(12 * time.Hour)
+	passes(Attendance{Last: names.Value.StoredAt, Replaced: true})
+	require.Equal(t, kept.Value, written().Value, "names that outlive the list of a session that is gone")
 }
 
 func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {

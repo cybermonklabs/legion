@@ -3,12 +3,12 @@
 # must fail: TestAnOpenSessionHoldsUpNoRequest
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -330,7 +330,7 @@
+@@ -345,7 +345,7 @@
  	duty := r.held.Duty()
  	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
  		of, err := stores.DecodeCompared(said)
--		if err != nil || sameStores(of, r.stores) {
-+		if err != nil || sameStores(of, r.stores) && ctx.Err() != nil {
+-		if err != nil || of.SameStores(r.stores) {
++		if err != nil || of.SameStores(r.stores) && ctx.Err() != nil {
  			return err
  		}
  	}

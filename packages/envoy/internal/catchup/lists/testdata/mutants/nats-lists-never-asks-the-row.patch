@@ -5,12 +5,12 @@
 # must fail: TestTheLogLacksTheNewestList/a_loss_is_told_once_fan-out_has_passed_it
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -93,7 +93,7 @@
+@@ -85,7 +85,7 @@
  	previous, through, _ := r.Log.Previous()
  	f := mailrules.ReconcileFacts{
  		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: r.finished, Before: r.before,
--		Row: r.row, RowID: r.rowID, RowKnown: true, Fanout: r.fanout,
-+		Row: r.row, RowID: r.rowID, RowKnown: true,
+-		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
++		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt),
  		Base: c.ask.Base, BaseWrite: c.ask.BaseWrite, Start: c.ask.Start, Whole: c.ask.Whole,
  		WholeWanted: r.Mark, PreviousLogID: previous, Through: through, LogLossAt: int64(r.Log.Loss.At),
  		LastCount: r.Copy.LastCount, LogLast: r.Log.Info.State.LastSeq, Now: c.now, AllSlicesPlaced: true,

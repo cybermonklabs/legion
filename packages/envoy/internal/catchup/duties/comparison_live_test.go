@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type seenLists struct {
@@ -223,29 +224,86 @@ func TestARequestIsFollowedOnceAnHour(t *testing.T) {
 	t.Parallel()
 	hub := startHub(t)
 	hub.createLists(t)
-	hub.list(t, "ses_a")
-	only, keeper := hub.replica(t, "a"), &seenLists{}
+	both, listed := []string{"ses_a", "ses_b"}, map[string]uint64{}
+	for _, session := range both {
+		listed[session] = hub.list(t, session)
+		hub.row(t, session, listed[session])
+		hub.copyList(t, session, listed[session], nil)
+	}
+	hub.places(t, "1")
+	loses := func(session string) error {
+		key, err := native.FanoutRowKey(topology.FanoutSliceOf(session), session)
+		if err != nil {
+			return err
+		}
+		return errors.Join(hub.js.DeleteMsg(bus.Stream, listed[session]),
+			hub.js.PurgeStream("KV_"+native.FanoutBucket, &nats.StreamPurgeRequest{Subject: fanoutPrefix + key}))
+	}
+	only, asks := hub.replica(t, "a"), hub.replica(t, "b").keeper()
+	ctx, own := testnats.Context(t), only.keeper()
+	compares := func(session string) error { return own.Compare(ctx, hub.store, session) }
+	keeper := &seenLists{during: compares}
 	held := only.take(t, "lists")
 	only.compares(t, hub.store, held, comparison(only.clock, keeper, serves))
-	require.Equal(t, []string{"ses_a"}, keeper.take())
+	require.ElementsMatch(t, both, keeper.take())
+	waitsForTheHour := func() {
+		t.Helper()
+		only.step(time.Hour - 5*time.Second - time.Millisecond)
+		only.compareLooks(t)
+		require.Empty(t, keeper.take())
+	}
 
-	hub.ask(t, "ses_a")
-	only.step(time.Hour - 5*time.Second - time.Millisecond)
-	only.compareLooks(t)
-	require.Empty(t, keeper.take())
-	keeper.each(func(string) error {
-		hub.ask(t, "ses_b")
-		return nil
+	require.NoError(t, loses("ses_a"))
+	_, err := asks.Settle(ctx, hub.store, "ses_a", lists.Ask{AllSlices: true})
+	require.NoError(t, err)
+	require.True(t, hub.asked(t))
+	waitsForTheHour()
+	keeper.each(func(session string) error {
+		if session == "ses_b" {
+			if err := loses(session); err != nil {
+				return err
+			}
+		}
+		return compares(session)
 	})
 	only.compareLooks(t)
-	require.Equal(t, []string{"ses_a"}, keeper.take())
-	require.True(t, hub.asked(t), "a request that came during the run was deleted with the older one")
+	require.ElementsMatch(t, both, keeper.take())
+	require.True(t, hub.asked(t), "a loss that came to light during the run was forgotten with the request that began it")
 
-	keeper.each(nil)
-	only.step(time.Hour - 5*time.Second - time.Millisecond)
+	keeper.each(compares)
+	waitsForTheHour()
 	only.compareLooks(t)
-	require.Empty(t, keeper.take())
+	require.ElementsMatch(t, both, keeper.take())
+	require.False(t, hub.asked(t))
+	only.step(3 * time.Hour)
 	only.compareLooks(t)
+	require.Empty(t, keeper.take(), "a run that finds nothing asks for the next one")
+}
+
+func TestARunSaysThatItHasBegunBeforeItListsTheSessions(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	hub.list(t, "ses_a")
+	hub.ask(t, "ses_a")
+	network := testnats.StartProxy(t, hub.cluster.URLs()[0])
+	store, err := stores.New(hub.connect(t, network.URL()), stores.NewPlaces(), stores.Duties)
+	require.NoError(t, err)
+	index := network.Withhold("", `"subjects_filter":"`+recordsPrefix+`list.*"`)
+	only, keeper := hub.replica(t, "a"), &seenLists{}
+	held := only.take(t, "lists")
+	only.start(t, "the comparison", func(ctx context.Context) {
+		if err := comparison(only.clock, keeper, serves)(ctx, store, held); err != nil && ctx.Err() == nil {
+			t.Errorf("the comparison ended: %v", err)
+		}
+	})
+	testwait.Receive(t, "the run to list the sessions", index.Held())
+	_, request, err := hub.store.ReadComparison(testnats.Context(t))
+	require.NoError(t, err)
+	require.NotNil(t, request.Begun, "whoever finds a loss after this list takes it for one that the run will find")
+	require.Equal(t, only.clock.Now().UnixMilli(), *request.Begun)
+	index.Release()
+	only.rests(t, 5*time.Second)
 	require.Equal(t, []string{"ses_a"}, keeper.take())
 	require.False(t, hub.asked(t))
 }
@@ -287,7 +345,7 @@ func TestAComparisonIsDoneOnlyWhenNoSessionIsLeft(t *testing.T) {
 		require.Equal(t, only.clock.Now().UnixMilli(), *duty.LastRun)
 		at, err := settle("ses_new")
 		require.NoError(t, err)
-		require.True(t, at.NoList)
+		require.Nil(t, at.Newest)
 	})
 
 	t.Run("the one that is left hears try again until it is repaired", func(t *testing.T) {
@@ -375,7 +433,7 @@ func TestANewSessionWaitsOnlyForTheSessionsWithoutACopy(t *testing.T) {
 		t.Helper()
 		at, err := settle(session)
 		require.NoError(t, err)
-		require.True(t, at.NoList)
+		require.Nil(t, at.Newest)
 	}
 	follows := func(session string, seq uint64) {
 		t.Helper()

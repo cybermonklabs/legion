@@ -18,7 +18,7 @@ import (
 const (
 	compareLookEvery = 5 * time.Second
 	compareAskedFor  = time.Hour
-	compareRequest   = "compare.lists"
+	compareRequest   = "compare." + stores.DutyLists
 )
 
 var errNoPlace = errors.New("a slice of fan-out has no place in this log yet")
@@ -29,9 +29,10 @@ type comparer interface {
 
 // Comparison compares the list of every session: at once for a new log or new records and where the key of the duty
 // does not say that this was ever done, and at most once an hour where a session has asked for it: what the log lacks
-// of one session it can lack of others, whose agents may be suspended and ask nothing. The request is deleted only once
-// the key says that the run is over, since in the other order a stop between the two would lose it. The comparison rests
-// while serving returns an error.
+// of one session it can lack of others, whose agents may be suspended and ask nothing. The run says in the request that
+// it has begun, before it lists the sessions: whoever finds a loss after that asks again, and the run deletes only the
+// request that it has marked. It does so once the key says that the run is over, since in the other order a stop between
+// the two would lose the request. The comparison rests while serving returns an error.
 //
 // The sessions that the log or fan-out knows and that have no copy go first. Once each of them had its turn, the key
 // says so, and a new session need not wait for all others. Both groups go in the order of the log, several sessions at
@@ -107,7 +108,7 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	if err != nil {
 		return err
 	}
-	if !r.going || !sameStores(&r.stores, now) || r.named && r.due(request) {
+	if !r.going || !r.stores.SameStores(now) || r.named && r.due(request) {
 		if r.going, err = r.begin(ctx, store, now, request); err != nil || !r.going {
 			return err
 		}
@@ -158,7 +159,7 @@ func (r *run) begin(ctx context.Context, store *stores.Store, now stores.Compare
 	}
 	named := false
 	switch {
-	case !sameStores(done, now):
+	case !done.SameStores(now):
 		if err := r.see(ctx, duty.FirstSeen, now); err != nil {
 			return false, err
 		}
@@ -176,8 +177,13 @@ func (r *run) begin(ctx context.Context, store *stores.Store, now stores.Compare
 	if named {
 		request = stores.Record{}
 		r.held.settings.Open(len(left))
-	} else if uncopied, left, err = r.every(ctx, store); err != nil {
-		return false, err
+	} else {
+		if request, err = r.takes(ctx, store, request); err != nil {
+			return false, err
+		}
+		if uncopied, left, err = r.every(ctx, store); err != nil {
+			return false, err
+		}
 	}
 	r.stores, r.request, r.sessions, r.named, r.failed = now, request, len(uncopied)+len(left), named, 0
 	r.uncopied, r.left, r.ordered = uncopied, left, named
@@ -189,9 +195,25 @@ func (r *run) due(request stores.Record) bool {
 	return request.Value.Data != nil && (last == nil || r.clock.Now().UnixMilli()-*last >= compareAskedFor.Milliseconds())
 }
 
+func (r *run) takes(ctx context.Context, store *stores.Store, request stores.Record) (stores.Record, error) {
+	asked, err := stores.DecodeComparison(request.Value.Data)
+	if request.Value.Data == nil || err != nil {
+		return request, nil
+	}
+	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
+	defer cancel()
+	now := r.clock.Now().UnixMilli()
+	asked.Begun = &now
+	got, err := store.WriteComparison(ctx, publishTimeout, request, asked, false)
+	if err == nil && got.Operation != stores.Stored {
+		err = got.WriteError
+	}
+	return written(request, got), err
+}
+
 func (r *run) see(ctx context.Context, before json.RawMessage, now stores.Compared) error {
 	old, err := stores.DecodeCompared(before)
-	if err != nil || sameStores(old, now) {
+	if err != nil || old.SameStores(now) {
 		return err
 	}
 	seen, err := naming(before, now)
@@ -217,7 +239,7 @@ func (r *run) everySliceHasAPlace(ctx context.Context, store *stores.Store, log 
 }
 
 func (r *run) every(ctx context.Context, store *stores.Store) (uncopied, others []string, err error) {
-	others, err = copied(ctx, r.clock, store)
+	others, err = recorded(ctx, r.clock, store, "list")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -230,7 +252,6 @@ func (r *run) every(ctx context.Context, store *stores.Store) (uncopied, others 
 		}
 		uncopied = append(uncopied, more...)
 	}
-	slices.Sort(others)
 	slices.Sort(uncopied)
 	uncopied = slices.DeleteFunc(slices.Compact(uncopied), func(session string) bool {
 		_, found := slices.BinarySearch(others, session)
@@ -324,7 +345,7 @@ func (r *run) mark(ctx context.Context) error {
 	duty := r.held.Duty()
 	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
 		of, err := stores.DecodeCompared(said)
-		if err != nil || sameStores(of, r.stores) {
+		if err != nil || of.SameStores(r.stores) {
 			return err
 		}
 	}
@@ -382,10 +403,6 @@ func (r *run) answer(ctx context.Context, store *stores.Store) error {
 		err = got.WriteError
 	}
 	return err
-}
-
-func sameStores(a *stores.Compared, b stores.Compared) bool {
-	return a != nil && a.LogID == b.LogID && a.RecordsID == b.RecordsID
 }
 
 func naming(before json.RawMessage, now stores.Compared) (json.RawMessage, error) {

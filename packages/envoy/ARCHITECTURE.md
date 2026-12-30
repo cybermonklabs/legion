@@ -45,6 +45,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The packages of the read service that keep the sessions' lists are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.
+  One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
   `internal/catchup/forms` turns stored values into those of the rules and back.
   `internal/catchup/topics` judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.

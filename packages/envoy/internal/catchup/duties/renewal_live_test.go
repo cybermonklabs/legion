@@ -6,15 +6,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -107,6 +110,39 @@ func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
 	only.pass(t)
 	require.Equal(t, map[string]int{"ses_ended": 1, "ses_silent": 1, "ses_marked": 1, "ses_mark_unread": 1, "ses_away": 1, "ses_presence_unread": 1}, keeper.renewed(),
 		"a list lives on while its session is marked, or while nobody can tell that it has left")
+}
+
+func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	for _, session := range []string{"ses_a", "ses_b", "ses_c"} {
+		hub.follow(t, session, nil)
+	}
+	hub.places(t, "1")
+	hub.put(t, recordsPrefix+"replaced.ses_b", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
+	questions := make(chan string, 1024)
+	for _, call := range []string{"INFO", "MSG.GET"} {
+		_, err := hub.admin.Subscribe("$JS.API.STREAM."+call+"."+recordsStream, func(message *nats.Msg) {
+			if _, asked, found := strings.Cut(string(message.Data), recordsPrefix+"replaced."); found {
+				name, _, _ := strings.Cut(asked, `"`)
+				questions <- call + " " + name
+			}
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	only := hub.replica(t, "a")
+	held := only.take(t, "renewal")
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, only.keeper(), here)(ctx, hub.store, held) })
+	only.passed(t)
+	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	var asked []string
+	for range len(questions) {
+		asked = append(asked, <-questions)
+	}
+	require.ElementsMatch(t, []string{"INFO *", "MSG.GET ses_b"}, asked, "a pass asks once whose names stand, and reads those")
 }
 
 func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {

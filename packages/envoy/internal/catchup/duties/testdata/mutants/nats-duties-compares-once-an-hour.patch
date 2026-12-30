@@ -5,12 +5,12 @@
 # must fail: TestTheLogLacksTheNewestList
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -153,7 +153,7 @@
+@@ -159,7 +159,7 @@
  	}
  	named := false
  	switch {
--	case !sameStores(done, now):
-+	case !sameStores(done, now) && (duty.LastRun == nil || r.clock.Now().UnixMilli()-*duty.LastRun >= compareAskedFor.Milliseconds()):
+-	case !done.SameStores(now):
++	case !done.SameStores(now) && (duty.LastRun == nil || r.clock.Now().UnixMilli()-*duty.LastRun >= compareAskedFor.Milliseconds()):
  		if err := r.see(ctx, duty.FirstSeen, now); err != nil {
  			return false, err
  		}
