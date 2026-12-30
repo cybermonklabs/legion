@@ -72,15 +72,19 @@ func MarkOf(state string, issueOpen bool, nextDue time.Time, silentSince *time.T
 // SilentSinceSQL is the recorded_at of the first reminder of the check-in ci to its current
 // session that no comment of that session in the thread followed. A comment is ordered against a
 // reminder by inserted_at, the database's clock, which is the clock of comments.created_at.
+//
+// It reads the session's last post in the thread once, then the reminders at or after it: no post
+// came after a reminder exactly when the last post did not, and a post at the instant of a reminder
+// does not answer it. Thus the read does not hold each reminder against each post, whose cost grows
+// with the square of the history; check_in_reminders_since serves the reminders after the post.
 const SilentSinceSQL = `(select min(r.recorded_at)
 	from public.check_in_reminders r
 	where r.check_in_id = ci.id and r.session_id = ci.session_id
-	  and not exists (
-		select from public.comments c
+	  and r.inserted_at >= coalesce((
+		select max(c.created_at) from public.comments c
 		where (c.id = ci.thread_id or c.reply_to = ci.thread_id)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
-		  and c.created_at > r.inserted_at
-	  ))`
+	  ), '-infinity'))`
 
 // Row is one check-in with its issue's prompt and interval, the defaults where the issue has no
 // settings.

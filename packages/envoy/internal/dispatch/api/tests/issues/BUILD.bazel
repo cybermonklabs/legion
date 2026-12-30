@@ -11,6 +11,7 @@ go_test(
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
         "check_in_changes_test.go",
+        "check_in_silence_plan_test.go",
         "check_ins_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",
