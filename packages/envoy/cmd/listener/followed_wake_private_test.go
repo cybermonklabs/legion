@@ -271,6 +271,7 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 		named, narrow                 = "ses_stopped_named", "ses_stopped_narrow"
 		unheard, earlier              = "ses_stopped_unheard", "ses_stopped_earlier"
 		withToken, withoutToken       = "ses_stopped_with_token", "ses_stopped_without_token"
+		unmarked                      = "ses_stopped_unmarked"
 	)
 	rig := newPrivateRig(t)
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(shared, "epoch-1", issueWild)), http.StatusOK, "the registration with the shared key")
@@ -302,11 +303,12 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 	projects := session.TokenProjects{Named: []string{"INFRA", "PRIV"}}
 	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects).WithCredential(true), withToken)
 	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects).WithCredential(false), withoutToken)
-	for _, id := range []string{identified, unheard, earlier, withToken, withoutToken} {
+	registerScope(t, rig.deps.known, session.NewKnownScope(principal, projects), unmarked)
+	for _, id := range []string{identified, unheard, earlier, withToken, withoutToken, unmarked} {
 		putWakeFollower(t, rig.harness, id, issueWild, true)
 	}
 	wakes := startFollowedWakeRig(t, rig.harness, rig.deps.known, rig.private)
-	wakes.hand(t, subject, private, withToken)
+	wakes.hand(t, subject, private, withToken, unmarked)
 	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier, withoutToken)
 }
 
