@@ -113,7 +113,7 @@ Read its header first, since a down file can delete data for good, and run it on
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
-Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/issue_components_test.go` does.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/tests/issues/issue_components_test.go` does.
 `comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
 
 **A rollback run by hand is one transaction.**
@@ -297,10 +297,13 @@ Grant no column that holds a credential, a key, a token or its hash, and name it
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
-The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts`, `20261227104800_dispatch_reader_run_report_columns` and `20261228165429_dispatch_reader_agent_list_columns` among them, and no grants Job runs after them.
+The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
+A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
+One is the file's own, or the next deploy skips that migration and the columns stay gone.
+The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -387,6 +390,12 @@ A boot, or with the migrate step on the migrate run, waits where it finds the bu
 Keep `client_connection_check_interval = 0` and `client_min_messages = error` on that build's session: a backend that detects its departed client by polling or sending a notice aborts before commit.
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
+**An index whose definition changes keeps its name.**
+A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
+The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP INDEX CONCURRENTLY` that queues behind another process's build of the table ends that build with "deadlock detected" ([Retired indexes](#retired-indexes)).
+Between the new `bm25` index's build and the swap's commit two valid `bm25` indexes stand on one column, and pg_textsearch refuses a read whose planner chose the other one (SQLSTATE 42809).
+Keep `fastupdate` off on `search_items_search`, because a search would read its pending list, and a batch of the worker would pay to empty it.
+
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
 After changing the parser, configuration or dictionaries, stop every server, drop each BM25 index, then start the servers: the builder runs at a server's start, and a server that has once found every index built does not look again.
 
@@ -426,12 +435,47 @@ The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.m
 A statement that finds no count wrong fetches the count of each word it changes by the primary key, at most twice, and no other count (migration `20261227223138_search_word_counts_by_key`), also in a session that planned its statements while the table was almost empty, as during a recount of a large project.
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
+Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
+A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
+`envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
+No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
+
+```sql
+begin transaction isolation level repeatable read, read only;
+set local statement_timeout = '15min';
+with rows as (
+  select s.project_key, s.search from search_items s
+   where s.project_key is not null and length(s.search) > 0
+     and not exists (select from search_word_projects p where p.project_key = s.project_key and p.listed)
+), owed as (
+  select project_key, '' as word, count(*) as items from rows group by project_key
+  union all
+  select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
+   group by r.project_key, w.word
+), kept as (
+  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+  union all
+  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
+)
+select project_key, word, o.items as rows_hold, k.items as kept
+  from owed o full join kept k using (project_key, word)
+ where o.items is distinct from k.items;
+commit;
+```
 
 The `public.issues` fillfactor reserves space for same-page updates: measured 336–352 B heap tuples leave room for about four more versions in the page's target free space.
 It guarantees no page's free space and repacks no existing page, so an update on a packed page can still move the row and add `issues_search` GIN entries even with an unchanged vector.
 An index expression or predicate's columns count as indexed columns when deciding whether an update can be HOT, except a BRIN index's.
 
 The queue worker and a search's own drain must each take the same exclusive transaction advisory lock before they read source rows, so a write from an older read cannot overwrite a newer result.
+The worker makes each item's vector from the item's own text and reads no `search` column, so a later release can drop those columns; `document_search` still names the version of a document that search reads.
+A document's name and slug stay out of its vector, because with them the vector can pass the 1,048,575 bytes PostgreSQL allows where the text's alone does not, and `search_vector` would then keep at most the first half of the text.
+
+**How long the keyword index took to answer a write** is read from two log lines, `dispatch: committed a searchable write` and `dispatch: the keyword index took a write`, each stamped once its commit returned.
+Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
+An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
+A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
@@ -456,64 +500,6 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
-
-## Kept list values
-
-The paged lists rely on derived values that equal the live reads at each source transaction's commit, including commits from an older serving build.
-The release passes fill source rows written before their triggers were installed and finish before the new server serves.
-A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
-The activity and unread fills also visit already-kept keys, so a rebuild removes rows whose source disappeared.
-
-`agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
-
-All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, then sorted activity and unread rows.
-The guards have 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
-Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
-If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
-The guards take no source-row locks.
-Writes that owe any kept value refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
-A session event takes its activity row before its title row: `agent_activity_event_written_settled` sorts before `events_session_title`, so deferred triggers preserve that order.
-
-A transaction may mark a comment list (`comment_list_mark`) before its settlement or after it, so the two have no order of their own.
-They cannot deadlock because a quote stays with its owner: a reply quotes only an ask or a comment of its own issue or document, and every writer of either holds that owner's lock first.
-The server refuses a reply across owners (`describeAsk`, `loadOwnedComment`) and moves no ask or comment to another owner, but the database has no rule against such a row.
-A change that lets a quote cross owners orders the two locks first.
-
-An unresolved reply-read UUID is still a synchronization identity.
-Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
-Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
-
-A connection makes the four temporary tables of a transaction's debt at its first write that owes a value, and keeps them for its life.
-No commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
-Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
-The debt and its flags roll back with savepoints.
-Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
-
-### Rebuild after writes that skipped triggers
-
-Activity, unread and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
-After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER`, or a manual migration rollback, restore the required schema and triggers before rebuilding.
-The data must not be served by a process that reads these derived tables until rebuilding finishes.
-
-Run the following statements at `READ COMMITTED`, in this order.
-The receipts go first, so `envoy-dispatch migrate wait` of this build is not ready until both fills have run again.
-The roster fill skips a stored roster that the kept state is as new as, so its rows go before the fill.
-Each cursor statement resets an existing cursor or inserts a missing one.
-
-```sql
-delete from public.release_pass_receipts
-where pass in ('agent-projection-fill', 'user-agent-unread-fill');
-delete from public.agent_roster;
-delete from public.agent_roster_state;
-insert into public.agent_activity_fill default values
-on conflict (singleton) do update set session_id = '';
-insert into public.user_agent_unread_fill default values
-on conflict (singleton) do update set login = '', session_id = '';
-```
-
-Then run `envoy-dispatch migrate` with the deployment's normal database configuration.
-Its `agent-projection-fill` and `user-agent-unread-fill` release passes reconstruct the values before serving.
-The roster fill copies the stored answered roster after its rows were cleared; an absent source roster leaves both roster tables empty.
 
 ## Retired indexes
 

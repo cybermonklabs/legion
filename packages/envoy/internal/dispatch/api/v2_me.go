@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -16,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -27,14 +26,14 @@ import (
 
 var (
 	agentTokenMissingRefusal = apicode.Refusal{Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound}
-	askMissingRefusal        = apicode.Refusal{Condition: apicode.AskMissing, Code: apicode.AskNotFound}
-	threadMissingRefusal     = apicode.Refusal{Condition: apicode.ThreadMissing, Code: apicode.ThreadNotFound}
+
+	threadMissingRefusal = apicode.Refusal{Condition: apicode.ThreadMissing, Code: apicode.ThreadNotFound}
 )
 
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
-		messageMissingRefusal, askMissingRefusal,
+		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, threadMissingRefusal,
+		core.MessageMissingRefusal, core.AskMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
 }
@@ -87,10 +86,10 @@ const markWriteText = "issue: each field replaces the stored " +
 	"secrets-broker token proved last for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
-func v2TokenIDs() *idRoute { return &idRoute{Reason: "a personal agent token id"} }
+func v2TokenIDs() *core.IdRoute { return &core.IdRoute{Reason: "a personal agent token id"} }
 
-func v2MarkIDs() *idRoute {
-	return &idRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+func v2MarkIDs() *core.IdRoute {
+	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type meV2 struct {
@@ -108,148 +107,126 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	r, viewer, resolved, err := s.requestViewerOf(r)
+	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	me := meOf(r, actor, human)
-	me.MemberKind = memberKindOf(viewer, resolved)
-	me.Admin = s.adminReaches(r, viewer, "")
-	WriteJSON(w, http.StatusOK, me)
-}
-
-func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential),
+		MemberKind: core.MemberKindOf(viewer, resolved), Admin: s.AdminReaches(r, viewer, "")}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
-	case actor.Owner != nil && (actor.Credential == nil || !actor.Credential.ResultsOnly):
+	case actor.Owner != nil:
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
 		me.Session = new(actor.ID)
 	}
 	if actor.Credential != nil && !actor.Credential.Cut.IsZero() {
-		me.Cut = new(cutText(actor.Credential.Cut))
+		me.Cut = new(core.CutText(actor.Credential.Cut))
 	}
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	if _, broker := ciphertoken.Presented(r); broker {
-		_, me.SignInRequired = signInRequiredOf(actor)
+	_, required, err := s.SignInRequired(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	return me
+	me.SignInRequired = required
+	core.WriteJSON(w, http.StatusOK, me)
 }
 
 type agentTokensV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(tokens, v2Query[agentTokensV2Query](r).pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
 }
 
 func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.createAgentTokenFrom(w, r, actor, v2Body[createAgentTokenInput](r))
+	s.createAgentTokenFrom(w, r, actor, core.V2Body[createAgentTokenInput](r))
 }
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.requireHeldV2(w, r, id, "agent token", `select exists (
+	return s.RequireHeldV2(w, r, id, "agent token", `select exists (
 		select 1 from agent_tokens where id = $1 and owner = $2
 		union all
 		select 1 from agent_read_tokens where id = $1 and owner = $2
 	)`,
-		errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+		core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
 		return
 	}
 	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !revoked {
-		writeError(w, r, apicode.AgentTokenNotFound, "you hold no agent token "+r.PathValue("id"))
+		core.WriteError(w, r, apicode.AgentTokenNotFound, "you hold no agent token "+r.PathValue("id"))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
+	s.updateAgentTokenScopesFrom(w, r, actor, core.V2Body[updateAgentTokenScopesInput](r))
 }
 
 type myAnswersV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[myAnswersV2Query](r).pageQuery
+	query := core.V2Query[myAnswersV2Query](r).PageQuery
 	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
 	for index := range answers.Rows {
 		items[index] = answers.Rows[index].MyAnswerItem
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
-}
-
-type markV2 struct {
-	Kind          string    `json:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID            string    `json:"id"`
-	Pinned        *bool     `json:"pinned,omitempty"`
-	LastReadSeq   *int      `json:"last_read_seq,omitempty"`
-	PinnedItems   *[]string `json:"pinned_items,omitempty"`
-	Seq           *int64    `json:"seq,omitempty"`
-	ClearedBefore *string   `json:"cleared_before,omitempty"`
-	UnreadReplies *int      `json:"unread_replies,omitempty"`
-	PinnedAt      *string   `json:"pinned_at,omitempty"`
-	ReadThrough   *string   `json:"read_through,omitempty"`
-	ReadVersion   *int      `json:"read_version,omitempty"`
-	ReadAt        *string   `json:"read_at,omitempty"`
-	Dismissed     *bool     `json:"dismissed,omitempty"`
-	DismissedAt   *string   `json:"dismissed_at,omitempty"`
-	Version       *int64    `json:"version,omitempty"`
-	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query))
 }
 
 type markStaleV2 struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-	State markV2 `json:"state"`
+	Code  string      `json:"code"`
+	Error string      `json:"error"`
+	State core.MarkV2 `json:"state"`
 }
 
 type markUpdatesV2 struct {
@@ -332,13 +309,13 @@ type markSetV2 struct {
 }
 
 type markListV2Query struct {
-	pageQuery
-	Kind *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID   []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
+	ID             []string `query:"id"`
 }
 
 func markTargetID(kind, id string) string {
-	if textMarkKind(kind) {
+	if kind == "issue" || kind == "agent" {
 		return id
 	}
 	if parsed, err := uuid.Parse(id); err == nil {
@@ -347,607 +324,65 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
-func textMarkKind(kind string) bool {
-	return kind == "issue" || kind == "agent"
-}
-
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "thread", `
+	return s.RequireHeldV2(w, r, id, "thread", `
 		select exists (select 1 from asks where id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	`, core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
-		return s.requireIssueV2(w, r, id)
+		return s.RequireIssueV2(w, r, id)
 	case "agent":
 		return true
 	case "document":
-		return s.requireArtifactV2(w, r, id)
+		return s.RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
-		return s.requireMessageV2(w, r, id)
+		return s.RequireMessageV2(w, r, id)
 	case "ask":
-		return s.requireAskV2(w, r, id)
+		return s.RequireAskV2(w, r, id)
 	}
-	writeError(w, r, apicode.InvalidKind, "kind must be one of "+strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
+	core.WriteError(w, r, apicode.InvalidKind, "kind must be one of "+strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
 	return false
 }
 
-func issueMark(key string, state userIssueState) markV2 {
-	items := state.Dismissed
-	if items == nil {
-		items = []string{}
-	}
-	return markV2{
-		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq), PinnedItems: &items,
-		Seq: new(state.Seq),
-	}
-}
-
-func agentMark(session string, state userAgentState) markV2 {
-	return markV2{
-		Kind: "agent", ID: session, ClearedBefore: state.ClearedBefore, ReadThrough: state.ReadThrough,
-		UnreadReplies: new(state.UnreadReplies), Pinned: new(state.PinnedAt != nil), PinnedAt: state.PinnedAt,
-	}
-}
-
-func storedDocumentMark(id string, version int, readAt time.Time) markV2 {
-	return markV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(timestampValue(readAt))}
-}
-
-func storedThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, version int64) markV2 {
-	return markV2{
-		Kind: "thread", ID: id, ReadThrough: new(timestampValue(readThrough)),
-		Dismissed: new(dismissedAt != nil), DismissedAt: timestampPtr(dismissedAt), Version: &version,
-	}
-}
-
-func storedMessageMark(id string, dismissedAt time.Time) markV2 {
-	return markV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(timestampValue(dismissedAt))}
-}
-
-func storedAskMark(id string, snoozedUntil time.Time) markV2 {
-	return markV2{Kind: "ask", ID: id, SnoozedUntil: new(timestampValue(snoozedUntil))}
-}
-
-func defaultMark(kind, id string) markV2 {
-	switch kind {
-	case "issue":
-		return issueMark(id, userIssueState{})
-	case "agent":
-		return agentMark(id, userAgentState{})
-	case "thread", "message":
-		return markV2{Kind: kind, ID: id, Dismissed: new(false)}
-	}
-	return markV2{Kind: kind, ID: id}
-}
-
-const (
-	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and issue_key = $2`
-	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
-		where r.login = $1 and r.artifact_id::text = $2
-		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and thread_id::text = $2`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and message_id::text = $2`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ask_id::text = $2`
-)
-
-func (s *server) marksOf(ctx context.Context, actor model.Actor, kind, id string) ([]markV2, error) {
-	if kind == "agent" {
-		states, err := s.loadUserAgentStates(ctx, actor.ID, &id)
-		if err != nil {
-			return nil, err
-		}
-		marks := make([]markV2, 0, len(states))
-		for session, state := range states {
-			marks = append(marks, agentMark(session, state))
-		}
-		return marks, nil
-	}
-	login := model.CanonicalLogin(actor.ID)
-	var rows pgx.Rows
-	var err error
-	switch kind {
-	case "issue":
-		rows, err = s.deps.Store.Pool.Query(ctx, issueMarksQuery, actor.ID, id)
-	case "document":
-		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, id)
-	case "thread":
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, id)
-	case "message":
-		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, id)
-	case "ask":
-		rows, err = s.deps.Store.Pool.Query(ctx, askMarksQuery, login, id)
-	default:
-		return nil, fmt.Errorf("no mark has the kind %q", kind)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
-	}
-	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markV2, error) { return scanMark(kind, row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
-	}
-	return marks, nil
-}
-
-func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
-	var id string
-	switch kind {
-	case "issue":
-		var state userIssueState
-		var pinnedItems []byte
-		if err := row.Scan(&id, &state.Pinned, &state.LastReadSeq, &pinnedItems, &state.Seq); err != nil {
-			return markV2{}, err
-		}
-		if err := json.Unmarshal(pinnedItems, &state.Dismissed); err != nil {
-			return markV2{}, err
-		}
-		return issueMark(id, state), nil
-	case "document":
-		var version int
-		var at time.Time
-		if err := row.Scan(&id, &version, &at); err != nil {
-			return markV2{}, err
-		}
-		return storedDocumentMark(id, version, at), nil
-	case "thread":
-		var readThrough time.Time
-		var dismissedAt *time.Time
-		var version int64
-		if err := row.Scan(&id, &readThrough, &dismissedAt, &version); err != nil {
-			return markV2{}, err
-		}
-		return storedThreadMark(id, readThrough, dismissedAt, version), nil
-	case "message":
-		var dismissedAt time.Time
-		if err := row.Scan(&id, &dismissedAt); err != nil {
-			return markV2{}, err
-		}
-		return storedMessageMark(id, dismissedAt), nil
-	case "ask":
-		var snoozedUntil time.Time
-		if err := row.Scan(&id, &snoozedUntil); err != nil {
-			return markV2{}, err
-		}
-		return storedAskMark(id, snoozedUntil), nil
-	}
-	return markV2{Kind: kind}, nil
-}
-
-func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string) (markV2, error) {
-	marks, err := s.marksOf(ctx, actor, kind, id)
-	switch {
-	case err != nil:
-		return markV2{}, err
-	case len(marks) == 0:
-		return defaultMark(kind, id), nil
-	}
-	return marks[0], nil
-}
-
-type marksPageSpec struct {
-	kind            string
-	kindOrd         int
-	isUUID          bool
-	table, idColumn string
-	rawLogin        bool
-}
-
-var marksPageSpecs = func() map[string]marksPageSpec {
-	stored := map[string]marksPageSpec{
-		"issue":    {table: "user_issue_state", idColumn: "issue_key", rawLogin: true},
-		"document": {table: "user_document_reads", idColumn: "artifact_id"},
-		"thread":   {table: "user_threads", idColumn: "thread_id"},
-		"message":  {table: "user_agent_thread_dismissed", idColumn: "message_id"},
-		"ask":      {table: "user_ask_snooze", idColumn: "ask_id"},
-	}
-	specs := make(map[string]marksPageSpec, len(markKinds))
-	for index, kind := range markKinds {
-		spec := stored[kind]
-		spec.kind, spec.kindOrd, spec.isUUID = kind, index+1, !textMarkKind(kind)
-		specs[kind] = spec
-	}
-	return specs
-}()
-
-func (spec marksPageSpec) login(canonicalParam, rawParam string) string {
-	if spec.rawLogin {
-		return rawParam
-	}
-	return canonicalParam
-}
-
-func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
-	param, element := textParam, "text"
-	if spec.isUUID {
-		param, element = uuidParam, "uuid"
-	}
-	if param == "" {
-		return ""
-	}
-	return " and " + spec.idColumn + " = any(" + param + "::" + element + "[])"
-}
-
-func (spec marksPageSpec) kept() string {
-	if spec.kind != "document" {
-		return ""
-	}
-	return ` and not exists (select 1 from artifact_deletions d where d.artifact_id = ` + spec.table + `.` + spec.idColumn +
-		` and d.deleted_at is not null)`
-}
-
-type marksPageKey struct {
-	kind       string
-	filterText bool
-	filterUUID bool
-}
-
-var marksPageQueries = buildMarksPageQueries()
-
-func buildMarksPageQueries() map[marksPageKey]string {
-	queries := make(map[marksPageKey]string, 15)
-	textKinds := slices.DeleteFunc(slices.Clone(markKinds), func(kind string) bool { return marksPageSpecs[kind].isUUID })
-	for _, kind := range markKinds {
-		spec := marksPageSpecs[kind]
-		queries[marksPageKey{kind: kind}] = buildSingleKindMarksQuery(spec, false)
-		queries[marksPageKey{kind: kind, filterText: !spec.isUUID, filterUUID: spec.isUUID}] = buildSingleKindMarksQuery(spec, true)
-	}
-	queries[marksPageKey{}] = buildMultiKindMarksQuery(markKinds, false, false)
-	queries[marksPageKey{filterText: true}] = buildMultiKindMarksQuery(textKinds, true, false)
-	queries[marksPageKey{filterText: true, filterUUID: true}] = buildMultiKindMarksQuery(markKinds, true, true)
-	return queries
-}
-
-func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
-	filter := ""
-	if textParam != "" {
-		filter = " and session_id = any(" + textParam + "::text[])"
-	}
-	return `agent_ids as materialized (
-		select session_id from (select session_id from user_agent_read where login = ` + canonicalParam + filter + ` order by session_id) r
-		union
-		select session_id from (select session_id from user_agent_state where login = ` + rawParam + filter + ` order by session_id) s
-		union
-		select session_id from (select session_id from user_agent_unread where login = ` + canonicalParam + filter + ` order by session_id) u
-		union
-		select session_id from (select session_id from user_agent_pin where login = ` + canonicalParam + filter + ` order by session_id) p
-	)`
-}
-
-func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, uuidParam string) string {
-	if spec.kind == "agent" {
-		return `(select count(*) from agent_ids)`
-	}
-	return `(select count(*) from (select ` + spec.idColumn + ` from ` + spec.table + ` where login = ` +
-		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + `) c)`
-}
-
-func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, multiKind bool) string {
-	pageFilter := ""
-	idExpr := "id"
-	if multiKind {
-		pageFilter = fmt.Sprintf(" where kind_ord = %d", spec.kindOrd)
-		if spec.isUUID {
-			idExpr = "id::uuid"
-		}
-	}
-	ord := fmt.Sprintf("%d", spec.kindOrd)
-
-	if spec.kind == "agent" {
-		return `select ` + ord + ` as kind_ord, 'agent'::text as kind, p.id,
-			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
-			s.cleared_before, r.read_through, coalesce(un.unread, 0) as unread_replies, pin.pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			null::timestamptz as dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until
-		from (select id from page` + pageFilter + `) p
-		left join lateral (
-			select read_through from user_agent_read
-			where login = ` + canonicalParam + ` and session_id = p.id offset 0
-		) r on true
-		left join lateral (
-			select cleared_before from user_agent_state
-			where login = ` + rawParam + ` and session_id = p.id offset 0
-		) s on true
-		left join lateral (
-			select unread from user_agent_unread
-			where login = ` + canonicalParam + ` and session_id = p.id offset 0
-		) un on true
-		left join lateral (
-			select pinned_at from user_agent_pin
-			where login = ` + canonicalParam + ` and session_id = p.id offset 0
-		) pin on true`
-	}
-	id := "u." + spec.idColumn
-	if spec.isUUID {
-		id += "::text"
-	}
-	var columns string
-	switch spec.kind {
-	case "issue":
-		columns = `
-			u.pinned, u.last_read_seq, u.dismissed, u.seq,
-			null::timestamptz as cleared_before, null::timestamptz as read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			null::timestamptz as dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until`
-	case "document":
-		columns = `
-			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
-			null::timestamptz as cleared_before, null::timestamptz as read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			u.version as read_version, u.read_at,
-			null::timestamptz as dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until`
-	case "thread":
-		columns = `
-			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
-			null::timestamptz as cleared_before, u.read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			u.dismissed_at, u.version,
-			null::timestamptz as snoozed_until`
-	case "message":
-		columns = `
-			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
-			null::timestamptz as cleared_before, null::timestamptz as read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			u.dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until`
-	case "ask":
-		columns = `
-			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
-			null::timestamptz as cleared_before, null::timestamptz as read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			null::timestamptz as dismissed_at, null::bigint as version,
-			u.snoozed_until`
-	default:
-		panic("unknown mark kind: " + spec.kind)
-	}
-	return `select ` + ord + ` as kind_ord, '` + spec.kind + `'::text as kind, ` + id + ` as id,` + columns + `
-		from (select ` + idExpr + ` as id from page` + pageFilter + `) p
-		join lateral (
-			select * from ` + spec.table + `
-			where (login, ` + spec.idColumn + `) >= (` + spec.login(canonicalParam, rawParam) + `, p.id)
-			order by login, ` + spec.idColumn + ` limit 1
-		) u on u.login = ` + spec.login(canonicalParam, rawParam) + ` and u.` + spec.idColumn + ` = p.id`
-}
-
-const marksPageOuterSelectHead = `
-	select (select n from total),
-	       hydrated.kind, hydrated.id, hydrated.pinned, hydrated.last_read_seq, hydrated.dismissed, hydrated.seq,
-	       hydrated.cleared_before, hydrated.read_through, hydrated.unread_replies, hydrated.pinned_at,
-	       hydrated.read_version, hydrated.read_at, hydrated.dismissed_at, hydrated.version, hydrated.snoozed_until
-	from (values (true)) as one (present)
-	left join hydrated on true`
-
-func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
-	var canonicalParam, rawParam, limitParam, offsetParam, textParam, uuidParam string
-	if spec.kind == "agent" {
-		canonicalParam, rawParam, limitParam, offsetParam = "$1", "$2", "$3", "$4"
-		if filterIDs {
-			textParam = "$5"
-		}
-	} else {
-		canonicalParam, rawParam, limitParam, offsetParam = "$1", "$1", "$2", "$3"
-		if filterIDs {
-			if spec.isUUID {
-				uuidParam = "$4"
-			} else {
-				textParam = "$4"
-			}
-		}
-	}
-	var ctes []string
-	var pageSQL, orderBy string
-	if spec.kind == "agent" {
-		ctes = append(ctes, agentIDsCTE(canonicalParam, rawParam, textParam))
-		pageSQL = `select session_id as id from agent_ids order by session_id collate "C" limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id collate "C"`
-	} else {
-		pageSQL = `select ` + spec.idColumn + ` as id from ` + spec.table + ` where login = ` + spec.login(canonicalParam, rawParam) +
-			spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id`
-		if spec.isUUID {
-			orderBy += `::uuid`
-		}
-	}
-	ctes = append(ctes,
-		`page as materialized (`+pageSQL+`)`,
-		`total as (select `+markKindTotalExpr(spec, canonicalParam, rawParam, textParam, uuidParam)+` as n)`,
-		`hydrated as (`+markKindHydrateArm(spec, canonicalParam, rawParam, false)+`)`,
-	)
-	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
-}
-
-func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) string {
-	var textParam, uuidParam string
-	nextParam := 5
-	if filterText {
-		textParam = fmt.Sprintf("$%d", nextParam)
-		nextParam++
-	}
-	if filterUUID {
-		uuidParam = fmt.Sprintf("$%d", nextParam)
-	}
-	var ctes []string
-	if slices.Contains(kinds, "agent") {
-		ctes = append(ctes, agentIDsCTE("$1", "$2", textParam))
-	}
-	capLimit := fmt.Sprintf("(case when $4::bigint > %[1]d - $3::bigint then %[1]d else $3::bigint + $4::bigint end)", int64(math.MaxInt64))
-	var pageArms, totalTerms, hydrateArms []string
-	for _, kind := range kinds {
-		spec := marksPageSpecs[kind]
-		ord := fmt.Sprintf("%d", spec.kindOrd)
-		if kind == "agent" {
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id collate "C") as pos, t.id from (select session_id as id from agent_ids order by session_id collate "C" limit `+capLimit+`) t)`)
-		} else {
-			id := "t.id"
-			if spec.isUUID {
-				id = "t.id::text as id"
-			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+spec.kept()+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
-		}
-		totalTerms = append(totalTerms, markKindTotalExpr(spec, "$1", "$2", textParam, uuidParam))
-		hydrateArms = append(hydrateArms, markKindHydrateArm(spec, "$1", "$2", true))
-	}
-	ctes = append(ctes,
-		`page as materialized (select kind_ord, id from (`+strings.Join(pageArms, "\nunion all\n")+`) all_ids order by kind_ord, pos limit $3 offset $4)`,
-		`total as (select `+strings.Join(totalTerms, " + ")+` as n)`,
-		`hydrated as (`+strings.Join(hydrateArms, "\nunion all\n")+`)`,
-	)
-	orderBy := ` order by hydrated.kind_ord,
-		case when hydrated.kind_ord = 1 then hydrated.id end,
-		case when hydrated.kind_ord = 2 then hydrated.id end collate "C",
-		case when hydrated.kind_ord >= 3 then hydrated.id::uuid end`
-	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
-}
-
-func uniqueMarkIDs(ids []string) (textIDs, uuidIDs []string) {
-	seenText := make(map[string]struct{}, len(ids))
-	seenUUID := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if _, ok := seenText[id]; !ok {
-			seenText[id] = struct{}{}
-			textIDs = append(textIDs, id)
-		}
-		if parsed, err := uuid.Parse(id); err == nil {
-			canonical := parsed.String()
-			if _, ok := seenUUID[canonical]; !ok {
-				seenUUID[canonical] = struct{}{}
-				uuidIDs = append(uuidIDs, canonical)
-			}
-		}
-	}
-	return textIDs, uuidIDs
-}
-
-func scanMarksPageRow(rows pgx.Rows) (total int, mark markV2, ok bool, err error) {
-	var kind, id *string
-	var pinned *bool
-	var lastReadSeq, unreadReplies, readVersion *int
-	var dismissed []byte
-	var seq, version *int64
-	var clearedBefore, readThrough, pinnedAt, readAt, dismissedAt, snoozedUntil *time.Time
-	if err := rows.Scan(
-		&total, &kind, &id, &pinned, &lastReadSeq, &dismissed, &seq,
-		&clearedBefore, &readThrough, &unreadReplies, &pinnedAt,
-		&readVersion, &readAt, &dismissedAt, &version, &snoozedUntil,
-	); err != nil {
-		return 0, markV2{}, false, err
-	}
-	if kind == nil {
-		return total, markV2{}, false, nil
-	}
-	switch *kind {
-	case "issue":
-		state := userIssueState{Pinned: *pinned, LastReadSeq: *lastReadSeq, Seq: *seq}
-		if err := json.Unmarshal(dismissed, &state.Dismissed); err != nil {
-			return 0, markV2{}, false, err
-		}
-		return total, issueMark(*id, state), true, nil
-	case "agent":
-		state := userAgentState{
-			ClearedBefore: timestampPtr(clearedBefore),
-			ReadThrough:   timestampPtr(readThrough),
-			UnreadReplies: *unreadReplies,
-			PinnedAt:      timestampPtr(pinnedAt),
-		}
-		return total, agentMark(*id, state), true, nil
-	case "document":
-		return total, storedDocumentMark(*id, *readVersion, *readAt), true, nil
-	case "thread":
-		return total, storedThreadMark(*id, *readThrough, dismissedAt, *version), true, nil
-	case "message":
-		return total, storedMessageMark(*id, *dismissedAt), true, nil
-	case "ask":
-		return total, storedAskMark(*id, *snoozedUntil), true, nil
-	default:
-		return 0, markV2{}, false, fmt.Errorf("no mark has the kind %q", *kind)
-	}
-}
-
 func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[markListV2Query](r)
-	canonical := model.CanonicalLogin(actor.ID)
-	args := []any{canonical, actor.ID, query.Limit, query.Offset}
-	key := marksPageKey{}
+	query := core.V2Query[markListV2Query](r)
+	kinds := markKinds
 	if query.Kind != nil {
-		key.kind = *query.Kind
-		switch key.kind {
-		case "agent":
-		case "issue":
-			args = []any{actor.ID, query.Limit, query.Offset}
-		default:
-			args = []any{canonical, query.Limit, query.Offset}
+		kinds = []string{*query.Kind}
+	}
+	var marks []core.MarkV2
+	for _, kind := range kinds {
+		wanted := map[string]bool{}
+		for _, id := range query.ID {
+			wanted[markTargetID(kind, id)] = true
 		}
-	}
-	if len(query.ID) > 0 {
-		textIDs, uuidIDs := uniqueMarkIDs(query.ID)
-		switch spec := marksPageSpecs[key.kind]; {
-		case key.kind == "":
-			key.filterText = true
-			args = append(args, textIDs)
-			if len(uuidIDs) > 0 {
-				key.filterUUID = true
-				args = append(args, uuidIDs)
-			}
-		case !spec.isUUID:
-			key.filterText = true
-			args = append(args, textIDs)
-		case len(uuidIDs) == 0:
-			WriteJSON(w, http.StatusOK, newPage([]markV2{}, 0, query.pageQuery))
-			return
-		default:
-			key.filterUUID = true
-			args = append(args, uuidIDs)
-		}
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), marksPageQueries[key], args...)
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read a page of marks: %w", err))
-		return
-	}
-	defer rows.Close()
-	var total int
-	items := make([]markV2, 0, query.Limit)
-	for rows.Next() {
-		rowTotal, mark, hasMark, err := scanMarksPageRow(rows)
+		of, err := s.MarksOf(r.Context(), actor, kind, nil)
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("scan a page of marks: %w", err))
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		total = rowTotal
-		if hasMark {
-			items = append(items, mark)
+		for _, mark := range of {
+			if len(wanted) == 0 || wanted[mark.ID] {
+				marks = append(marks, mark)
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read a page of marks: %w", err))
-		return
-	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(marks, query.PageQuery))
 }
 
 func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
@@ -955,41 +390,41 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	mark, err := s.MarkOf(r.Context(), actor, kind, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, mark)
+	core.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
+	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: core.V2BodyArm(r)}}); !ok {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	mark, err := s.MarkOf(r.Context(), actor, kind, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, mark)
+	core.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	body := v2Body[marksPatchV2Input](r)
+	body := core.V2Body[marksPatchV2Input](r)
 	var updated int
 	switch {
 	case len(body.Items) > 0 && (body.Filter != nil || body.Set != nil):
-		writeError(w, r, apicode.InvalidQuery, "name items, or a filter with set, not both")
+		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set, not both")
 		return
 	case len(body.Items) > 0:
 		writes := make([]markWrite, 0, len(body.Items))
@@ -997,11 +432,11 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, item := range body.Items {
 			write, err := markItemWrite(item)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 			if named[write.kind+"/"+write.id] {
-				writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, write.id))
+				core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("items names the %s mark on %s twice", write.kind, write.id))
 				return
 			}
 			named[write.kind+"/"+write.id] = true
@@ -1011,14 +446,14 @@ func (s *server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case body.Set == nil:
-		writeError(w, r, apicode.InvalidQuery, "name items, or a filter with set: set is what the narrowing's threads take")
+		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set: set is what the narrowing's threads take")
 		return
 	default:
 		if updated, ok = s.patchMarksByFilter(w, r, actor, body.Filter, *body.Set); !ok {
 			return
 		}
 	}
-	WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
 }
 
 type markWrite struct {
@@ -1029,11 +464,11 @@ type markWrite struct {
 func markItemWrite(item markItemV2) (markWrite, error) {
 	arm, known := markArms[item.Kind]
 	if !known {
-		return markWrite{}, errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
+		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
 	}
 	value := reflect.New(reflect.TypeOf(arm))
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }
@@ -1058,7 +493,7 @@ type markDismissals struct {
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 
 type markStale struct {
-	mark markV2
+	mark core.MarkV2
 }
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
@@ -1067,7 +502,7 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
 	for _, write := range writes {
@@ -1091,15 +526,15 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := refusalPair(r, apicode.StateStale)
-		WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		code, status := core.RefusalPair(r, apicode.StateStale)
+		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
 		return 0, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.Publish(r.Context(), events...)
 	return updated, true
 }
 
@@ -1110,7 +545,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	}
 	var documents, asks []string
 	for _, write := range writes {
-		canonical, ok := postgresUUID(write.id)
+		canonical, ok := core.PostgresUUID(write.id)
 		switch {
 		case !ok:
 		case write.kind == "document":
@@ -1123,7 +558,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 }
 
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1132,7 +567,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
 	}
 	login := model.CanonicalLogin(actor.ID)
-	if err := lockPersonMarks(ctx, tx, login, marksAlone); err != nil {
+	if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
 		return 0, nil, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
@@ -1192,11 +627,11 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	appended := make([]model.Event, 0, len(events))
 	if len(events) > 0 {
-		if err := s.deps.Events.LockOwners(ctx, tx, events...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
 			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
 		}
 		for _, event := range events {
-			written, err := s.appendEvent(ctx, tx, event)
+			written, err := s.AppendEvent(ctx, tx, event)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -1223,7 +658,7 @@ func lockMarkThreads(
 		}
 	}
 	if len(roots) > 0 {
-		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(unreadDirectRepliesArgs(actor.ID, nil), roots)); err != nil {
+		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1288,23 +723,23 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.ActSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}
 		if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 		if input.PinnedItems != nil {
-			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
+			core.WarnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
 			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
-				return 0, nil, &markStale{mark: issueMark(write.id, stale.state)}
+				return 0, nil, &markStale{mark: core.IssueMark(write.id, stale.state)}
 			}
 			if err != nil {
 				return 0, nil, err
@@ -1312,9 +747,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
-		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
+		parsed, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(input))
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
@@ -1325,8 +760,8 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{userAgentStateEvent(actor, write.id)}, nil
 		}, true
 	case documentMarkV2Input:
-		if input.ReadVersion == nil || *input.ReadVersion < 0 || !fitsIntegerColumn(*input.ReadVersion) {
-			writeError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", maxIntegerColumn))
+		if input.ReadVersion == nil || *input.ReadVersion < 0 || !core.FitsIntegerColumn(*input.ReadVersion) {
+			core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 			return nil, false
 		}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
@@ -1341,18 +776,18 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 		dismissals.asks = append(dismissals.asks, write.id)
 		return s.planAskMark(w, r, actor, write.id, input)
 	}
-	s.writeHandlerError(w, r, fmt.Errorf("a %s mark's write was read as %T, which no kind's arm is", write.kind, write.arm))
+	s.WriteHandlerError(w, r, fmt.Errorf("a %s mark's write was read as %T, which no kind's arm is", write.kind, write.arm))
 	return nil, false
 }
 
 func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input threadMarkV2Input, dismissals *markDismissals) (markStep, bool) {
 	if input.ReadThrough == nil && input.Dismissed == nil {
-		writeError(w, r, apicode.InvalidState, "read_through or dismissed is required")
+		core.WriteError(w, r, apicode.InvalidState, "read_through or dismissed is required")
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
-			s.writeHandlerError(w, r, err)
+		if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 	}
@@ -1361,7 +796,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	case !*input.Dismissed:
 		dismissals.restore.threads = append(dismissals.restore.threads, id)
 	case input.Version == nil || *input.Version < 0:
-		writeError(w, r, apicode.InvalidState, "dismissed true takes version, the thread's version as GET "+
+		core.WriteError(w, r, apicode.InvalidState, "dismissed true takes version, the thread's version as GET "+
 			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
 		return nil, false
 	default:
@@ -1387,25 +822,25 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 		"the page drew in the thread and the replies it drew as unread"
 	switch {
 	case input.Dismissed == nil:
-		writeError(w, r, apicode.InvalidState, "dismissed is required")
+		core.WriteError(w, r, apicode.InvalidState, "dismissed is required")
 		return nil, false
 	case !*input.Dismissed:
 		dismissals.restore.roots = append(dismissals.restore.roots, id)
 		return nil, true
 	case input.NewestReply == nil || input.UnreadReplies == nil:
-		writeError(w, r, apicode.InvalidState, takes)
+		core.WriteError(w, r, apicode.InvalidState, takes)
 		return nil, false
 	}
 	newest, err := uuid.Parse(*input.NewestReply)
 	if err != nil {
-		writeError(w, r, apicode.InvalidState, takes)
+		core.WriteError(w, r, apicode.InvalidState, takes)
 		return nil, false
 	}
 	unread := make([]string, 0, len(*input.UnreadReplies))
 	for _, reply := range *input.UnreadReplies {
 		parsed, err := uuid.Parse(reply)
 		if err != nil {
-			writeError(w, r, apicode.InvalidState, takes)
+			core.WriteError(w, r, apicode.InvalidState, takes)
 			return nil, false
 		}
 		unread = append(unread, parsed.String())
@@ -1418,7 +853,7 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 
 func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input askMarkV2Input) (markStep, bool) {
 	if len(input.SnoozedUntil) == 0 {
-		writeError(w, r, apicode.SnoozeInput, "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it")
+		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it")
 		return nil, false
 	}
 	if string(input.SnoozedUntil) == "null" {
@@ -1435,7 +870,7 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		until, err = time.Parse(time.RFC3339, text)
 	}
 	if err != nil {
-		writeError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
+		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
@@ -1454,12 +889,12 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 	}
 	scope, err := parseInboxReadScope(filters)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(s.clock().Now(), name, mark); err != nil {
-			s.writeHandlerError(w, r, err)
+		if _, err := parseAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return false
 		}
 		return true
@@ -1489,14 +924,14 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
-		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
+		core.WriteError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
 			"(with dismissed_through to bound the restore), one of the three")
 		return 0, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
-	s.publish(r.Context(), events...)
+	s.Publish(r.Context(), events...)
 	return changed, true
 }

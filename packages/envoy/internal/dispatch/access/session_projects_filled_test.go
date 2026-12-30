@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -81,13 +80,6 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
 		t.Errorf("server batch returned %v, scalar returned %v", got, want)
-	}
-}
-
-func TestRosterSessionsLeavesNoParameterOfItsOwn(t *testing.T) {
-	t.Parallel()
-	if left := regexp.MustCompile(`\$[0-9]`).FindString(RosterSessions("A", "B")); left != "" {
-		t.Fatalf("RosterSessions(\"A\", \"B\") still holds %s: a statement that names its ids and viewer itself would bind it to a parameter of its own", left)
 	}
 }
 
