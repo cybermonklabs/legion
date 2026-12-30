@@ -88,18 +88,32 @@ const CHANGED = [
   "Water tank flush",
 ];
 
-function changeWords(index: number, key: string, title: string): string {
-  const priority = `P${index % 4}`;
-  switch (index % 4) {
-    case 0:
-      return `set the priority of ${key} to ${priority}`;
-    case 1:
-      return `make ${key} ${priority}`;
-    case 2:
-      return `set the priority of the ${title} issue to ${priority}`;
-    default:
-      return `change ${title} to priority ${priority}`;
-  }
+const ANCHOR = "Dry dock booking";
+
+function changeWords(index: number, key: string, title: string, anchor: string): string {
+  const asks = [
+    `set the priority of ${key} to P0`,
+    `make ${key} P1`,
+    `set the priority of the ${title} issue to P2`,
+    `change ${title} to priority P3`,
+    `close ${key}`,
+    `start the ${title} issue`,
+    `assign ${key} to bob`,
+    `give the ${title} issue to bob`,
+    `add the label rigging to ${key}`,
+    `add the label survey to the ${title} issue`,
+    `set the due date of ${key} to 2027-01-29`,
+    `rename ${key} to "${title}, port side"`,
+    `make ${key} block ${anchor}`,
+    `${key} waits for ${anchor}`,
+    `${key} blocks ${anchor}`,
+    `put ${key} under ${anchor}`,
+    `move the ${title} issue under ${anchor}`,
+    `split a checklist off ${key}`,
+    `set ${key} to P1 and assign it to bob`,
+    `make ${key} P2 and block it on ${anchor}`,
+  ];
+  return asks[index % asks.length] ?? "";
 }
 
 function needsRealModels(): void {
@@ -254,7 +268,7 @@ test("delaying the run's event stream by ten seconds breaks the first-row bar", 
   try {
     const page = await session.newPage();
     await delayWordReads(page, RUN_EVENTS, 10_000);
-    const run = await planInTheBar(page, changeWords(1, key, CHANGED[0] ?? ""));
+    const run = await planInTheBar(page, changeWords(0, key, CHANGED[0] ?? "", key));
     const figures = runFiguresOf([run]);
     await reportRunFigures(info, "ten-second event hold", figures, ["first_row_ms"]);
     expect(run.outcome, "the held request still draws a plan").toBe("shown");
@@ -429,11 +443,16 @@ test("a plan's first row with the real model, twenty change requests", async ({
 }, info) => {
   needsRealModels();
   test.setTimeout(1_800_000);
+  const anchor = (await createIssue({ project: "CORE", title: ANCHOR })).key;
   const requests: string[] = [];
   for (const [index, title] of CHANGED.entries()) {
     const issue = await createIssue({ project: "CORE", title });
     expect(issue.priority ?? null, `the priority ${title} holds before its request`).toBeNull();
-    requests.push(changeWords(index, issue.key, title));
+    expect(issue.assignee ?? null, `the assignee ${title} holds before its request`).not.toBe(
+      "bob"
+    );
+    expect(issue.labels ?? [], `the labels ${title} holds before its request`).toEqual([]);
+    requests.push(changeWords(index, issue.key, title, anchor));
   }
   const session = await asUser(browser, "alice");
   try {
