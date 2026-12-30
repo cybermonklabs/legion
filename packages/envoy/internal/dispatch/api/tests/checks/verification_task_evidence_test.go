@@ -310,7 +310,7 @@ func TestTheVerificationDecisionRefusesWorkThatNoTaskAttestsInAnOwnerAlonePlan(t
 		}), http.StatusOK)
 		facts := report.Facts{Summary: "Finished " + task, Commit: taskVerificationHead, Body: "{}"}
 		if task == "acceptance" {
-			facts.Verdict = "pass"
+			facts = report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: taskVerificationHead}
 		}
 		r.ReportFor(t, attempt, binding, owner, facts)
 	}
