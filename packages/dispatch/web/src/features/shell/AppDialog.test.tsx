@@ -76,6 +76,18 @@ function OtherDialog({ children, onClose }: { children?: ReactNode; onClose: () 
   );
 }
 
+function RenameButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Rename…
+      </button>
+      {open ? <Rename label="Rename" onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
 function Page({ closeOther }: { closeOther?: () => void }) {
   const [open, setOpen] = useState<string>();
   const [menu, setMenu] = useState(true);
@@ -167,6 +179,28 @@ test("a reader who only went on with Tab gets the dialog, and its close gives th
   await arrives();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(opener).toHaveFocus();
+});
+
+test("a press inside an open dialog waits inside it, and Escape after the code has come closes the inner dialog alone", async () => {
+  render(
+    <KeymapProvider>
+      <OtherDialog onClose={() => undefined}>
+        <RenameButton />
+      </OtherDialog>
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  const other = screen.getByRole("dialog", { name: "Other" });
+  const opener = screen.getByRole("button", { name: "Rename…" });
+  await user.click(opener);
+  expect(other).toContainElement(waiting());
+
+  await arrives();
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(dialog()).toBeNull();
+  expect(other).toBeInTheDocument();
   expect(opener).toHaveFocus();
 });
 

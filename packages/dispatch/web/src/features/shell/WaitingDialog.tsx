@@ -89,15 +89,12 @@ export function WaitingDialog({
     return () => wait.abort();
   }, []);
 
+  if (failed) return createPortal(<FailedDialog {...dialog} />, document.body);
   return createPortal(
-    failed ? (
-      <FailedDialog {...dialog} />
-    ) : (
-      <p className="sr-only" role="status">
-        Loading “{label}”…
-      </p>
-    ),
-    document.body
+    <p className="sr-only" role="status">
+      Loading “{label}”…
+    </p>,
+    under ?? document.body
   );
 }
 
