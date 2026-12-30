@@ -94,8 +94,7 @@ var (
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
 	// secrets broker minted for a person's pod (model.Credential.PersonPod): the pod's agent acts
-	// for its person, and the decision is that person's own, so nothing is recorded (recordAnswer,
-	// recordDecline, handAskOn, recordResolution).
+	// for its person, and the decision is that person's own, so nothing is recorded.
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden, "A token the secrets broker minted for a person's pod makes a decision that is the person's own, such as an answer, an approval, a decline, a hand-on or the close of another session's approval request, so nothing is recorded.")
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden, "A read-only token that reads Dispatch as of a past time calls a route that holds no past answer, such as the live socket or a read with no history.")
 )

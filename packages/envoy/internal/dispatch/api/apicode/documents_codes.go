@@ -167,9 +167,7 @@ var (
 	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The review would record another version of the document than the one the caller read. Read that version and review it.")
 )
 
-var (
-	SpecForm = both("SPEC_FORM", http.StatusConflict, "The document of an approval request or an approval breaks the form of The Spec; the answer lists the findings.")
-)
+var SpecForm = both("SPEC_FORM", http.StatusConflict, "The document of an approval request or an approval breaks the form of The Spec; the answer lists the findings.")
 
 var (
 	SummaryInput = both("SUMMARY_INPUT", http.StatusBadRequest, "The approval request's summary is blank. Say what the person is approving, or omit it.")
