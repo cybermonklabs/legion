@@ -38,7 +38,6 @@ export interface RowView {
   readonly changes: readonly ValueChange[];
   readonly chips: readonly ValueChange[];
   readonly diff: readonly DiffLine[];
-  readonly kept: boolean;
   readonly needs: readonly number[];
   readonly newIssue:
     | { readonly parent: readonly Part[]; readonly project: string; readonly title: string }
@@ -47,6 +46,7 @@ export interface RowView {
   readonly row: number;
   readonly sentence: readonly Part[];
   readonly summary: string | undefined;
+  readonly undoNote: string | undefined;
 }
 
 export type RowEdits = Readonly<Record<number, string>>;
@@ -352,12 +352,12 @@ export function rowView(
     changes: [],
     chips: [],
     diff: [],
-    kept: false,
     needs: row.needs ?? [],
     newIssue: undefined,
     quote: undefined,
     row: row.row,
     summary: undefined,
+    undoNote: undefined,
   };
   const subject = reader.issue(row.issue ?? row.item);
   switch (row.class) {
@@ -427,6 +427,7 @@ export function rowView(
         diff: documentDiff(after),
         sentence: [text(title === undefined ? "Edit a document of" : `${title} on`), subject],
         summary: textOf(after.summary),
+        undoNote: after.stays_after_undo === true ? "Stays after Undo" : undefined,
       };
     }
     case "send":
@@ -434,8 +435,8 @@ export function rowView(
         ...base,
         body: reader.body(row, "The message"),
         chips: deliveryChip(after.delivery),
-        kept: true,
         sentence: [text(`Send a message to ${textOf(after.to) ?? "an agent"} on`), subject],
+        undoNote: "Cannot be undone",
       };
     case "text": {
       const field = row.fields?.[0] ?? "";

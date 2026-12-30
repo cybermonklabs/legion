@@ -351,8 +351,8 @@ test("a message to an agent names who gets it and how, gives its words, and cann
     sentence: "Send a message to Architect of DEMO-1 on “Footnotes in documents” DEMO-1",
   });
   expect(shown(send).view.body).toEqual({ label: "The message", text: "Put the back-link first." });
-  expect(shown(send).view.kept).toBe(true);
-  expect(shown(planRow(0)).view.kept).toBe(false);
+  expect(shown(send).view.undoNote).toBe("Cannot be undone");
+  expect(shown(planRow(0)).view.undoNote).toBeUndefined();
 });
 
 test("a document change gives its summary and the lines it takes out and puts in", () => {

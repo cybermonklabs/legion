@@ -1067,6 +1067,38 @@ test("a comment's and a message's words are edited in the plan and go with the a
   }
 });
 
+test("a new document of a project says before approval that it stays after Undo, and a new document of an issue says nothing of Undo", async () => {
+  const bar = openBar();
+  const written = { body: "# CSV fix plan\n\nQuote every field.", name: "CSV fix plan" };
+  const ofProject = planRow(0, {
+    after: { ...written, project: "DEMO", stays_after_undo: true, title: "Write CSV fix plan" },
+    before: null,
+    class: "document",
+    fields: ["document"],
+    issue: undefined,
+    item: "DEMO",
+    tool: "dispatch_create_document",
+  });
+  const ofIssue = planRow(1, {
+    after: { ...written, title: "Write CSV fix plan" },
+    before: null,
+    class: "document",
+    fields: ["document"],
+    tool: "dispatch_create_document",
+  });
+  try {
+    await planSeen(bar, changePlan([ofProject, ofIssue]));
+    expect(planRowElement(0).textContent).toContain("Write CSV fix plan on");
+    expect(planRowElement(0).querySelector("[data-plan-chips]")?.textContent).toBe(
+      "Stays after Undo"
+    );
+    expect(planRowElement(1).textContent).toContain("Write CSV fix plan on");
+    expect(planRowElement(1).textContent).not.toContain("Undo");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("rows Undo reversed wear the undo mark, a sent message says it stays sent, and the plan says what was undone", async () => {
   const bar = openBar();
   const done = [

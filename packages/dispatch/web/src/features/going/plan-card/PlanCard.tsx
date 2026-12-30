@@ -459,7 +459,7 @@ function PlanRowItem({
   const failed = row.state === "failed";
   const quiet = kind === "undone" || kind === "rejected" || kind === "skipped";
   const notUndone = keptReasons(model.undo, plan, row.row);
-  const warned = view.kept && row.state === "waiting";
+  const note = row.state === "waiting" ? view.undoNote : undefined;
   const chips = reviewing
     ? view.chips
     : view.chips.filter(
@@ -525,9 +525,9 @@ function PlanRowItem({
         </div>
         {reviewing && view.newIssue !== undefined ? (
           <NewIssueFields model={model} row={row.row} view={view} />
-        ) : !reviewing || (chips.length === 0 && !warned) ? null : (
+        ) : !reviewing || (chips.length === 0 && note === undefined) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
-            {warned ? <span className={QUIET_CHIP}>Cannot be undone</span> : null}
+            {note === undefined ? null : <span className={QUIET_CHIP}>{note}</span>}
             {chips.map((change) => (
               <Chip change={change} key={`${change.field}:${partsText(change.after)}`} />
             ))}
