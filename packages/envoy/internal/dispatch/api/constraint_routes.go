@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type constraintInput struct {
@@ -87,7 +88,7 @@ func (constraint *constraintRead) texts(visit core.TextVisit) {
 	core.VisitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
 }
 
-func (constraint *constraintRead) shape(reader *core.DisplayTreeReader) {
+func (constraint *constraintRead) shape(reader *texttrees.Reader) {
 	constraint.texts(reader.Text)
 }
 
@@ -183,7 +184,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
@@ -251,7 +252,7 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	trees := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range read.Constraints {
 		read.Constraints[index].shape(trees)
 	}
