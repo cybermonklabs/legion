@@ -929,7 +929,6 @@ acknowledgement can delay redelivery until the consumer's `AckWait`. If PostgreS
 park, the intake hands the envelope back. A successful park logs `dispatch delivery: a GitHub
 authority delivery was parked past the cap` at ERROR. A redelivery that finds the same row
 acknowledges it without incrementing the counter again.
-If a redelivery cannot read the cutoff of an already parked revocation, the intake hands it back.
 
 `dispatch_delivery_start_past_end_total` counts successful creations of a delivery durable that a
 takeover moved to the stream's first retained message. The labels are the durable's `name` and
