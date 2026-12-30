@@ -287,7 +287,7 @@ func (h *wakeHold) lost() {
 }
 
 func (cfg listenerDeliveryHandlerConfig) holdsWake(message deliveryMessage) bool {
-	return !cfg.lastTry(message) && cfg.undecided != nil && cfg.undecided.hold(message.storedSeq())
+	return false
 }
 
 func heldWakeDelay(delivered uint64) time.Duration {
