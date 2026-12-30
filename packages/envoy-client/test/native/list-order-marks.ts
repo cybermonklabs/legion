@@ -13,6 +13,7 @@ export class MarkJudge {
   readonly #ofAnswers = new Set<number>();
   readonly #ofQuestions = new Set<number>();
   #isPast = false;
+  #isMarkDue = false;
 
   constructor(host: ListHost, debts: Debts, fault: Fault) {
     this.#host = host;
@@ -26,10 +27,12 @@ export class MarkJudge {
     this.#ofAnswers.clear();
     this.#ofQuestions.clear();
     this.#isPast = false;
+    this.#isMarkDue = false;
   }
 
   hasNoList(): void {
     this.#isPast = false;
+    this.#isMarkDue = true;
   }
 
   /** The saves that hold back each list. */
@@ -43,6 +46,8 @@ export class MarkJudge {
       (this.#debts.question?.waiting !== undefined || this.#ofQuestions.size > 0)
     )
       this.#fault("rule 9: the mark ends while a list waits for the host and its save");
+    if (news.listAskIsOver && this.#debts.lost !== undefined)
+      this.#fault("rule 9: an end of the mark goes out after a newer no_list");
   }
 
   saved(id: number): void {
@@ -71,7 +76,8 @@ export class MarkJudge {
       const isWord = news.listWasAsked || news.listAskIsOver || news.followsGone;
       if (isAnswer && !isWord) this.#ofAnswers.add(id);
     }
-    if (own !== undefined && isRestored) this.#holding.set(own.id, "a restored topic");
+    const back = own ?? fresh.find(({ news }) => news.takenOn.length > 0);
+    if (back !== undefined && isRestored) this.#holding.set(back.id, "a restored topic");
     if (own !== undefined && isQuestion) this.#ofQuestions.add(own.id);
   }
 
@@ -79,8 +85,9 @@ export class MarkJudge {
     for (const { id, news } of fresh) {
       if (news.listWasAsked) {
         this.#holding.set(id, "the mark");
-        if (this.#debts.lost === undefined)
+        if (this.#debts.lost === undefined || !this.#isMarkDue)
           this.#fault("rule 9: the mark is written without no_list");
+        this.#isMarkDue = false;
       }
       if (news.followsGone) this.#holding.set(id, "the empty list");
       if (news.listAskIsOver && (!this.#isPast || this.hasGap || this.#debts.lost !== undefined))
@@ -135,12 +142,12 @@ export class MarkJudge {
         "rule 9: the host is asked before the save that ends the mark has its result") ||
       (question.waiting === undefined &&
         this.lacksMark(saves) &&
-        "rule 9: the host is asked before the mark is saved") ||
-      (this.#ofAnswers.size > 0 &&
-        "rule 7: the host is asked before it has saved the answers of earlier lists");
+        "rule 9: the host is asked before the mark is saved");
     if (tooEarly !== false) {
       if (isHostAsked) this.#fault(tooEarly);
-    } else if (!isHostAsked && this.#holding.size === 0 && !this.#isEndOut)
-      this.#fault("rule 7: the host is not asked for its list");
+      return;
+    }
+    const mayWait = this.#ofAnswers.size > 0 || this.#holding.size > 0 || this.#isEndOut;
+    if (!isHostAsked && !mayWait) this.#fault("rule 7: the host is not asked for its list");
   }
 }

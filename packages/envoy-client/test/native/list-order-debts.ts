@@ -4,11 +4,12 @@ import type { OpenCall, Owed, Place, Sent, Taking } from "./list-order-facts";
 import type { KnownMail } from "./list-order-service";
 import type { TopicJudge } from "./list-order-topics";
 
-const REPLACES = "replaces_wanted";
-
+/** The whole list that is owed. The topics in `unsaved` had a removal without a save since the list is fixed. */
 export interface LostList {
   readonly base: ListCall["base"];
   topics: readonly string[];
+  readonly unsaved: Set<string>;
+  isSent: boolean;
 }
 
 interface Question {
@@ -25,6 +26,8 @@ export class Debts {
   nullBase: Owed = "no";
   lost?: LostList;
   question?: Question;
+  tooLong: readonly Sent[] = [];
+  isStartLeft = false;
   #heardNumber?: {
     readonly log: string;
     readonly seq: bigint | null;
@@ -32,27 +35,55 @@ export class Debts {
     readonly at: number;
     readonly isSure: boolean;
   };
-  #doubtful = 0;
+  #out?: ListCall;
   #owedAt = 0;
-  #owedFor?: string;
+  #doubtful = 0;
+  #further: { readonly at: number; readonly log?: string } = { at: 0 };
+  #otherThan?: string;
+  #isForLogAlone = false;
+  #isWaiting = false;
+  #isRunning = false;
   #isStored = false;
   #beganNew = false;
 
   starts(isNew: boolean): void {
     this.start = "yes";
     this.rights = false;
-    this.query = "no";
-    this.#heardNumber = undefined;
+    this.#hasReached();
     this.nullBase = "no";
     this.lost = undefined;
     this.question = undefined;
+    this.tooLong = [];
+    this.isStartLeft = false;
+    this.#out = undefined;
+    this.#otherThan = undefined;
+    this.#isWaiting = false;
+    this.#isRunning = false;
     this.#isStored = false;
     this.#beganNew = isNew;
-    this.#owedFor = undefined;
+  }
+
+  /** The newest try of the call that is out. By rule 13 a heartbeat's other log can wait for its answer, not longer. */
+  sees(out: ListCall | undefined): void {
+    this.#out = out;
+    if (!this.#isWaiting || out?.start === false) return;
+    this.#isWaiting = false;
+    if (this.start === "may") this.start = "yes";
+  }
+
+  /** The call before the sign-in for another log can go once more on its own base. */
+  needsNullBase({ start }: ListCall): boolean {
+    return this.nullBase === "yes" && (start || !this.#isWaiting);
   }
 
   get isOfNew(): boolean {
     return this.#beganNew && !this.#isStored;
+  }
+
+  /** No sign-in is owed or out, and the library has left out one that it may send. */
+  get isSignedIn(): boolean {
+    if (this.rights || this.lost !== undefined || this.#out?.start) return false;
+    return this.start === "no" || (this.start === "may" && this.isStartLeft);
   }
 
   isSure({ at }: Sent): boolean {
@@ -63,43 +94,64 @@ export class Debts {
     return since <= this.#doubtful;
   }
 
+  /** Once the sign-in is out, what the call before it adds counts no more. */
+  isReplaced({ since, signInAt = 0 }: OpenCall): boolean {
+    return since < this.#owedAt && signInAt > this.#owedAt;
+  }
+
   /** The sign-in for another log or for `replaces_wanted` abandons each list that went out before it was owed. */
-  replaces(call: ListCall, { at }: Sent): boolean {
-    return call.start && at < this.#owedAt;
+  replaces(call: ListCall, { at, call: before }: Sent): boolean {
+    const isForOther = call.base === null && before.base !== null && at < this.#further.at;
+    return call.start && (at < this.#owedAt || isForOther);
+  }
+
+  /** A heartbeat wanted `replaces` after this start went out, and was heard after its answer. */
+  mayStartAgain(): void {
+    if (this.start === "no") this.start = "may";
   }
 
   hasNoList({ base, whole }: ListCall, topics: readonly string[]): void {
     this.#hasReached();
     this.start = "yes";
+    this.#isWaiting = false;
+    this.#isForLogAlone = false;
     if (whole && this.lost !== undefined) return;
-    this.lost = { base, topics: base === null ? [] : topics };
+    this.lost = { base, topics: base === null ? [] : topics, unsaved: new Set(), isSent: false };
     this.question = base === null ? {} : undefined;
+  }
+
+  isTooLong(sent: Sent): void {
+    this.tooLong = [...this.tooLong, sent];
   }
 
   #isNumberAsked(since: number): boolean {
     return this.#heardNumber !== undefined && since > this.#heardNumber.at;
   }
 
-  hearsList(list: SessionList, status: "stored" | "changed", since: number): void {
+  /** A call that was out before the number came settles it where its list reaches it. Else one more list may go. */
+  hearsList(list: SessionList, since: number): void {
     const heard = this.#heardNumber;
     const isReached =
       heard !== undefined &&
       heard.log === list.log_id &&
       heard.seq !== null &&
       (heard.seq < heard.base ? list.list_seq === heard.seq : list.list_seq >= heard.seq);
-    if (heard === undefined || isReached || this.#isNumberAsked(since)) this.#hasReached();
-    else if (status === "changed" || heard.seq === null) {
+    const isSettled = isReached || heard?.seq === null || this.#isNumberAsked(since);
+    if (heard === undefined || isSettled) this.#hasReached();
+    else {
       this.query = "may";
-      if (heard.log !== list.log_id) this.#heardNumber = undefined;
-      else if (heard.seq === null) this.#heardNumber = { ...heard, isSure: false };
+      this.#heardNumber = { ...heard, isSure: false };
     }
   }
 
-  isStored(sent: Sent): void {
-    if (sent.call.start) this.start = this.isSure(sent) ? "no" : "may";
+  /** After the `stored` of a start that is out no further one goes for the log alone, if it stands under that log. */
+  isStored({ call, at }: Sent, log: string): void {
+    const { at: askedAt, log: other } = this.#further;
+    const isUnderOther = other === log && this.#isForLogAlone;
+    if (call.start) this.start = at > askedAt || isUnderOther ? "no" : "may";
+    else if (isUnderOther) this.start = "no";
     this.rights = false;
     this.#isStored = true;
-    this.#owedFor = undefined;
   }
 
   #hasReached(): void {
@@ -109,55 +161,86 @@ export class Debts {
 
   takesIn({ log, seq }: Place): void {
     if (this.#heardNumber?.log === log && this.#heardNumber.seq === seq) this.#hasReached();
-    if (this.#owedFor !== REPLACES) this.#owedFor = undefined;
+    this.#isRunning = true;
     this.lost = undefined;
-    this.nullBase = "no";
+    if (this.start === "no" || log !== this.#otherThan) this.#otherThan = undefined;
+    this.nullBase = this.#otherThan === undefined ? "no" : "may";
   }
 
-  beats(mail: KnownMail, known: Place | undefined, call: OpenCall | undefined, now: number): void {
-    if (this.lost !== undefined) return;
-    const isOther = known !== undefined && mail.log_id !== known.log;
-    if (isOther) this.#isInOtherLog(mail.log_id, now);
-    if (mail.replaces_wanted && !this.#isReplacing(call)) this.#owesStart(REPLACES, now);
-    if (isOther || known === undefined || mail.list_seq === known.seq) return;
+  /** While the host is asked, the log and the number count for nothing. No start is asked for by a heartbeat that went
+   * out before the start that is out. */
+  beats(
+    mail: KnownMail,
+    known: Place | undefined,
+    call: OpenCall | undefined,
+    now: number,
+    sentAt: number
+  ): void {
+    const asksStart = sentAt > (call?.signInAt ?? 0);
+    if (mail.replaces_wanted && asksStart) this.#owesStart(now);
+    if (this.question !== undefined || known === undefined) return;
+    if (mail.log_id !== known.log) {
+      const isOwed = this.start === "yes";
+      if (!this.#isInOtherLog(known.log, mail.log_id, now)) return;
+      if (isOwed || this.#out?.start !== false) return;
+      this.#isWaiting = true;
+      this.start = "may";
+      return;
+    }
+    if (this.lost !== undefined || mail.list_seq === known.seq) return;
     const isAsked = this.#isNumberAsked(call?.since ?? 0);
     if (isAsked && this.#heardNumber?.isSure) return;
-    const isSure = this.question === undefined && !isAsked;
-    this.query = isSure ? "yes" : "may";
-    this.#heardNumber = { log: mail.log_id, seq: mail.list_seq, base: known.seq, at: now, isSure };
+    this.query = isAsked ? "may" : "yes";
+    this.#heardNumber = {
+      log: mail.log_id,
+      seq: mail.list_seq,
+      base: known.seq,
+      at: now,
+      isSure: !isAsked,
+    };
   }
 
-  #isReplacing(call: OpenCall | undefined): boolean {
-    return this.#owedFor === REPLACES && (call?.signInAt ?? 0) > this.#doubtful;
-  }
-
+  /** Whether a live copy of this log begins a sign-in. It does so too while the host is asked. */
   hearsOtherLog(log: string, known: Place | undefined, now: number): boolean {
-    if (
-      known === undefined ||
-      known.log === log ||
-      this.lost !== undefined ||
-      this.start === "yes" ||
-      this.rights
-    )
+    if (known === undefined || known.log === log) return false;
+    if (this.#isWaiting) {
+      this.#owesStart(now, log);
+      return true;
+    }
+    return this.#isInOtherLog(known.log, log, now) || this.question?.waiting !== undefined;
+  }
+
+  /** While the base is null, and before the first list of a program is taken in, no log is another one. */
+  #isInOtherLog(base: string, log: string, now: number): boolean {
+    if (this.nullBase === "yes" || this.lost?.base === null || this.#out?.base === null)
       return false;
-    this.#isInOtherLog(log, now);
+    if (!this.#isRunning) {
+      if (this.question !== undefined) {
+        this.nullBase = "may";
+        this.#otherThan = base;
+      }
+      return false;
+    }
+    this.nullBase = this.#out?.start ? "may" : "yes";
+    this.#otherThan = base;
+    this.#owesStart(now, log);
     return true;
   }
 
-  #isInOtherLog(log: string, now: number): void {
-    const isSure = this.start !== "yes" && this.question === undefined;
-    if (this.nullBase !== "yes") this.nullBase = isSure ? "yes" : "may";
-    this.#owesStart(log, now);
-  }
-
-  #owesStart(why: string, now: number): void {
-    if (this.start === "yes" && this.#owedFor === why) return;
-    this.#owedFor = why;
-    if (this.start !== "yes") {
-      this.start = this.question === undefined ? "yes" : "may";
-      if (this.start === "yes") this.#owedAt = now;
+  /** A start that is not out yet is the one that is asked for. After one that is out a further one may go. */
+  #owesStart(now: number, log?: string): void {
+    const isOut = this.#out?.start === true;
+    if (this.start === "yes" && !isOut) {
+      if (log === undefined) this.#isForLogAlone = false;
+      return;
     }
-    this.#doubtful = now;
+    this.#isWaiting = false;
+    this.#isForLogAlone = log !== undefined;
+    this.#further = { at: now, ...(log === undefined ? {} : { log }) };
+    if (this.lost !== undefined) return;
+    if (!isOut) this.#owedAt = now;
+    if (!isOut || log !== undefined) this.#doubtful = now;
+    this.start = "yes";
   }
 
   owed({ wishes, removals }: TopicJudge): string | undefined {
@@ -168,11 +251,5 @@ export class Debts {
     if (removals.isWordOwed) return 'rule 10: the word "saved" does not go';
     if (this.query === "yes") return "rule 13: another number in a heartbeat starts no list";
     return undefined;
-  }
-
-  dropsDoubtful(): void {
-    if (this.start === "may") this.start = "no";
-    if (this.query === "may") this.query = "no";
-    if (this.nullBase === "may") this.nullBase = "no";
   }
 }
