@@ -57,7 +57,8 @@ fn a_link_is_asked_for_as_a_link() {
     assert_eq!(got, Some(Got::Found("link to.txt".to_owned())));
 }
 
-/// By `stat` and by `lstat`. A look at a file asks for no link on the way to it: the content stands for that.
+/// By `stat` and by `lstat`. Each link on the way is a question, also on the way to a file or to nothing: another file can be there once
+/// it leads elsewhere, and the unit can have been the one that made it.
 #[test]
 fn a_look_at_a_directory_says_which_one_it_is() {
     let scratch = Scratch::new("which");
@@ -85,7 +86,8 @@ fn a_look_at_a_directory_says_which_one_it_is() {
     for command in ["test -d deep/now/in", "stat deep/now/in > /dev/null", "test -d \"$PWD/deep/now/in\""] {
         assert_eq!(links(command), BTreeMap::from(way.clone()), "{command}");
     }
-    assert_eq!(links("test -f deep/now/in/f"), BTreeMap::new());
+    // A file has a question for its content, and so none for the directories on its way.
+    assert_eq!(links("test -f deep/now/in/f"), BTreeMap::from([is("deep/now", "link one")]));
 }
 
 /// `/proc/self` leads to a number, and that is another one in each process. So where a link of `/proc` leads is no question: it would
@@ -221,8 +223,8 @@ fn a_fact_of_the_machine_is_a_question() {
     assert_eq!(asked(&facts, &Ask::Host("identity".to_owned())), Some(answer::host("identity")));
 }
 
-/// A process starts with the client's priority, so a renice between two runs changes what it would find. Only a process that
-/// asks for its own has it as a question; one that asks for another's has a gap.
+/// A process starts with the client's priority, so a renice between two runs changes what it would find. Only work that asks for its
+/// own, or for that of a process of its own, has it as a question; work that asks for a stranger's has a gap.
 #[test]
 fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
     let scratch = Scratch::new("priority");
@@ -240,7 +242,11 @@ fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
         assert!(ended == 0 && !seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{line}: {:?}", seen.gaps);
         assert_eq!(asked(&all(&seen), &nice), asks.then(|| answer::host("nice")), "{line}");
     }
+    // A process that it started has the priority of who started it, so the client's stands for that too.
     let (_, seen) = run(&scratch.at, &settings, "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!");
+    assert!(!seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{:?}", seen.gaps);
+    assert_eq!(asked(&all(&seen), &nice), Some(answer::host("nice")));
+    let (_, seen) = run(&scratch.at, &settings, &format!("{odd} probe getpriority {}", std::process::id()));
     let is_gap = |gap: &String| gap.starts_with("process: it asks for the priority of another process");
     assert!(seen.gaps.iter().any(is_gap), "{:?}", seen.gaps);
     let limits = answer::host("limits");

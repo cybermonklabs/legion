@@ -1264,6 +1264,18 @@ mod tests {
         assert!(!spans.are_among(by(&spans), &these));
     }
 
+    /// Whoever had not ended at the first look ran beside that look, whatever comes after it.
+    #[test]
+    fn a_place_of_ones_own_counts_from_the_first_look() {
+        let mut spans = Spans::new(None, true, "process".to_owned());
+        let place = Arc::new(Place { name: b"/at".to_vec(), by: Vec::new() });
+        for now in [3, 7] {
+            spans.now.store(now, Relaxed);
+            spans.note_own(SHARED, place.clone(), FILE);
+        }
+        assert_eq!(spans.targets[SHARED].own_places.values().collect::<Vec<_>>(), [&3]);
+    }
+
     /// The next thread with its number is another one, and what that does counts.
     #[test]
     fn a_thread_that_has_ended_is_nobody_and_not_for_good() {

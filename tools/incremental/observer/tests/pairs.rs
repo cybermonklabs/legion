@@ -522,10 +522,28 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     assert!(saw > 0, "the write never came after the link was gone, so this shows nothing");
     // Who may do what binds nobody who is root.
     if unsafe { libc::geteuid() } != 0 {
-        let of_rights = "a chmod 400 r/d1/f; b chmod 644 r/l/f; a may r/d1/f";
-        wrong.extend(kept_wrongly(&mut cases, std::iter::once(of_rights.to_owned())));
+        let of_rights = [
+            "a chmod 400 r/d1/f; b chmod 644 r/l/f; a may r/d1/f",
+            // The kernel refuses to take the link away, for the rights of its directory, and it still leads there.
+            "a symlink ../z r/d1/s/z; a chmod 555 r/d1/s; a remove r/d1/s/z; b new r/d1/z; a stat r/d1/s/z; b remove r/d1/z; \
+             a chmod 755 r/d1/s; a remove r/d1/s/z",
+        ];
+        wrong.extend(kept_wrongly(&mut cases, of_rights.into_iter().map(str::to_owned)));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Its record holds two answers about one right, so it would run again anyway. It says beside whom it ran too, so that it runs
+/// without that one then.
+#[test]
+fn a_unit_says_who_changed_only_rights_beside_it() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // rights bind nobody who is root
+    }
+    let orders = "a may r/d2; b chmod 555 r/d2; a new r/d2/p; b chmod 755 r/d2; a remove r/d2/p";
+    let [a, _] = Cases::new("pairs-rights").case(&lines(orders), true);
+    assert!(a.saw.iter().any(|(order, said)| order == "new r/d2/p" && said == "error 13"), "{:?}", a.saw);
+    assert!(a.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", a.gaps);
 }
 
 /// Each of them makes sure that a directory is there, and it was there before. So nobody raced. That the process which made it
