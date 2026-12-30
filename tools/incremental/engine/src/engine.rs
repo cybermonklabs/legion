@@ -13,7 +13,7 @@ use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
-use crate::reads::{Places, Reads, ReadsFrom};
+use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
@@ -463,16 +463,11 @@ pub struct Ready {
     stamps: Stamps,
 }
 
-/// Gives, for a question of a unit, those on which its answer rests, through other answers and through the layers that the
+/// Gives, for a question of an asker, those on which its answer rests, through other answers and through the layers that the
 /// store kept. Where it rests on nothing, which is so for every question of a project whose plug-in gives no such answer, the
 /// walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
-fn rests_on<'e>(
-    store: &'e Store,
-    today: &'e Today,
-    held: &'e HashMap<String, Held>,
-) -> impl Fn(&str, QuestionNo) -> Vec<QuestionNo> + 'e {
-    move |unit, question| {
-        let asker = held.get(unit).and_then(|held| held.asker);
+fn rests_for<'e>(store: &'e Store, today: &'e Today) -> impl Fn(Option<AskerNo>, QuestionNo) -> Vec<QuestionNo> + 'e {
+    move |asker, question| {
         let rests = std::cell::RefCell::new(Vec::new());
         today.rests_on_or_layered(&store.facts, asker, question, |one| {
             if one != question {
@@ -482,6 +477,21 @@ fn rests_on<'e>(
         });
         rests.into_inner()
     }
+}
+
+/// Which asker asks for a unit, where that is known.
+fn asker_of(held: &HashMap<String, Held>) -> impl Fn(&str) -> Option<AskerNo> {
+    move |unit| held.get(unit).and_then(|held| held.asker)
+}
+
+/// [`rests_for`] for the asker of this unit.
+fn rests_on<'e>(
+    store: &'e Store,
+    today: &'e Today,
+    held: &'e HashMap<String, Held>,
+) -> impl Fn(&str, QuestionNo) -> Vec<QuestionNo> + 'e {
+    let (asker_of, rests_for) = (asker_of(held), rests_for(store, today));
+    move |unit, question| rests_for(asker_of(unit), question)
 }
 
 impl Ready {
@@ -1548,8 +1558,8 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        let rests_on = rests_on(&self.store, &self.today, &self.held);
-        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, rests_on))
+        let rests = Rests { asker_of: asker_of(&self.held), on: rests_for(&self.store, &self.today) };
+        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, &rests))
     }
 
     /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
@@ -1564,8 +1574,8 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         let all_of_these = self.reads(did, names())?;
-        let rests_on = rests_on(&self.store, &self.today, &self.held);
-        let by_answers = self.reads.of_answers(&self.store, &self.world, units, rests_on);
+        let rests = Rests { asker_of: asker_of(&self.held), on: rests_for(&self.store, &self.today) };
+        let by_answers = self.reads.of_answers(&self.store, &self.world, units, &rests);
         // Whether the plug-in says that one writes there, or it only turned out so, orders the two the same.
         let all_of_these = all_of_these.into_iter().map(|(unit, makers)| (unit, makers.into_keys().collect()));
         Ok(Some(all_of_these.chain(by_answers).collect()))
@@ -1586,9 +1596,9 @@ impl<'a> Engine<'a> {
         self.world.dirs_followed()
     }
 
-    /// How many questions about paths were compared with the outputs of the project ([`Reads::compared`]).
+    /// How many questions about paths were compared with the outputs of the project ([`Reads::count_compared`]).
     pub fn compared(&self) -> usize {
-        self.reads.compared()
+        self.reads.count_compared()
     }
 
     /// Those of these units, each of which ran in this run while others were still to end, whose record has an answer of the
