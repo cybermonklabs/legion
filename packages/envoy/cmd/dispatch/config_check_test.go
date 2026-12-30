@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -798,6 +801,11 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	rum := func(overrides map[string]string) map[string]string {
 		return withOverrides(rumFixtureSettings(), overrides)
 	}
+	devSignIn := func(overrides map[string]string) map[string]string {
+		return withOverrides(map[string]string{
+			"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_SERVER_URL": devSignInOrigin,
+		}, overrides)
+	}
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	for _, row := range []struct {
@@ -900,6 +908,16 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			"DISPATCH_SIGNIN_ISSUER": "https://issuer.example", "DISPATCH_SIGNIN_CLIENT_ID": "client", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret",
 			"DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "example.com",
 		}, []string{"DISPATCH_SIGNIN_DOMAIN: conflict", "DISPATCH_SIGNIN_GROUP: conflict"}},
+		{"dev sign-in on a loopback address beside a port of no form", devSignIn(map[string]string{"DISPATCH_PORT": "http"}),
+			[]string{"DISPATCH_PORT: invalid"}},
+		{"dev sign-in on an address that is no loopback one", devSignIn(map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0", "DISPATCH_PORT": "8080"}),
+			[]string{"DISPATCH_LISTEN_HOST: invalid"}},
+		{"dev sign-in under IAP identity", devSignIn(map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience}),
+			[]string{"DISPATCH_IDENTITY: conflict", "DISPATCH_SIGNIN_DOMAIN: required"}},
+		{"dev sign-in beside an IAP audience", devSignIn(map[string]string{"DISPATCH_IAP_AUDIENCE": testIAPAudience}),
+			[]string{"DISPATCH_IAP_AUDIENCE: conflict"}},
+		{"dev sign-in beside a sign-in client alone", devSignIn(map[string]string{"DISPATCH_SIGNIN_CLIENT_ID": "client"}),
+			[]string{"DISPATCH_SIGNIN_CLIENT_SECRET: required", "DISPATCH_SIGNIN_DOMAIN: required", "DISPATCH_SIGNIN_GROUP: required", "DISPATCH_SIGNIN_ISSUER: required"}},
 		{"a dev sign-in flag of no form beside a loopback RUM intake origin",
 			rum(map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
 			[]string{"DISPATCH_DEV_SIGNIN: invalid"}},
@@ -1117,17 +1135,25 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
-	dataDir := filepath.Join(home, ".local", "share", "dispatch")
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dataDir, "app.json"), []byte(`{"clientId":"Iv1.file","pem":"not a key"}`), 0o600); err != nil {
-		t.Fatal(err)
+	_, pem := githubtest.Key(t)
+	fileOf := func(key string) map[string]string {
+		t.Helper()
+		home := t.TempDir()
+		dataDir := filepath.Join(home, ".local", "share", "dispatch")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		content, err := json.Marshal(map[string]string{"clientId": "Iv1.file", "pem": key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "app.json"), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"HOME": home}
 	}
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	_, pem := githubtest.Key(t)
 	app := map[string]string{clientID: "Iv1.primary", key: pem}
 	broker := map[string]string{
 		"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128", "DISPATCH_BROKER_CA_FILE": ca,
@@ -1149,20 +1175,17 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 	}
 	noApp := []string{clientID + ": required", key + ": required"}
 	noBroker := []string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_PROXY_URL: required", "DISPATCH_BROKER_URL: required"}
-	for _, row := range []struct {
+	type row struct {
 		name string
 		set  map[string]string
 		want []string
-	}{
-		{"a merge bot that writes, with the App key and the broker", stagingWith(app, broker), nil},
-		{"a merge bot that writes, with no App", stagingWith(broker), noApp},
+	}
+	rows := []row{
 		{"a merge bot that writes, with an App and no key", stagingWith(broker, map[string]string{clientID: "Iv1.primary"}), []string{key + ": required"}},
-		{"a merge bot that writes, with no broker", stagingWith(app), noBroker},
 		{"a merge bot that writes, with neither", stagingWith(), slices.Concat(noApp, noBroker)},
 		{"a merge bot that writes, with a key of no form and no broker", stagingWith(app, map[string]string{key: "not a key"}), slices.Concat([]string{key + ": invalid"}, noBroker)},
 		{"a merge bot of an unknown mode, with neither", stagingWith(map[string]string{modes: repo + "=act"}), []string{modes + ": invalid"}},
 		{"a merge bot that writes, with no broker beside an unknown role", stagingWith(app, map[string]string{processRoles: "web"}), slices.Concat(noBroker, []string{processRoles + ": invalid"})},
-		{"a merge bot that writes, with no broker in the api role", stagingWith(app, map[string]string{processRoles: "api"}), noBroker},
 		{"a merge bot that writes, with no broker in the rooms role", stagingWith(app, map[string]string{processRoles: "rooms"}), noBroker},
 		{"a merge bot that prints, with neither", stagingWith(printing), nil},
 		{"a CI gate with no broker", stagingWith(app, printing, map[string]string{gate: repo}), noBroker},
@@ -1170,13 +1193,26 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 		{"a CI gate with no broker in the rooms role", stagingWith(app, printing, map[string]string{gate: repo, processRoles: "rooms"}), noBroker},
 		{"a CI gate with neither, whose window is off", stagingWith(printing, map[string]string{gate: repo}), nil},
 		{"a CI gate with the broker and no App, whose window is off", stagingWith(printing, broker, map[string]string{gate: repo}), nil},
-		{"an app.json with a key of no form", map[string]string{"HOME": home}, []string{clientID + ": invalid"}},
+		{"an app.json with a key of no form", fileOf("not a key"), []string{clientID + ": invalid"}},
 		{"a broker of access tokens with no server URL", accessTokens, []string{server + ": required"}},
 		{"a broker of access tokens with an envoy.json server URL that has a path",
 			together(accessTokens, map[string]string{"XDG_CONFIG_HOME": userEnvoyJSON(t, `{"dispatch":{"serverUrl":"https://dispatch.example/path"}}`)}),
 			[]string{server + ": invalid"}},
 		{"a broker of access tokens with a server URL", together(accessTokens, map[string]string{server: "https://dispatch.example"}), nil},
-	} {
+	}
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand, mergebot.Drain("rollback-1")} {
+		for _, roles := range []string{"", "api"} {
+			writing := map[string]string{modes: repo + "=" + mode, processRoles: roles}
+			name := fmt.Sprintf("a merge bot in %s mode in the roles %q, ", mode, roles)
+			rows = append(rows,
+				row{name + "with the App key and the broker", stagingWith(writing, app, broker), nil},
+				row{name + "with the App key in app.json and the broker", stagingWith(writing, fileOf(pem), broker), nil},
+				row{name + "with no App", stagingWith(writing, broker), noApp},
+				row{name + "with no broker", stagingWith(writing, app), noBroker},
+			)
+		}
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
 			maps.Copy(env, row.set)
@@ -1185,6 +1221,8 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 				return
 			}
 			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
+			env["DISPATCH_FOO"] = "secretvalue"
+			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(slices.Clone(row.want), "DISPATCH_FOO: unknown"))), "\n")+"\n")
 		})
 	}
 	if n := calls.Load(); n != 0 {
