@@ -21,6 +21,11 @@ export function named(before: Pace, ms: number, now: number, random: () => numbe
   return { wait: pause(ms, now, random, before.wait) };
 }
 
+export function longer(running: Pace, other: Pace): Pace {
+  const { until = -Infinity } = running.wait ?? {};
+  return until > (other.wait?.until ?? -Infinity) ? running : other;
+}
+
 export function blocked(before: Pace, now: number): Pace {
   return { ...before, blockedAt: before.blockedAt ?? now };
 }

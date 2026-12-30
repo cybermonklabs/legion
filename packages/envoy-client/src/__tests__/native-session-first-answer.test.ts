@@ -88,6 +88,34 @@ for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
   });
 }
 
+for (const verb of ["list", "mail"] as const)
+  test.each([
+    { named: 1_000, next: 15_000, what: "leaves the pause of the newer try as it is" },
+    { named: 60_000, next: 65_000, what: "holds back the try after the newer one" },
+  ])(
+    `rule 11: a wait of $named ms that an older try of the same ${verb} hears $what`,
+    ({ named, next }) => {
+      const rig = idle();
+      saveAll(rig);
+      rig
+        .event(
+          verb === "list"
+            ? { kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }
+            : { kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }
+        )
+        .run();
+      const { call } = rig.last(verb);
+      rig.advance(5_000);
+      const refusal = { code: "unavailable", retry_after_ms: named } as const;
+      rig.event({ kind: "answer", call, answer: { request_id: "older", refusal } }).run();
+      const tries = rig.calls(verb).length;
+      rig.advance(next - 1);
+      expect(rig.calls(verb)).toHaveLength(tries);
+      rig.advance(next);
+      expect(rig.calls(verb)).toHaveLength(tries + 1);
+    }
+  );
+
 test("a definite size refusal retires all tries without settling a later wish", () => {
   const rig = idle();
   saveAll(rig);

@@ -20,7 +20,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { answered, blocked, isClosed, named, type Pace } from "./session-waits";
+import { answered, blocked, isClosed, longer, named, type Pace } from "./session-waits";
 
 function paceOf(turn: Turn, attempt: Attempt): Pace {
   return attempt.kind === "refuse"
@@ -56,21 +56,19 @@ export function malformed(turn: Turn, call: number): void {
   if (attempt !== undefined) defer(turn, attempt, paceOf(turn, attempt));
 }
 
+/** A try has ended without an answer. Where a newer one is out, its pause goes on, unless this pace waits longer. */
 function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
   update(turn, { attempts: turn.state.attempts.filter(({ call }) => call !== attempt.call) });
-  if (attempt.kind === "list") paceTo(turn, attempt, pace);
-  if (
-    turn.state.attempts.some(
-      (entry) =>
-        entry.kind === attempt.kind &&
-        entry.call > attempt.call &&
-        (entry.kind !== "refuse" ||
-          (attempt.kind === "refuse" && entry.messageId === attempt.messageId))
-    )
-  )
-    return;
-  if (attempt.kind !== "list") paceTo(turn, attempt, pace);
-  if (attempt.kind === "list") update(turn, { follows: retryList(turn.state.follows) });
+  const isRepeated = turn.state.attempts.some(
+    (entry) =>
+      entry.kind === attempt.kind &&
+      entry.call > attempt.call &&
+      (entry.kind !== "refuse" ||
+        (attempt.kind === "refuse" && entry.messageId === attempt.messageId))
+  );
+  paceTo(turn, attempt, isRepeated ? longer(paceOf(turn, attempt), pace) : pace);
+  if (attempt.kind === "list" && !isRepeated)
+    update(turn, { follows: retryList(turn.state.follows) });
 }
 
 function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
