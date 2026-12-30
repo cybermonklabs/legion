@@ -194,13 +194,17 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if *info.Total == 0 {
 		return storedEnd{leader: info.leader()}, nil
 	}
-	type sequenceAndTime struct {
+	type newestMessage struct {
+		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
 		Time     time.Time `json:"time"`
 	}
-	last, err := requestStoredMessage[sequenceAndTime](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true}, leaderReadTry)
+	last, err := requestStoredMessage[newestMessage](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true}, leaderReadTry)
 	if err != nil {
 		return storedEnd{}, err
+	}
+	if !SubjectContains(subject, last.Subject) {
+		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s names subject %q, outside %s", Stream, last.Subject, subject)
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
@@ -235,6 +239,10 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, S
 }
 
 type leaderStreamInfo struct {
+	Type   string `json:"type"`
+	Config *struct {
+		Name string `json:"name"`
+	} `json:"config"`
 	Total *int `json:"total"`
 	State struct {
 		LastSeq  uint64            `json:"last_seq"`
@@ -278,6 +286,9 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if info.Error != nil {
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
+	}
+	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
@@ -971,11 +982,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		if c != nil {
-			if begins := c.replyWaitBegins.Load(); begins != nil {
-				(*begins)()
-			}
-		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
@@ -1001,11 +1007,21 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
 	if wait == 0 {
+		if c != nil {
+			if begins := c.replyWaitBegins.Load(); begins != nil {
+				(*begins)()
+			}
+		}
 		reply, err = replies.NextMsgWithContext(ctx)
 		return reply, false, err
 	}
 	try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 	defer cancel()
+	if c != nil {
+		if begins := c.replyWaitBegins.Load(); begins != nil {
+			(*begins)()
+		}
+	}
 	reply, err = replies.NextMsgWithContext(try)
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }
