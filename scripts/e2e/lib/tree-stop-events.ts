@@ -1,13 +1,8 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import {
-  connect,
-  headers,
-  type JetStreamManager,
-  type JsMsg,
-  type NatsConnection,
-  NatsError,
-} from "nats";
+import { type JetStreamManager, type JsMsg, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 
 const stream = "ENVOY_NOTIFICATIONS";
 
@@ -62,14 +57,14 @@ function issueEvent(message: JsMsg, issue: string): IssueEvent | undefined {
 }
 
 async function events(nc: NatsConnection, project: string, issue: string): Promise<IssueEvent[]> {
-  const js = nc.jetstream();
+  const js = jetstream(nc);
   const found: IssueEvent[] = [];
   let unread = 0;
   for (const filter of [
     `notifications.dispatch.issue.${issue}.>`,
     `notifications.dispatch.issue.${project}.${issue}.>`,
   ]) {
-    const consumer = await js.consumers.get(stream, { filterSubjects: filter });
+    const consumer = await js.consumers.get(stream, { filter_subjects: filter });
     const batch = await consumer.fetch({ max_messages: 1_000, expires: 3_000 });
     let pending = 0;
     for await (const message of batch) {
@@ -110,20 +105,13 @@ function envelopeID(data: Uint8Array): string {
 }
 
 async function storedAnswer(jsm: JetStreamManager, seq: number): Promise<string> {
-  try {
-    await jsm.streams.getMessage(stream, { seq });
-  } catch (error) {
-    const code = error instanceof NatsError ? error.api_error?.err_code : undefined;
-    const said = error instanceof Error ? error.message : String(error);
-    if (code === 10_037 || /no message/i.test(said)) return said;
-    throw error;
-  }
-  return "";
+  return (await jsm.streams.getMessage(stream, { seq })) === null ? "no message found" : "";
 }
 
 async function withhold(nc: NatsConnection, seq: number): Promise<HeldMessage> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const stored = await jsm.streams.getMessage(stream, { seq });
+  if (stored === null) throw new Error(`${stream} holds no message ${seq}`);
   const eventID = envelopeID(stored.data);
   if (eventID === "")
     throw new Error(
@@ -198,13 +186,14 @@ function heldOf(path: string): HeldMessage {
 }
 
 async function deliver(nc: NatsConnection, held: HeldMessage) {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const copied = headers();
   for (const [key, value] of held.header) copied.append(key, value);
   const msgID = `${held.original_msg_id || `seq-${held.from_seq}`}.late.${Date.now()}`;
   const data = Uint8Array.from(Buffer.from(held.data, "base64"));
-  const ack = await nc.jetstream().publish(held.subject, data, { msgID, headers: copied });
+  const ack = await jetstream(nc).publish(held.subject, data, { msgID, headers: copied });
   const back = await jsm.streams.getMessage(stream, { seq: ack.seq });
+  if (back === null) throw new Error(`${stream} holds no message ${ack.seq}, which it just stored`);
   return {
     from_seq: held.from_seq,
     subject: held.subject,
@@ -231,7 +220,7 @@ type DispatchConsumer = {
 };
 
 async function consumers(nc: NatsConnection, project: string): Promise<DispatchConsumer[]> {
-  const jsm = await nc.jetstreamManager();
+  const jsm = await jetstreamManager(nc);
   const logical = `legion-go-${project}-dispatch`;
   const found: DispatchConsumer[] = [];
   for await (const info of jsm.consumers.list(stream)) {
