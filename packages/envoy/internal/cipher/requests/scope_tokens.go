@@ -386,9 +386,6 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	}
 	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
 		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
-		if fenced(ctx, err) {
-			return alive, err
-		}
 		result := "ended"
 		switch {
 		case err != nil:
