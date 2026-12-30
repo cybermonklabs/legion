@@ -141,7 +141,7 @@ export function WaitingPanel({
   const searchBox = failure === undefined ? search : undefined;
   const look =
     failure !== undefined
-      ? "rounded-xl"
+      ? "rounded-lg"
       : `rounded-lg border text-sm ${searchBox === undefined ? "p-3" : "p-1"}`;
   return createPortal(
     <div
