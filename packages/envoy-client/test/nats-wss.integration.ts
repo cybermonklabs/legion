@@ -422,12 +422,11 @@ describe("session NATS transports against nats-server", () => {
   }, 15_000);
 
   test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
-    useRowGuard(HANDSHAKE_GUARD_MS);
     const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
     const connections = await closedConnections(tlsMonitor, 2);
     expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
-  }, 15_000);
+  });
 
   test("a Pi session registers over WSS and TCP", async () => {
     await probeHost("pi", wssUrl);
