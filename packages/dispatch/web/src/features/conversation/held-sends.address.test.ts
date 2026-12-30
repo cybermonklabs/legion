@@ -328,9 +328,10 @@ test("a stopped reply carried into another composer goes on there under a new ke
       held.carryInto(threadKey, dockedKey, { owner: sent.owner, replyTo: null });
       expect(held.get(threadKey)).toBeUndefined();
       const carried = held.get(dockedKey);
-      expect(carried?.request.replyTo).toBeNull();
-      expect(carried?.request.sendKey).not.toBe(sent.sendKey);
-      expect(carried?.status === "refused" && carried.refusal.message).toBe(STOPPED_AS_REPLY);
+      if (carried === undefined) throw new Error("The moved reply must be available to Retry.");
+      expect(carried.request.replyTo).toBeNull();
+      expect(carried.request.sendKey).not.toBe(sent.sendKey);
+      expect(carried.status === "refused" && carried.refusal.message).toBe(STOPPED_AS_REPLY);
       const original = writes.rows()[0];
       expect(original).toMatchObject({ key: sent.sendKey, sent: true });
       expect(writes.requestOf(original?.id ?? 0)).toMatchObject({
@@ -347,7 +348,7 @@ test("a stopped reply carried into another composer goes on there under a new ke
       const [retryPath, retry] = fetch.mock.calls[1] ?? [];
       expect(retryPath).toBe(path);
       expect(retry?.method).toBe("POST");
-      expect(new Headers(retry?.headers).get("Idempotency-Key")).toBe(carried?.request.sendKey);
+      expect(new Headers(retry?.headers).get("Idempotency-Key")).toBe(carried.request.sendKey);
       expect(retry?.body).toBe('{"body":"Held"}');
       expect(held.get(dockedKey)).toBeUndefined();
     } finally {
