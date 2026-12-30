@@ -61,6 +61,7 @@ type Ledger struct {
 	owedAuthors  map[string]map[string]model.Actor
 	owedRows     map[string]queuedOwedRow
 	askAuthors   map[string]map[string]model.Actor
+	closing      []preparedClose
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
 	// kept for one release: stored-ask-state
@@ -631,6 +632,10 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
+	for index := range l.closing {
+		prepared := &l.closing[index]
+		captures = append(captures, roomCapture{room: prepared.settlement.room, capture: authorCapture{state: prepared.settlement.state}, close: prepared})
+	}
 	defer func() {
 		resolveInFlightRuns(l.inFlight, false)
 		l.inFlight = nil
@@ -663,6 +668,9 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
+	for _, prepared := range l.closing {
+		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
+	}
 	return nil
 }
 
@@ -716,6 +724,7 @@ type roomCapture struct {
 	capture authorCapture
 	flush   *RoomFlush
 	shadow  *roomShadow
+	close   *preparedClose
 }
 
 func flushCapture(flush *RoomFlush) roomCapture {
@@ -749,6 +758,9 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 			}
 			if written.shadow != nil {
 				s.installShadowLocked(written.room, written.capture.state, written.shadow)
+			}
+			if written.close != nil {
+				written.close.consumeLocked()
 			}
 		}
 	}
@@ -793,6 +805,7 @@ func (l *Ledger) release() {
 	l.askAuthors = nil
 	l.anchors = nil
 	l.reviews = nil
+	l.closing = nil
 	l.seeds = nil
 	l.rooms = nil
 	l.lockedRooms = nil

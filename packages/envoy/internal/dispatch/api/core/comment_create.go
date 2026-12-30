@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -897,35 +898,64 @@ type IssueComment struct {
 	Words  func(before model.Issue) string `json:"-" dispatch:"private"`
 }
 
+type PreparedIssueComment struct {
+	comment model.Comment
+	reads   commentReads
+	index   writequeue.Step
+	changes model.ReferenceChanges
+}
+
 func (s *Server) QueueIssueComment(
 	ctx context.Context, tx pgx.Tx, queue WriteQueue, owner Owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = lineending.ToLF(body)
-	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, Deref(owner.IssueKey), Deref(owner.ArtifactID))
-	}
-	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
+	prepared, err := s.PrepareIssueComment(queue.ReadContext(ctx), tx, owner, author, body)
+	if err != nil {
 		return nil, "", err
 	}
-	id := CommentRowID()
+	return s.QueuePreparedIssueComment(ctx, tx, queue, prepared)
+}
+
+func (s *Server) PrepareIssueComment(
+	ctx context.Context, tx pgx.Tx, owner Owner, author model.Actor, body string,
+) (*PreparedIssueComment, error) {
+	body = lineending.ToLF(body)
+	if strings.TrimSpace(body) == "" {
+		return nil, fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, Deref(owner.IssueKey), Deref(owner.ArtifactID))
+	}
+	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
+		return nil, err
+	}
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: author, Body: body,
+		ID: CommentRowID(), IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := ReadNewComment(ctx, tx, comment)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	stored, err := QueueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", reads)
+	comment.CreatedAt = reads.createdAt
+	changes, index, err := s.PlanPendingItem(ctx, tx, author, refs.ItemComment, comment.ID, body,
+		refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID}, comment.CreatedAt, true, &reads.item)
+	if err != nil {
+		return nil, err
+	}
+	return &PreparedIssueComment{comment: comment, reads: reads, index: index, changes: changes}, nil
+}
+
+func (s *Server) QueuePreparedIssueComment(
+	ctx context.Context, tx pgx.Tx, queue WriteQueue, prepared *PreparedIssueComment,
+) (*model.Event, string, error) {
+	comment := prepared.comment
+	stored, err := QueueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", prepared.reads)
 	if err != nil {
 		return nil, "", err
 	}
-	references, err := s.QueueCommentReferences(ctx, tx, queue, comment, reads)
-	if err != nil {
+	if err := queue.Queue(prepared.index); err != nil {
 		return nil, "", err
 	}
-	created, err := s.QueueCommentCreated(ctx, tx, queue, owner, &comment, "", CommentThreadTarget{}, "", references, CommentResolution{}, stored, reads)
-	return created, body, err
+	created, err := s.QueueCommentCreated(ctx, tx, queue, OwnerOf(comment.IssueKey, comment.ArtifactID), &comment, "",
+		CommentThreadTarget{}, "", prepared.changes, CommentResolution{}, stored, prepared.reads)
+	return created, comment.Body, err
 }
 
 func replyReopensRoot(root model.Comment) bool {
