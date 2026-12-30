@@ -60,6 +60,7 @@ const unreadAskTest = stubbed(async () => {
 unreadAskTest.use({ abortsUnanswered });
 
 askTest("an ask's thread folds and places its box by the chosen order", async ({ page, scene }) => {
+  await holdReadMarks(page);
   for (const [order, expected] of FOLD_ORDERS) {
     await page.goto("/");
     await setThreadOrder(page, order);
