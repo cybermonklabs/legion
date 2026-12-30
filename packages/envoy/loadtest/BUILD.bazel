@@ -2036,18 +2036,23 @@ go_test(
     ],
 )
 
+# gazelle:exclude cluster_recall_ready_test.go
 # gazelle:exclude copy_target_steps_test.go
 # keep
 go_test(
     name = "loadtest_copy_target_steps_test",
     size = "small",
     srcs = [
+        "cluster_recall_ready_test.go",
         "copy_fill_fixture_test.go",
         "copy_replica_fixture_test.go",
         "copy_target_steps_test.go",
         "testmain_test.go",
     ],
-    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    data = [
+        "cluster/scratch.sh",
+        "testdata/fillcompat/f860341/database.sql.gz",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
