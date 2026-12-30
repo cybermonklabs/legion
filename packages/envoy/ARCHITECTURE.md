@@ -1377,10 +1377,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
-  A copy that finds a change of these tables due in that database, while another copy serves, joins the hub only after the change.
-  Where no other copy serves, or two questions to the database got no answer, it joins before the change, so that the operator gets in.
-  A copy whose own migrations make the table of the copies does not ask whether another one serves, since an older release never writes there, and joins once they are made.
-  A database that records another build's migration ends the start whatever that question has answered.
+  A copy that starts stays away from the hub and is not ready until these tables are as its release needs them, as long as another copy serves at its own address by `policy_replicas`, in the broker's own database.
+  It goes on without them, so that the operator gets in, once no answer has named such a copy for a minute.
+  The package of these tables takes the question about the other copies as a function, since that record stays with the broker.
+  A database that records another build's migration ends the copy, except one that went on while the database gave no answer: that copy runs on, and the refusal is in its log.
 
 ## Token facts
 

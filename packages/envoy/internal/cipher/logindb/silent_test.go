@@ -54,6 +54,27 @@ func copyThrough(to io.Writer, from io.Reader, passes func([]byte) bool) {
 	}
 }
 
+// withoutTheEndOf is for copyThrough to server. It lets the messages through up to those that run the prepared
+// statement for the first time, and gives the server these without the last one, the Sync. Nothing follows on that
+// connection.
+func withoutTheEndOf(statement string, server io.Writer, cut *atomic.Bool, inPart chan<- struct{}) (passes func(sent []byte) bool) {
+	const syncMessage = 5
+	prepared, silent := false, false
+	return func(sent []byte) bool {
+		switch {
+		case silent:
+			return false
+		case prepared:
+			_, _ = server.Write(sent[:len(sent)-syncMessage])
+			silent = true
+			close(inPart)
+			return false
+		}
+		prepared = bytes.Contains(sent, []byte(statement)) && cut.CompareAndSwap(false, true)
+		return true
+	}
+}
+
 // lostAnswers is the address of a relay to databaseURL that a program reaches over TLS. Once a connection
 // has sent statement, the relay passes on nothing more of it in either direction, and no end of it.
 func lostAnswers(t *testing.T, databaseURL, statement string) string {

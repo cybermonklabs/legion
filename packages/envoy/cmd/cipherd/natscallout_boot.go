@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 
@@ -74,6 +75,44 @@ func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (na
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
 	}
+}
+
+// joinHub starts the auth service at the hub once it is the turn of this copy, and keeps it in callout.
+func joinHub(ctx context.Context, cfg config.NATSCallout, deps natscallout.Deps, login *loginDatabase, callout *atomic.Pointer[natscallout.Service]) {
+	join := func() {
+		service, err := natscallout.Start(ctx, natscallout.Settings{
+			URLs: cfg.URLs, SeedFile: cfg.SeedFile, IssuerSeedFile: cfg.IssuerSeedFile,
+			XKeySeedFile: cfg.XKeySeedFile, Services: cfg.Services, Account: cfg.Account,
+			Protected: cfg.Protected,
+		}, deps)
+		fatal(err)
+		callout.Store(service)
+		go func() {
+			level, err := service.Answering(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					fatal(err)
+				}
+				return
+			}
+			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.URLs, ","), "services", len(cfg.Services),
+				"login_level", level)
+		}()
+	}
+	if login.turn() == nil {
+		join()
+		return
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-login.goesOn:
+			join()
+			if ctx.Err() != nil {
+				callout.Load().Close()
+			}
+		}
+	}()
 }
 
 // hubHolds is true while a process that has yet to make its policy generation current must not: until it

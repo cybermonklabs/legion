@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -212,5 +213,40 @@ func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 		if code, _, stderr := run(args...); code != 2 || !strings.Contains(stderr, policyAddressesUsage) {
 			t.Errorf("policy-addresses %q = exit %d, stderr %q; want exit 2 with the usage line", args, code, stderr)
 		}
+	}
+}
+
+// TestACopyWaitsLongerThanTheWordOfAnotherOneLasts holds the deployed times, since the live tests run with a shorter wait.
+func TestACopyWaitsLongerThanTheWordOfAnotherOneLasts(t *testing.T) {
+	t.Parallel()
+	if replicaBeat != 5*time.Second || replicaLiveFor != 15*time.Second || logindb.TurnUnseen != time.Minute {
+		t.Errorf("a copy says that it serves every %s, its word lasts %s and another one waits %s after it, want 5 and 15 seconds and one minute: a copy can need about 25 seconds to say it again after a silence of the database",
+			replicaBeat, replicaLiveFor, logindb.TurnUnseen)
+	}
+}
+
+type headStore struct {
+	replicaStore
+	head  policyrev.Head
+	asked []policyrev.Head
+}
+
+func (s *headStore) PolicyIdentity(context.Context) (policyrev.Head, error) { return s.head, nil }
+
+func (s *headStore) ServingSuccessor(_ context.Context, _ string, head policyrev.Head) (bool, error) {
+	s.asked = append(s.asked, head)
+	return true, nil
+}
+
+func TestNobodyServesBeforeTheFirstPolicyHead(t *testing.T) {
+	t.Parallel()
+	st := &headStore{}
+	r := newPolicyReplica(st, "https://a.example")
+	if serves, err := r.anotherServes(t.Context()); err != nil || serves {
+		t.Errorf("another copy serves = %t, %v without a policy head, want false", serves, err)
+	}
+	st.head = policyrev.Head{Revision: 3, ProfileGeneration: 2, ProfileFileDigest: "two", ConfigurationDigest: "configuration"}
+	if serves, err := r.anotherServes(t.Context()); err != nil || !serves || len(st.asked) != 1 || st.asked[0].ProfileFileDigest != "two" {
+		t.Errorf("another copy serves = %t, %v after the questions %+v, want true for the head %+v", serves, err, st.asked, st.head)
 	}
 }
