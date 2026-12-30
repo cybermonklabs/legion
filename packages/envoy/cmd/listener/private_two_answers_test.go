@@ -51,6 +51,7 @@ type twoAnswersRig struct {
 	standIn  *sessionStandIn
 	dispatch atomic.Int32
 	asked    atomic.Int32
+	askedAs  atomic.Pointer[listenerwire.SessionCredential]
 }
 
 func newTwoAnswersRig(t *testing.T) *twoAnswersRig {
@@ -62,6 +63,7 @@ func newTwoAnswersRig(t *testing.T) *twoAnswersRig {
 			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 		}
 		rig.asked.Add(1)
+		rig.askedAs.Store(request.Credential)
 		switch dispatchAnswer(rig.dispatch.Load()) {
 		case dispatchRefuses:
 			return bus.DispatchSessionAccessAnswer{}, nil
@@ -185,6 +187,18 @@ func frameEventIDs(frames []relayedFrame) []string {
 		ids[i] = frame.item.EventID
 	}
 	return ids
+}
+
+func TestDispatchIsAskedAboutASessionThatLostAProjectByAllThatItsTokenNames(t *testing.T) {
+	t.Parallel()
+	rig := newTwoAnswersRig(t)
+	rig.set(t, twoAnswers{projectsLost, dispatchAllows}, nil)
+	own := storePrivateRecord(t, rig.privateRig, infraEvent, "INFRA", "INFRA-1", "comment.created", twoAnswersEvent+"own")
+	requireFrames(t, receiveFrames(t, rig.standIn, 1), own)
+	want := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+	if got := rig.askedAs.Load(); got == nil || !got.Equal(want) {
+		t.Errorf("Dispatch was asked about the credential %+v, want %+v", got, want)
+	}
 }
 
 func TestAKeptCopyOfAPrivateProjectNeedsBothAnswersAboutItsHolder(t *testing.T) {

@@ -216,6 +216,40 @@ func TestARegistrationWithFewerProjectsReportsItsOwnCredential(t *testing.T) {
 	}
 }
 
+func TestARegistrationRefusedAfterItsAdmissionReportsNoUse(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	var withoutToken atomic.Int32
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil && !request.Credential.Broker {
+			withoutToken.Add(1)
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, privTopic), http.StatusOK, "the registration with a token")
+	records, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.Delete(privOwner); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, sessionID string
+		status          int
+		reports         int32
+	}{
+		{"a registration without a token over the token's entry", privOwner, http.StatusForbidden, 0},
+		{"control: one of a new session", "ses_registers_without_a_token", http.StatusOK, 1},
+	} {
+		requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(row.sessionID, "epoch-1")), row.status, row.name)
+		awaitReceivingReports(t, rig)
+		if got := withoutToken.Load(); got != row.reports {
+			t.Errorf("after %s, %d uses without a token were reported, want %d", row.name, got, row.reports)
+		}
+	}
+}
+
 func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
