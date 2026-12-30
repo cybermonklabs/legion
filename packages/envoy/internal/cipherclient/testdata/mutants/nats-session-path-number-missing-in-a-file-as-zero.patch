@@ -1,0 +1,16 @@
+# nats-session-path-number-missing-in-a-file-as-zero: a token file without a number, as one of an older broker, reads as that of a session that never moved.
+# package: ./internal/cipherclient/
+# must fail: TestATokenFileHandsOnThePathAndItsProblem/an_older_file
+# must fail: TestATokenFileHandsOnThePathAndItsProblem/a_path
+--- a/packages/envoy/internal/cipherclient/tokenfile.go
++++ b/packages/envoy/internal/cipherclient/tokenfile.go
+@@ -76,6 +76,9 @@
+ 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() {
+ 		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
+ 	}
++	if file.PathPlace == nil {
++		file.PathPlace = new(int64)
++	}
+ 	if file.Session != session {
+ 		return nil, fmt.Errorf("token file %s belongs to a different or missing session", f.name)
+ 	}

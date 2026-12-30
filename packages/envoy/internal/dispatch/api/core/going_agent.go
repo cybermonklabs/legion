@@ -31,6 +31,7 @@ const (
 	goingRenewWait      = 10 * time.Second
 	goingAgentFrameTime = 10 * time.Second
 	GoingCallTime       = 60 * time.Second
+	goingTurnWait       = 10 * time.Second
 )
 
 type AgentListener struct {
@@ -46,6 +47,7 @@ type AgentListener struct {
 	closeIn      func()
 	instance     string
 	Slots        chan struct{} `json:"-" dispatch:"private"`
+	rows         rowsInOrder
 	leaseSlots   atomic.Int64
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
@@ -407,7 +409,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
-		viewer, err := a.S.ViewerOf(ctx, goingVisibilityActor(caller.Actor))
+		viewer, err := a.S.ViewerOf(ctx, caller.Actor)
 		if err != nil {
 			return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
 		}

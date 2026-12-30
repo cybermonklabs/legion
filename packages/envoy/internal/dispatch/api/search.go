@@ -8,29 +8,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"math"
 	"net/http"
-
 	"slices"
-
 	"strings"
-
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -91,9 +87,13 @@ func (s *server) searchRequestKey(parameters core.SearchParameters) string {
 	if parameters.Versions != nil {
 		asOf = parameters.Versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	normalized, _ := json.Marshal([]any{parameters.Text, parameters.Project, parameters.Projects,
+	members := []any{parameters.Text, parameters.Project, parameters.Projects,
 		parameters.NumberProject, parameters.Status, parameters.Author, since, until, parameters.Kinds,
-		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf})
+		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf}
+	if parameters.NamingEveryKindReorders() {
+		members = append(members, core.SearchIndexedKinds)
+	}
+	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.SearchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
@@ -127,7 +127,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keywordsOnly := false
-	if parsed, present, valid := core.ParseQueryBool(query, "keywords_only", true, false); present {
+	if parsed, present, valid := apiform.QueryBool(query, "keywords_only", true, false); present {
 		if !valid {
 			core.WriteError(w, r, apicode.InvalidKeywordsOnly, "keywords_only must be true or false")
 			return
@@ -140,7 +140,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := core.SearchDefaultLimit
-	if parsed, present, valid := core.ParseQueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
+	if parsed, present, valid := apiform.QueryInt(query, "limit", searchMinLimit, searchMaxLimit); present {
 		if !valid {
 			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit must be an integer from %d to %d", searchMinLimit, searchMaxLimit))
 			return
@@ -148,7 +148,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 	offset := 0
-	if parsed, present, valid := core.ParseQueryInt(query, "offset", 0, math.MaxInt); present {
+	if parsed, present, valid := apiform.QueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
 			core.WriteError(w, r, apicode.InvalidOffset, "offset must be a non-negative integer")
 			return
@@ -163,8 +163,8 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 
 	reading := core.ReadSearchQuery(searchText)
 	parameters := core.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
-		Status: status, Author: author, Since: since, Kinds: kinds, Limit: limit, Offset: offset,
-		KeywordsOnly: keywordsOnly, Trees: core.WantsDisplayTrees(r), Reading: &reading, Who: who, Viewer: viewer}
+		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
+		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
 	parameters, err := s.StartSearch(r.Context(), parameters)
 	if err != nil {
 		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), s.SearchSpan(r.Context()), err))
@@ -193,12 +193,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func searchTextProblem(searchText string) *core.ApiError {
+func searchTextProblem(searchText string) *apicode.Refused {
 	if utf8.RuneCountInString(searchText) < 2 && !core.SearchIssueNumberPattern.MatchString(searchText) {
 		return core.Errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
 	if length := text.Units16(searchText); length > contracts.SearchQueryMax {
-		tooLong := core.CapExceededError("q", length, contracts.SearchQueryMax)
+		tooLong := apiform.CapExceeded("q", length, contracts.SearchQueryMax)
 		tooLong.Message += "; " + contracts.SearchQueryHint
 		return tooLong
 	}
@@ -233,7 +233,11 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
-	response.SearchID = core.SearchTraceOf(ctx).RecordID()
+	trace := core.SearchTraceOf(ctx)
+	if trace != nil && trace.Shape == core.SearchShapeIssueKey {
+		response.Query.Operators = []string{}
+	}
+	response.SearchID = trace.RecordID()
 	return response, nil
 }
 

@@ -350,11 +350,6 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
 		admit:   admitAsIssueDaemon},
-	{code: apicode.RunReportForbidden, check: "the prepared-pull handler's check for the issue's proven project daemon",
-		why:     "the route admits any proven session and only the handler checks that it is the issue's daemon",
-		mounts:  []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
-		witness: callerMounted{mount: "POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
-		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -551,7 +546,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := v.w.served.RecordedActor(presented, actor, human, body.Actor); err == nil {
+	if written, err := api.ServerRecordedActorForTest(v.w.served, presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

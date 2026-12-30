@@ -98,7 +98,9 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 ```
 
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
-`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
+`DOC_LINKS_OUT` names an absolute output directory.
+`DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
+For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
 
 ## Projects
 

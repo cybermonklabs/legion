@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -312,7 +313,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"ask"`
 		}](t, request(http.StatusCreated, "request approval")).Ask.ID
-		summary, err := docs.ApprovalAskSummary(testserver.ReadBlockAsk(t, handler, askID))
+		summary, err := asks.ApprovalSummary(asks.Ask(testserver.ReadBlockAsk(t, handler, askID)))
 		if err != nil {
 			t.Fatalf("read the summary of approval request %s: %v", askID, err)
 		}
@@ -378,7 +379,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		reasonRead := func() string {
 			t.Helper()
 			return apitest.StoredText(t, database, "the reason of ask "+askID+"'s resolution",
-				`select (`+asks.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
+				`select (`+askrows.NodeResolutionOf("a")+`)->>'reason' from asks a where a.id = $1`, askID)
 		}
 		put("close the ask " + state)
 		resolution := apitest.StoredAskResolution(t, database, askID)
