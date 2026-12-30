@@ -544,36 +544,32 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   to be read there is refused. A broker that has not read the database since its start admits the
   operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
   refuses a service as `login_database_unread`. A session's path is read before that, so a session is
-  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
-  seconds for the database, so that a rollout does not take logins from the older pods too soon.
-  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
-  connection. Only where tables have to be made can a try last longer (below).
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. Each try gives
+  up a connection that does not answer for 5 seconds, and the next one takes a new connection. A start
+  waits for two such tries before it takes the database for one that is away, since a single silence
+  can be a dead connection: 12 seconds at most.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path` or `label_key` is the login's own database, and under `token` the broker's.
-- **Where tables have to be made**, at the first start with a database and at a release that adds a
-  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
-  tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
-  seconds, so a rollout has replaced the older ones by then. In the log each copy that waits has a line
-  `the NATS login's database` with `state` `migrating`, and none with `ready` after it. If the connection
-  of the one that makes them goes silent, the server ends it a minute after its last statement, and the
-  next copy makes the tables. To end it sooner, end that connection on the database's server. This finds
-  it:
-
-  ```sql
-  select a.pid, a.client_addr, a.state, a.state_change
-  from pg_locks l join pg_stat_activity a using (pid)
-  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
-  ```
-
-  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
-  that is many seconds ago, says that the server waits for a copy that does not answer. Then run
-  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
-  Behind a proxy beside the broker, the copy that had the connection may not learn that it is gone, and
-  wait for its 10 minutes: restart the one that still has no line with `ready`.
+- **Where a release changes these tables**, or makes them at the first start with a database, the
+  copies that serve go on letting everybody in. The new copy sends each change to the server as one
+  query, with its record and its commit, so no table stays locked while the server waits for a
+  connection. A change that does not get its table at once lets the logins go first and tries again
+  after a moment. While the database says that a change is due and another copy serves, the new copy
+  stays away from the hub, and `GET /healthz` answers `503 LOGIN_LEVEL_PENDING`, so a rollout keeps the
+  older copies. Where no other copy serves, or the database gives no answer, it joins the hub: it is
+  healthy, lets the operator alone in, and makes the change as soon as it can, without a restart. That
+  another copy serves is what the table `login_copies` says: each copy that lets logins in writes the
+  time there every 3 seconds, and one that has not for 10 seconds counts as gone.
+- **A change that waits** has a line `the NATS login's database` with `state` `migrating` in the log, and
+  none with `ready` after it. Each try that did not get its lock writes a line that begins `pgmigrate:`
+  and names the sessions that hold it. End the one that does not end by itself with
+  `select pg_terminate_backend(<pid>);`. If the new copy's own connection goes silent, that copy ends it
+  on the server and goes on over a new one, about 25 seconds later. Should that copy be gone too, the
+  server ends its transaction after a minute.
 - **A database that another build wrote to** stops the start, as the broker's own does, where it records
   another file for a version that this release has. A later version that this release does not have stops
   nothing, so a stack can go back to an older release. Where the database is reached only after the
-  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
+  start went on without it, such a refusal is only in the log, and the hub admits the operator alone.
 
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:

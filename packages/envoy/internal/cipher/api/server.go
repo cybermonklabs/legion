@@ -206,7 +206,8 @@ type Deps struct {
 	PolicyReady func() error
 	// LoginReady reports whether the NATS auth service that this process runs may keep the pod out of
 	// its Services: nil once the hub has accepted it or has given no answer for 10 seconds, and nil for
-	// good after that, since the pod serves tokens too. Before that GET /healthz answers 503
+	// good after that, since the pod serves tokens too. An auth service that has not joined the hub yet,
+	// since it changes the login's tables while another pod serves, is pending. Before that GET /healthz answers 503
 	// LOGIN_LEVEL_REFUSED for ErrLoginRefused and 503 LOGIN_LEVEL_PENDING for any other error, so the
 	// rollout of a release that the hub refuses stops at its first pod. Nil is a broker that runs no
 	// auth service.
