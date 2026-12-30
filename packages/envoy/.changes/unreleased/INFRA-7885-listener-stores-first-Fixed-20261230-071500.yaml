@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The webhook listener stores a CI delivery's copy, its receipt and the CI lane's message before it writes its own CI records. A delivery whose record write was refused with a 503 was not stored at all, so Dispatch missed it when GitHub never sent it again. Now Dispatch has it either way, and a redelivery adds no second copy, receipt or lane message.
+  When one of these stores fails, the listener still writes its records and publishes the delivery's envelopes before it answers the error, as before. Sessions are still notified only after the records are written.
+time: 2026-12-30T07:15:00Z
+custom:
+  Issue: INFRA-7885

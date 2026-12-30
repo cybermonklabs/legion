@@ -28,6 +28,14 @@ const OWNED = "[data-dispatch-ref], [data-dispatch-picture], [data-row-reference
 function joinable(anchor: HTMLAnchorElement): boolean {
   const href = anchor.getAttribute("href");
   if (href === null || anchor.matches(OWNED)) return false;
+  const only = anchor.firstChild;
+  if (
+    anchor.childNodes.length === 1 &&
+    only instanceof Element &&
+    only.matches("img[data-link], [data-dispatch-picture]")
+  ) {
+    return false;
+  }
   const address = anchor.getAttribute("data-dispatch-href") ?? href;
   return (
     !address.startsWith("dispatch://") &&

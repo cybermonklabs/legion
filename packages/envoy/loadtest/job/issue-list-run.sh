@@ -519,7 +519,7 @@ heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
 harness_tests=(
   TestAPriorityListAnswersWithinItsBoundOnEveryPlan
-  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestAPriorityListAnswersEachFiltersTotalOrderAndPages
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
