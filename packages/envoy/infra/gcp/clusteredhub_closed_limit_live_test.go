@@ -100,7 +100,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 			return args
 		}},
 		{"private projects", privateClusteredHub},
-		{"layout step", containmentArgs},
+		{"layout step", sessionArgs},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			r := renderClusteredHubArgs(t, keys, variant.args())

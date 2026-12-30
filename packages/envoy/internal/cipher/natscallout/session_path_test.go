@@ -86,6 +86,51 @@ func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	require.Equal(t, "session/ses_a", decision.Name)
 }
 
+// A session on the path native is refused, to try again, at a server with a step until the setting
+// names the sessions, each kind of listener and Dispatch: one of them that stands in the global
+// account reaches nothing of that path. A session on the path legacy is admitted there all the
+// while, and at a server with no step the setting changes nothing for either.
+func TestASessionOnNativeWaitsUntilWhoeverItReachesHasChangedOver(t *testing.T) {
+	t.Parallel()
+	all := []string{"session", "daemon", "listener", "webhook-listener", "edge-listener", "dispatch"}
+	for _, row := range []struct {
+		name     string
+		words    []string
+		tags     []string
+		admitted bool
+		account  string
+	}{
+		{"nobody", nil, []string{sessionTag}, false, "$G"},
+		{"only the sessions", []string{"session"}, []string{sessionTag}, false, "SESSION"},
+		{"all but Dispatch", []string{"session", "daemon", "listener", "webhook-listener", "edge-listener"}, []string{sessionTag}, false, "SESSION"},
+		{"all but a listener", []string{"session", "daemon", "listener", "webhook-listener", "dispatch"}, []string{sessionTag}, false, "SESSION"},
+		{"all", all, []string{sessionTag}, true, "SESSION"},
+		{"nobody at a server with no step", nil, nil, true, ""},
+		{"all at a server with no step", all, nil, true, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := newSession(t, "ses_a", 15*time.Minute)
+			req := a.request(t, "nonce")
+			req.ServerTags = row.tags
+			decide := func(path sessionpath.Path) (Decision, error) {
+				return Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(path), NativeGrant: fixtureNativeGrant, Changed: changed(t, row.words...)}, nil, req)
+			}
+			decision, err := decide(sessionpath.Native)
+			if row.admitted {
+				require.NoError(t, err)
+				require.Equal(t, row.account, decision.Account)
+			} else {
+				refused := requirePathRefusal(t, err, "ses_a", labelPathTryAgain)
+				require.ErrorContains(t, refused.Cause, "BROKER_NATS_CHANGED_KINDS")
+			}
+			decision, err = decide(sessionpath.Legacy)
+			require.NoError(t, err, "a session on legacy")
+			require.Equal(t, row.account, decision.Account, "a session on legacy")
+		})
+	}
+}
+
 func TestASessionsPathIsAskedByWhatItsTokenSays(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -427,7 +472,7 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 	wider, err := natsgrant.Session("ses_old")
 	require.NoError(t, err)
 	wider.Subscribe = append(wider.Subscribe, "notifications.role.example.>")
-	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, wider)
+	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, "", wider)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)
 	require.Equal(t, []string{">"}, grant.PublishDeny)

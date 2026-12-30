@@ -27,13 +27,13 @@ func todayOwnKeys(machine string) []todayOwnKey {
 	}
 }
 
-func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
+func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *programGrant, machine string) {
 	for _, k := range todayOwnKeys(machine) {
 		stream, subject := kvStream(k.bucket), k.subject()
 		if k.required {
 			require.True(t, grant.admits(subject), "%s's grant refuses its own key %s", machine, subject)
 		}
-		if !grant.admits(subject) {
+		if !grant.admits(subject) || d.account == natslayout.GlobalAccount && d.holders[stream] != natslayout.GlobalAccount {
 			continue
 		}
 		if info := "$JS.API.STREAM.INFO." + stream; grant.admits(info) {

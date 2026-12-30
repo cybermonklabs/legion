@@ -32,7 +32,7 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			holder := natslayout.StoreAccount
+			holder := natslayout.GlobalAccount
 			sides, added := storeSides(t, natsLayout(t, step), topology.CICopiesStream)
 			admin := sides[topology.CICopiesStream]
 			tap := &rigStatic{
@@ -42,14 +42,15 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 					Subscribe: []string{ciCopyCreatedAdvisory, ciCopyDeletedAdvisory},
 				},
 			}
-			r := startStepRig(t, step, nil, "", append(added, tap)...)
+			host := todaySwitched(t, rigListenerHost, core.KindListenerHost, false)
+			r := startStepRig(t, step, nil, "", append(added, tap, host)...)
 			side := static(t, r.s.url, admin.name, admin.seed)
 			require.Equal(t, holder, r.s.account(t, side.Conn), "the CI copy stream's holder")
 			source := static(t, r.s.url, tap.name, tap.seed)
 			require.Equal(t, holder, r.s.account(t, source.Conn), "the advisory tap's account")
-			webhook := static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook])
+			webhook := mustService(t, r.s.url, natsgrant.KindWebhookListener)
 			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, webhook.Conn), "the webhook listener host's account")
-			ordinary := static(t, r.s.url, rigListenerHost, r.hub.seeds[rigListenerHost])
+			ordinary := static(t, r.s.url, host.name, host.seed)
 			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, ordinary.Conn), "the ordinary listener host's account")
 
 			ctx, cancel := context.WithTimeout(rigContext(t), 10*time.Second)

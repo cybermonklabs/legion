@@ -24,7 +24,7 @@ func TestFinalGeneratedHubTextIsAcceptedOnEveryRenderPath(t *testing.T) {
 	}
 	for _, held := range []bool{false, true} {
 		for _, callout := range []bool{false, true} {
-			for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepContainment} {
+			for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepSession} {
 				if !callout && step != natslayout.StepNone {
 					continue
 				}
