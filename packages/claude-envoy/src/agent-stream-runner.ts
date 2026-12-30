@@ -29,6 +29,7 @@ import {
   claudeChildTranscript,
   followClaudeChild,
   readClaudeChildCalls,
+  readClaudeChildRows,
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
@@ -333,13 +334,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let joiningChildren = false
   const childCalls = new Map<string, string>()
 
-  function joinChildren(): void {
+  function joinChildren(release: () => void = () => undefined): void {
     const record = childRecord
-    if (record === undefined || joiningChildren || control.stopped) return
+    if (record === undefined || joiningChildren || control.stopped) {
+      release()
+      return
+    }
     joiningChildren = true
+    const current = (): boolean => !control.stopped && childRecord === record
     void readClaudeChildCalls(record, (agentId) => childCalls.has(agentId), warn)
-      .then((calls) => {
-        if (control.stopped || childRecord !== record) return
+      .then(async (calls) => {
+        if (!current()) return
         for (const [agentId, toolUseId] of calls) {
           rememberBoundedEntry(childCalls, agentId, toolUseId, AGENT_STREAM_SEEN_ROWS_MAX)
         }
@@ -348,6 +353,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           joined = work.linkChild(agentId, toolUseId) || joined
         }
         if (joined) children?.follow(work.followed())
+        for (const [agentId] of calls) {
+          await readClaudeChildRows(record, agentId, (row) => {
+            if (current()) work.childTasks(row)
+          })
+        }
       })
       .catch((error: unknown) => {
         if (!control.stopped) {
@@ -356,6 +366,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
       .finally(() => {
         joiningChildren = false
+        release()
       })
   }
 
@@ -429,7 +440,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           })
         })
         childRecord = path
-        joinChildren()
+        joinChildren(hold.hold())
       },
       row: (row) => {
         if (!current()) return
