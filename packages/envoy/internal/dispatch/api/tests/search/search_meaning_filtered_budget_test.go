@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -316,17 +317,13 @@ func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project str
 
 func eachFilteredBudgetTogether(t *testing.T, world func(t *testing.T) *filteredWorld, check func(t *testing.T, w *filteredWorld, kind, project string)) {
 	t.Helper()
-	var cases sync.WaitGroup
+	run, wait := apitest.SideBySide(t)
 	for _, kind := range filteredKinds {
 		for _, project := range []string{filteredFar, ""} {
-			cases.Go(func() {
-				t.Run(fmt.Sprintf("%s, %s", kind, filteredScope(project)), func(t *testing.T) {
-					check(t, world(t), kind, project)
-				})
-			})
+			run(fmt.Sprintf("%s, %s", kind, filteredScope(project)), func(t *testing.T) { check(t, world(t), kind, project) })
 		}
 	}
-	cases.Wait()
+	wait()
 }
 
 func (w *filteredWorld) requireFilteredBoundary(t *testing.T, of filteredSearchOf, target string, share time.Duration, plan func(sleep time.Duration) filteredBudgetPlan) {
@@ -615,55 +612,53 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + core.MeaningShareReserveForTest/2, omitted: []string{filteredNear}},
 					}
 				}
-				var running sync.WaitGroup
+				start, wait := apitest.SideBySide(t)
 				for _, side := range sides {
-					running.Go(func() {
-						t.Run(side.name, func(t *testing.T) {
-							w := newFilteredWorld(t)
-							filteredOnConn0(w)
-							tuneFilteredBudget(w, allowance, 0)
-							plan := filteredBudgetPlan{
-								before: []filteredBudgetStep{
-									{path: core.MeaningFilteredPassForTest, attempt: 1, left: 19 * time.Second, hold: true},
-									{path: core.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, sleep: side.far},
-								},
-								started: []filteredBudgetStep{{path: core.MeaningFilteredPassForTest, attempt: 1, advance: preparation}},
-							}
-							if project == "" {
-								plan.before = append(plan.before, filteredBudgetStep{path: core.MeaningFilteredCodeForTest, project: filteredNear, attempt: 1,
-									left: core.MeaningShareReserveForTest + 3*time.Second, sleep: side.near})
-							}
-							of := w.budgetSearch(t, kind, project)
-							run := w.budgetRun(t, plan)
-							got := w.searchHeld(t, of, func(<-chan filteredRan) (drive, finish func()) {
-								return func() {
-									testwait.Receive(t, "the pass at its barrier", run.arrived)
-									if started := w.budgetStarted(core.MeaningFilteredCodeForTest); len(started) != 0 {
-										t.Errorf("code reads of %v started before their pass", started)
-									}
-									run.release()
-								}, nil
-							})
-							run.requireFired(t)
-							var ended []time.Duration
-							for _, event := range got.passes {
-								if core.MeaningFilteredEventGraphForTest(&event) == kind {
-									ended = append(ended, core.MeaningFilteredEventPreparationForTest(&event))
+					start(side.name, func(t *testing.T) {
+						w := newFilteredWorld(t)
+						filteredOnConn0(w)
+						tuneFilteredBudget(w, allowance, 0)
+						plan := filteredBudgetPlan{
+							before: []filteredBudgetStep{
+								{path: core.MeaningFilteredPassForTest, attempt: 1, left: 19 * time.Second, hold: true},
+								{path: core.MeaningFilteredCodeForTest, project: filteredFar, attempt: 1, sleep: side.far},
+							},
+							started: []filteredBudgetStep{{path: core.MeaningFilteredPassForTest, attempt: 1, advance: preparation}},
+						}
+						if project == "" {
+							plan.before = append(plan.before, filteredBudgetStep{path: core.MeaningFilteredCodeForTest, project: filteredNear, attempt: 1,
+								left: core.MeaningShareReserveForTest + 3*time.Second, sleep: side.near})
+						}
+						of := w.budgetSearch(t, kind, project)
+						run := w.budgetRun(t, plan)
+						got := w.searchHeld(t, of, func(<-chan filteredRan) (drive, finish func()) {
+							return func() {
+								testwait.Receive(t, "the pass at its barrier", run.arrived)
+								if started := w.budgetStarted(core.MeaningFilteredCodeForTest); len(started) != 0 {
+									t.Errorf("code reads of %v started before their pass", started)
 								}
-							}
-							if !slices.Equal(ended, []time.Duration{preparation}) {
-								t.Errorf("%s's %s pass ended %d times with P %v, want once with P %s", got.what, kind, len(ended), ended, preparation)
-							}
-							requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
-							cause := ""
-							if len(side.omitted) > 0 {
-								cause = core.SearchCauseFilterBudget
-							}
-							w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, side.omitted...), cause)
+								run.release()
+							}, nil
 						})
+						run.requireFired(t)
+						var ended []time.Duration
+						for _, event := range got.passes {
+							if core.MeaningFilteredEventGraphForTest(&event) == kind {
+								ended = append(ended, core.MeaningFilteredEventPreparationForTest(&event))
+							}
+						}
+						if !slices.Equal(ended, []time.Duration{preparation}) {
+							t.Errorf("%s's %s pass ended %d times with P %v, want once with P %s", got.what, kind, len(ended), ended, preparation)
+						}
+						requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+						cause := ""
+						if len(side.omitted) > 0 {
+							cause = core.SearchCauseFilterBudget
+						}
+						w.requireAnswer(t, got, w.budgetAnswer(kind, project, of.filter, w.code, side.omitted...), cause)
 					})
 				}
-				running.Wait()
+				wait()
 			})
 		}
 	}
