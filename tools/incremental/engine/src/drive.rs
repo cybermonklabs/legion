@@ -625,6 +625,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.list(None)?;
         // Each unit that this round holds back, with what it waits for.
         let mut held: BTreeMap<String, String> = BTreeMap::new();
+        eprintln!("DIAG round, did {}", self.did);
         loop {
             let ready = self.plan.take(true, usize::MAX);
             if ready.is_empty() {
@@ -793,6 +794,15 @@ impl<'a, 'b> Drive<'a, 'b> {
         let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
         let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
         for (unit, verdict) in taken {
+            eprintln!(
+                "DIAG decided {} {}",
+                unit.unit,
+                match &verdict {
+                    Verdict::Run(_) => "run",
+                    Verdict::Keep { .. } => "keep",
+                    Verdict::Restore { .. } => "restore",
+                }
+            );
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made = before.is_some_and(End::did_something);
             let was_good = before.is_some_and(End::is_good);

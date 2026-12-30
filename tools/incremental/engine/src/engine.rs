@@ -1533,9 +1533,16 @@ impl<'a> Engine<'a> {
     /// where that answer is no layer ([`Today::unlayered`]), it counts as another one if it rests on such a path at all.
     pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
         if self.held.get(unit).is_some_and(|held| held.moved) {
+            eprintln!("DIAG sees_another {unit} {others:?}: moved");
             return true;
         }
-        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let used = self.used(unit);
+        eprintln!(
+            "DIAG sees_another {unit} {others:?}: used {}, records {}",
+            used.is_some(),
+            self.store.records(unit).len()
+        );
+        let record = used.or_else(|| self.store.records(unit).first().cloned());
         let Some(record) = record else { return true };
         let is_theirs = |at: At| {
             let mut places = at.places();
@@ -1557,6 +1564,11 @@ impl<'a> Engine<'a> {
             let question = facts.questions.get(note.question);
             if let Some(at) = ways.of(question) {
                 if is_theirs(at) && self.world.answer(question).as_ref() != Some(&note.answer) {
+                    eprintln!(
+                        "DIAG sees_another {unit}: {question:?} was {:?}, now {:?}",
+                        note.answer,
+                        self.world.answer(question)
+                    );
                     return true;
                 }
                 continue;
@@ -1564,6 +1576,7 @@ impl<'a> Engine<'a> {
             for layer in self.today.layers_of(asker, note.question) {
                 // Another unit was decided since, and got another answer.
                 if !layer.found.by_asker && layer.found.answer != note.answer {
+                    eprintln!("DIAG sees_another {unit}: layer of {question:?}");
                     return true;
                 }
                 next.extend(&layer.notes);
@@ -1572,6 +1585,7 @@ impl<'a> Engine<'a> {
             if self.today.unlayered(asker, note.question).next().is_some() {
                 let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
                 if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
+                    eprintln!("DIAG sees_another {unit}: unlayered {question:?}");
                     return true;
                 }
             }
