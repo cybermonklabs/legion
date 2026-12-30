@@ -98,7 +98,8 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The `Link` header of a kept page can be stale, so after a full page that GitHub answered `304`, some listings also ask for the next page.
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.
   The periodic read of a held pull request can send one valid `ETag` from a `200` that showed the pull request still open at the expected commit. Reuse requires the same verification request, installation token and URL.
-  A `304` in response to that validator keeps the hold. This read can stop verification after a fresh `200` showing that the pull request closed or moved to another commit, subject to the stored head and claim checks.
+  A `304` in response to that validator keeps the hold. If that response carries a malformed `ETag`, the next due read is unconditional.
+  A fresh `200` showing that the pull request closed or moved to another commit can stop verification, subject to the stored head and claim checks.
 
 - The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.

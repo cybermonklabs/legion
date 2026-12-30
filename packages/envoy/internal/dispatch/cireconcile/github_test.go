@@ -33,6 +33,7 @@ type fakeGitHub struct {
 	mints           int
 	tokenLifetime   time.Duration
 	pullETag        string
+	pull304ETags    []string
 	repos           map[string]fakeRepository
 	pulls           map[string]string
 	runs            map[string][]object
@@ -210,6 +211,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		body, known := f.pulls[key]
 		override := f.pullETag
+		override304 := f.pull304ETags
 		f.mu.Unlock()
 		if !known {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -226,6 +228,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
 		if validator := r.Header.Get("If-None-Match"); validator == "*" || validator == etag {
+			if len(override304) > 0 {
+				w.Header().Del("ETag")
+				for _, value := range override304 {
+					w.Header().Add("ETag", value)
+				}
+			}
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

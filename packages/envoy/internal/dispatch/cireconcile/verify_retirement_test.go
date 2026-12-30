@@ -1098,6 +1098,48 @@ func TestRunningSuiteReadsTheWholePullAfterTokenRefresh(t *testing.T) {
 	}
 }
 
+func TestRunningSuiteDiscardsTheValidatorAfterAnInvalid304ETag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		fields []string
+	}{
+		{"wildcard", []string{"*"}},
+		{"multiple fields", []string{`"one"`, `"two"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			request := h.waitForRequest(0)
+			advance := h.clockAt(h.ciClock.Now())
+			h.verifyPass()
+			etag := h.github.etagOf(namedPullPath)
+			if etag == "" {
+				t.Fatal("the first response did not supply a validator")
+			}
+			h.github.mu.Lock()
+			h.github.pull304ETags = tc.fields
+			h.github.mu.Unlock()
+
+			advance(30*time.Minute + time.Second)
+			h.verifyPass()
+			h.requireProofHold(request)
+			h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+			advance(30*time.Minute + time.Second)
+			h.verifyPass()
+
+			logVerifyReplay(t, h.github, "after a malformed ETag on a 304", 0)
+			reads := h.github.sincePath(0, namedPullPath)
+			if len(reads) != 3 || reads[1].ifNoneMatch != etag || reads[1].status != http.StatusNotModified ||
+				reads[2].ifNoneMatch != "" || reads[2].status != http.StatusOK {
+				t.Fatalf("pull reads after an invalid 304 ETag = %+v, want the next read to be unconditional", reads)
+			}
+			h.requireProofStop(request)
+			h.requireProofRequestGone(request)
+		})
+	}
+}
+
 func logVerifyReplay(t *testing.T, github *fakeGitHub, phase string, from int) {
 	t.Helper()
 	byRoute := make(map[string][]int)

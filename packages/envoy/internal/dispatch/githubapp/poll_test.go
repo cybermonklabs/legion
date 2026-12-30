@@ -206,6 +206,18 @@ func TestReadConditionalRejectsAnUnsolicited304(t *testing.T) {
 	}
 }
 
+func TestReadConditionalAcceptsASolicited304WithNoETag(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotModified)
+	})
+	const etag = `"tag"`
+	_, status, _, err := client.ReadConditional(t.Context(), "installation-token", "/repos/acme/web/pulls/7", etag)
+	if sent := fake.last(t); status != http.StatusNotModified || err != nil || sent.ifNoneMatch != etag {
+		t.Fatalf("read = HTTP %d, %v, If-None-Match %q, want 304 with the request's ETag", status, err, sent.ifNoneMatch)
+	}
+}
+
 func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
 	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {

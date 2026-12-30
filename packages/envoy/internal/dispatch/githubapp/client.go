@@ -1159,8 +1159,8 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 }
 
 // ReadConditional is Read with a caller-owned ETag for the requested URL. It bypasses the shared
-// cache and returns a 304 only for a request that sent a valid entity tag. It follows redirects
-// without forwarding or retaining a validator from a different URL.
+// cache and accepts a 304 only if the request sent a valid entity tag and the response has no
+// malformed ETag. It follows redirects without forwarding or retaining another URL's validator.
 func (c *Client) ReadConditional(ctx context.Context, token, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -1170,16 +1170,22 @@ func (c *Client) ReadConditional(ctx context.Context, token, path, etag string) 
 	}
 	body, status, header, err := c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
 		restOptions{scope: c.TokenScope(token), etag: etag, limit: responseLimit, raw: true, sameURLETag: true})
-	if values := header.Values("ETag"); len(values) != 1 || !validEntityTag(values[0]) {
+	values := header.Values("ETag")
+	malformed := len(values) > 0 && (len(values) != 1 || !validEntityTag(values[0]))
+	if malformed {
 		header.Del("ETag")
 	}
-	if err == nil && status == http.StatusNotModified && etag == "" {
-		err = errors.New("GitHub returned HTTP 304 to a read without an entity tag")
+	if err == nil && status == http.StatusNotModified {
+		switch {
+		case etag == "":
+			err = errors.New("GitHub returned HTTP 304 to a read without an entity tag")
+		case malformed:
+			err = errors.New("GitHub returned HTTP 304 with a malformed ETag")
+		}
 	}
 	return body, status, header, err
 }
 
-// RFC 9110 section 8.8.3 allows an optional W/ and a quoted sequence of etagc bytes.
 func validEntityTag(tag string) bool {
 	tag = strings.TrimPrefix(tag, "W/")
 	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
