@@ -429,10 +429,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 			if lasting != "" {
 				kept := keptGoingLine(line, lasting)
-				if err := s.keepRefusedGoingUndo(ctx, id, login, l, kept, reason); err != nil {
+				if err := s.keepRefusedGoingUndo(ctx, id, login, signIn, l, kept, reason); err != nil {
 					return line, false, err
 				}
 				return kept, true, nil
+			}
+			if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
+				return line, false, err
 			}
 			return line, false, refused
 		}
@@ -495,13 +498,16 @@ func keptGoingLine(line goingplan.UndoLine, reason string) goingplan.UndoLine {
 	return kept
 }
 
-func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, l goingplan.Landing, kept goingplan.UndoLine, reason string) error {
+func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, kept goingplan.UndoLine, reason string) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	if _, _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
+		return err
+	}
+	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return err
 	}
 	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {
