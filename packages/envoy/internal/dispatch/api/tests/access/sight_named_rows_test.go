@@ -258,108 +258,210 @@ func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
+const (
+	openProject    = "OPEN"
+	openSpecRoot   = openProject + "-1"
+	hiddenSpecRoot = apitest.SightHidden + "-1"
+)
+
+type specRootsFixture struct {
+	*testserver.SightFixture
+	Open  apitest.ProjectFixture
+	terms map[string]model.Artifact
+}
+
+func newSpecRootsFixture(t *testing.T, seeds ...func(*testserver.BrokerTokenRig)) specRootsFixture {
+	t.Helper()
+	f := specRootsFixture{terms: map[string]model.Artifact{}}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: hiddenSpecRoot + "," + openSpecRoot})
+	f.SightFixture = testserver.SightFixtureOn(t, rig, func(seeded *testserver.SightFixture) {
+		f.Open = testserver.SeedProject(t, rig, openProject, "Open")
+		for root, issue := range map[string]string{hiddenSpecRoot: seeded.Hidden.Issue, openSpecRoot: f.Open.Issue} {
+			if issue != root {
+				t.Fatalf("a project's first issue is %s, and the server's spec root is %s", issue, root)
+			}
+			f.terms[root] = testserver.UploadFormDocument(t, rig.Handler, root, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+		}
+		for _, seed := range seeds {
+			seed(rig)
+		}
+	})
+	return f
+}
+
+func (f specRootsFixture) approveTerms(t *testing.T) {
+	t.Helper()
+	for _, terms := range f.terms {
+		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
+	}
+}
+
+func (f specRootsFixture) file(t *testing.T, project, root, title, spec string) model.Issue {
+	t.Helper()
+	issue := apitest.CreatedIssue(t, "file "+project+"'s issue under "+root+": "+title, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": title, "parent": root, "force": true, "spec": spec}, "alice"))
+	testserver.AwaitSettled(t, f.Rig.Database, issue.PrimaryArtifactID)
+	return issue
+}
+
+func (f specRootsFixture) readForm(t *testing.T, document, login string) (api.SpecFormReadForTest, string) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[api.SpecFormReadForTest](t, response), response.Body.String()
+}
+
+func (f specRootsFixture) requestApproval(t *testing.T, document, login string) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{}, login)
+}
+
+func (f specRootsFixture) requireReadWithoutHidden(t *testing.T, document string) {
+	t.Helper()
+	_, want := f.readForm(t, document, apitest.SightOutsider)
+	for login, root := range map[string]string{apitest.SightOutsider: "", apitest.SightRestricted: "", apitest.SightControl: hiddenSpecRoot} {
+		read, body := f.readForm(t, document, login)
+		if got := core.Deref(read.Root); got != root {
+			t.Errorf("the spec form of %s as %s names the root %q, want %q", document, login, got, root)
+		}
+		body = strings.Replace(body, `"root":"`+hiddenSpecRoot+`"`, `"root":null`, 1)
+		if body != want || strings.Contains(body, apitest.SightHidden) || !read.InScope || read.RefusesApproval ||
+			read.FindingsTotal != 0 || len(read.Findings) != 0 || len(read.Terms) != 0 || len(read.Unread) != 0 {
+			t.Errorf("the spec form of %s as %s, its root aside:\n%s\nwant no finding, no term, no unread version and nothing of HIDDEN, as for %s:\n%s",
+				document, login, body, apitest.SightOutsider, want)
+		}
+	}
+}
+
+func requireOpenedWithoutHidden(t *testing.T, who, root string, opened *httptest.ResponseRecorder) {
+	t.Helper()
+	read := testserver.RequireFormRequestOpened(t, opened)
+	body := strings.Replace(opened.Body.String(), `"root":"`+hiddenSpecRoot+`"`, `"root":""`, 1)
+	body = strings.ReplaceAll(body, `"owner":"`+apitest.SightControl+`","project":"`+apitest.SightHidden+`"`, `"owner":"`+apitest.SightControl+`"`)
+	if read.SpecForm == nil || read.SpecForm.Root != root || read.SpecForm.Terms != 0 || len(read.SpecForm.Unread) != 0 || strings.Contains(body, apitest.SightHidden) {
+		t.Errorf("the approval request by %s answers spec_form %+v: %s; want the root %q, no term, no unread version and nothing else of HIDDEN",
+			who, read.SpecForm, opened.Body.String(), root)
+	}
+}
+
+func (f specRootsFixture) reopen(t *testing.T, issue model.Issue, ask string, send func(path string, body any) *httptest.ResponseRecorder) model.Ask {
+	t.Helper()
+	apitest.CloseIssue(t, f.Rig.Handler, issue.Key)
+	if reopened := send("/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}); reopened.Code != http.StatusOK {
+		t.Fatalf("reopen %s: status=%d body=%s", issue.Key, reopened.Code, reopened.Body.String())
+	}
+	return testserver.ReadBlockAsk(t, f.Rig.Handler, ask)
+}
+
+func (f specRootsFixture) reopenAs(t *testing.T, login string) func(path string, body any) *httptest.ResponseRecorder {
+	return func(path string, body any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, path, body, login)
+	}
+}
+
+func (f specRootsFixture) requireOpenAgain(t *testing.T, by string, got model.Ask) {
+	t.Helper()
+	if got.State != "open" || got.Resolution != nil {
+		t.Errorf("request %s after the reopen by %s = %s %+v, want it open again: only a private project's document stands against it", got.ID, by, got.State, got.Resolution)
+	}
+	for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+		read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/asks/"+got.ID, nil, login)
+		if read.Code != http.StatusOK || strings.Contains(read.Body.String(), apitest.SightHidden) {
+			t.Errorf("request %s after the reopen by %s, as %s: %d %s, want it without a word of HIDDEN", got.ID, by, login, read.Code, read.Body.String())
+		}
+	}
+}
+
+func refusedReason(t *testing.T, by string, got model.Ask) string {
+	t.Helper()
+	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
+		t.Fatalf("request %s after the reopen by %s = %s %+v, want it resolved by the form", got.ID, by, got.State, got.Resolution)
+	}
+	return got.Resolution.Reason
+}
+
+func requireReasonWithoutOpen(t *testing.T, by, cause string, got model.Ask, names ...string) {
+	t.Helper()
+	reason := refusedReason(t, by, got)
+	for _, name := range append(names, openProject, "you may not read") {
+		if strings.Contains(reason, name) {
+			t.Errorf("request %s's stored reason, after the reopen by %s, holds %q, which not every reader of the request may be told:\n%s", got.ID, by, name, reason)
+		}
+	}
+	if want := "that " + core.AskReadersForTest + " may not read" + cause; !strings.Contains(reason, want) {
+		t.Errorf("request %s's stored reason, after the reopen by %s, does not say %q:\n%s", got.ID, by, want, reason)
+	}
+}
+
+// TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue: the terms of HIDDEN's root count for HIDDEN's documents
+// alone. So SEEN's second definition of one gets the same answer for a reader who sees HIDDEN and for one who does not.
+// The terms of OPEN's root count for SEEN's document as well, and whoever may not see OPEN gets each finding without its
+// source.
 func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
-	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	f := newSpecRootsFixture(t)
+	f.approveTerms(t)
+	again := apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))
+	for login, root := range map[string]string{apitest.SightControl: hiddenSpecRoot, apitest.SightOutsider: ""} {
+		seen := f.file(t, apitest.SightSeen, hiddenSpecRoot, "Defines gale beside HIDDEN, for "+login, again).PrimaryArtifactID
+		f.requireReadWithoutHidden(t, seen)
+		requireOpenedWithoutHidden(t, login, root, f.requestApproval(t, seen, login))
 	}
-	handler := f.Rig.Handler
-	under := apitest.CreatedIssue(t, "file SEEN's issue that defines gale again", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Defines gale again", "parent": root, "force": true,
-			"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))}, "alice")).Key
-	document := f.Lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
-	if document == "x" {
-		t.Fatalf("%s holds no spec document", under)
+	inside := f.file(t, apitest.SightHidden, hiddenSpecRoot, "Defines gale inside HIDDEN", again).PrimaryArtifactID
+	read, body := f.readForm(t, inside, apitest.SightControl)
+	if !read.RefusesApproval || len(read.Terms) != 1 || read.Terms[0].Issue != hiddenSpecRoot || len(read.Findings) != 1 || !strings.Contains(read.Findings[0].Detail, hiddenSpecRoot) {
+		t.Errorf("the spec form of HIDDEN's own second definition: %s, want the term of %s and one finding that names it", body, hiddenSpecRoot)
 	}
-	testserver.AwaitSettled(t, f.Rig.Database, document)
-	read := func(login string) (api.SpecFormReadForTest, string) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[api.SpecFormReadForTest](t, response), response.Body.String()
+	if refused := f.requestApproval(t, inside, apitest.SightControl); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), hiddenSpecRoot) {
+		t.Errorf("the approval request of HIDDEN's own second definition: %d %s, want a 409 that names %s", refused.Code, refused.Body.String(), hiddenSpecRoot)
 	}
-	control, _ := read(apitest.SightControl)
-	terms, findings := 0, 0
-	for _, term := range control.Terms {
-		if term.Issue == root {
-			terms++
-		}
+
+	document := f.file(t, apitest.SightSeen, openSpecRoot, "Defines gale beside OPEN", again)
+	control, body := f.readForm(t, document.PrimaryArtifactID, apitest.SightControl)
+	if len(control.Terms) != 1 || control.Terms[0].Issue != openSpecRoot || control.FindingsTotal != 1 || len(control.Findings) != 1 || !strings.Contains(control.Findings[0].Detail, openSpecRoot) {
+		t.Fatalf("the spec form of %s as %s, who sees OPEN: %s, want the term of %s and one finding that names it, so that the reads below could show a leak",
+			document.PrimaryArtifactID, apitest.SightControl, body, openSpecRoot)
 	}
-	for _, finding := range control.Findings {
-		if strings.Contains(finding.Where+finding.Detail, root) {
-			findings++
-		}
+	withheld := control.Findings[0].Finding
+	withheld.Issue = openSpecRoot
+	withheld = withheld.WithheldFrom("you")
+	told, body := f.readForm(t, document.PrimaryArtifactID, apitest.SightRestricted)
+	if strings.Contains(body, openProject) || !told.RefusesApproval || len(told.Terms) != 0 || told.FindingsTotal != 1 || len(told.Findings) != 1 || told.Findings[0].Finding != withheld {
+		t.Errorf("the spec form of %s as %s, who may not see OPEN: %s; want the refusal with the finding %+v, no term and nothing of OPEN",
+			document.PrimaryArtifactID, apitest.SightRestricted, body, withheld)
 	}
-	if terms != 1 || findings != 1 {
-		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names %d terms and %d findings of %s, want one of each, so the reads below could not have shown a leak: %+v",
-			document, apitest.SightControl, terms, findings, root, control)
-	}
-	var withheld specform.Finding
-	for _, finding := range control.Findings {
-		if strings.Contains(finding.Where+finding.Detail, root) {
-			withheld = finding.Finding
-			withheld.Issue = root
-			withheld = withheld.WithheldFrom("you")
-		}
-	}
-	for _, login := range []string{apitest.SightOutsider, apitest.SightRestricted} {
-		told, body := read(login)
-		if strings.Contains(body, apitest.SightHidden) {
-			t.Errorf("the spec form of %s as %s names HIDDEN: %s", document, login, body)
-		}
-		if !told.RefusesApproval || told.FindingsTotal != control.FindingsTotal ||
-			!slices.ContainsFunc(told.Findings, func(finding core.SpecFormFindingForTest) bool { return finding.Finding == withheld }) {
-			t.Errorf("the spec form of %s as %s: refuses %t, %d findings %+v; want the refusal and %d findings, one of them %+v",
-				document, login, told.RefusesApproval, told.FindingsTotal, told.Findings, control.FindingsTotal, withheld)
-		}
-	}
-	for _, asked := range []struct {
-		login string
-		sees  bool
-	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{}, asked.login)
+	for login, sees := range map[string]bool{apitest.SightOutsider: true, apitest.SightRestricted: false} {
+		refused := f.requestApproval(t, document.PrimaryArtifactID, login)
 		body := refused.Body.String()
-		if refused.Code != http.StatusConflict || strings.Contains(body, apitest.SightHidden) != asked.sees || asked.sees == strings.Contains(body, withheld.Detail) {
+		if refused.Code != http.StatusConflict || strings.Contains(body, openProject) != sees || strings.Contains(body, withheld.Detail) == sees {
 			t.Errorf("the approval request of %s as %s: %d %s; want 409 SPEC_FORM naming %s %t, and the withheld detail otherwise",
-				document, asked.login, refused.Code, body, root, asked.sees)
+				document.PrimaryArtifactID, login, refused.Code, body, openSpecRoot, sees)
 		}
-	}
-	for _, asked := range []struct {
-		login string
-		sees  bool
-	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		plain := apitest.CreatedIssue(t, "file a SEEN issue whose spec breaks no rule", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightSeen, "title": "Breaks no rule", "parent": root, "force": true,
-				"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))
-		testserver.AwaitSettled(t, f.Rig.Database, plain.PrimaryArtifactID)
-		opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plain.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
-		read := testserver.RequireFormRequestOpened(t, opened)
-		if read.SpecForm == nil || (read.SpecForm.Root == root) != asked.sees || (read.SpecForm.Terms == 1) != asked.sees ||
-			strings.Contains(opened.Body.String(), apitest.SightHidden) != asked.sees {
+		plain := f.file(t, apitest.SightSeen, openSpecRoot, "Breaks no rule, for "+login, "# The Spec\n\nThe design of the written account.\n").PrimaryArtifactID
+		opened := f.requestApproval(t, plain, login)
+		answer := testserver.RequireFormRequestOpened(t, opened)
+		if answer.SpecForm == nil || (answer.SpecForm.Root == openSpecRoot) != sees || (answer.SpecForm.Terms == 1) != sees || strings.Contains(opened.Body.String(), openProject) != sees {
 			t.Errorf("the approval request of %s as %s answers spec_form %+v: %s; want the root %s and its one term %t",
-				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
+				plain, login, answer.SpecForm, opened.Body.String(), openSpecRoot, sees)
 		}
 	}
+
 	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, core.AsServerForTest(context.Background()), f.Rig.Database.Pool,
-		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
+		[]model.AskApprovalDocument{{ArtifactID: document.PrimaryArtifactID, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
-		t.Fatalf("judge %s: %v", document, err)
+		t.Fatalf("judge %s: %v", document.PrimaryArtifactID, err)
 	}
 	refusal := core.SpecFormResultRefusalForTest(form, specform.ActRequest)
 	if refusal == nil {
-		t.Fatalf("the judgment of %s refuses nothing, want its second definition of gale refused", document)
+		t.Fatalf("the judgment of %s refuses nothing, want its second definition of gale refused", document.PrimaryArtifactID)
 	}
-	if !slices.ContainsFunc(core.SpecFormRefusalFindingsForTest(refusal), func(finding core.SpecFormFindingForTest) bool { return finding.Issue == root }) {
-		t.Fatalf("no finding of the judgment of %s carries the issue %s of the definition it names: %+v", document, root, core.SpecFormRefusalFindingsForTest(refusal))
+	if !slices.ContainsFunc(core.SpecFormRefusalFindingsForTest(refusal), func(finding core.SpecFormFindingForTest) bool { return finding.Issue == openSpecRoot }) {
+		t.Fatalf("no finding of the judgment of %s carries the issue %s of the definition it names: %+v", document.PrimaryArtifactID, openSpecRoot, core.SpecFormRefusalFindingsForTest(refusal))
 	}
 	quiet := func(issue string) core.SpecFormFindingForTest {
-		return core.SpecFormFindingForTest{Document: "spec.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
+		return core.SpecFormFindingForTest{Document: "spec.md", ArtifactID: document.PrimaryArtifactID, Version: 1, Finding: specform.Finding{
 			Node: "gale", Kind: specform.KindDefinition, Where: "spec.md version 1",
 			Detail: "another approved document already defines this term", Issue: issue,
 		}}
@@ -369,40 +471,40 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		viewer model.Viewer
 		sees   bool
 	}{
-		{"a viewer that sees HIDDEN", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}, true},
-		{"a viewer that sees SEEN alone", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, false},
+		{"a viewer that sees OPEN", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{openProject, apitest.SightSeen}}, true},
+		{"a limited viewer that sees SEEN alone", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, false},
 	} {
 		ctx := core.WithHeldViewerForTest(context.Background(), held.viewer)
-		summary, err := core.SpecFormResultSummaryForForTest(form, ctx, f.Rig.Database.Pool, document)
+		summary, err := core.SpecFormResultSummaryForForTest(form, ctx, f.Rig.Database.Pool, document.PrimaryArtifactID)
 		if err != nil || summary == nil {
-			t.Fatalf("the summary of %s for %s: %+v, %v", document, held.what, summary, err)
+			t.Fatalf("the summary of %s for %s: %+v, %v", document.PrimaryArtifactID, held.what, summary, err)
 		}
 		told, err := core.SpecFormRefusalHeldToForTest(refusal, ctx, f.Rig.Database.Pool)
 		if err != nil {
-			t.Fatalf("hold the refusal of %s for %s: %v", document, held.what, err)
+			t.Fatalf("hold the refusal of %s for %s: %v", document.PrimaryArtifactID, held.what, err)
 		}
 		naming := 0
 		for _, finding := range core.SpecFormRefusalFindingsForTest(told) {
-			if strings.Contains(finding.Where+finding.Detail, root) {
+			if strings.Contains(finding.Where+finding.Detail, openSpecRoot) {
 				naming++
 			}
 		}
-		named := []bool{summary.Root == root, summary.Terms == 1, naming == 1, strings.Contains(told.Error(), root)}
+		named := []bool{summary.Root == openSpecRoot, summary.Terms == 1, naming == 1, strings.Contains(told.Error(), openSpecRoot)}
 		for index, says := range named {
 			if says != held.sees {
 				t.Errorf("for %s, the summary (root %q, %d terms) and the refusal (%d findings naming %s, %q): name %d of the root, its term and its finding is %t, want %t",
-					held.what, summary.Root, summary.Terms, naming, root, told.Error(), index, says, held.sees)
+					held.what, summary.Root, summary.Terms, naming, openSpecRoot, told.Error(), index, says, held.sees)
 			}
 		}
 		if len(core.SpecFormRefusalFindingsForTest(told)) != len(core.SpecFormRefusalFindingsForTest(refusal)) || held.sees == strings.Contains(told.Error(), withheld.Detail) {
 			t.Errorf("for %s, the refusal holds %d of %d findings: %q; want each, the withheld words %t", held.what,
 				len(core.SpecFormRefusalFindingsForTest(told)), len(core.SpecFormRefusalFindingsForTest(refusal)), told.Error(), !held.sees)
 		}
-		_, kept, _, err := core.SpecFormAnswerForForTest(ctx, f.Rig.Database.Pool, document, nil, []core.SpecFormFindingForTest{quiet(root), quiet(under)}, core.SpecFormListForTest{})
+		want := []core.SpecFormFindingForTest{quiet(openSpecRoot), quiet(document.Key)}
+		_, kept, _, err := core.SpecFormAnswerForForTest(ctx, f.Rig.Database.Pool, document.PrimaryArtifactID, nil, slices.Clone(want), core.SpecFormListForTest{})
 		if err != nil {
-			t.Fatalf("hold two findings of %s for %s: %v", document, held.what, err)
+			t.Fatalf("hold two findings of %s for %s: %v", document.PrimaryArtifactID, held.what, err)
 		}
-		want := []core.SpecFormFindingForTest{quiet(root), quiet(under)}
 		if !held.sees {
 			want[0].Finding = want[0].WithheldFrom("you")
 		}
@@ -412,168 +514,178 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 }
 
+// TestARestoredRequestsReasonNamesNoHiddenIssue: a request that comes back with its issue is judged again. A term that
+// HIDDEN's root took in the meantime stops HIDDEN's request alone, whoever reopens the issue. One that OPEN's root took
+// stops SEEN's request, and its reason is stored for every reader of the request, so it names no document of OPEN.
 func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	f := newSpecRootsFixture(t)
+	spec := apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))
+	type requested struct {
+		issue model.Issue
+		ask   string
 	}
-	handler := f.Rig.Handler
-	under := apitest.CreatedIssue(t, "file SEEN's issue that defines gale", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Defines gale", "parent": root, "force": true,
-			"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))}, "alice"))
-	testserver.AwaitSettled(t, f.Rig.Database, under.PrimaryArtifactID)
-	ask := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, handler, under.PrimaryArtifactID, nil)).Ask.ID
-	apitest.ApproveFormDocument(t, handler, terms.ID)
-	apitest.CloseIssue(t, handler, under.Key)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+under.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen %s: status=%d body=%s", under.Key, reopened.Code, reopened.Body.String())
+	request := func(project, root, title string) requested {
+		issue := f.file(t, project, root, title, spec)
+		return requested{issue, testserver.RequireFormRequestOpened(t, f.requestApproval(t, issue.PrimaryArtifactID, "alice")).Ask.ID}
 	}
-	got := testserver.ReadBlockAsk(t, handler, ask)
-	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
-		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	readers := []string{apitest.SightControl, apitest.SightOutsider}
+	beside := map[string]requested{}
+	for _, login := range readers {
+		beside[login] = request(apitest.SightSeen, hiddenSpecRoot, "Defines gale beside HIDDEN, for "+login)
 	}
-	if reason := got.Resolution.Reason; strings.Contains(reason, apitest.SightHidden) || strings.Contains(reason, "you may not read") ||
-		!strings.Contains(reason, "that "+core.AskReadersForTest+" may not read already defines this term") {
-		t.Errorf("request %s's stored reason names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, reason)
+	inside := request(apitest.SightHidden, hiddenSpecRoot, "Defines gale inside HIDDEN")
+	open := request(apitest.SightSeen, openSpecRoot, "Defines gale beside OPEN")
+	f.approveTerms(t)
+
+	for _, login := range readers {
+		f.requireOpenAgain(t, login, f.reopen(t, beside[login].issue, beside[login].ask, f.reopenAs(t, login)))
 	}
+	if reason := refusedReason(t, "alice", f.reopen(t, inside.issue, inside.ask, f.reopenAs(t, "alice"))); !strings.Contains(reason, hiddenSpecRoot) {
+		t.Errorf("the stored reason of HIDDEN's own request does not name %s, whose term stops it:\n%s", hiddenSpecRoot, reason)
+	}
+	requireReasonWithoutOpen(t, "alice", " already defines this term", f.reopen(t, open.issue, open.ask, f.reopenAs(t, "alice")))
 }
 
+// TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject: a token that names one project reopens an issue of
+// another. HIDDEN's terms do not count for SEEN's request, also where the token names HIDDEN or its person sees it.
+// OPEN's do, and the stored reason names nothing of OPEN, which the token names and not every reader of the request sees.
 func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
-	}
-	handler := f.Rig.Handler
-	under := apitest.CreatedIssue(t, "file SEEN's issue that defines gale", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Defines gale", "parent": root, "force": true,
-			"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))}, "alice"))
-	testserver.AwaitSettled(t, f.Rig.Database, under.PrimaryArtifactID)
-	ask := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, handler, under.PrimaryArtifactID, nil)).Ask.ID
-	apitest.ApproveFormDocument(t, handler, terms.ID)
-	apitest.CloseIssue(t, handler, under.Key)
+	f := newSpecRootsFixture(t)
+	spec := apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))
 	caller := testserver.NewBrokerCaller(t)
-	const token = "sightOutsider's token naming HIDDEN"
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Person, answer.Projects = apitest.SightOutsider, []string{apitest.SightHidden}
-	f.Rig.Broker.Says(token, answer)
-	request := caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+under.Key, token, map[string]string{"status": "todo"})
-	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
-	reopened := httptest.NewRecorder()
-	handler.ServeHTTP(reopened, request)
-	if reopened.Code != http.StatusOK {
-		t.Fatalf("%s reopens %s: status=%d body=%s", token, under.Key, reopened.Code, reopened.Body.String())
+	type reopening struct {
+		person, names, project, root string
+		issue                        model.Issue
+		ask                          string
 	}
-	got := testserver.ReadBlockAsk(t, handler, ask)
-	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
-		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	reopenings := []*reopening{
+		{person: apitest.SightControl, names: apitest.SightHidden, project: apitest.SightSeen, root: hiddenSpecRoot},
+		{person: apitest.SightOutsider, names: apitest.SightHidden, project: apitest.SightSeen, root: hiddenSpecRoot},
+		{person: apitest.SightControl, names: apitest.SightHidden, project: apitest.SightHidden, root: hiddenSpecRoot},
+		{person: apitest.SightOutsider, names: openProject, project: apitest.SightSeen, root: openSpecRoot},
 	}
-	if reason := got.Resolution.Reason; strings.Contains(reason, apitest.SightHidden) || strings.Contains(reason, "you may not read") ||
-		!strings.Contains(reason, "that "+core.AskReadersForTest+" may not read already defines this term") {
-		t.Errorf("request %s's stored reason, after %s's reopen, names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, token, reason)
+	for index, each := range reopenings {
+		each.issue = f.file(t, each.project, each.root, fmt.Sprintf("Defines gale, case %d", index), spec)
+		each.ask = testserver.RequireFormRequestOpened(t, f.requestApproval(t, each.issue.PrimaryArtifactID, "alice")).Ask.ID
+	}
+	f.approveTerms(t)
+	for _, each := range reopenings {
+		token := each.person + "'s token naming " + each.names
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Person, answer.Projects = each.person, []string{each.names}
+		f.Rig.Broker.Says(token, answer)
+		got := f.reopen(t, each.issue, each.ask, func(path string, body any) *httptest.ResponseRecorder {
+			request := caller.Presenting(t, http.MethodPatch, path, token, body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			response := httptest.NewRecorder()
+			f.Rig.Handler.ServeHTTP(response, request)
+			return response
+		})
+		switch {
+		case each.root == openSpecRoot:
+			requireReasonWithoutOpen(t, token, " already defines this term", got)
+		case each.project == apitest.SightHidden:
+			if reason := refusedReason(t, token, got); !strings.Contains(reason, hiddenSpecRoot) {
+				t.Errorf("the stored reason of HIDDEN's own request, after %s's reopen, does not name %s:\n%s", token, hiddenSpecRoot, reason)
+			}
+		default:
+			f.requireOpenAgain(t, token, got)
+		}
 	}
 }
 
+// TestAHiddenUnreadVersionIsNamedNowhere: an approved version that Dispatch cannot read stops each document that its
+// terms count for. HIDDEN's stops HIDDEN's document alone. OPEN's stops SEEN's, and whoever may not see OPEN learns that
+// there is such a version and not whose.
 func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	const name = "hidden-hearth-ledger.md"
-	var terms model.Artifact
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms = testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
-	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	const name = "private-hearth-ledger.md"
+	f := newSpecRootsFixture(t)
+	f.approveTerms(t)
+	spec := func(term string) string { return apitest.SpecWithTerms(apitest.TermLine(term, "A word of its own.")) }
+	type requested struct {
+		issue model.Issue
+		ask   string
 	}
-	apitest.SeedExec(t, f.Rig.Database, "name the root's terms document", `update artifacts set name = $2 where id = $1`, terms.ID, name)
-	handler := f.Rig.Handler
-	file := func(title, term string) model.Issue {
-		issue := apitest.CreatedIssue(t, "file SEEN's issue that defines "+term, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightSeen, "title": title, "parent": root, "force": true,
-				"spec": apitest.SpecWithTerms(apitest.TermLine(term, "A word of SEEN's own."))}, "alice"))
-		testserver.AwaitSettled(t, f.Rig.Database, issue.PrimaryArtifactID)
-		return issue
+	restored := map[string]requested{}
+	for _, root := range []string{hiddenSpecRoot, openSpecRoot} {
+		issue := f.file(t, apitest.SightSeen, root, "Defines breeze", spec("breeze"))
+		restored[root] = requested{issue, testserver.RequireFormRequestOpened(t, f.requestApproval(t, issue.PrimaryArtifactID, "alice")).Ask.ID}
 	}
-	restored := file("Defines breeze", "breeze")
-	ask := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, handler, restored.PrimaryArtifactID, nil)).Ask.ID
-	apitest.StoreUnreadableVersion(t, f.Rig.Database, terms.ID, 1)
-	requested := file("Defines squall", "squall")
+	for _, terms := range f.terms {
+		apitest.SeedExec(t, f.Rig.Database, "name a root's terms document", `update artifacts set name = $2 where id = $1`, terms.ID, name)
+		apitest.StoreUnreadableVersion(t, f.Rig.Database, terms.ID, 1)
+	}
+
+	for login, root := range map[string]string{apitest.SightControl: hiddenSpecRoot, apitest.SightOutsider: ""} {
+		seen := f.file(t, apitest.SightSeen, hiddenSpecRoot, "Defines squall beside HIDDEN, for "+login, spec("squall")).PrimaryArtifactID
+		f.requireReadWithoutHidden(t, seen)
+		requireOpenedWithoutHidden(t, login, root, f.requestApproval(t, seen, login))
+	}
+	inside := f.file(t, apitest.SightHidden, hiddenSpecRoot, "Defines squall inside HIDDEN", spec("squall")).PrimaryArtifactID
+	open := f.file(t, apitest.SightSeen, openSpecRoot, "Defines squall beside OPEN", spec("squall")).PrimaryArtifactID
 	for _, asked := range []struct {
-		login string
-		sees  bool
-	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
-		for _, answer := range []struct {
-			what     string
-			code     int
-			response *httptest.ResponseRecorder
-		}{{"the spec form read", http.StatusOK, read}, {"the approval request", http.StatusConflict, refused}} {
-			body := answer.response.Body.String()
-			names := strings.Contains(body, name) && strings.Contains(body, apitest.SightHidden)
-			if answer.response.Code != answer.code || names != asked.sees ||
-				(!asked.sees && (strings.Contains(body, name) || strings.Contains(body, apitest.SightHidden) || !strings.Contains(body, "that you may not read"))) {
-				t.Errorf("%s of %s as %s: %d %s; want %d naming %s and %s %t, and otherwise a document that you may not read",
-					answer.what, requested.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, name, apitest.SightHidden, asked.sees)
+		document, login, project string
+		sees                     bool
+	}{
+		{inside, apitest.SightControl, apitest.SightHidden, true},
+		{open, apitest.SightOutsider, openProject, true},
+		{open, apitest.SightRestricted, openProject, false},
+	} {
+		_, read := f.readForm(t, asked.document, asked.login)
+		refused := f.requestApproval(t, asked.document, asked.login)
+		if refused.Code != http.StatusConflict {
+			t.Errorf("the approval request of %s as %s: %d %s, want 409", asked.document, asked.login, refused.Code, refused.Body.String())
+		}
+		for what, body := range map[string]string{"the spec form read": read, "the approval request": refused.Body.String()} {
+			if strings.Contains(body, name) != asked.sees || strings.Contains(body, asked.project) != asked.sees || strings.Contains(body, "that you may not read") == asked.sees {
+				t.Errorf("%s of %s as %s: %s; want %s and %s named %t, and otherwise a document that you may not read",
+					what, asked.document, asked.login, body, name, asked.project, asked.sees)
 			}
 		}
 	}
-	apitest.CloseIssue(t, handler, restored.Key)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+restored.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen %s: status=%d body=%s", restored.Key, reopened.Code, reopened.Body.String())
-	}
-	got := testserver.ReadBlockAsk(t, handler, ask)
-	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
-		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
-	}
-	if reason := got.Resolution.Reason; strings.Contains(reason, name) || strings.Contains(reason, apitest.SightHidden) ||
-		strings.Contains(reason, "you may not read") || !strings.Contains(reason, "that "+core.AskReadersForTest+" may not read") {
-		t.Errorf("request %s's stored reason names %s or HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, name, reason)
-	}
+
+	beside, stopped := restored[hiddenSpecRoot], restored[openSpecRoot]
+	f.requireOpenAgain(t, apitest.SightControl, f.reopen(t, beside.issue, beside.ask, f.reopenAs(t, apitest.SightControl)))
+	requireReasonWithoutOpen(t, "alice", "", f.reopen(t, stopped.issue, stopped.ask, f.reopenAs(t, "alice")), name)
 }
 
+// TestAHiddenTermLineDefinitionIsNamedNowhere: a line with the form of a definition, outside a list of terms, breaks the
+// form only where the term is defined already. HIDDEN's definition counts for HIDDEN's line alone. OPEN's counts for
+// SEEN's, and whoever may not see OPEN gets the line's own cause without the document that defines the term.
 func TestAHiddenTermLineDefinitionIsNamedNowhere(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
-	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
-	}
-	handler := f.Rig.Handler
-	glossary := apitest.CreatedIssue(t, "file SEEN's issue that names gale under Glossary", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.SightSeen, "title": "Names gale under Glossary", "parent": root, "force": true,
-			"spec": "# Spec\n\n## Glossary\n\n- " + apitest.TermLine("gale", "A light wind.") + "\n"}, "alice"))
-	testserver.AwaitSettled(t, f.Rig.Database, glossary.PrimaryArtifactID)
+	f := newSpecRootsFixture(t)
+	f.approveTerms(t)
+	glossary := "# Spec\n\n## Glossary\n\n- " + apitest.TermLine("gale", "A light wind.") + "\n"
 	const lineCause = "This line has the form of a definition, but it is not under a heading Terms"
+	for login, root := range map[string]string{apitest.SightControl: hiddenSpecRoot, apitest.SightOutsider: ""} {
+		seen := f.file(t, apitest.SightSeen, hiddenSpecRoot, "Names gale beside HIDDEN, for "+login, glossary).PrimaryArtifactID
+		f.requireReadWithoutHidden(t, seen)
+		requireOpenedWithoutHidden(t, login, root, f.requestApproval(t, seen, login))
+	}
+	inside := f.file(t, apitest.SightHidden, hiddenSpecRoot, "Names gale inside HIDDEN", glossary).PrimaryArtifactID
+	open := f.file(t, apitest.SightSeen, openSpecRoot, "Names gale beside OPEN", glossary).PrimaryArtifactID
 	for _, asked := range []struct {
-		login string
-		sees  bool
-	}{{apitest.SightControl, true}, {apitest.SightOutsider, false}} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/spec-form", nil, asked.login)
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+glossary.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
-		for _, answer := range []struct {
-			what     string
-			code     int
-			response *httptest.ResponseRecorder
-		}{{"the spec form read", http.StatusOK, read}, {"the approval request", http.StatusConflict, refused}} {
-			body := answer.response.Body.String()
-			if answer.response.Code != answer.code || strings.Contains(body, root) != asked.sees || !strings.Contains(body, lineCause) ||
-				(!asked.sees && (strings.Contains(body, apitest.SightHidden) || !strings.Contains(body, "that you may not read defines this term"))) {
-				t.Errorf("%s of %s as %s: %d %s; want %d naming %s %t, the line's own cause, and otherwise a document that you may not read",
-					answer.what, glossary.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, root, asked.sees)
+		document, login, project string
+		sees                     bool
+	}{
+		{inside, apitest.SightControl, apitest.SightHidden, true},
+		{open, apitest.SightOutsider, openProject, true},
+		{open, apitest.SightRestricted, openProject, false},
+	} {
+		_, read := f.readForm(t, asked.document, asked.login)
+		refused := f.requestApproval(t, asked.document, asked.login)
+		if refused.Code != http.StatusConflict {
+			t.Errorf("the approval request of %s as %s: %d %s, want 409", asked.document, asked.login, refused.Code, refused.Body.String())
+		}
+		for what, body := range map[string]string{"the spec form read": read, "the approval request": refused.Body.String()} {
+			if strings.Contains(body, asked.project) != asked.sees || !strings.Contains(body, lineCause) ||
+				strings.Contains(body, "that you may not read defines this term") == asked.sees {
+				t.Errorf("%s of %s as %s: %s; want %s named %t, the line's own cause, and otherwise a document that you may not read",
+					what, asked.document, asked.login, body, asked.project, asked.sees)
 			}
 		}
 	}
@@ -735,18 +847,13 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
-	root := apitest.SightHidden + "-1"
-	var open, two apitest.ProjectFixture
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
-		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
-		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
-		open = testserver.SeedProject(t, f.Rig, "OPEN", "Open")
-		two = testserver.SeedProject(t, f.Rig, "TWO", "Two")
-		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightRestricted, "restricted", two.Key)
+	var two apitest.ProjectFixture
+	f := newSpecRootsFixture(t, func(rig *testserver.BrokerTokenRig) {
+		two = testserver.SeedProject(t, rig, "TWO", "Two")
+		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.SightRestricted, "restricted", two.Key)
 	})
-	if f.Hidden.Issue != root {
-		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
-	}
+	f.approveTerms(t)
+	open := f.Open
 	handler := f.Rig.Handler
 	caller := testserver.NewBrokerCaller(t)
 	tokenOf := func(person, project string) string {
@@ -855,21 +962,31 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 	})
 
 	t.Run("an approval request's 409", func(t *testing.T) {
-		under := apitest.CreatedIssue(t, "file SEEN's issue that defines gale again", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightSeen, "title": "Defines gale again", "parent": root, "force": true,
-				"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))}, "alice")).Key
-		document := f.Lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
-		testserver.AwaitSettled(t, f.Rig.Database, document)
-		request := func(token string) *httptest.ResponseRecorder {
+		again := apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind."))
+		request := func(token, document string) *httptest.ResponseRecorder {
 			return send(token, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{})
 		}
-		if refused := request(outsider); refused.Code != http.StatusConflict || strings.Contains(refused.Body.String(), apitest.SightHidden) {
-			t.Errorf("the approval request of %s by %s: %d %s, want a 409 that names neither %s nor HIDDEN",
-				document, outsider, refused.Code, refused.Body.String(), root)
+		for token, root := range map[string]string{control: hiddenSpecRoot, outsider: ""} {
+			beside := f.file(t, apitest.SightSeen, hiddenSpecRoot, "Defines gale beside HIDDEN, for "+token, again).PrimaryArtifactID
+			opened := request(token, beside)
+			requireOpenedWithoutHidden(t, token, root, opened)
+			ask := testserver.RequireFormRequestOpened(t, opened).Ask.ID
+			read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, apitest.SightOutsider)
+			if read.Code != http.StatusOK || strings.Contains(read.Body.String(), apitest.SightHidden) {
+				t.Errorf("the request by %s, as %s reads it: %d %s, want it without a word of HIDDEN", token, apitest.SightOutsider, read.Code, read.Body.String())
+			}
 		}
-		if named := request(control); named.Code != http.StatusConflict || !strings.Contains(named.Body.String(), root) {
-			t.Errorf("the approval request of %s by %s, whose person sees HIDDEN: %d %s, want a 409 that names %s",
-				document, control, named.Code, named.Body.String(), root)
+		inside := f.file(t, apitest.SightHidden, hiddenSpecRoot, "Defines gale inside HIDDEN", again).PrimaryArtifactID
+		if named := request(control, inside); named.Code != http.StatusConflict || !strings.Contains(named.Body.String(), hiddenSpecRoot) {
+			t.Errorf("the approval request of HIDDEN's own second definition by %s: %d %s, want a 409 that names %s",
+				control, named.Code, named.Body.String(), hiddenSpecRoot)
+		}
+		document := f.file(t, apitest.SightSeen, openSpecRoot, "Defines gale beside OPEN", again).PrimaryArtifactID
+		for token, sees := range map[string]bool{control: true, outsider: true, restricted: false} {
+			if refused := request(token, document); refused.Code != http.StatusConflict || strings.Contains(refused.Body.String(), openProject) != sees {
+				t.Errorf("the approval request of %s by %s: %d %s, want a 409 that names %s %t",
+					document, token, refused.Code, refused.Body.String(), openSpecRoot, sees)
+			}
 		}
 	})
 }
