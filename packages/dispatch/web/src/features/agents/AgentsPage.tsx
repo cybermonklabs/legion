@@ -276,7 +276,7 @@ function AgentRow({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <span className={`${BOX_PLACE} md:any-pointer-coarse:-mr-2`}>
+          <span className={`${BOX_PLACE} any-pointer-coarse:-mr-2 md:any-pointer-coarse:-mr-4`}>
             <Checkbox
               checked={selected}
               data-agent-select=""
@@ -747,7 +747,7 @@ function SelectionHeader({
       onFocus={noteFocus}
       ref={header}
     >
-      <span className={`${BOX_PLACE} any-pointer-coarse:-mr-2`}>
+      <span className={`${BOX_PLACE} any-pointer-coarse:-mr-4`}>
         <Checkbox
           aria-describedby={countId}
           checked={state === "all"}
