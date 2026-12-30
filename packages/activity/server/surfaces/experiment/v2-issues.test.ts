@@ -382,14 +382,21 @@ test("a window whose split is not read, or does not fall on whole hours, gives e
     reason: "the session split of the hour from 2026-12-26T03:00:00.000Z is not read yet",
   });
   expect(unread.issues?.["role_share:reviewer"]).toEqual(unread.issues?.["part_share:work"]);
-  const offHour = await comparisonReader(model as never)(
-    label,
-    day.from + 30 * 60_000,
-    day.from + 4 * hour + 30 * 60_000
-  );
-  expect(offHour.issues?.["part_share:waiting"]).toEqual({
-    reason: "the session split is kept by UTC hour, and this window does not start and end on one",
-  });
+  // Either bound alone off the hour.
+  for (const [from, to] of [
+    [day.from + 30 * 60_000, day.from + 4 * hour],
+    [day.from, day.from + 4 * hour + 30 * 60_000],
+  ] as const) {
+    const offHour = await comparisonReader(model as never)(label, from, to);
+    expect([from, to, offHour.issues?.["part_share:waiting"]]).toEqual([
+      from,
+      to,
+      {
+        reason:
+          "the session split is kept by UTC hour, and this window does not start and end on one",
+      },
+    ]);
+  }
 });
 
 test("a split row of a shape the calibration's rule does not read, and a window with only UNKNOWN time, give reasons", async () => {
@@ -617,4 +624,47 @@ test("through the route, a split the store gives no coverage receipt for is not 
     "not_verifiable",
     "Baseline: the session split of the hour from 2026-12-26T00:00:00.000Z is not read yet",
   ]);
+});
+
+test("a shared row that names an issue key is still no issue's time", async () => {
+  using keyed = await halfSplit(["ACME-1", "shared", ["ACME-1", "ACME-2"]]);
+  const item = await comparisonReader(keyed as never)(label, day.from, day.from + 4 * hour);
+  // As with the same time on no issue: ACME-1 keeps only its claimed half of route-1's hours.
+  expect(item.issues?.["part_share:work"]).toEqual([
+    c(1_200_000, 7_200_000),
+    c(3_600_000, 14_400_000),
+  ]);
+});
+
+test("the 1 ms a session's end leaves unsplit is no issue's time, not UNKNOWN time", async () => {
+  // Every hour's split is time on no issue; in each session's last hour it holds 1 ms less than
+  // the hour is open.
+  using ended = await issueModel(
+    routeSessions,
+    routeHours([...before.first, ...after.first], [...before.second, ...after.second]).map(
+      (entry) => ({
+        ...entry,
+        rows: [["", "unattributed", [], entry.hour === hourAt(7) ? hour - 1 : hour]],
+      })
+    )
+  );
+  const item = await comparisonReader(ended as never)(
+    label,
+    day.from + 4 * hour,
+    day.from + 8 * hour
+  );
+  // No UNKNOWN time: the samples hold no issue, rather than the reason of an unmapped window.
+  expect(item.issues?.["part_share:work"]).toEqual([]);
+});
+
+test("a part the item read gives with a reason keeps that reason in the samples, word for word", async () => {
+  using model = await issueModel(paritySessions, parityHours);
+  model.db.run("INSERT INTO uncounted_work VALUES ('box-1', 'sess-a', 'recovery_unavailable')");
+  const item = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
+  const reason = { reason: "the work recovery read failed for 1 session" };
+  expect([
+    item.issues?.["part_share:work"],
+    item.issues?.["part_share:waiting"],
+    item.issues?.["role_share:implementer"],
+  ]).toEqual([reason, reason, reason]);
 });

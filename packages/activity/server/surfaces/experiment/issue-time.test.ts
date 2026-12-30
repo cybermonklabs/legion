@@ -84,43 +84,114 @@ test("no hour before the split's first fill is proven done is read, and no hour 
   expect(readRanges(model).map((range) => range[3])).toEqual([day.to, day.to, day.to]);
 });
 
-test("a row of a session or hour the read did not ask for fails the step, and the last write stays", async () => {
+test.each([
+  ["a session", { host: "box-9", sessionId: "sess-z", hour: day.to }],
+  ["an hour", { host: "box-1", sessionId: "sess-a", hour: day.to + 5 * hour }],
+])(
+  "a row of %s the read did not ask for fails the step, and the last write stays",
+  async (_name, stray) => {
+    using model = await issueModel(paritySessions, parityHours);
+    const [ranges, rows] = [readRanges(model), keptRows(model)];
+    const coverage = { markerThrough: day.to + hour, completeFrom: day.from };
+    const asked: number[][] = [];
+    const store: StoreReader = async function* (sql, params, decode, signal) {
+      yield* splitStore(parityHours, asked, coverage)(sql, params, decode, signal);
+      if (sql !== issueCoverageSql)
+        yield decode({
+          ...stray,
+          hour: String(stray.hour),
+          issueKey: "ACME-1",
+          attribution: "claim",
+          issues: ["ACME-1"],
+          ms: "1",
+        });
+    };
+    const state = () =>
+      model.db
+        .query<{ failedAt: number | null; reason: string | null }, [string]>(
+          "SELECT failed_at AS failedAt, reason FROM surface_preparations WHERE surface = ?"
+        )
+        .get(experimentIssueTimeSurface);
+    await publishSplit(model, store, cutTo(day.to + hour));
+    // The read asked for the one hour settled since, so the stray row is wrong in one way only.
+    expect(asked).toEqual([[day.to]]);
+    expect(state()).toEqual({
+      failedAt: day.to + hour + 300_000,
+      reason: "its refresh failed: the store's answer could not be read",
+    });
+    expect([readRanges(model), keptRows(model)]).toEqual([ranges, rows]);
+    // The same read without the stray row is kept.
+    await publishSplit(model, splitStore(parityHours, [], coverage), cutTo(day.to + hour));
+    expect(state()).toEqual({ failedAt: null, reason: null });
+    expect(readRanges(model).map((range) => range[3])).toEqual([
+      day.to + hour,
+      day.to + hour,
+      day.to + hour,
+    ]);
+  }
+);
+
+test.each([
+  [
+    "of another generation",
+    (model: Model) => model.db.run("UPDATE experiment_issue_time_read SET generation_id = 'g0'"),
+    cutTo(day.to),
+    [hoursFrom(0, 12), hoursFrom(12, 12)],
+  ],
+  [
+    "observed after the cut",
+    () => undefined,
+    cutTo(day.to - hour),
+    [hoursFrom(0, 12), hoursFrom(12, 11)],
+  ],
+] as const)(
+  "a kept read %s is not kept: the step reads every settled hour again",
+  async (_name, change, cut, hours) => {
+    using model = await issueModel(paritySessions, parityHours);
+    change(model);
+    const asked: number[][] = [];
+    await publishSplit(model, splitStore(parityHours, asked), cut);
+    expect(asked).toEqual([...hours]);
+    expect(readRanges(model).map((range) => range[3])).toEqual([cut.to, cut.to, cut.to]);
+  }
+);
+
+test("two store rows that differ only by project are one row with their time summed", async () => {
+  // The view groups by project as well, so one issue's hour can come back as two rows.
+  const twice = parityHours.map((entry) =>
+    entry.sessionId === "sess-a" && entry.hour === day.from
+      ? {
+          ...entry,
+          rows: [
+            ["ACME-1", "claim", ["ACME-1"], 2_600_000],
+            ["ACME-1", "claim", ["ACME-1"], 1_000_000],
+          ] as const,
+        }
+      : entry
+  );
+  using model = await issueModel(paritySessions, twice);
+  expect(
+    keptRows(model).filter(([, sessionId, at]) => sessionId === "sess-a" && at === day.from)
+  ).toEqual([["box-1", "sess-a", day.from, "ACME-1", 3_600_000]]);
+});
+
+test("one store read names at most 512 sessions", async () => {
   using model = await issueModel(paritySessions, parityHours);
-  const [ranges, rows] = [readRanges(model), keptRows(model)];
-  const coverage = { markerThrough: day.to + hour, completeFrom: day.from };
-  const stray: StoreReader = async function* (sql, params, decode, signal) {
-    yield* splitStore(parityHours, [], coverage)(sql, params, decode, signal);
-    if (sql !== issueCoverageSql)
-      yield decode({
-        host: "box-9",
-        sessionId: "sess-z",
-        hour: String(day.to),
-        issueKey: "ACME-1",
-        attribution: "claim",
-        issues: ["ACME-1"],
-        ms: "1",
-      });
+  // 512 more members besides the three: 515 sessions, read 512 and 3 at a time.
+  const insert = model.db.query(
+    `INSERT INTO experiment_memberships
+     VALUES ('forest-exp-a', 'box-9', ?, NULL, 'prover', ?, NULL, '["experiment_path"]')`
+  );
+  for (let i = 0; i < 512; i += 1) insert.run(`extra-${String(i).padStart(3, "0")}`, day.from);
+  model.db.run("DELETE FROM experiment_issue_time_read");
+  const named: number[] = [];
+  const store = splitStore(parityHours);
+  const counting: StoreReader = (sql, params, decode, signal) => {
+    if (sql !== issueCoverageSql) named.push((params.sessions as string[]).length);
+    return store(sql, params, decode, signal);
   };
-  const state = () =>
-    model.db
-      .query<{ failedAt: number | null; reason: string | null }, [string]>(
-        "SELECT failed_at AS failedAt, reason FROM surface_preparations WHERE surface = ?"
-      )
-      .get(experimentIssueTimeSurface);
-  await publishSplit(model, stray, cutTo(day.to + hour));
-  expect(state()).toEqual({
-    failedAt: day.to + hour + 300_000,
-    reason: "its refresh failed: the store's answer could not be read",
-  });
-  expect([readRanges(model), keptRows(model)]).toEqual([ranges, rows]);
-  // The same read without the stray row is kept.
-  await publishSplit(model, splitStore(parityHours, [], coverage), cutTo(day.to + hour));
-  expect(state()).toEqual({ failedAt: null, reason: null });
-  expect(readRanges(model).map((range) => range[3])).toEqual([
-    day.to + hour,
-    day.to + hour,
-    day.to + hour,
-  ]);
+  await publishSplit(model, counting);
+  expect(named).toEqual([512, 3, 512, 3]);
 });
 
 test("a session that is no longer a member, and hours before the window, leave the kept split", async () => {
