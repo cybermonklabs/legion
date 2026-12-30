@@ -338,7 +338,7 @@ func (s *toldRoles) Send(ctx context.Context, request rolesend.Request) rolesend
 	if id == request.Envelope.DedupeKey {
 		id = envoybustest.KeptMsgID(id, request.Role)
 	}
-	stored := s.stores.WindowUntil(nil).PublishStoredAsync(envoybustest.KeptRoleSubject(request.Role), request.Envelope, id)
+	stored := s.stores.WindowUntil(nil).PublishStoredAsync(envoybustest.KeptRoleSubject(request.Role), request.Envelope, id, envoybustest.Keep{})
 	if err := awaitAnswer(ctx, stored); err != nil {
 		return rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
 	}
