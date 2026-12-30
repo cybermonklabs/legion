@@ -1,0 +1,503 @@
+package codegraphbases
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+func validRetirementDirectoryToken(token string) bool {
+	return len(token) == 32 && strings.IndexFunc(token, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+func readRetirementDirectoryToken(dir int) (string, error) {
+	token, _, err := inspectRetirementDirectoryToken(dir)
+	return token, err
+}
+
+func inspectRetirementDirectoryToken(dir int) (string, string, error) {
+	fd, err := unix.Openat(dir, retirementDirectoryToken, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return "", "", err
+	}
+	file := os.NewFile(uintptr(fd), retirementDirectoryToken)
+	defer file.Close()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return "", "", err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Uid != uint32(os.Geteuid()) ||
+		stat.Size != 32 || (stat.Nlink != 1 && stat.Nlink != 2) || stat.Mode&0400 == 0 || stat.Mode&0022 != 0 {
+		return "", "", errors.New("invalid CodeGraph directory token file")
+	}
+	body, err := io.ReadAll(io.LimitReader(file, 33))
+	if err != nil {
+		return "", "", err
+	}
+	if !validRetirementDirectoryToken(string(body)) {
+		return "", "", errors.New("invalid CodeGraph directory token contents")
+	}
+	if err := checkOpenIndexEntry(dir, retirementDirectoryToken, fd, unix.S_IFREG); err != nil {
+		return "", "", err
+	}
+	token := string(body)
+	if stat.Nlink == 1 {
+		return token, "", nil
+	}
+	stage := retirementDirectoryTokenStage(token)
+	var staged unix.Stat_t
+	if err := unix.Fstatat(dir, stage, &staged, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return "", "", fmt.Errorf("inspect CodeGraph directory token stage %q: %v", stage, err)
+	}
+	if staged.Dev != stat.Dev || staged.Ino != stat.Ino || staged.Nlink != stat.Nlink {
+		return "", "", fmt.Errorf("CodeGraph directory token stage %q names a different file", stage)
+	}
+	return token, stage, nil
+}
+
+func retirementDirectoryTokenStage(token string) string {
+	return retirementDirectoryToken + "." + token + ".tmp"
+}
+
+// The caller holds the directory flock. Existing tokens belong to the fork.
+func ensureRetirementDirectoryToken(dir int) (string, error) {
+	token, stage, err := inspectRetirementDirectoryToken(dir)
+	if err == nil && stage != "" {
+		if err := unix.Unlinkat(dir, stage, 0); err != nil {
+			return "", err
+		}
+		if err := unix.Fsync(dir); err != nil {
+			return "", err
+		}
+		current, remaining, err := inspectRetirementDirectoryToken(dir)
+		if err != nil || current != token || remaining != "" {
+			return "", fmt.Errorf("CodeGraph directory token changed after removing stage %q: %v", stage, err)
+		}
+		return current, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return token, err
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	token = fmt.Sprintf("%x", random)
+	stage = retirementDirectoryTokenStage(token)
+	fd, err := unix.Openat(dir, stage, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Unlinkat(dir, stage, 0)
+	file := os.NewFile(uintptr(fd), stage)
+	_, err = file.WriteString(token)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return "", err
+	}
+	if err := publishRetirementEntry(dir, stage, retirementDirectoryToken); err != nil {
+		return "", err
+	}
+	return readRetirementDirectoryToken(dir)
+}
+
+type observedRetirementDirectory struct {
+	path     string
+	token    string
+	identity retirementIdentity
+	gitDir   string
+}
+
+func observeRetirementDirectory(path string) (observedRetirementDirectory, error) {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return observedRetirementDirectory{}, err
+	}
+	dir, err := unix.Open(canonical, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return observedRetirementDirectory{}, err
+	}
+	defer unix.Close(dir)
+	identity, err := openIndexIdentity(unix.AT_FDCWD, canonical, dir, unix.S_IFDIR)
+	if err != nil {
+		return observedRetirementDirectory{}, err
+	}
+	token, err := readRetirementDirectoryToken(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return observedRetirementDirectory{}, err
+	}
+	return observedRetirementDirectory{path: canonical, token: token, identity: identity}, nil
+}
+
+func retirementDirectoryCandidates(parent string) ([]string, error) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			paths = append(paths, filepath.Join(parent, entry.Name()))
+		}
+	}
+	return paths, nil
+}
+
+func retirementDirectorySymlinkLoop(path string, err error) bool {
+	if errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	// EvalSymlinks can report a loop without wrapping the kernel error.
+	var stat unix.Stat_t
+	return errors.Is(unix.Stat(path, &stat), unix.ELOOP)
+}
+
+// A match is unique only among the live directories in this view. Aliases
+// resolving to the same live device and inode are one directory.
+func matchRetirementDirectory(token string, paths []string) (observedRetirementDirectory, error) {
+	if !validRetirementDirectoryToken(token) {
+		return observedRetirementDirectory{}, fmt.Errorf("%w: missing or invalid directory token", errRetirementUnknown)
+	}
+	seen := make(map[string]bool, len(paths))
+	var match observedRetirementDirectory
+	for _, path := range paths {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		observed, err := observeRetirementDirectory(path)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			if retirementDirectorySymlinkLoop(path, err) {
+				continue
+			}
+			return observedRetirementDirectory{}, fmt.Errorf("%w: inspect possible directory alias %q: %w", errRetirementUnknown, path, err)
+		}
+		if observed.token != token {
+			continue
+		}
+		if match.path != "" && match.identity != observed.identity {
+			return observedRetirementDirectory{}, fmt.Errorf("%w: duplicate directory token at %q and %q", errRetirementUnknown, match.path, observed.path)
+		}
+		if match.path == "" {
+			match = observed
+		}
+	}
+	if match.path == "" {
+		return observedRetirementDirectory{}, os.ErrNotExist
+	}
+	return match, nil
+}
+
+func (r pendingIndexDeletion) validName(name string) bool {
+	origin := r.ReceiptOrigin
+	if origin == "" {
+		origin = r.Checkout
+	}
+	return filepath.IsAbs(origin) && filepath.Clean(origin) == origin &&
+		filepath.IsAbs(r.Checkout) && filepath.Clean(r.Checkout) == r.Checkout &&
+		name == checkoutHash(origin)+".json"
+}
+
+func (r pendingIndexDeletion) legacyCheckout() bool {
+	if r.CheckoutIdentity == nil || r.CheckoutToken != "" || r.ReceiptOrigin != "" || r.GitDirectory != "" ||
+		r.ConservativeRollbacks != 0 || !r.QueuedAt.IsZero() || !r.EligibleAt.IsZero() ||
+		!r.Deadline.IsZero() || r.VerificationCheckpoint != nil {
+		return false
+	}
+	for _, removal := range r.Removals {
+		if !removal.legacyFormat() {
+			return false
+		}
+	}
+	return true
+}
+
+func (r retirementRemoval) legacyFormat() bool {
+	if r.Directory.Inode == 0 || r.DirectoryToken != "" || r.DirectoryPath != "" || r.DirectoryBirth != nil ||
+		len(r.Aliases) != 0 || r.Database != nil || r.LockBirth != nil || r.Staging || r.Marker != "" ||
+		r.Restoring || r.Canceled || r.Aliased || r.Complete || r.RetryAfterRollback || r.Released || len(r.ReleasedFiles) != 0 {
+		return false
+	}
+	for _, file := range r.Files {
+		if file.Link != "" || file.Digest != "" || file.Birth != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func pendingRetirementAt(queue, checkout string) (string, error) {
+	pending := filepath.Join(queue, checkoutHash(checkout)+".json")
+	if _, err := os.Lstat(pending); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	target, err := observeRetirementDirectory(checkout)
+	if err != nil || target.token == "" {
+		return pending, err
+	}
+	entries, err := os.ReadDir(queue)
+	if errors.Is(err, os.ErrNotExist) {
+		return pending, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var match string
+	for _, entry := range entries {
+		hash, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !ValidEngineHash(hash) || !entry.Type().IsRegular() {
+			continue
+		}
+		name := filepath.Join(queue, entry.Name())
+		record, err := readRetirementReceiptRoute(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: inspect pending receipt %q: %v", errRetirementUnknown, name, err)
+		}
+		if record.CheckoutToken != target.token {
+			continue
+		}
+		if !record.validName(entry.Name()) {
+			return "", fmt.Errorf("%w: invalid pending receipt %q for %q", errRetirementUnknown, name, checkout)
+		}
+		if match != "" {
+			return "", fmt.Errorf("%w: multiple pending receipts %q and %q for %q", errRetirementUnknown, match, name, checkout)
+		}
+		match = name
+	}
+	if match != "" {
+		return match, nil
+	}
+	return pending, nil
+}
+
+func readRetirementReceiptRoute(path string) (pendingIndexDeletion, error) {
+	fields, err := readJSONFile[map[string]json.RawMessage](path)
+	if err != nil {
+		return pendingIndexDeletion{}, err
+	}
+	var route pendingIndexDeletion
+	for name, dest := range map[string]*string{
+		"checkout": &route.Checkout, "checkoutToken": &route.CheckoutToken, "receiptOrigin": &route.ReceiptOrigin,
+	} {
+		if value, ok := fields[name]; ok {
+			if err := json.Unmarshal(value, dest); err != nil {
+				return pendingIndexDeletion{}, fmt.Errorf("decode receipt routing field %q: %w", name, err)
+			}
+		}
+	}
+	if route.Checkout == "" || route.CheckoutToken != "" && !validRetirementDirectoryToken(route.CheckoutToken) {
+		return pendingIndexDeletion{}, errors.New("missing checkout or invalid receipt routing token")
+	}
+	return route, nil
+}
+
+func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed string) (observedRetirementDirectory, error) {
+	paths := []string{r.Checkout, proposed}
+	for _, parent := range slices.Compact([]string{filepath.Dir(r.Checkout), filepath.Dir(proposed)}) {
+		children, err := retirementDirectoryCandidates(parent)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return observedRetirementDirectory{}, fmt.Errorf("%w: enumerate checkout aliases in %q: %v", errRetirementUnknown, parent, err)
+		}
+		paths = append(paths, children...)
+	}
+	match, err := matchRetirementDirectory(r.CheckoutToken, paths)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return observedRetirementDirectory{}, err
+	}
+	initial := match
+	common := r.GitDirectory
+	if match.path != "" {
+		common, err = retirementGitDirectory(ctx, match.path)
+		if err != nil {
+			return observedRetirementDirectory{}, err
+		}
+	}
+	if common == "" {
+		return observedRetirementDirectory{}, fmt.Errorf("%w: no visible checkout matches pending directory %q", errRetirementUnknown, r.Checkout)
+	}
+	for _, registry := range slices.Compact([]string{common, r.GitDirectory}) {
+		if registry == "" {
+			continue
+		}
+		// Moving a standalone checkout can remove its old embedded registry.
+		if registry != common && registry == filepath.Join(r.Checkout, ".git") {
+			if _, err := os.Lstat(r.Checkout); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		worktrees, err := retirementGitWorktrees(ctx, registry)
+		if err != nil {
+			return observedRetirementDirectory{}, err
+		}
+		paths = append(paths, worktrees...)
+	}
+	match, err = matchRetirementDirectory(r.CheckoutToken, paths)
+	if errors.Is(err, os.ErrNotExist) {
+		return observedRetirementDirectory{}, fmt.Errorf("%w: no visible checkout matches pending directory %q", errRetirementUnknown, r.Checkout)
+	}
+	if err != nil {
+		return observedRetirementDirectory{}, err
+	}
+	if match.path != initial.path || match.identity != initial.identity {
+		current, err := retirementGitDirectory(ctx, match.path)
+		if err != nil {
+			return observedRetirementDirectory{}, err
+		}
+		if current != common {
+			return observedRetirementDirectory{}, fmt.Errorf("%w: Git common directory for %q changed during checkout discovery", errRetirementUnknown, match.path)
+		}
+	}
+	match.gitDir = common
+	return match, nil
+}
+
+func retirementGitDirectory(ctx context.Context, checkout string) (string, error) {
+	body, err := gitCommand(ctx, checkout, "rev-parse", "--path-format=absolute", "--show-cdup", "--git-common-dir").Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	common, atRoot := strings.CutPrefix(strings.TrimSuffix(string(body), "\n"), "\n")
+	if err != nil || !atRoot || !filepath.IsAbs(common) || filepath.Clean(common) != common {
+		return "", fmt.Errorf("%w: resolve the Git common directory for %q: %v", errRetirementUnknown, checkout, err)
+	}
+	return common, nil
+}
+
+func retirementGitWorktrees(ctx context.Context, common string) ([]string, error) {
+	body, err := gitCommand(ctx, "/", "--git-dir="+common, "worktree", "list", "--porcelain", "-z").Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: enumerate Git worktrees in %q: %v", errRetirementUnknown, common, err)
+	}
+	var paths []string
+	for _, line := range strings.Split(string(body), "\x00") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+				return nil, fmt.Errorf("%w: invalid Git worktree path %q in %q", errRetirementUnknown, path, common)
+			}
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("%w: no Git worktrees returned for %q", errRetirementUnknown, common)
+	}
+	return paths, nil
+}
+
+func isHistoricalRetirementIndex(name string) bool {
+	hash, ok := strings.CutPrefix(name, ".codegraph-worktree-")
+	return ok && len(hash) == 24 && strings.IndexFunc(hash, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+func retirementIndexPath(checkout, name string, removal retirementRemoval, recorded bool) (string, string, error) {
+	names := []string{name}
+	if recorded {
+		if !completeRetirementDirectoryIdentity(removal) {
+			return "", "", fmt.Errorf("%w: directory %q lacks a canonical path and token", errRetirementUnknown, name)
+		}
+		if filepath.Dir(removal.DirectoryPath) == checkout {
+			names = append(names, filepath.Base(removal.DirectoryPath))
+		}
+		names = append(names, removal.Aliases...)
+		names = append(names, ".codegraph")
+	}
+	var mismatched string
+	for _, candidate := range names {
+		if candidate == "" || candidate == "." || candidate == ".." || filepath.Base(candidate) != candidate {
+			return "", "", fmt.Errorf("%w: invalid index alias %q", errRetirementUnknown, candidate)
+		}
+		path := filepath.Join(checkout, candidate)
+		observed, err := observeRetirementDirectory(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			if recorded && retirementDirectorySymlinkLoop(path, err) {
+				continue
+			}
+			return "", "", err
+		}
+		if recorded && observed.token != removal.DirectoryToken {
+			mismatched = path
+			continue
+		}
+		if filepath.Dir(observed.path) != checkout {
+			return "", "", fmt.Errorf("%w: index alias %q resolves outside checkout to %q", errRetirementUnknown, path, observed.path)
+		}
+		return observed.path, candidate, nil
+	}
+	if recorded {
+		candidates, err := retirementDirectoryCandidates(checkout)
+		if err != nil {
+			return "", "", err
+		}
+		match, err := matchRetirementDirectory(removal.DirectoryToken, candidates)
+		if err == nil {
+			if filepath.Dir(match.path) != checkout {
+				return "", "", fmt.Errorf("%w: witnessed index resolves outside checkout to %q", errRetirementUnknown, match.path)
+			}
+			return match.path, filepath.Base(match.path), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+	}
+	if mismatched != "" {
+		return "", "", fmt.Errorf("%w: directory token for %q differs from the pending retirement at %q", errRetirementUnknown, mismatched, removal.DirectoryPath)
+	}
+	return "", "", os.ErrNotExist
+}
+
+func verifyRetirementIndexToken(checkout, path, token string, identity retirementIdentity, recordedPath string) error {
+	candidates, err := retirementDirectoryCandidates(checkout)
+	if err != nil {
+		return fmt.Errorf("%w: enumerate index aliases in %q: %v", errRetirementUnknown, checkout, err)
+	}
+	candidates = append(candidates, path)
+	if recordedPath != "" {
+		candidates = append(candidates, recordedPath)
+	}
+	match, err := matchRetirementDirectory(token, candidates)
+	if err != nil {
+		return err
+	}
+	if match.identity != identity {
+		return fmt.Errorf("%w: index directory %q changed during alias discovery", errRetirementUnknown, path)
+	}
+	return nil
+}
+
+func sameRetirementIndexPath(first, second string) bool {
+	if first == second {
+		return true
+	}
+	a, err := os.Stat(first)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(second)
+	return err == nil && a.IsDir() && b.IsDir() && os.SameFile(a, b)
+}

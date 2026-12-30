@@ -78,6 +78,7 @@ type Config struct {
 	PrivateNameRulesFile    string
 	PrivateNameRulesNamedBy string
 	GitOrigin               workspace.GitOrigin
+	CodegraphBasesBuckets   string
 	WorkerStreamPort        int
 
 	WorkerBootTimeout                       time.Duration
@@ -227,6 +228,7 @@ type fileConfig struct {
 	EnvoyTokenFile              *string
 	NatsNkeySeedFile            *string
 	GitBaseURL                  *string
+	CodegraphBasesBuckets       *string
 	GitCAFile                   *string
 	NatsDaemonNkeySeedFile      *string
 	NatsDaemonServiceTokenFile  *string
@@ -968,6 +970,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
+	}
+	if file.CodegraphBasesBuckets != nil {
+		cfg.CodegraphBasesBuckets = *file.CodegraphBasesBuckets
 	}
 
 	if file.Port != nil {

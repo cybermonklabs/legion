@@ -43,6 +43,11 @@ type commandOptions struct {
 	engineRow                                          string
 	testBuckets, productionBuckets                     string
 	print, test                                        bool
+	enqueueOnly, basesOnly                             bool
+	skipGC                                             bool
+	view                                               string
+	nativeCheckout                                     string
+	nativeRootFD                                       int
 	watch                                              time.Duration
 }
 
@@ -53,9 +58,19 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 	switch command {
 	case "sources":
 		flags.BoolVar(&o.print, "print", false, "print the source list")
-	case "prepare", "retire-index":
+	case "prepare":
 		flags.StringVar(&o.checkout, "checkout", "", "checkout directory")
-	case "gc", "marks", "guard":
+		flags.BoolVar(&o.skipGC, "skip-gc", false, "leave collection to the pod's collector and retirement owner")
+	case "retire-index":
+		flags.StringVar(&o.checkout, "checkout", "", "checkout directory")
+		flags.BoolVar(&o.enqueueOnly, "enqueue-only", false, "queue the discovered legacy indexes for the supervised retirement owner")
+	case "retirement-owner":
+		flags.StringVar(&o.view, "view", "", "stable name of this pod checkout mount view")
+		flags.StringVar(&o.nativeCheckout, "native-checkout", "", "authorized native checkout path")
+		flags.IntVar(&o.nativeRootFD, "native-root-fd", -1, "inherited directory descriptor for the authorized native checkout")
+	case "gc":
+		flags.BoolVar(&o.basesOnly, "bases-only", false, "collect unused shared bases without processing checkout retirement")
+	case "marks", "guard":
 	case "ready":
 		flags.StringVar(&o.image, "image", "", "consumer image digest")
 		flags.StringVar(&o.envFile, "env-file", "", "consumer environment file")
@@ -72,10 +87,11 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 	default:
 		return o, fmt.Errorf("unknown command %q", command)
 	}
-	if command != "retire-index" {
+	if command != "retire-index" && command != "retirement-owner" {
 		flags.StringVar(&o.buckets, "buckets", os.Getenv("CODEGRAPH_BASES_BUCKETS"), "regional bucket pair")
 	}
-	if command == "prepare" || command == "marks" || command == "gc" || command == "retire-index" || command == "fetch" {
+	if command == "prepare" || command == "marks" || command == "gc" || command == "retire-index" ||
+		command == "retirement-owner" || command == "fetch" {
 		flags.StringVar(&o.store, "store", "", "consumer store root")
 	}
 	if command == "lag" || command == "fetch" || command == "publish" {
@@ -98,7 +114,7 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 
 func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		_, _ = fmt.Fprintln(out, "Usage: codegraph-bases {sources|prepare|gc|marks|ready|retire-index|lag|guard|publish|fetch} [options]")
+		_, _ = fmt.Fprintln(out, "Usage: codegraph-bases {sources|prepare|gc|marks|ready|retire-index|retirement-owner|lag|guard|publish|fetch} [options]")
 		return nil
 	}
 	command := args[0]
@@ -118,7 +134,8 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	if root == "" && os.Getenv("CODEGRAPH_SHARED_CONFIG") != "" {
 		root = filepath.Dir(os.Getenv("CODEGRAPH_SHARED_CONFIG"))
 	}
-	if command == "prepare" || command == "gc" || command == "marks" || command == "retire-index" || command == "fetch" || (command == "sources" && !o.print) {
+	if command == "prepare" || command == "gc" || command == "marks" || command == "retire-index" ||
+		command == "retirement-owner" || command == "fetch" || (command == "sources" && !o.print) {
 		if !filepath.IsAbs(root) {
 			return errors.New("an absolute consumer store root is required")
 		}
@@ -129,12 +146,30 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	}
 	consumer := codegraphbases.Consumer{Root: root, Log: diag}
 	if command == "retire-index" {
+		if o.enqueueOnly {
+			return consumer.QueueRetirement(ctx, o.checkout)
+		}
 		return consumer.RetireIndex(ctx, o.checkout)
+	}
+	if command == "retirement-owner" {
+		if o.nativeRootFD == -1 {
+			return consumer.RunRetirementOwner(ctx, o.view, nil)
+		}
+		root := os.NewFile(uintptr(o.nativeRootFD), o.nativeCheckout)
+		if root == nil {
+			return errors.New("--native-root-fd is not an open descriptor")
+		}
+		syscall.CloseOnExec(o.nativeRootFD)
+		defer root.Close()
+		return consumer.RunRetirementOwner(ctx, o.view, &codegraphbases.NativeRetirementCheckout{Path: o.nativeCheckout, Root: root})
 	}
 	if command == "gc" {
 		engine, err := consumer.Engine(ctx)
 		if err != nil {
 			return err
+		}
+		if o.basesOnly {
+			return consumer.CollectBases(ctx, engine.Hash)
 		}
 		return consumer.GC(ctx, engine.Hash)
 	}
@@ -177,6 +212,13 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 func (o commandOptions) validate(command string) error {
 	if (command == "prepare" || command == "retire-index") && o.checkout == "" {
 		return errors.New("--checkout is required")
+	}
+	if command == "retirement-owner" && o.view == "" {
+		return errors.New("--view is required")
+	}
+	if command == "retirement-owner" && (o.nativeCheckout != "" || o.nativeRootFD != -1) &&
+		(!filepath.IsAbs(o.nativeCheckout) || filepath.Clean(o.nativeCheckout) != o.nativeCheckout || o.nativeRootFD < 3) {
+		return errors.New("native retirement requires a clean absolute --native-checkout and an inherited --native-root-fd")
 	}
 	if command == "ready" && (o.image == "" || o.envFile == "") {
 		return errors.New("--image and --env-file are required")
@@ -223,7 +265,11 @@ func (o commandOptions) execute(ctx context.Context, command string, consumer co
 		}
 		return err
 	case "prepare":
-		result, err := consumer.Prepare(ctx, o.checkout)
+		prepare := consumer.Prepare
+		if o.skipGC {
+			prepare = consumer.PrepareForSupervisedWarmup
+		}
+		result, err := prepare(ctx, o.checkout)
 		if err != nil {
 			return err
 		}

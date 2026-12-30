@@ -573,6 +573,27 @@ func TestPrepareRegistrationSurvivesAnOrdinaryCheckoutRefresh(t *testing.T) {
 	lifecycleExists(t, filename, false)
 }
 
+func TestStoreGCAcceptsRebuildLock(t *testing.T) {
+	root := t.TempDir()
+	active := strings.Repeat("a", 64)
+	retired := strings.Repeat("b", 64)
+	activeLock := filepath.Join(root, active, "rebuild.lock")
+	retiredLock := filepath.Join(root, retired, "rebuild.lock")
+	lifecycleWrite(t, activeLock, "")
+	lifecycleWrite(t, retiredLock, "")
+
+	c := Consumer{Root: root}
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(root, "absent-image-list.json"))
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GC(t.Context(), active); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, activeLock, true)
+	lifecycleExists(t, filepath.Dir(retiredLock), false)
+}
+
 func TestListDirsDistinguishesMissingFromEmpty(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := listDirs(dir); err != nil {

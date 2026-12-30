@@ -49,6 +49,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
 	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
+	flags.BoolVar(&given.nativeRetirement, workspace.NativeCodegraphRetirementFlag, false, "use the qualified native CodeGraph checkout view")
 	flags.BoolVar(&given.taskScope, shimwire.TaskScopeFlag, false, "report when the shim has ended everything in the task process scope")
 	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
 	flags.BoolVar(&given.freezeWriters, shimwire.FreezeWritersFlag, false, "stop every process this shim's worker started before ending the worker (every tmux pane's shim)")
@@ -113,6 +114,7 @@ type workerShimFlags struct {
 	sessionEvidenceID, resumedSession                                                     string
 	taskScope                                                                             bool
 	warmCodegraph, reapOrphans, freezeWriters                                             bool
+	nativeRetirement                                                                      bool
 	stopGrace                                                                             time.Duration
 }
 
@@ -145,6 +147,9 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	}
 	if given.warmCodegraph && os.Getenv("LEGION_WORKSPACE") == "" {
 		return shim.Config{}, errors.New("--warm-codegraph needs LEGION_WORKSPACE, the workspace whose CodeGraph index it builds")
+	}
+	if given.nativeRetirement && !given.warmCodegraph {
+		return shim.Config{}, fmt.Errorf("--%s requires --warm-codegraph", workspace.NativeCodegraphRetirementFlag)
 	}
 	if set["stop-grace"] && given.stopGrace <= 0 {
 		return shim.Config{}, fmt.Errorf("--stop-grace %s is not a positive duration", given.stopGrace)
@@ -190,7 +195,10 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		ResumedSession:    given.resumedSession,
 	}
 	if given.warmCodegraph {
-		cfg.WarmCodegraph = workspace.WarmCodegraphIndex
+		cfg.WarmCodegraph = workspace.WarmCodegraphIndexForRole
+		if given.nativeRetirement {
+			cfg.WarmCodegraph = workspace.WarmCodegraphIndexForMicroVMRole
+		}
 	}
 	return cfg, nil
 }

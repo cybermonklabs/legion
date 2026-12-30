@@ -127,12 +127,20 @@ func checkoutRegistrations(dir, engine string) (map[string]bool, error) {
 	return retained, nil
 }
 
-// GC collects unused bases and staging, then retries pending checkout retirements.
+// GC retries pending checkout retirements and collects unused bases and staging.
 func (c Consumer) GC(ctx context.Context, engineHash string) error {
 	if !ValidEngineHash(engineHash) {
 		return fmt.Errorf("invalid engine hash %q", engineHash)
 	}
-	return errors.Join(c.gcStore(ctx, engineHash), c.retryPendingRetirements(ctx))
+	return errors.Join(c.retryPendingRetirements(ctx), c.gcStore(ctx, engineHash))
+}
+
+// CollectBases collects unused shared bases without processing legacy receipts.
+func (c Consumer) CollectBases(ctx context.Context, engineHash string) error {
+	if !ValidEngineHash(engineHash) {
+		return fmt.Errorf("invalid engine hash %q", engineHash)
+	}
+	return c.gcStore(ctx, engineHash)
 }
 
 func (c Consumer) gcStore(ctx context.Context, engineHash string) error {
@@ -241,7 +249,7 @@ func engineRepoDirs(engineDir string, allowRegularRootFiles bool) ([]string, err
 	var failures []error
 	for _, entry := range hosts.skipped {
 		if entry.Type().IsRegular() && (allowRegularRootFiles || entry.Name() == "marks-read" || entry.Name() == "marks-read.lock" ||
-			strings.HasPrefix(entry.Name(), atomicWritePrefix)) {
+			entry.Name() == "rebuild.lock" || strings.HasPrefix(entry.Name(), atomicWritePrefix)) {
 			continue
 		}
 		failures = append(failures, fmt.Errorf("%w: %s is not a repository namespace directory", ErrObjectIntegrity, filepath.Join(engineDir, entry.Name())))
