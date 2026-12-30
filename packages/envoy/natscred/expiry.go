@@ -32,8 +32,7 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// ExpiryOf is when raw, a service token, ends, by its own claim. It verifies nothing.
-func ExpiryOf(raw string) (time.Time, error) {
+func expiryOf(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err

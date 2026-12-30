@@ -72,9 +72,12 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }},
 		{name: "the question who holds the role gets no answer", reply: serviceStored, answer: "no_answer",
 			asked: func(s *rolestandin.Service) { s.Mute(true) }},
+		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored, answer: "unreadable",
+			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }},
 		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
 		{name: "the send gets unavailable", reply: serviceUnavailable, answer: "unavailable"},
 		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
+		{name: "the send gets an answer that cannot be read", reply: serviceGarbled, answer: "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,6 +97,7 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 
 			r.service.Mute(false)
 			r.service.AnswersEachQuestion(nil)
+			r.service.BreaksEachQuestion(rolestandin.Reply{})
 			r.service.Answers(serviceUnclaimed)
 			a.at(80 * time.Minute)
 			a.wantClosed("once the service decides", undecided)

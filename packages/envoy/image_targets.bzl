@@ -83,9 +83,9 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/audit-reader": "envoy-audit-reader",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
+        "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
-        "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
     go_notices(
@@ -170,7 +170,7 @@ def _listener_and_dispatch_proof_images():
         entrypoint = ["/usr/local/bin/envoy-listener"],
         exposed_ports = ["9020/tcp"],
         tars = layers + [":smoke_application"],
-        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}}]}'}})
+        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}'}})
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)

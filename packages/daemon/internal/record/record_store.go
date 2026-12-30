@@ -97,6 +97,12 @@ type Store interface {
 	PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) error
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error
+	BeginDispatchRecovery(ctx context.Context, tx pgx.Tx, project, listing string) (int64, error)
+	StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, readings []DispatchReading) error
+	PublishDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64) error
+	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
+	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
@@ -112,6 +118,7 @@ type Store interface {
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
+	DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
@@ -646,6 +653,8 @@ type Store interface {
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 
+	EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error)
+
 	DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error
 
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
@@ -695,10 +704,12 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 
-	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error
+	DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
+	UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 	SettleSendFault(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, met *SendFault) error
 	SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]WaitingFault, error)
-	DropSendFaults(ctx context.Context, tx pgx.Tx, project string) error
+	DropSendFaults(ctx context.Context, tx pgx.Tx, project string, faults []string) error
 	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	ExpediteReleaseHeldStarts(ctx context.Context, tx pgx.Tx, project, held string, now time.Time) (int64, error)
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)

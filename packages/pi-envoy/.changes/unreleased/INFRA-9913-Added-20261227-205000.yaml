@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The broker token client keeps `authority`, what the auth service's answer says that the session's token may do, with the token that brought it.
-  A session computes the subject of a role send from it, also for a person whose name holds `&`, `<` or `>`.
-  An answer without it, as an auth service of an earlier release gives, or with one that cannot be read, still gives a token that serves everything else.
-time: 2026-12-27T20:50:00Z
-custom:
-  Issue: INFRA-9913

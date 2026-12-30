@@ -19,7 +19,6 @@ import (
 const (
 	holdBarrier    = "notifications.envoy.hold.barrier"
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
-	roleBarrier    = "notifications.envoy.mailbox.role.hold.barrier"
 	agentInputCut  = "notifications.envoy.agentinput.cut"
 	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 )
@@ -48,16 +47,15 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
-// Each held row of the held operator, the three barriers, the agent-input cut and the
+// Each held row of the held operator, both barriers, the agent-input cut and the
 // notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
 // it, and neither the released nor the prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, holdBarrier, bus.NotificationsHoldBarrier)
 	require.Equal(t, mailboxBarrier, bus.MailboxHoldBarrier)
-	require.Equal(t, roleBarrier, bus.RoleMailboxHoldBarrier)
 	require.Equal(t, agentInputCut, native.AgentInputCutSubject)
-	for _, row := range []string{holdBarrier, mailboxBarrier, roleBarrier, agentInputCut, notifMsgGet} {
+	for _, row := range []string{holdBarrier, mailboxBarrier, agentInputCut, notifMsgGet} {
 		require.True(t, serverPublishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld), row), "Operator(held) does not publish %s", row)
 		require.Contains(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, row, "Operator(held) names %s only through a wider entry", row)
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
@@ -66,9 +64,10 @@ func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	}
 }
 
-// No entry of natsgrant.Builders but the held operator's may publish a barrier: its publish allow
-// does not admit it, or its publish deny refuses it, judged by nats-server's own matcher. An entry
-// lacks the protected-consumer denies that an issued grant also takes, and those only refuse more.
+// No entry of natsgrant.Builders but the held operator's may publish either barrier: its publish
+// allow admits neither, or its publish deny refuses both, judged by nats-server's own matcher. An
+// entry lacks the protected-consumer denies that an issued grant also takes, and those only refuse
+// more.
 func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
 	for _, builder := range natsgrant.Builders() {
@@ -76,9 +75,11 @@ func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 		if heldOperator(name) {
 			continue
 		}
-		for _, barrier := range []string{holdBarrier, mailboxBarrier, roleBarrier} {
-			require.False(t, serverPublishes(grant, barrier), "%s may publish %s: its allow %q admits it and its deny %q does not refuse it", name, barrier, grant.Publish, grant.PublishDeny)
+		if !serverAllows(grant.Publish, holdBarrier) && !serverAllows(grant.Publish, mailboxBarrier) {
+			continue
 		}
+		require.True(t, serverDenies(grant.PublishDeny, holdBarrier) && serverDenies(grant.PublishDeny, mailboxBarrier),
+			"%s may publish a stream barrier: its allow %q admits one and its deny %q does not refuse both", name, grant.Publish, grant.PublishDeny)
 	}
 }
 
@@ -127,7 +128,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 }
 
 var heldStreams = []string{
-	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
+	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
@@ -162,7 +163,7 @@ func TestOperatorHeldInEveryStreamIsTheHeldGrant(t *testing.T) {
 
 // OperatorHeldIn of one stream holds that stream's entries and the shared ones, and no entry that
 // names another stream: the barrier stream's create and delete sit only with the barrier stream,
-// and each mailbox barrier only with its mailbox stream. Of no stream it is the shared list alone.
+// and the mailbox barrier only with the mailbox stream. Of no stream it is the shared list alone.
 func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 	t.Parallel()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
@@ -185,7 +186,6 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 		barrierRows := slices.Contains(got.Publish, "$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER") || slices.Contains(got.Publish, "$JS.API.STREAM.DELETE.ENVOY_HOLD_BARRIER")
 		require.Equal(t, stream == "ENVOY_HOLD_BARRIER", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
 		require.Equal(t, stream == "ENVOY_MAILBOXES", slices.Contains(got.Publish, mailboxBarrier), "OperatorHeldIn(%s) and the mailbox barrier", stream)
-		require.Equal(t, stream == "ENVOY_ROLE_MAILBOXES", slices.Contains(got.Publish, roleBarrier), "OperatorHeldIn(%s) and the role mailboxes' barrier", stream)
 		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", slices.Contains(got.Publish, holdBarrier) && slices.Contains(got.Publish, agentInputCut),
 			"OperatorHeldIn(%s) and the notification barrier and cut", stream)
 	}
@@ -215,7 +215,6 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
-		"notifications.envoy.mailbox.role.hold.barrier":     "ENVOY_ROLE_MAILBOXES",
 		"notifications.envoy.agentinput.cut":                "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.hold.barrier":                  "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.PURGE.*":                            "",

@@ -18,7 +18,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener/unswitched/watch-private-projects
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -90,7 +90,7 @@
+@@ -67,7 +67,7 @@
  	bucket(bus.RoleClaimBucket, RoleClaimsAccount, todaysCalls)
  	bucket(bus.CIStateBucket, CIStateAccount, todaysCalls)
  	bucket(bus.MergeStateBucket, CIStateAccount, todaysCalls)
@@ -26,4 +26,4 @@
 +	bucket(bus.PrivateProjectsBucket, StoreAccount, todaysCalls)
  	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
  	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
- 	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
+ 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)

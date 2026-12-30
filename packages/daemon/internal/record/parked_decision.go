@@ -131,6 +131,11 @@ type KeptDecisions struct {
 	KeptApproval
 }
 
+// NamesKept says that the notice is a catch-up that names a person's kept decisions, or the approval kept for a root.
+func (n Notice) NamesKept() bool {
+	return n.CatchUp != nil && n.CatchUp.Kept != nil
+}
+
 // NamesKept says that row names a person's kept decisions, or the approval kept for a root. The row can hold them until
 // it is deleted, and its deletion then writes each of their rows too, by the foreign key of their claim on it.
 func NamesKept(row OutboxRow) bool {
@@ -143,7 +148,7 @@ func NamesKept(row OutboxRow) bool {
 	}
 	switch named := payload.(type) {
 	case Notice:
-		return named.CatchUp != nil && named.CatchUp.Kept != nil
+		return named.NamesKept()
 	case SuperviseRequest:
 		return named.Kept != nil
 	}

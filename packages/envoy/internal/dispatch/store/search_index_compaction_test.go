@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -124,6 +126,167 @@ func commentsOf(rows map[searchItemKey]searchItemRow) map[searchItemKey]searchIt
 		}
 	}
 	return comments
+}
+
+// runBeside runs statement in a session of its own, where a read of a bm25 index's segments pauses for
+// as long as pause under the locks it has then. The session ends with the test.
+func runBeside(t *testing.T, s *Store, pause time.Duration, statement string) (pid uint32, ended <-chan struct{}) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const pauseSetting = "pg_textsearch.debug_segment_graph_snapshot_pause_ms"
+	var settable bool
+	if err := s.Pool.QueryRow(ctx, `select has_parameter_privilege($1, 'SET')`, pauseSetting).Scan(&settable); err != nil {
+		t.Fatal(err)
+	}
+	if !settable {
+		testdb.SkipOutsideCI(t, "the test login may not set "+pauseSetting+", which takes a superuser or a grant")
+	}
+	conn := connectForTest(t, ctx, s)
+	pid = conn.PgConn().PID()
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`set %s = %d`, pauseSetting, pause.Milliseconds())); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := conn.Exec(ctx, statement); err != nil && !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Errorf("%s: %v", statement, err)
+		}
+	}()
+	t.Cleanup(func() {
+		if _, err := s.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, int64(pid)); err != nil {
+			t.Error(err)
+		}
+		testwait.ReceiveInCleanup(t, statement+" to end", done)
+	})
+	return pid, done
+}
+
+// indexLocked is the bm25 index on which the session pid has pg_textsearch's lock, or waits for it.
+func indexLocked(t *testing.T, s *Store, pid uint32, granted bool) (index string) {
+	t.Helper()
+	if err := s.Pool.QueryRow(testwait.Context(t), `select coalesce((select objid::regclass::text from pg_locks
+		where pid = $1 and locktype = 'object' and classid = 'pg_am'::regclass and granted = $2 limit 1), '')`, int64(pid), granted).Scan(&index); err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+// asTableOwner is s under a role that owns search_items and may not read what other roles' sessions
+// do: there pg_stat_activity shows no kind of the VACUUM's process.
+func asTableOwner(t *testing.T, s *Store) *Store {
+	t.Helper()
+	seedSearchItemsExec(t, s, "the table's owner", `alter table search_items owner to dispatch_app`)
+	owner, _ := singleConnection(t, s)
+	if _, err := owner.Pool.Exec(testwait.Context(t), `set role dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	owner.searchIndexStepLockTimeout = 500 * time.Millisecond
+	return owner
+}
+
+// A step on an index whose lock a VACUUM or an ANALYZE has, or waits for, joins nothing and does
+// not wait for that lock. These are started by hand, which PostgreSQL ends for no waiting session;
+// the automatic VACUUM is TestASearchIndexStepLetsAnAutomaticVacuumFinish (cmd/dispatch).
+//
+// Negative controls: a step that does not look waits until its lock timeout beside all three; one
+// that looks for locks that are held alone waits beside the last.
+func TestAStepStandsAsideForAVacuum(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"VACUUM", "ANALYZE"} {
+		t.Run(command+" that holds the index's lock", func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStore(t)
+			oweAJoin(t, s, 0)
+			owner := asTableOwner(t, s)
+			pid, _ := runBeside(t, s, 2*time.Second, command+` search_items`)
+			var hidden bool
+			if err := owner.Pool.QueryRow(ctx, `select backend_type is null from pg_stat_activity where pid = $1`, int64(pid)).Scan(&hidden); err != nil || !hidden {
+				t.Fatalf("the owner of the table may not read the kind of the %s's process: %v, %v; want that", command, hidden, err)
+			}
+			testwait.Until(t, "a step beside the "+command+" on one index", func() (struct{}, bool) {
+				index := indexLocked(t, s, pid, true)
+				if index == "" {
+					return struct{}{}, false
+				}
+				step, err := owner.CompactSearchIndex(ctx, index)
+				if indexLocked(t, s, pid, true) != index {
+					return struct{}{}, false
+				}
+				if !errors.Is(err, ErrSearchIndexStepBesideVacuum) || step.Ran {
+					t.Errorf("beside the %s on %s the step answers %+v, %v, want %v", command, index, step, err, ErrSearchIndexStepBesideVacuum)
+				}
+				return struct{}{}, true
+			})
+		})
+	}
+	t.Run("VACUUM that waits for the index's lock", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		s := openTestStore(t)
+		owner := asTableOwner(t, s)
+		until := func(ended <-chan struct{}, holds func() bool) {
+			for !holds() {
+				select {
+				case <-ended:
+					return
+				case <-time.After(testwait.Poll):
+				}
+			}
+		}
+		segments := 0
+		// The reader pauses under a lock inside the index that the other session's join needs at its end.
+		// Until then that join keeps the lock for which the VACUUM waits. A round in which the VACUUM did
+		// not wait from before the step until after it says nothing, and another one follows.
+		testwait.Until(t, "a step beside a VACUUM that waits for the index's lock", func() (struct{}, bool) {
+			oweAJoin(t, s, segments)
+			segments += 9
+			reader, read := runBeside(t, s, 3*time.Second, `select bm25_summarize_index('`+compactedIndex+`')`)
+			until(read, func() (reads bool) {
+				if err := s.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = $2::text::regclass)`, int64(reader), compactedIndex).Scan(&reads); err != nil {
+					t.Fatal(err)
+				}
+				return reads
+			})
+			joiner, joined := runBeside(t, s, 0, `select bm25_compact_step('`+compactedIndex+`')`)
+			until(joined, func() bool { return indexLocked(t, s, joiner, true) == compactedIndex })
+			vacuum, vacuumed := runBeside(t, s, 0, `vacuum search_items`)
+			waits := func() bool { return indexLocked(t, s, vacuum, false) == compactedIndex }
+			until(vacuumed, waits)
+			step, err := owner.CompactSearchIndex(ctx, compactedIndex)
+			waited := waits()
+			for _, ended := range []<-chan struct{}{read, joined, vacuumed} {
+				testwait.Receive(t, "the sessions beside the step to end", ended)
+			}
+			if waited && (!errors.Is(err, ErrSearchIndexStepBesideVacuum) || step.Ran) {
+				t.Errorf("beside a VACUUM that waits the step answers %+v, %v, want %v", step, err, ErrSearchIndexStepBesideVacuum)
+			}
+			return struct{}{}, waited
+		})
+	})
+}
+
+// What takes SHARE UPDATE EXCLUSIVE on search_items and leaves the bm25 indexes alone keeps no step
+// from its join.
+//
+// Negative control: a step that looks at the table's lock alone stands aside.
+func TestAStepJoinsBesideAnotherHolderOfTheVacuumsTableLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	oweAJoin(t, s, 0)
+	tx, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `lock table search_items in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran {
+		t.Errorf("beside a session with that lock alone the step answers %+v, %v, want its join", step, err)
+	}
 }
 
 // Two processes never join at once: a step that finds the lease of the steps held joins nothing, and
@@ -279,6 +442,16 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 				t.Errorf("the step that was cut off says it left %v, want %v", step.Levels, before.Levels)
 			}
 		})
+	}
+}
+
+func TestAStepWhoseCallerLeftIsNotCutByALimit(t *testing.T) {
+	t.Parallel()
+	left, leave := context.WithCancel(context.Background())
+	leave()
+	canceled := &pgconn.PgError{Code: pgerrcode.QueryCanceled}
+	if end := searchIndexStepEnd(left, canceled, time.Second, time.Minute); end != nil {
+		t.Errorf("the end of a step whose caller left = %v, want none of the limits' ends", end)
 	}
 }
 

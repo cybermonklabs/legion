@@ -38,10 +38,10 @@ var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
-	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
+	config.NATSCaptureRead, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
 	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
+	config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -160,7 +160,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
 	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
-	user, refused := admit(settings.Account, settings.Protected, r.level, req, r.deps.now(), decision, nil)
+	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now())
 	require.Nil(t, refused, "%+v", subject)
 	encoded, err := sign(r.issuer, req, user, nil)
 	require.NoError(t, err, "%+v", subject)
@@ -288,6 +288,9 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	consumers, err := natsgrant.DaemonConsumers(longestProjectKeys(1)[0])
 	require.NoError(t, err)
 	for _, consumer := range consumers {
+		if consumer.FixedName {
+			continue
+		}
 		r.clientName = consumer.Name + "/" + strings.Repeat("0", consumernames.FreshSuffixLength)
 		require.Less(t, r.sent(t, settings, daemon), measured[daemon], "a connection for %s", consumer.Name)
 	}
@@ -394,6 +397,7 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 	require.NotContains(t, atAnyStep(r.measured(t, settings)), native)
 	r.deps.NativeGrant = fixtureNativeGrant
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a")}, nil, nil)
+	r.deps.Lists = listAnswer("example-list", nil, nil)
 	longest := 0
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		longest = max(longest, r.sent(t, settings, answerSubject{kind: "session", step: step}))

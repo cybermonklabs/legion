@@ -137,17 +137,16 @@ type causeHooks struct {
 }
 
 type causeRigConfig struct {
-	clientOptions   []bus.ConnectOption
-	storeOptions    []store.OpenOption
-	sessionOptions  []session.SessionRegistryOption
-	knownOptions    []session.KnownSessionsOption
-	clientURL       string
-	interestURL     string
-	deliveryURL     string
-	deliveryOptions []bus.ConnectOption
-	relayClock      *clocktest.Fake
-	grantNow        func() time.Time
-	debugLogs       bool
+	clientOptions  []bus.ConnectOption
+	storeOptions   []store.OpenOption
+	sessionOptions []session.SessionRegistryOption
+	knownOptions   []session.KnownSessionsOption
+	clientURL      string
+	interestURL    string
+	deliveryURL    string
+	relayClock     *clocktest.Fake
+	grantNow       func() time.Time
+	debugLogs      bool
 }
 
 const causePullExpires = time.Hour
@@ -246,7 +245,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, append([]bus.ConnectOption{bus.WithPullExpires(causePullExpires)}, cfg.deliveryOptions...))
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -350,6 +349,22 @@ func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	b := newCauseRig(t, c.url, false, cfg)
 	wireSessionRewrites(t, b)
 	return b
+}
+
+func (c *causeCase) trustClock() *clocktest.Fake {
+	moment := clocktest.New(time.Now())
+	delivery := c.a.deps.consumers
+	delivery.clock = clocktest.WithNow(delivery.clock, moment.Now)
+	return moment
+}
+
+func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
+	t.Helper()
+	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
+	next.relays.setOwned(true)
+	c.wire.awaitPull(t, s.consumer, from)
+	c.a = next
 }
 
 func (c *causeCase) register(t *testing.T, s *causeSession, what string, want causeWant) subscribeAnswer {

@@ -11,11 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var (
 	serviceStored      = rolestandin.Example("stored")
 	serviceEnded       = rolestandin.Example("ended as expired")
+	serviceEndedUnread = rolestandin.Example("ended as recipient_refused")
 	serviceUnclaimed   = rolestandin.Example("refused as unclaimed")
 	serviceLapsed      = rolestandin.Lapsed("ses_silent", native.HolderUnresponsive)
 	serviceGone        = rolestandin.Lapsed("ses_deleted", native.HolderGone)
@@ -37,6 +39,23 @@ var (
 	leaseUnavailable   = &native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}
 	leaseNotAllowed    = &native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
 )
+
+type noticeNobodyHolds struct {
+	refusalRow
+	parked, starts int
+}
+
+var noticesNobodyHolds = []noticeNobodyHolds{
+	{parked: 1, refusalRow: refusalRow{name: "a person's decision whose architect has failed", kind: record.OutboxKindNotice,
+		queue: func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueNoticeOn(t, listener, "LEGION-1", record.Notice{Kind: "design-changes-requested", Version: 3, Actor: "user:alice",
+				Ref: "dispatch://LEGION-1/spec", Artifact: "artifact-spec", Reason: "Name the fallback."}, supervise.StateFailed, "ses_old")
+		}}},
+	{starts: 1, refusalRow: refusalRow{name: "a notice whose architect's session has ended", kind: record.OutboxKindNotice,
+		queue: func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueNotice(t, listener, supervise.StateQueued, "ses_old")
+		}}},
+}
 
 type servedRow struct {
 	refusalRow

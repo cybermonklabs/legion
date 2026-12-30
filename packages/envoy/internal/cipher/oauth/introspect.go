@@ -19,7 +19,7 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, func(error) {}, false)
+	return p.introspectAs(ctx, token, reader, func(error) {}, noPath)
 }
 
 // IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
@@ -27,10 +27,11 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 // not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
 // not called for a token that no record can match.
 func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, read, false)
+	return p.introspectAs(ctx, token, reader, read, noPath)
 }
 
-func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), storedPath bool) (oauthwire.Introspection, error) {
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
+	asked := p.validityNow()
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		read(err)
@@ -40,8 +41,8 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	if storedPath {
-		answer = p.withStoredPath(ctx, answer)
+	if asks != noPath {
+		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
 	return withValidity(answer, p.validityNow()), nil
 }
@@ -59,7 +60,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
+// answer within oauthwire.MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
@@ -219,9 +220,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration, Binding: claims.BindingID,
-	}
-	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
-		answer.Authority = authority
 	}
 	person := answer.Person
 	if person == "" {

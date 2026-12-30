@@ -99,7 +99,6 @@ var examples = sync.OnceValue(func() []example {
 	return contract.Accepted
 })
 
-// Send is a send that reached the service.
 type Send struct{ Topic, Message, Payload, Key string }
 
 // Service keeps the answer that it decided for a publication id, and gives a repeat of the id that answer, whoever
@@ -122,7 +121,7 @@ type Service struct {
 	leases   map[string]native.RoleLeaseRead
 	unread   *native.RoleLeaseRead
 	mute     bool
-	broken   *Reply
+	broken   Reply
 	answered func(Reply)
 }
 
@@ -139,7 +138,8 @@ func New(t testing.TB, project string, reply Reply) *Service {
 	if !broker.ReadyForConnections(30 * time.Second) {
 		t.Fatal("the stand-in's NATS server took no connection")
 	}
-	s := serve(t, project, reply, func(name string) *nats.Conn { return connect(t, broker.ClientURL(), name, nats.UserInfo(name, name)) })
+	as := func(name string) *nats.Conn { return connect(t, broker.ClientURL(), name, nats.UserInfo(name, name)) }
+	s := Between(t, as(serviceUser), as(daemonUser), project, reply)
 	s.broker, s.options = broker, options
 	return s
 }
@@ -147,7 +147,7 @@ func New(t testing.TB, project string, reply Reply) *Service {
 // On starts the service on the NATS server at url, for a daemon of project that is connected there itself.
 func On(t testing.TB, url, project string, reply Reply) *Service {
 	t.Helper()
-	return serve(t, project, reply, func(name string) *nats.Conn { return connect(t, url, name) })
+	return Between(t, connect(t, url, serviceUser), connect(t, url, daemonUser), project, reply)
 }
 
 func connect(t testing.TB, url, name string, options ...nats.Option) *nats.Conn {
@@ -161,7 +161,8 @@ func connect(t testing.TB, url, name string, options ...nats.Option) *nats.Conn 
 	return conn
 }
 
-func serve(t testing.TB, project string, reply Reply, connect func(name string) *nats.Conn) *Service {
+// Between starts the service on the connection serves, for a daemon of project that signed in by itself as daemon.
+func Between(t testing.TB, serves, daemon *nats.Conn, project string, reply Reply) *Service {
 	t.Helper()
 	token, err := listenerwire.LegionProjectToken(project)
 	if err != nil {
@@ -172,7 +173,6 @@ func serve(t testing.TB, project string, reply Reply, connect func(name string) 
 	s.row = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{s.project},
 		OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, token)}
 	s.trusted = &s.row
-	serves := connect(serviceUser)
 	for verb, handle := range map[string]nats.MsgHandler{native.RoleSendVerb: s.takeSend, native.RoleCallVerbRead: s.takeQuestion} {
 		if _, err := serves.Subscribe(native.RoleServicePrefix+verb+".>", handle); err != nil {
 			t.Fatalf("serve %s: %v", verb, err)
@@ -181,7 +181,6 @@ func serve(t testing.TB, project string, reply Reply, connect func(name string) 
 	if err := serves.Flush(); err != nil {
 		t.Fatalf("serve the role service's subjects: %v", err)
 	}
-	daemon := connect(daemonUser)
 	if s.client, err = notify.NewRoleService(project, func() *nats.Conn { return daemon }); err != nil {
 		t.Fatalf("the daemon's client: %v", err)
 	}
@@ -217,7 +216,6 @@ func (s *Service) Trusts(change func(row native.CanonicalScope) *native.Canonica
 	s.trusted = change(s.row)
 }
 
-// Client is the daemon's client of this service.
 func (s *Service) Client() *notify.RoleServiceClient { return s.client }
 
 func (s *Service) answerable(msg *nats.Msg) bool {
@@ -332,10 +330,10 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 	case mute:
 		s.silence(msg)
 		return
-	case broken != nil && broken.Unheard:
+	case broken.Unheard:
 		s.respond(msg, nil, []byte("{"))
 		return
-	case broken != nil:
+	case broken.Code != 0:
 		s.fail(msg, broken.Code)
 		return
 	}
@@ -391,11 +389,11 @@ func (s *Service) AnswersEachQuestion(lease *native.RoleLeaseRead) {
 }
 
 // BreaksEachQuestion gives each question who holds a role the error of reply, or an answer that cannot be read
-// where reply is Unheard.
+// where reply is Unheard. A zero Reply ends that.
 func (s *Service) BreaksEachQuestion(reply Reply) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.broken = &reply
+	s.broken = reply
 }
 
 // Mute answers no question while on is set.
@@ -405,21 +403,18 @@ func (s *Service) Mute(on bool) {
 	s.mute = on
 }
 
-// Sends is each send that reached the service, in order.
 func (s *Service) Sends() []Send {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.sent)
 }
 
-// Asked is how many questions reached the service.
 func (s *Service) Asked() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.asked
 }
 
-// Keys is the publication id of each send, in order.
 func (s *Service) Keys() []string {
 	var keys []string
 	for _, sent := range s.Sends() {

@@ -37,7 +37,6 @@ func TestTheLaneRuleAppliesOnlyAWritersMessageStoredUnderItsLane(t *testing.T) {
 		{"the broker's wake under its id", wake, writersBlock("Nats-Msg-Id: " + wakeID), ""},
 		{"the listener's notice under its id", notice, writersBlock("Nats-Msg-Id: " + keptID), ""},
 		{"catch-up's notice of no project under its id", noticeNoProject, writersBlock("Nats-Msg-Id: " + catchupID), ""},
-		{"the role service's notice under its id", notice, writersBlock("Nats-Msg-Id: notice.role." + nonce), ""},
 		{"a writer's id beside another header", notice, writersBlock("Nats-Msg-Id: "+keptID, "Envoy-Origin-Subject: notifications.role.INFRA.reviewer"), ""},
 		{"a message with an empty block", wake, []byte{}, LaneRefusedMessageID},
 		{"a message with no header", notice, nil, LaneRefusedMessageID},

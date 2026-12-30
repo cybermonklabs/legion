@@ -47,7 +47,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank",
-	"admission_blockers"}
+	"dispatch_recovery_generations", "dispatch_recovery_rows", "admission_blockers"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
@@ -631,7 +631,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 	return nil
 }
 
-// DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
@@ -1002,7 +1001,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue}
+	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 

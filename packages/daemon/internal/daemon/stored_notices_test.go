@@ -563,7 +563,10 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 				var last uint64
 				c.runner.records = claimsTakenOver{Store: c.runner.records, then: func(ctx context.Context) {
 					last = c.publish(ended)
-					c.awaitBlocked(ctx, "the stored notice waiting for the claims that the copy takes over", 1)
+					c.awaitBlocked(ctx, "the stored notice waiting for the copy that takes over the claims", 1)
+					if waiting := c.pool.FactGateWaiting(); waiting != 1 {
+						c.t.Errorf("%d writes wait for the tree lock of the copy, want the stored notice there, before it locks a row", waiting)
+					}
 				}}
 				timesOut(c)
 				if last == 0 {
@@ -572,15 +575,10 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 				c.acknowledged(last)
 			},
 			"after the stored notice": func(c *publishedCatchUp, ended storedNoticeCase) {
-				c.losesTheAnswer()
-				c.acknowledged(c.publish(ended))
-				c.finished()
-				late := laneReport{"evt-late", "delivery_failed", c.sent.topic, c.sent.message, c.sent.payload, c.sent.key, "ses_infra_architect"}
-				if err := c.runner.rehold(c.t.Context(), late.envelope(c.t)); err != nil {
-					c.t.Fatalf("apply the listener's late report: %v", err)
-				}
+				timedOut := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"}
+				c.sends(notify.Published{}, timedOut, func() { c.acknowledged(c.publish(ended)) })
 				if copies := c.copiesOf(c.row.ID); copies != 0 {
-					c.t.Fatalf("the late report queued %d copies, want none: what the catch-up named is owed again by itself", copies)
+					c.t.Fatalf("the receipt timeout queued %d copies, want none: what the catch-up named is owed again by itself", copies)
 				}
 			},
 		} {
@@ -617,8 +615,7 @@ func (s claimsTakenOver) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to
 }
 
 // The case sets the tree by hand and leaves the issue's generation as it was, so it shows the look at
-// the root alone. An adoption and a re-admission raise the generation, which refuses the approval of
-// an older catch-up too.
+// the root alone.
 func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*publishedCatchUp){
@@ -660,53 +657,50 @@ func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
 // one of its own. After expired that tree gets the one new catch-up, and after recipient_refused none.
 func TestTheDaemonOwesAChildsDecisionAgainWhereTheChildStands(t *testing.T) {
 	t.Parallel()
-	const child = "INFRA-13"
-	for _, row := range []struct {
-		name, tree string
-		move       func(*publishedCatchUp)
-	}{
-		{"in the root's tree", "INFRA-12", func(*publishedCatchUp) {}},
-		{"in the root's tree, admitted again", "INFRA-12", (*publishedCatchUp).readmit},
-		{"in a tree of its own", child, func(c *publishedCatchUp) {
-			c.write("move the child to a tree of its own", func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, "update issues set tree = key, parent = null where key = $1", child)
-				return err
-			})
-		}},
+	const root, child = "INFRA-12", "INFRA-13"
+	for name, move := range map[string]func(*publishedCatchUp){
+		"in the root's tree":                 func(*publishedCatchUp) {},
+		"in the root's tree, admitted again": (*publishedCatchUp).readmit,
 	} {
 		for reason, catchUps := range map[string]int{listenerwire.ReasonExpired: 1, listenerwire.ReasonRecipientRefused: 0} {
-			t.Run(row.name+", "+reason, func(t *testing.T) {
+			t.Run(name+", "+reason, func(t *testing.T) {
 				t.Parallel()
-				parent := "INFRA-12"
+				parent := root
 				c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t), answer: record.ParkedDecision{Issue: child, Ref: "dispatch://INFRA-13/ask/ask-2",
 					Decision: record.DecisionAskAnswered, Actor: "user:alice", At: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}}
 				c.root(phase.Implementing, "in_progress")
 				putOutboxIssue(t, c.pool, c.runner.records, record.Issue{Key: child, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: storedNoticeProject, Tree: parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+					Project: storedNoticeProject, Tree: root, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 				c.gates(record.DesignStepSpec)
 				c.write("keep the child's decision and queue the catch-up that names it", func(ctx context.Context, tx pgx.Tx) error {
 					if err := c.runner.records.AddParkedDecision(ctx, tx, c.answer); err != nil {
 						return err
 					}
-					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{parent}, c.clock)
+					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{root}, c.clock)
 				})
 				c.queuedOne()
 				c.run(c.connect(), c.handler())
 				c.told()
 				c.settled()
-				row.move(c)
-				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 0 {
-					t.Fatalf("%s owes %+v before the notice, want nothing", row.tree, owed)
+				move(c)
+				if owed := keptDecisions(t, c.pool, c.runner.records, root); len(owed) != 0 {
+					t.Fatalf("%s owes %+v before the notice, want nothing", root, owed)
 				}
 				c.ends(reason)
-				if owed := keptDecisions(t, c.pool, c.runner.records, row.tree); len(owed) != 1 || owed[0].Ref != c.answer.Ref {
-					t.Errorf("%s owes %+v, want the decision %s alone", row.tree, owed, c.answer.Ref)
+				if owed := keptDecisions(t, c.pool, c.runner.records, root); len(owed) != 1 || owed[0].Ref != c.answer.Ref {
+					t.Errorf("%s owes %+v, want the decision %s alone", root, owed, c.answer.Ref)
 				}
-				if queued := catchUpRows(t, c.pool, row.tree); len(queued) != catchUps {
-					t.Errorf("%s has %d catch-ups queued, want %d", row.tree, len(queued), catchUps)
+				if queued := catchUpRows(t, c.pool, root); len(queued) != catchUps {
+					t.Errorf("%s has %d catch-ups queued, want %d", root, len(queued), catchUps)
 				}
 			})
 		}
+	}
+	for _, reason := range keptUnreadReasons {
+		t.Run("in a tree of its own, "+reason, func(t *testing.T) {
+			t.Parallel()
+			handOverAfterASettledCatchUp(t, reason)
+		})
 	}
 }
 
@@ -1198,10 +1192,104 @@ func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
 	}
 }
 
-// A stored notice ends a notice that names no decision, and then the listener reports a failed delivery
-// of the same attempt. The daemon records no end of such a notice, so the late report queues one copy,
-// and the same report again queues no second one.
-func TestALateReportAfterAStoredNoticeQueuesOneCopyOfAnOrdinaryNotice(t *testing.T) {
+// endsForItsStoredNotice applies a stored notice of exception through the daemon's own handler, and
+// reports whether the daemon ended a notice of its own for it.
+func endsForItsStoredNotice(t *testing.T, runner *outbox, id string, exception listenerwire.RoleLaneException) bool {
+	t.Helper()
+	logs := &syncBuffer{}
+	settler := restarted(runner)
+	settler.log = slog.New(slog.NewJSONHandler(logs, nil))
+	if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassFacts), runner.pool, intake.KeptNoticeSource, id,
+		intake.KeptNotice{ID: id, Exception: exception}, storedNotices{w: &workflowRuntime{outbox: settler}}); err != nil {
+		t.Fatalf("apply the stored notice %s: %v", id, err)
+	}
+	lines := slices.DeleteFunc(jsonLogLines(t, logs.String()), func(line map[string]any) bool { return line["notice"] != id })
+	if len(lines) != 1 {
+		t.Fatalf("the stored notice %s wrote the lines %v, want one that says what it did", id, lines)
+	}
+	message := fmt.Sprint(lines[0]["msg"])
+	ended := strings.HasPrefix(message, "outbox notice ended undelivered: ")
+	if !ended && !strings.HasPrefix(message, "stored notice of this daemon's own send that it does not settle: ") {
+		t.Fatalf("the stored notice %s wrote %q, want an end of its notice or a send that it does not settle", id, message)
+	}
+	return ended
+}
+
+func expiryOf(t *testing.T, sent outboxPublish) listenerwire.RoleLaneException {
+	t.Helper()
+	payload, err := json.Marshal(sent.payload)
+	if err != nil {
+		t.Fatalf("encode the payload published under %s: %v", sent.key, err)
+	}
+	return listenerwire.RoleLaneException{OriginalTopic: sent.topic, EventID: "evt-original", Reason: listenerwire.ReasonExpired,
+		PayloadSummary: sent.message, Payload: string(payload), DedupeKey: sent.key, Source: "agent"}
+}
+
+// A stored notice is this daemon's own only where its lane, in the form with a project or in the one
+// without, is that of an architect of this daemon's project, its key is one of the outbox's, and its
+// summary names the kind that its body holds and an issue of the project. Any other ends nothing: the
+// catch-up whose key it carries gets no unread mark, and nothing is queued for it. The last case is
+// the control: the same notice unaltered marks the catch-up unread.
+func TestAStoredNoticeThatIsNotOfThisDaemonsNoticeEndsNothing(t *testing.T) {
+	t.Parallel()
+	c := queuePublishedCatchUp(t)
+	key := record.OutboxKey(c.row.ID)
+	negative := c.notice
+	negative.Resends = -1
+	belowZero, err := json.Marshal(negative)
+	if err != nil {
+		t.Fatalf("encode the catch-up with a negative count of copies: %v", err)
+	}
+	on := func(lane string) func(*listenerwire.RoleLaneException) {
+		return func(body *listenerwire.RoleLaneException) { body.OriginalTopic = "notifications.role." + lane }
+	}
+	summed := func(summary string) func(*listenerwire.RoleLaneException) {
+		return func(body *listenerwire.RoleLaneException) { body.PayloadSummary = summary }
+	}
+	queuedBefore := c.queued()
+	for i, tc := range []struct {
+		name string
+		edit func(*listenerwire.RoleLaneException)
+		ends bool
+	}{
+		{"another project's architect", on("legion-other-infra-12-architect"), false},
+		{"another project's architect on this project's lane", on("INFRA.legion-other-infra-12-architect"), false},
+		{"this architect on another project's lane", on("OTHER.legion-infra-infra-12-architect"), false},
+		{"this architect on the lane of no project", on("_.legion-infra-infra-12-architect"), false},
+		{"a role named like an architect", on("legion-infra-infra-12-x-architect"), false},
+		{"a role named like an architect on this project's lane", on("INFRA.legion-infra-infra-12-x-architect"), false},
+		{"a phase worker's role", on("legion-infra-infra-12-planner"), false},
+		{"the merge queue's READY", func(body *listenerwire.RoleLaneException) {
+			body.OriginalTopic, body.PayloadSummary, body.Payload = "notifications.role.merge-queue", "READY #42 at abc123", `"READY #42 at abc123"`
+		}, false},
+		{"another publisher's key", func(body *listenerwire.RoleLaneException) { body.DedupeKey = "envoy.agent.42" }, false},
+		{"another project's issue", summed("catch-up on OTHER-12"), false},
+		{"a summary of another kind", summed("held on INFRA-12"), false},
+		{"a summary naming no issue", summed("catch-up on everything"), false},
+		{"a payload that is not a notice", func(body *listenerwire.RoleLaneException) { body.Payload = `{"kind":"catch-up","packet":"READY"}` }, false},
+		{"a negative count of copies", func(body *listenerwire.RoleLaneException) { body.Payload = string(belowZero) }, false},
+		{"this architect's own", on("legion-infra-infra-12-architect"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := c.storedEnd(listenerwire.ReasonExpired, key).with(t, tc.name, fmt.Sprintf("a-stored-notice-%d", i), tc.edit)
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassFacts), c.pool, intake.KeptNoticeSource, stored.id,
+				intake.KeptNotice{ID: stored.id, Exception: stored.body(t)}, c.handler()); err != nil {
+				t.Fatalf("apply the stored notice: %v", err)
+			}
+			if marked := c.markedUnread(key); marked != tc.ends {
+				t.Errorf("the catch-up is marked unread = %t, want %t", marked, tc.ends)
+			}
+			if queued := c.queued(); !tc.ends && queued != queuedBefore {
+				t.Errorf("the outbox holds %d rows, want the %d it held", queued, queuedBefore)
+			}
+		})
+	}
+}
+
+// A stored notice ends a notice that names no decision, and then a send of the same attempt is answered
+// with a receipt timeout. The daemon records no end of such a notice, so the answer queues one copy,
+// and the same answer again queues no second one.
+func TestAReceiptTimeoutAfterAStoredNoticeQueuesOneCopyOfAnOrdinaryNotice(t *testing.T) {
 	t.Parallel()
 	catchUp, err := json.Marshal(record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of INFRA-12",
 		CatchUp: &record.CatchUp{Generation: 1, Launch: 99}})
@@ -1221,10 +1309,15 @@ func TestALateReportAfterAStoredNoticeQueuesOneCopyOfAnOrdinaryNotice(t *testing
 			r.acknowledged(r.publish(stored))
 			r.endedOnce(stored)
 			body, row := stored.body(t), rowOf(t, stored)
-			late := laneReport{"evt-late", "delivery_failed", body.OriginalTopic, body.PayloadSummary, json.RawMessage(body.Payload), body.DedupeKey, "ses_infra_architect"}
-			for _, when := range []string{"the late report", "the same report again"} {
-				if err := r.runner.rehold(t.Context(), late.envelope(t)); err != nil {
-					t.Fatalf("apply %s: %v", when, err)
+			answered := record.OutboxRow{ID: row, Kind: record.OutboxKindNotice, Issue: "INFRA-12", Payload: []byte(body.Payload)}
+			payload, err := record.DecodeOutboxPayload(answered)
+			if err != nil {
+				t.Fatalf("decode the notice that ended: %v", err)
+			}
+			for _, when := range []string{"the receipt timeout", "the same answer again"} {
+				if err := r.runner.noticeAnswered(t.Context(), answered, payload.(record.Notice), treeSnapshot{}, storedArchitect(t, "INFRA-12"), body.DedupeKey,
+					notify.Published{}, confirmedAnswer(notify.ReasonReceiptTimeout, "ses_infra_architect")); err != nil {
+					t.Fatalf("take %s: %v", when, err)
 				}
 				if copies := r.copiesOf(row); copies != 1 {
 					t.Errorf("%d copies after %s, want one", copies, when)

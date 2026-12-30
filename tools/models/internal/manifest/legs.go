@@ -192,9 +192,10 @@ func (v validator) legs(m object, facts modelFacts) error {
 				}
 				continue
 			}
-			if p.stage == "inductive" && in["test"] != in["inductive"] {
-				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put test in the leg that decides the property",
-					j, f.name, field, in["test"], field, in["inductive"], p.name))
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
+				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
+					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
 			}
 		}
 		for _, stage := range []string{"simulate", "exhaustive"} {

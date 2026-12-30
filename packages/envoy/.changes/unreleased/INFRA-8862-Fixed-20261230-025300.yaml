@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The daemons that run issues by steps work beside this version of Dispatch.
+  - The project's daemon can set the status of a root to `testing` and `needs_review` again, for an issue whose plan is a list of steps or that has no plan. For an issue whose plan defines tasks with attempts, only the issue architect's proven session can, as before.
+  - `workflow.task.dependency_changed` carries `seq: 1`, `actor`, `notify: false`, `quiet: true` and an empty `payload`. A daemon that does not know the event passes over it, where it reported a broken delivery before, and a session that follows the woken issue is no longer shown an unreadable event.
+time: 2026-12-30T02:53:00Z
+custom:
+  Issue: INFRA-8862

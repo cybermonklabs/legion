@@ -979,7 +979,8 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
-	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
+	observation := ev.(RuntimeObservation).Observation
+	alive := func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
@@ -988,7 +989,11 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return m.askRestoredTurn(ctx, ev)
 		}
 		return m.sendPending(ctx)
-	}, TimerProbe, m.deps.Timeouts.Probe)
+	}
+	if observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 && m.claim.Locator != nil {
+		return m.probeProcess(ctx, *m.claim.Locator, alive, TimerProbe, m.deps.Timeouts.Probe)
+	}
+	return m.judge(ctx, observation, alive, TimerProbe, m.deps.Timeouts.Probe)
 }
 
 func helloed(m *Machine, ctx context.Context, ev Event) error {
@@ -1539,7 +1544,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
 		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
@@ -1628,8 +1633,11 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 	if repeat {
 		return nil
 	}
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	a.failed = outcome != runtime.OutcomeAgentBusy
+	aborted, outcome := r.Status == shimwire.PromptStatusAborted, r.Outcome
+	if !aborted {
+		outcome = m.agentRefusalOutcome(ctx, outcome)
+		a.failed = outcome != runtime.OutcomeAgentBusy
+	}
 	m.noteSendAnswered(a, false)
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
@@ -1643,6 +1651,13 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 		return m.waitedOutAnswer(ctx, a, a.failed, outcome, why)
 	}
 	m.answered(r.DeliveryID)
+	if aborted {
+		m.log.Info("supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread and is sent again",
+			"delivery", r.DeliveryID)
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return errors.Join(err, m.settleAnswer(ctx, a))
+	}
 	if a.failed {
 		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)

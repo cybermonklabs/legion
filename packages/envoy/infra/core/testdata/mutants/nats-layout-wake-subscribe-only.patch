@@ -3,7 +3,7 @@
 # must fail: TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts/wake/fanout
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -380,7 +380,7 @@
+@@ -349,7 +349,7 @@
  	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
  	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
  	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
@@ -11,4 +11,4 @@
 +	b.stream(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"))
  	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
  
- 	for _, entry := range natsgrant.RoleStorage().Publish {
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})

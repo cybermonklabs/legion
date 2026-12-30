@@ -2,13 +2,15 @@ package bus
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// BrokerWakeInbox is the reply prefix shared by broker wake publishers and their grant.
+const BrokerWakeInbox = "_INBOX_envoy._broker_wake"
 
 // The reasons LaneMessageRefusal gives, the first that applies to a message being its answer.
 const (
@@ -58,19 +60,45 @@ func LaneMessageRefusal(stored StoredMessage) string {
 		return LaneRefusedMessageID
 	}
 	msgIDName := []byte(nats.MsgIdHdr)
-	lines, whole := headerLines(stored.HeaderBlock)
-	if !whole || bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
+	if bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
 		return LaneRefusedHeaderBlock
 	}
 	var msgID []byte
 	directGet := false
-	for _, line := range lines {
-		if bytes.Equal(line.name, msgIDName) {
-			msgID = bytes.TrimLeft(line.value, " ")
-		} else if bytes.Contains(line.name, msgIDName) || bytes.Contains(line.value, msgIDName) {
+	rest := stored.HeaderBlock
+	for status := true; ; status = false {
+		end := bytes.IndexByte(rest, '\n')
+		if end <= 0 || rest[end-1] != '\r' || bytes.IndexByte(rest[:end-1], '\r') >= 0 {
 			return LaneRefusedHeaderBlock
 		}
-		directGet = directGet || slices.Contains(directGetHeaders[:], string(line.name))
+		line := rest[:end-1]
+		rest = rest[end+1:]
+		if status {
+			if !bytes.Equal(line, []byte("NATS/1.0")) {
+				return LaneRefusedHeaderBlock
+			}
+			continue
+		}
+		if len(line) == 0 {
+			if len(rest) != 0 {
+				return LaneRefusedHeaderBlock
+			}
+			break
+		}
+		name, value, ok := bytes.Cut(line, []byte(":"))
+		if !ok {
+			return LaneRefusedHeaderBlock
+		}
+		if bytes.Equal(name, msgIDName) {
+			msgID = bytes.TrimLeft(value, " ")
+		} else if bytes.Contains(line, msgIDName) {
+			return LaneRefusedHeaderBlock
+		}
+		for _, header := range directGetHeaders {
+			if bytes.Equal(name, []byte(header)) {
+				directGet = true
+			}
+		}
 	}
 	if directGet {
 		return LaneRefusedDirectGet

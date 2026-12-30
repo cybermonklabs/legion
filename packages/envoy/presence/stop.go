@@ -57,23 +57,23 @@ func kept(reason KeptReason) StopOutcome {
 	return StopOutcome{Result: Kept, Reason: reason}
 }
 
-// StopIf deletes the record of the one process that conditions names. That process's own record alone
-// decides: where it was read, a record of another process that cannot be read stops no delete.
 func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions StopConditions) (StopOutcome, error) {
 	op := "stop the presence of " + sid
 	key, err := conditions.key(sid)
 	if err != nil {
 		return StopOutcome{}, &Refused{Op: op, Err: err}
 	}
-	entries, readErr := readSession(ctx, js, sid, op)
+	entries, err := readSession(ctx, js, sid, op)
+	if err != nil {
+		return StopOutcome{}, err
+	}
+	if len(entries) == 0 {
+		return StopOutcome{Result: Absent}, nil
+	}
 	own := slices.IndexFunc(entries, func(e PresenceEntry) bool {
 		return e.ClientInstanceID == conditions.ClientInstanceID && e.InstanceMissing == conditions.InstanceMissing
 	})
 	switch {
-	case own < 0 && readErr != nil:
-		return StopOutcome{}, readErr
-	case len(entries) == 0:
-		return StopOutcome{Result: Absent}, nil
 	case own < 0:
 		return kept(OtherInstance), nil
 	case entries[own].StoredAt.After(conditions.EndedAt):

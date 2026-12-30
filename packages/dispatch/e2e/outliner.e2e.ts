@@ -585,6 +585,42 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   expect(after.markdown).toBe(before.markdown);
 });
 
+// SLOW(>=2s): a closed issue's document opened, its fold handle pressed by key and by pointer.
+test("a held Enter, a held Space and a click each fold or unfold a closed issue's heading once", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Heading\n\nBelow the heading.\n",
+    title: "One press, one fold",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  await openSpec(page, issue.key, "Below the heading.");
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await editor.getByText("Heading", { exact: true }).hover();
+  const handle = page.locator(".proof-outline-controls:visible").getByRole("button");
+  await expect(handle).toHaveAccessibleName("Fold block");
+  await handle.evaluate((button) => {
+    const folds: string[] = [];
+    new MutationObserver(() => {
+      folds.push(button.getAttribute("aria-expanded") ?? "none");
+      button.setAttribute("data-folds", folds.join(" "));
+    }).observe(button, { attributeFilter: ["aria-expanded"] });
+  });
+  await handle.focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(handle).toHaveAttribute("data-folds", "false");
+  await expect(handle).toBeFocused();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(handle).toHaveAttribute("data-folds", "false true");
+  await handle.click();
+  await expect(handle).toHaveAttribute("data-folds", "false true false");
+});
+
 // SLOW(>=2s): Uses a real browser whose user agent selects the same Mac key convention as the shell.
 test("the Mac platform uses Cmd-Shift arrows, not Alt-Shift arrows, to move a block", async ({
   browser,
