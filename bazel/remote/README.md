@@ -26,7 +26,7 @@ Put the pinned executor image in the execution platform so a change to the image
 The executors build the prepared PostgreSQL database and restore it in the tests that use it.
 PostgreSQL clones it only where GNU libc has the version that it was made with, so give all executors of a run one image.
 A server refuses an archive of another version, and its message names both versions.
-No test of this database is tagged to run on the Bazel client. Such a test would need an archive that the client builds.
+The `postgres_dispatch_client` service uses a snapshot action that runs on the Bazel client, where its test also runs.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
@@ -65,7 +65,8 @@ Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends a
 So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a developer's machine, and on an executor the test's own parallelism, such as its `-test.parallel`, is its only bound.
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
-The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `bazel/sh/defs.bzl` adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
+The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
 A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.
-`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `BaselineHistory`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
+`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
 When the remote cache holds no result for one, that machine needs egress to `proxy.golang.org` and the hosts its downloads redirect to (such as `storage.googleapis.com`), to `sum.golang.org`, to `registry.npmjs.org` and to `github.com` and `codeload.github.com`.
+`BaselineHistory` carries `block-network` instead (`packages/envoy/internal/dispatch/store/cmd/baseline/history_fixture.bzl`): its repository rule downloads its inputs on the machine that runs Bazel, and the action builds from them without the network.

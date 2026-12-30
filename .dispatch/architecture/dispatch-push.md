@@ -6,6 +6,8 @@ depends_on:
   dispatch-duty: build
   dispatch-lib: build
   dispatch-store: build
+  envoy: build
+  weborigin: build
 paths:
   - packages/envoy/internal/dispatch/push
   - packages/envoy/internal/dispatch/push/pushstore
