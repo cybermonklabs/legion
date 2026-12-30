@@ -318,7 +318,7 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {

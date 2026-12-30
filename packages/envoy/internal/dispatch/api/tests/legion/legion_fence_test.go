@@ -1870,7 +1870,7 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 // fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
 // nothing.
 //
-//   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
+//   - admitConditionalEdit's (docs' LoadBeforeLock), the first transaction of a document
 //     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
 //     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
 //     at its step. The document service's seam between the admission and the request's own

@@ -114,6 +114,14 @@ type bootConfig struct {
 	SearchFillShortHold           bool
 	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
+	LargeTableBytes               int64
+	SmallIndexBuildBudget         time.Duration
+	ExtraMigrations               string
+	IndexBuildJobOff              bool
+	RetiredIndexes                []string
+	IndexBuildRetry               time.Duration
+	IndexBuildOverdue             time.Duration
+	IndexBuildOverdueEvery        time.Duration
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
 	BootProbe                     time.Duration

@@ -1101,6 +1101,7 @@ go_test(
         "private_frames_test.go",
         "private_list_outage_test.go",
         "private_projects_test.go",
+        "private_scope_hooks_test.go",
         "private_scope_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
