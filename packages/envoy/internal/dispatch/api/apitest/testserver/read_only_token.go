@@ -47,10 +47,6 @@ func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route c
 	return request
 }
 
-func ReadOnlyTable() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
-}
-
 type ReadOnlyWalkToken struct {
 	Name                      string
 	Token                     string
@@ -83,6 +79,9 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 }
 
 func DeclaredClass(route core.ApiRouteForTest) routing.Read {
+	if route.Ref.NamesOperation() {
+		return route.Read
+	}
 	if core.ApiRouteColumnsForTest(&route) {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
 	}

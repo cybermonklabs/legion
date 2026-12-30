@@ -110,7 +110,6 @@ type RouteRow struct {
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
 	Judge               *routing.JudgeAdmission
@@ -164,24 +163,26 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
+// ApiRoute is one route of the server at one version of the API. Replaces is the reference of the
+// row of package api whose route a module's operation serves, and Hooks the lookups that the
+// operation's binding gives its layers; a row has neither.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
 	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
 	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
 	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          routing.DelegationWrite
 	DelegationState     string
 	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	StoresNothing       bool          `json:"-" dispatch:"private"`
+	Columns             bool          `json:"-" dispatch:"private"`
+	Ref                 RouteRef      `json:"-" dispatch:"private"`
+	Replaces            RouteRef      `json:"-" dispatch:"private"`
+	HandlerKey          HandlerKey    `json:"-" dispatch:"private"`
+	Hooks               routing.Hooks `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
