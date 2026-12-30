@@ -3,6 +3,7 @@ package docs
 import (
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +90,76 @@ func TestAQuestionWithAnIDIsItsTypistsWhereTheDocumentCannotBeRead(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestAQuestionThatReusesAnIDIsItsTypistsWhereTheDocumentCannotBeRendered(t *testing.T) {
+	t.Parallel()
+	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
+	ask := func(attributes, question string) string {
+		return ":::ask{" + attributes + "urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	for _, goes := range []bool{false, true} {
+		for _, twoProcesses := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the question without an id goes %t, in two processes %t", goes, twoProcesses), func(t *testing.T) {
+				t.Parallel()
+				pair := newProcessPair(t)
+				second := pair.taskA
+				if twoProcesses {
+					second = pair.taskB
+					if err := second.warmLiveDocument(t.Context(), pair.artifactID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
+					return appendUnidentifiedBlocks(t, ask("", "Without an id?"))(appendBlocks(t, ask("#reused ", "Alice's question?"))(tree))
+				})
+				waitForLandedAppends(t, pair.taskA, pair.artifactID)
+				if twoProcesses {
+					if _, err := second.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, second.srv.GetDoc(pair.artifactID)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, edit := range []func(*pmdoc.Node) *pmdoc.Node{removeBlockWithID("reused"), func(tree *pmdoc.Node) *pmdoc.Node {
+					if goes {
+						tree = removeBlockWithID("")(tree)
+					}
+					return appendBlocks(t, ask("#reused ", "Bob's question?"))(tree)
+				}} {
+					editAsBrowserPeer(t, second, pair.artifactID, 2, bob, edit)
+					waitForLandedAppends(t, second, pair.artifactID)
+				}
+				settleCurrentGeneration(t, second, pair.artifactID)
+				settleCurrentGeneration(t, second, pair.artifactID)
+				if author := askAuthorByQuestion(t, second, pair.artifactID, "Bob's question?"); author != bob {
+					t.Errorf("Bob's question is by %s, want bob", author.ID)
+				}
+			})
+		}
+	}
+}
+
+func TestTheFirstQuestionTypedAfterALoadIsItsTypistsWhereTheDocumentCannotBeRendered(t *testing.T) {
+	t.Parallel()
+	const question = ":::ask{urgency=\"med\" multiple=\"false\"}\nWithout an id?\n:::\n"
+	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Kept.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	editAsBrowserPeer(t, service, artifactID, 1, alice, appendUnidentifiedBlocks(t, question))
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.Evict(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+
+	editAsBrowserPeer(t, service, artifactID, 2, bob, appendBlocks(t, strings.ReplaceAll(question, "Without", "With")))
+	editAsBrowserPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's line.\n"))
+	settleCurrentGeneration(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+
+	if author := askAuthorByQuestion(t, service, artifactID, "With an id?"); author != bob {
+		t.Errorf("Bob's question is by %s, want bob", author.ID)
 	}
 }
 

@@ -155,8 +155,7 @@ type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, as
 type commitNote struct {
 	seq            uint64
 	contentChanged bool
-	asks           map[string]struct{}
-	partialAsks    map[string]struct{}
+	asks           readAsks
 	verdict        schemaVerdict
 	touched        []touchedBlock
 }
@@ -164,13 +163,6 @@ type commitNote struct {
 type readAsks struct {
 	ids     map[string]struct{}
 	partial bool
-}
-
-func (n *commitNote) readAsks() readAsks {
-	if n.asks == nil {
-		return readAsks{ids: n.partialAsks, partial: true}
-	}
-	return readAsks{ids: maps.Clone(n.asks)}
 }
 
 type touchedBlock struct {
@@ -241,7 +233,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.rendering, r.asks = nil, nil
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
-			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
+			note.contentChanged, note.asks, note.verdict = true, readAsks{}, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
@@ -285,7 +277,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		}
 	case !inFragment && before != nil:
 		r.paths.noteUntouched.Add(1)
-		note.asks, note.verdict = r.asks, verdictInsideSchema
+		note.asks, note.verdict = readAsks{ids: r.asks}, verdictInsideSchema
 		return note
 	case before != nil && len(note.touched) <= maxTouchedBlocks:
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
@@ -525,7 +517,7 @@ func (r *roomRendering) take(note *commitNote, before, rendering *layoutRenderin
 		rendering = &kept
 	}
 	note.contentChanged = before == nil || before.markdown != rendering.markdown
-	note.asks, note.verdict = r.asks, verdictInsideSchema
+	note.asks, note.verdict = readAsks{ids: r.asks}, verdictInsideSchema
 	r.rendering = rendering
 	r.verdict.Store(int32(verdictInsideSchema))
 }
@@ -570,15 +562,15 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
 		r.verdict.Store(int32(verdict))
-		note.contentChanged, note.asks, note.verdict = true, nil, verdict
-		note.partialAsks = asksOfTree(view, blocks, tree)
+		note.contentChanged, note.verdict = true, verdict
+		note.asks = asksOfTree(view, blocks, tree)
 		return
 	}
-	r.asks = asksOfTree(view, blocks, tree)
+	r.asks = asksOfTree(view, blocks, tree).ids
 	r.take(note, before, rendering)
 }
 
-func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[string]struct{} {
+func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) (read readAsks) {
 	byChild := tree != nil && len(tree.Children) == len(blocks)
 	for _, block := range blocks {
 		if _, element := block.node.(*crdt.YXmlElement); !element {
@@ -593,11 +585,14 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 		} else if element, ok := blocks[index].node.(*crdt.YXmlElement); ok {
 			if block, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
 				asks = askIDsOf(block)
+			} else {
+				read.partial = true
 			}
 		}
 		blocks[index].asks = asks
 	}
-	return askUnion(blocks)
+	read.ids = askUnion(blocks)
+	return read
 }
 
 func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
@@ -668,7 +663,7 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 		case note != nil:
 			seq, contentChanged = note.seq, note.contentChanged
 			if contentChanged {
-				asks = note.readAsks()
+				asks = readAsks{ids: maps.Clone(note.asks.ids), partial: note.asks.partial}
 			}
 		case bytes.Equal(entry.Update, emptyUpdateV1):
 		default:
@@ -717,7 +712,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks
 		if loaded != nil {
-			rendering.asks = asksOfTree(view, blocks, tree)
+			rendering.asks = asksOfTree(view, blocks, tree).ids
 		}
 	})
 	listResident(&s.renderings, live, weak.Make(rendering))

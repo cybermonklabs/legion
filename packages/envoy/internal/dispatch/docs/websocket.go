@@ -468,7 +468,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
 	}
-	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
 		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(renderErr))
@@ -476,8 +475,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", LoggedError(renderErr))
 	case renderErr != nil:
 		return renderErr
-	default:
-		askBlocks = askBlockIDs(rendered.tree)
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
@@ -498,10 +495,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.preloads.LoadAndDelete(room); ok {
 		value.(*preloadedDocument).release()
 	}
-	if askBlocks == nil {
+	if rendered.tree == nil {
 		state.askBlocks = nil
 	} else {
-		state.observeAskBlocks(askBlocks, nil)
+		state.observeAskBlocks(askBlockIDs(rendered.tree), nil)
 	}
 	switch {
 	case !open || !mark.rowIsCurrent(state):
