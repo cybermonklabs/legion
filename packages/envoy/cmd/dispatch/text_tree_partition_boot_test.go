@@ -253,7 +253,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
+		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout %s", err, pgerrcode.LockNotAvailable)
 	}
 	if took < window || took > window+5*time.Second {
 		t.Errorf("the boot's ensure returned after %s, want about its window %s", took, window)
@@ -525,7 +525,7 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
 		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	if strings.Contains(process.Output.String(), gateOpenedLine) {
@@ -579,10 +579,16 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 || strings.Contains(refused[0], store.TextTreesRecoveryCommand) {
+	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 || strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
 		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
 	}
-	if printed := process.logLines(store.TextTreesRecoveryCommand); len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
+	var printed []string
+	for line := range strings.Lines(process.Output.String()) {
+		if strings.Contains(line, store.TextTreesRecoveryCommand) {
+			printed = append(printed, line)
+		}
+	}
+	if len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
 		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
 	}
 	var kind string

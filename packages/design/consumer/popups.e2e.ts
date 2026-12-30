@@ -120,8 +120,8 @@ for (const width of [1440, 390]) {
       });
     }
 
-    for (const surface of ["Menu", "Select", "Combobox"]) {
-      test(`a letter typed in an open menu runs no page shortcut: ${surface}`, async ({ page }) => {
+    for (const surface of ["Menu", "Select", "Combobox", "AlertDialog"]) {
+      test(`a letter in an open popup runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
         const presses = page.getByTestId("page-shortcuts");
         await button(page, "Page target").focus();
@@ -135,11 +135,16 @@ for (const width of [1440, 390]) {
           await activate(page.getByRole("combobox", { name: "Priority" }));
           await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
-        } else {
+        } else if (surface === "Combobox") {
           const input = page.getByRole("combobox", { name: "Search labels" });
           await input.press("ArrowDown");
           await expect(page.getByRole("listbox")).toBeVisible();
           await expect(input).toBeFocused();
+        } else {
+          await activate(button(page, "Remove project"));
+          const alert = page.getByRole("alertdialog", { name: "Remove project?" });
+          await nextFrames(page);
+          await expect(button(alert, "Cancel")).toBeFocused();
         }
         await page.keyboard.press("j");
         await expect(presses, `${surface} leaked j to the document shortcut`).toHaveText("1");
@@ -152,20 +157,6 @@ for (const width of [1440, 390]) {
         await expect(presses, "the shortcut resumes after dismissal").toHaveText("2");
       });
     }
-
-    test("a letter pressed in an open dialog runs no page shortcut", async ({ page }) => {
-      await open(page, width);
-      const presses = page.getByTestId("page-shortcuts");
-      await activate(button(page, "Open dialog"));
-      const dialog = page.getByRole("dialog", { name: "Preferences" });
-      await button(dialog, "Close preferences").focus();
-      await page.keyboard.press("j");
-      await expect(presses, "the dialog leaked j to the page shortcut").toHaveText("0");
-      await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
-      await page.keyboard.press("j");
-      await expect(presses, "the shortcut resumes after dismissal").toHaveText("1");
-    });
 
     test("a dialog holds focus and gives it back; an AlertDialog opens on Cancel", async ({
       page,

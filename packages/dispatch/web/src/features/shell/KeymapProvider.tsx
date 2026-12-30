@@ -2,10 +2,10 @@ import { type ReactNode, useLayoutEffect } from "react";
 
 import { ChordIndicator } from "./ChordIndicator";
 import { appKeymap } from "./keymap";
-import { usePackageDialogKeys } from "./package-dialog-keys";
+import { useModalKeys } from "./modal-keys";
 
 export function KeymapProvider({ children }: { children: ReactNode }): ReactNode {
-  usePackageDialogKeys();
+  useModalKeys();
   useLayoutEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => appKeymap.handleKeyDown(event);
     window.addEventListener("keydown", handleKeyDown);

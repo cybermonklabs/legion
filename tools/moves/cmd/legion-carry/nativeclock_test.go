@@ -453,7 +453,7 @@ func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 func TestNativeClockPrerequisites(t *testing.T) {
 	dropped := func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
+		return slices.Contains([]string{"TEST_SRCDIR", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE", "LEGION_CARRY_BIOME"}, name) || slices.ContainsFunc(nativeClockInputs, func(input struct{ name, variable string }) bool { return input.variable == name })
 	}
 	for _, input := range nativeClockInputs {
 		cmd := exec.Command(os.Args[0], "-test.run", "^TestNativeClockCarry$", "-test.v")

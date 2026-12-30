@@ -73,17 +73,17 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname, false, search)) return <NotFoundPage />;
+  if (unknownToShell(pathname, search)) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate
         replace
-        to={{ pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
       />
     );
   }

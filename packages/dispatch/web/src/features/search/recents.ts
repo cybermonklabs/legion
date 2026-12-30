@@ -73,7 +73,7 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(address.pathname, newPage)
+  const issueRoute = unknownToShell(address.pathname, address.search, newPage)
     ? undefined
     : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;

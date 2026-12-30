@@ -20,7 +20,6 @@ import {
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
-import { selectionBarKeys } from "../threads/quote-reply";
 import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 import { focusOnDocument } from "./roving";
@@ -202,40 +201,6 @@ function closeKey(
   };
 }
 
-function useDialogKeys(
-  open: boolean,
-  containerRef: RefObject<HTMLElement | null>,
-  onCloseRef: RefObject<() => void>
-): void {
-  useKeymapScope(open ? DIALOG_SCOPE : null);
-  useKeymap(
-    DIALOG_SCOPE,
-    open
-      ? [
-          closeKey(containerRef, onCloseRef),
-          ...selectionBarKeys().map(
-            (binding): KeyBinding => ({
-              ...binding,
-              fallback: true,
-              when: () => {
-                const container = containerRef.current;
-                const selection = window.getSelection();
-                return (
-                  container !== null &&
-                  innermostModal() === container &&
-                  selection !== null &&
-                  selection.rangeCount > 0 &&
-                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
-                  binding.when?.() !== false
-                );
-              },
-            })
-          ),
-        ]
-      : []
-  );
-}
-
 function recordOpening(
   container: HTMLElement | null,
   opener: HTMLElement | null,
@@ -359,7 +324,8 @@ export function useDialog<T extends HTMLElement>({
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(open);
-  useDialogKeys(open, containerRef, onCloseRef);
+  useKeymapScope(open ? DIALOG_SCOPE : null);
+  useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
@@ -429,19 +395,16 @@ export function useDialog<T extends HTMLElement>({
         return;
       }
       const elements = focusableIn(container);
-      const further = event.shiftKey
-        ? Node.DOCUMENT_POSITION_PRECEDING
-        : Node.DOCUMENT_POSITION_FOLLOWING;
       const first = elements[0];
       const last = elements[elements.length - 1];
       if (first === undefined || last === undefined) {
         event.preventDefault();
         return;
       }
-      if (
-        active === container ||
-        !elements.some((stop) => ((active?.compareDocumentPosition(stop) ?? 0) & further) !== 0)
-      ) {
+      const [end, further] = event.shiftKey
+        ? [first, Node.DOCUMENT_POSITION_PRECEDING]
+        : [last, Node.DOCUMENT_POSITION_FOLLOWING];
+      if (active === container || ((active?.compareDocumentPosition(end) ?? 0) & further) === 0) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
       }

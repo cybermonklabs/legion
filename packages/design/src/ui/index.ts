@@ -33,7 +33,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { CONTROL_ROW } from "./control-size";
+export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -84,7 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { holdModal, innermostModal, moveAcrossModal, usePopupLayer, watchModals } from "./layers";
+export { NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -111,6 +111,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
+export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,

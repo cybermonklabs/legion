@@ -3,7 +3,8 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -11,7 +12,7 @@ import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
@@ -20,6 +21,8 @@ import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-draf
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
+import { InboxDrawer } from "../inbox/InboxDrawer";
+import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
@@ -30,6 +33,8 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { KeymapProvider } from "./KeymapProvider";
+import { ShortcutHelp } from "./ShortcutHelp";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -649,6 +654,89 @@ test("a notice that comes while a dialog of the design package is open is not hi
     view.unmount();
   }
 });
+
+interface DialogUnderNotice {
+  readonly name: string;
+  readonly dialog: ReactNode;
+  readonly reads?: () => readonly { mockRestore(): void }[];
+  readonly open?: (user: UserEvent) => Promise<void>;
+}
+
+const DECLINABLE = [issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] })];
+
+const DIALOGS: readonly DialogUnderNotice[] = [
+  {
+    dialog: (
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    ),
+    name: "Rename",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <ShortcutHelp onClose={() => undefined} snapshot={[]} />
+      </MemoryRouter>
+    ),
+    name: "Keyboard shortcuts",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <KeymapProvider>
+            <InboxDrawer onClose={() => undefined} open />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    ),
+    name: "Decline to answer",
+    open: async (user) => {
+      const card = await screen.findByTestId("ask-ask-a");
+      act(() => within(card).getByRole("radio", { name: "Ship" }).focus());
+      await user.keyboard("n");
+      await screen.findByRole("dialog", { name: "Decline to answer" });
+    },
+    reads: () => [
+      spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+      spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
+      mockAskReads(DECLINABLE),
+    ],
+  },
+];
+
+for (const { dialog, name, open, reads } of DIALOGS) {
+  test(`Dismiss pressed in the notice over the dialog ${name} gives the focus to that dialog`, async () => {
+    const user = userEvent.setup();
+    const spies = reads?.() ?? [];
+    const view = render(
+      <>
+        <DeploymentResilience />
+        {dialog}
+      </>
+    );
+    try {
+      await open?.(user);
+      const opened = screen.getByRole("dialog", { name });
+      await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true));
+      act(() => requireEventReload());
+      const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+      act(() => dismiss.focus());
+      expect(document.activeElement, "the setup did not reach Dismiss").toBe(dismiss);
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+      expect(document.activeElement).toBe(opened);
+    } finally {
+      view.unmount();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+}
 
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();

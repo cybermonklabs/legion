@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -18,10 +18,10 @@ import {
   fakeDocumentRuntime,
   markedText,
 } from "../../__tests__/document-runtime";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -32,8 +32,15 @@ import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  AnswerNotKeptError,
+  ApiError,
+  api,
+  NetworkError,
+} from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueCoverageQuery, standingResultsQuery } from "../../api/queries";
@@ -68,6 +75,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
 
 beforeAll(async () => {
@@ -876,6 +884,7 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     );
     await userEvent.click(unsubscribeButton);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await tabComesBackTo(userEvent.setup(), unsubscribeButton)).toBe(false);
   } finally {
     view.unmount();
     restore();
@@ -1239,7 +1248,9 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   try {
     const subscribed = await openSubscribedAgents(1);
     await within(subscribed).findByText("Planner (live)");
-    await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
+    const button = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    expect(await tabComesBackTo(user, button)).toBe(true);
+    await user.click(button);
 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
@@ -2677,6 +2688,70 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     getArtifactVersion.mockRestore();
     listComments.mockRestore();
     restore();
+  }
+});
+
+test("an upload stopped while Dispatch refuses every read keeps the page, the file, its summary and its key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const restore = stubIssuePage(issue);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+  const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
+    linked_from: [],
+    links: [],
+    members: [],
+    truncated: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts", undefined, undefined, queryClient);
+  const upload = () =>
+    within(screen.getByText("data.bin").parentElement as HTMLElement).getByRole("button", {
+      name: "Upload",
+    });
+
+  try {
+    await tick(0);
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await tick(0);
+    await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, 1);
+
+    const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+    api.getIssue = async () => Promise.reject(down);
+    api.getMyState = async () => Promise.reject(down);
+    listArtifacts.mockRejectedValue(down);
+    getIssueReferences.mockRejectedValue(down);
+    await stopTheLateWrite(queryClient);
+
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    expect(screen.getByText(/^Dispatch has not confirmed the upload/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    expect(screen.getByText("Could not load artifacts.")).toBeInTheDocument();
+
+    const attempts = uploadArtifact.mock.calls.length;
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, attempts + 1);
+    const [first] = uploadArtifact.mock.calls;
+    const again = uploadArtifact.mock.calls.at(-1);
+    expect(again?.[2].key).toBe(first?.[2].key);
+    expect(again?.[1].summary).toBe("First draft");
+  } finally {
+    view.unmount();
+    writesOf(queryClient).clear();
+    uploadArtifact.mockRestore();
+    getIssueReferences.mockRestore();
+    listArtifacts.mockRestore();
+    restore();
+    realClock();
   }
 });
 

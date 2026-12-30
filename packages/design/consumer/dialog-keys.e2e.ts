@@ -15,13 +15,26 @@ async function openDialog(page: Page) {
   return dialog;
 }
 
-test("a key pressed in a dialog reaches the page, which decides what it means", async ({
+test("with a list in the dialog, the notice that Tab leads to stays drawn above the dialog", async ({
   page,
 }) => {
   const dialog = await openDialog(page);
+  await expect(dialog.getByRole("listbox", { name: "Owners" })).toBeVisible();
+  const covered = await page.getByTestId("notice").evaluate((notice) => {
+    const box = notice.getBoundingClientRect();
+    const missed: string[] = [];
+    for (const across of [0.1, 0.5, 0.9]) {
+      const at = document.elementFromPoint(box.left + box.width * across, box.top + box.height / 2);
+      if (at === null || !notice.contains(at))
+        missed.push(`${across}: ${at?.outerHTML.slice(0, 80)}`);
+    }
+    return missed;
+  });
+  expect(covered, "the points of the notice that another part covers").toEqual([]);
   await dialog.getByRole("button", { name: "Close" }).focus();
-  await page.keyboard.press("q");
-  await expect(page.getByTestId("page-keys")).toHaveText("q");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Retry" })).toBeFocused();
 });
 
 test("Tab leads from the dialog to each control the browser stops at in the parts above it, and back", async ({

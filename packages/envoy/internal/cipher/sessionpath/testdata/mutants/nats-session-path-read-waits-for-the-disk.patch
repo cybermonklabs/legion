@@ -3,8 +3,8 @@
 # must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-read
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -270,7 +270,7 @@
- 	return "", nil
+@@ -290,7 +290,7 @@
+ 	return Legacy, nil
  }
  
 -const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`

@@ -1,5 +1,10 @@
 import {
   Button,
+  Combobox,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
   Dialog,
   DialogClose,
   DialogPopup,
@@ -7,33 +12,19 @@ import {
   DialogTrigger,
   Field,
   Input,
+  NOTICE_LAYER,
 } from "@legion/design/ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export const title = "Dialog keys";
 
-function PageKeys() {
-  const [keys, setKeys] = useState<string[]>([]);
-  useEffect(() => {
-    const read = (event: KeyboardEvent) => {
-      if (/^.$/su.test(event.key)) setKeys((before) => [...before, event.key]);
-    };
-    window.addEventListener("keydown", read);
-    return () => window.removeEventListener("keydown", read);
-  }, []);
-  return (
-    <p>
-      Keys the page read: <output data-testid="page-keys">{keys.join(" ")}</output>
-    </p>
-  );
-}
+const OWNERS = ["Ada", "Grace"];
 
 export function Page() {
   const [notice, setNotice] = useState("A write was refused.");
   return (
     <div className="flex max-w-md flex-col items-start gap-6 text-sm">
       <h1 className="text-xl font-semibold">{title}</h1>
-      <PageKeys />
       <Button>Page button</Button>
       <Dialog>
         <DialogTrigger>Open dialog</DialogTrigger>
@@ -42,6 +33,18 @@ export function Page() {
           <Field label="Name">
             <Input />
           </Field>
+          <Combobox inline items={OWNERS}>
+            <ComboboxInput aria-label="Owner" />
+            <ComboboxPopup>
+              <ComboboxList aria-label="Owners">
+                {(owner: string) => (
+                  <ComboboxItem key={owner} value={owner}>
+                    {owner}
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxPopup>
+          </Combobox>
           <DialogClose>Close</DialogClose>
         </DialogPopup>
       </Dialog>
@@ -55,7 +58,7 @@ export function Page() {
       </div>
       <div
         aria-live="off"
-        className="fixed right-4 bottom-4 z-(--layer-notice) flex items-center gap-2 rounded-lg border border-border bg-surface p-2 shadow-lg"
+        className={`fixed right-4 bottom-4 ${NOTICE_LAYER} flex items-center gap-2 rounded-lg border border-border bg-surface p-2 shadow-lg`}
         data-testid="notice"
         role="status"
       >

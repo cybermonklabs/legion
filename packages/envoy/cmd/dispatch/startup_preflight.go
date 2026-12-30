@@ -23,11 +23,11 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	logs := os.Stderr
+	log := &switchedLines{direct: os.Stderr}
 	if build.holdLines {
-		logs = os.Stdout
+		log.direct = os.Stdout
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -114,6 +114,7 @@ func prepareStartup(build buildOptions) *startupState {
 		leases:          leases,
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
+		log:             log,
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {
@@ -136,6 +137,12 @@ func (state *startupState) holdStopForSignal() {
 const heldStandardErrorFD = 3
 
 const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
+
+func (state *startupState) reportStopEnded() {
+	if state.holdLines {
+		slog.Info(stopEndedLine)
+	}
+}
 
 func (state *startupState) startEventLines() {
 	if state.holdLines {
@@ -184,9 +191,15 @@ func (s appCredentialSource) String() string {
 }
 
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
-	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
-		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
-	} else if cfg != nil {
+	if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+		appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
+		cfg, err := auth.LoadAppFromEnv(env.get, appID)
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
 		return cfg, appCredentialSource{}, nil
 	}
 	path := filepath.Join(dataDir, "app.json")
