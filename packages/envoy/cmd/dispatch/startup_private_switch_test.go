@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -42,7 +43,7 @@ func provisionSwitchHub(t *testing.T, server *testnats.Granted) string {
 }
 
 func dispatchGrant(privateProjects []string) testnats.Grant {
-	granted := natsgrant.Dispatch("example-dispatch")
+	granted := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	return testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: slices.Concat(granted.Publish, privateProjects), Deny: granted.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: granted.Subscribe, Deny: granted.SubscribeDeny},
