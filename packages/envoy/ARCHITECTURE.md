@@ -1526,6 +1526,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reason that names a hidden agent in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
   A server text about an attempt that names an agent other than the attempt's own is written in one of the known forms, because Dispatch does not find it in any other.
   The target that a post names stays, and so does a recipient that the caller's own write names, because the post itself gives them.
+  `write_recipients` judges each recipient before it merges those that are routed, those that subscribe and those that an attempt records, so a hidden agent that the write names stands where an id that names no session stands.
+  An earlier attempt to a hidden agent loses its own session alone, and the role keeps the holder that it has now.
 
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.

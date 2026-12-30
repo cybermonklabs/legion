@@ -36,7 +36,8 @@ const WriteRecipientAnswerDescription = "The optional write_recipients member na
 	"It is a write-time routing snapshot, not a delivery receipt. It leaves out each session, and each role of a project, that the caller may not see. " +
 	"A session or a role that the written post itself names stays, and reads as one that does not exist. A role that such a session holds reads as a role that nobody holds. " +
 	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. What is left out for the caller does not change known, so a known empty audience means nobody that the caller may see. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A session or a role that is left out does not change known, so a known empty audience means nobody that the caller may see. " +
+	"An attempt to a role whose holder the caller may not see makes known false unless the message is kept, as an attempt to a role that nobody holds does. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -287,33 +288,19 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited
-	seen := map[string]int{}
-	add := func(item model.WriteRecipient) {
-		for _, attempt := range item.Attempts {
-			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
-				answer.Known = false
-			}
-		}
-		key := item.Kind + ":" + item.ID
-		if index, exists := seen[key]; exists {
-			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
-			return
-		}
-		seen[key] = len(answer.Items)
-		answer.Items = append(answer.Items, item)
-	}
-	comments := map[string]bool{}
+	var gathered []model.WriteRecipient
+	gather := func(item model.WriteRecipient) { gathered = append(gathered, item) }
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
 	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
-		addRecipient := add
+		addRecipient := gather
 		if limited {
 			addRecipient = func(item model.WriteRecipient) {
 				if item.Kind == "person" {
 					pendingPeople = append(pendingPeople, item)
 					return
 				}
-				add(item)
+				gather(item)
 			}
 		}
 		for _, item := range event.Items {
@@ -330,16 +317,11 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 					continue
 				}
 				if len(interest.Topics) > 0 {
-					add(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
+					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
 		}
-		if err := s.AddRecordedWriteRecipients(ctx, event.Event, func(item model.WriteRecipient) {
-			for _, attempt := range item.Attempts {
-				comments[attempt.ItemID] = strings.HasPrefix(event.Event.Type, "comment.")
-			}
-			addRecipient(item)
-		}); err != nil {
+		if err := s.AddRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {
@@ -349,7 +331,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			} else {
 				for _, item := range pendingPeople {
 					if _, seen := slices.BinarySearch(names, item.ID); seen {
-						add(item)
+						gather(item)
 					}
 				}
 			}
@@ -357,9 +339,25 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			pendingPeople = pendingPeople[:0]
 		}
 	}
-	if err := s.leaveOutHiddenAgents(ctx, answer, comments); err != nil {
+	shown, err := s.recipientsShown(ctx, gathered)
+	if err != nil {
 		slog.Warn("dispatch: a write names no recipient, since what its caller may be told was not read", "error", err)
-		answer.Known, answer.Items = false, []model.WriteRecipient{}
+		answer.Known = false
+	}
+	places := map[string]int{}
+	for _, item := range shown {
+		for _, attempt := range item.Attempts {
+			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
+				answer.Known = false
+			}
+		}
+		key := item.Kind + ":" + item.ID
+		if index, exists := places[key]; exists {
+			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
+			continue
+		}
+		places[key] = len(answer.Items)
+		answer.Items = append(answer.Items, item)
 	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {
@@ -394,83 +392,68 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-func (s *Server) leaveOutHiddenAgents(ctx context.Context, answer *model.WriteRecipients, comments map[string]bool) error {
+func (s *Server) recipientsShown(ctx context.Context, gathered []model.WriteRecipient) ([]model.WriteRecipient, error) {
 	var sessions, roles []string
-	for _, item := range answer.Items {
+	for _, item := range gathered {
 		switch item.Kind {
 		case "session":
 			sessions = append(sessions, item.ID)
 		case "role":
 			roles = append(roles, item.ID)
-			if item.SessionID != nil {
-				sessions = append(sessions, *item.SessionID)
-			}
-			for _, attempt := range item.Attempts {
-				if attempt.SessionID != nil {
-					sessions = append(sessions, *attempt.SessionID)
-				}
+		}
+		if item.SessionID != nil {
+			sessions = append(sessions, *item.SessionID)
+		}
+		for _, attempt := range item.Attempts {
+			if attempt.SessionID != nil {
+				sessions = append(sessions, *attempt.SessionID)
 			}
 		}
 	}
 	if len(sessions) == 0 && len(roles) == 0 {
-		return nil
+		return gathered, nil
 	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return err
+	viewer, read := newestViewer(ctx)
+	if !read {
+		var err error
+		if viewer, err = s.RequestViewer(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if access.SeesEveryRow(viewer) {
-		return nil
+		return gathered, nil
 	}
 	seen, err := VisibleSessions(ctx, s.Deps.Store.Pool, viewer, sessions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	hiddenRoles, err := HiddenRoles(ctx, s.Deps.Store.Pool, viewer, roles)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	shown := make([]model.WriteRecipient, 0, len(answer.Items))
-	for _, item := range answer.Items {
-		target := item.Kind + ":" + item.ID
-		named := slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool { return attempt.Target == target })
-		switch {
-		case item.Kind == "session" && !seen[item.ID]:
-			if !named {
-				continue
-			}
-			item.State = "attempted"
-			for index := range item.Attempts {
-				if attempt := &item.Attempts[index]; comments[attempt.ItemID] {
-					attempt.SessionID = nil
-				}
-			}
-		case item.Kind == "role" && hiddenRoles[item.ID] && !named:
+	shown := make([]model.WriteRecipient, 0, len(gathered))
+	for _, item := range gathered {
+		hidden := item.Kind == "session" && !seen[item.ID] || item.Kind == "role" && hiddenRoles[item.ID]
+		named := len(item.Attempts) != 0
+		if hidden && !named {
 			continue
-		case item.Kind == "role":
-			held := item.SessionID != nil && !seen[*item.SessionID]
-			for index := range item.Attempts {
-				attempt := &item.Attempts[index]
-				if attempt.SessionID == nil || seen[*attempt.SessionID] && !hiddenRoles[item.ID] {
-					continue
-				}
-				held, attempt.SessionID = true, nil
-				answer.Known = answer.Known && attempt.Kept
-			}
-			if !held && !hiddenRoles[item.ID] {
-				break
-			}
+		}
+		hides := func(session *string) bool { return session != nil && (hidden || !seen[*session]) }
+		if hides(item.SessionID) {
 			item.SessionID = nil
-			if hiddenRoles[item.ID] {
-				item.State = "attempted"
-			} else if item.State != "attempted" {
+			if !named {
 				item.State = "will_keep"
+			}
+		}
+		for index := range item.Attempts {
+			attempt := &item.Attempts[index]
+			if hides(attempt.SessionID) && (attempt.OfComment || *attempt.SessionID != item.ID) {
+				attempt.SessionID = nil
 			}
 		}
 		shown = append(shown, item)
 	}
-	answer.Items = shown
-	return nil
+	return shown, nil
 }
 
 var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
@@ -500,7 +483,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			return err
 		}
 		for rows.Next() {
-			attempt := model.WriteRecipientAttempt{ItemID: commentID}
+			attempt := model.WriteRecipientAttempt{ItemID: commentID, OfComment: true}
 			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
 				rows.Close()
 				return err

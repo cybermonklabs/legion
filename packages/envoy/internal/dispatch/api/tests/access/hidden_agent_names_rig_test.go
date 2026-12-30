@@ -153,10 +153,7 @@ func newTracedAgentWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(
 		}
 		world.tie(t, secretAgent, apitest.SightControl)
 		world.tie(t, seenAgent, apitest.SightControl)
-		world.listener.set(func(l *agentListener) {
-			follows := []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}
-			l.interests = map[string][]string{secretAgent: follows, seenAgent: follows}
-		})
+		world.followedBy(secretAgent, seenAgent)
 		whilePublic(world)
 	})
 	return world
@@ -186,6 +183,24 @@ func inProblemForm(t *testing.T, rig *testserver.BrokerTokenRig, method, pattern
 		}
 	})
 	return mux
+}
+
+func (w *agentWorld) followedBy(sessions ...string) {
+	w.listener.set(func(l *agentListener) {
+		l.interests = map[string][]string{}
+		for _, session := range sessions {
+			l.interests[session] = []string{"notifications.dispatch.issue." + w.Seen.Issue + ".>"}
+		}
+	})
+}
+
+func (w *agentWorld) heldBy(role, session string) {
+	w.listener.set(func(l *agentListener) {
+		delete(l.holders, role)
+		if session != "" {
+			l.holders[role] = session
+		}
+	})
 }
 
 func (w *agentWorld) place(t *testing.T, session, project string) {
