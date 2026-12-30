@@ -77,7 +77,7 @@ func (d Deps) readVisibility(ctx context.Context, projects map[string]int64) (ma
 }
 
 func (l *ownerLanes) read(ctx context.Context) (*visibilityReading, error) {
-	if l.reading != nil && l.deps.laneNow().Before(l.reading.until) {
+	if l.reading != nil {
 		return l.reading, nil
 	}
 	if _, refused := l.batch.BatchRefusals(nil); refused != nil {
