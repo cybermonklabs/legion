@@ -7791,3 +7791,107 @@ func TestInbox_RD5_TheFirstReadOfAConnectionWaitsForNoEarlierNotNow(t *testing.T
 	w.reconnect()
 	w.sees("mail after=map[] reach=1", "copy 1")
 }
+
+func (w *inboxCase) refuses(want ...uint64) {
+	w.t.Helper()
+	var got []uint64
+	for _, r := range w.refusals {
+		got = append(got, r.Seq)
+	}
+	if !slices.Equal(got, want) {
+		w.t.Fatalf("the numbers refused are %v, want %v", got, want)
+	}
+}
+
+func TestInbox_HB5_ALateAnswerToTheRefusalInAnotherMailboxShortensNoNamedWait(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageWith(storeOne, 1, numbered(1, "X")))
+	w.saysKey("X", boxNever)
+	first := w.b.refusals["X"].number
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.page(pageWith(storeTwo, 1, numbered(1, "X")))
+	w.b.refusalAnswered("X", w.b.refusals["X"].number, &native.SessionCallAnswer[native.SessionRefuseResult]{Refusal: &native.SessionCallRefusal{
+		Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 60_000,
+	}}, w.now)
+	w.b.refusalAnswered("X", first, &native.SessionCallAnswer[native.SessionRefuseResult]{Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}}, w.now)
+	w.refusals = nil
+	w.pump()
+	w.after(time.Minute - time.Nanosecond)
+	w.refuses()
+	w.after(time.Nanosecond)
+	w.refuses(1)
+}
+
+func TestInbox_LV12_ARefusalThatWasAnsweredWaitsForNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageWith(storeOne, 1, numbered(1, "X")))
+	w.saysKey("X", boxNever)
+	w.after(5 * time.Second)
+	w.refuses(1, 1)
+	sent := sentToOne[native.SessionRefuseResult]()
+	w.b.refusalAnswered("X", w.b.refusals["X"].number, &sent, w.now)
+	w.refusals = nil
+	w.after(5*time.Second - time.Nanosecond)
+	w.refuses()
+	w.after(time.Nanosecond)
+	w.refuses(1)
+}
+
+func TestInbox_NF7_NoRefusalStarvesWhileTheMailboxesAnswerInTurn(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	present, other := storeOne, storeTwo
+	page := func() { w.page(pageWith(present, 2, numbered(1, "a"), numbered(2, "b"))) }
+	page()
+	w.saysKey("a", boxNever)
+	w.saysKey("b", boxNever)
+	went := map[uint64]int{}
+	for end := w.now.Add(10 * time.Minute); w.now.Before(end); {
+		sent := w.refusals
+		w.refusals = nil
+		for _, r := range sent {
+			went[r.Seq]++
+		}
+		switch {
+		case len(sent) > 0:
+			w.after(time.Second)
+			id := map[uint64]string{1: "a", 2: "b"}[sent[0].Seq]
+			if w.b.refusals[id].number == 0 {
+				continue
+			}
+			present, other = other, present
+			w.b.refusalAnswered(id, w.b.refusals[id].number, &native.SessionCallAnswer[native.SessionRefuseResult]{Refusal: &native.SessionCallRefusal{
+				Code: native.SessionCallRefusalOtherMailbox, MailboxID: present,
+			}}, w.now)
+			w.pump()
+		case w.mail != nil:
+			page()
+		default:
+			w.after(time.Second)
+		}
+	}
+	if went[1] < 5 || went[2] < 5 {
+		t.Fatalf("in ten minutes the two refusals go %d and %d times", went[1], went[2])
+	}
+}
+
+func TestInbox_LV12_APageThatBringsNothingEndsNoReadForAnotherMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 1)
+	w.page(pageOf(1, 1))
+	w.livesAs(6, 7, "another", storeTwo)
+	if w.mail == nil {
+		t.Fatal("no read goes for the other mailbox")
+	}
+	w.live(2, 3)
+	w.after(5 * time.Second)
+	w.page(pageOf(1))
+	w.calls = nil
+	w.after(time.Minute)
+	if len(w.calls) == 0 {
+		t.Fatal("no read goes for the other mailbox after a page that ended below what was heard of")
+	}
+}

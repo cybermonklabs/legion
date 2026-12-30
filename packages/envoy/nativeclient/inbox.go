@@ -244,7 +244,6 @@ func (b *inbox) resets() {
 	b.read.stale = true
 }
 
-// Of all that asks for a read from the start, the earliest moment counts: a read that is owed already waits for nobody else.
 func (b *inbox) readsAgain(at time.Time) {
 	isOwed := b.reading != readingStands && (b.read.number == 0 || b.read.stale)
 	b.resets()
@@ -728,7 +727,6 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	if err != nil {
 		return false, err
 	}
-	b.readWanted, b.readForOther = false, false
 	if b.reading == readingStands {
 		b.restUntil, b.signRead = time.Time{}, false
 	}
@@ -739,7 +737,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		b.gapHeard = false
 	}
 	if at := a.Result.Through[b.session].Seq; b.readAfter == nil || at > *b.readAfter || !b.isShort(*a.Result, b.readReach) {
-		b.read = boxCall{at: now}
+		b.read, b.readWanted, b.readForOther = boxCall{at: now}, false, false
 	}
 	if i := b.handing; i != nil && (slices.ContainsFunc(a.Result.Copies, func(c native.SessionMailCopy) bool { return c.MessageID == i.key }) ||
 		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.GapID) == i.key })) {
@@ -881,7 +879,7 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 	if r != nil && a != nil && number == r.left && a.Refusal == nil {
 		delete(b.sentAway, r.leftAs)
 		if r.number == 0 {
-			r.boxCall = boxCall{at: now}
+			r.boxCall = boxCall{at: r.earliest(now), until: r.until}
 		}
 	}
 	if r == nil || a == nil || !r.ends(number) {
@@ -891,6 +889,7 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 	case refusal != nil && refusal.Code == native.SessionCallRefusalOtherMailbox:
 		b.isSentAway(callTo{aRefusal, r.store}, now)
 		b.isElsewhere(&r.boxCall, number, refusal.MailboxID, now)
+		r.at = r.earliest(now)
 	case refusal != nil:
 		r.refused(*refusal, now, b.limits.spread)
 	default:
