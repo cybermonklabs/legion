@@ -17,7 +17,7 @@ depends_on:
   dispatch-refs: build
   dispatch-store: build
   dispatch-text: build
-  envoy-ci-evidence: build
   envoy: build
-paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/internal/dispatch/cichecks, packages/envoy/internal/dispatch/model/architecture_model.go, packages/envoy/internal/dispatch/api/apicode/architecture_codes.go, packages/envoy/internal/dispatch/api/apicode/architecture_conditions.go, packages/envoy/dispatchwire/architecture, packages/envoy/dispatchwire/events/architecture.go, .dispatch/ci-checks.yaml, packages/envoy/internal/dispatch/api/deps_architecture.go]
+  envoy-ci-evidence: build
+paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/internal/dispatch/cichecks, packages/envoy/internal/dispatch/model/architecture_model.go, packages/envoy/internal/dispatch/api/apicode/architecture_codes.go, packages/envoy/internal/dispatch/api/apicode/architecture_conditions.go, .dispatch/ci-checks.yaml, packages/envoy/internal/dispatch/api/deps_architecture.go, packages/envoy/internal/dispatch/api/core/deps_architecture.go]
 ---
