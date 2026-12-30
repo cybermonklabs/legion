@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
+"""From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger].
+
+ci-required.py affected-larger FILE prints the larger tests among the affected targets that FILE names."""
 
 import json
 import os
@@ -7,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -368,7 +371,77 @@ def select(base, head, mode='required'):
         print(label)
 
 
+LARGER_TESTS = 'attr(size, "^(medium|large|enormous)$", kind(".*_test rule$", {}))'
+MAIN_REPOSITORY = re.compile(r'^@@?(?=//)')
+EXTERNAL_LABEL = re.compile(r'@@?[\w.+~-]+//\S*')
+
+
+def queryable(label):
+    """Whether LABEL is a main-repository target that a query can name as written."""
+    package, colon, target = label.removeprefix('//').partition(':')
+    return bool(label.startswith('//') and colon and re.fullmatch(r'[a-zA-Z0-9_./+-]*', package)
+                and '...' not in package and re.fullmatch(r'[^\s:*"\\]+', target))
+
+
+def label_set(labels):
+    return 'set(' + ' '.join(f'"{label}"' for label in sorted(labels)) + ')'
+
+
+def query_tests(query, *, cwd=None, bazel=None, wanted=None):
+    """The tests not tagged manual among the main-repository rules that QUERY returns. The query goes
+    through --query_file: a set() of thousands of labels is longer than one argument can be (128 KiB).
+    A row that is no test rule of the main repository, or with WANTED none of WANTED, fails."""
+    with tempfile.TemporaryDirectory() as scratch:
+        file = Path(scratch, 'selection.query')
+        file.write_text(query + '\n')
+        rows = subprocess.check_output([
+            bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+            '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+            '--noproto:rule_inputs_and_outputs', f'--query_file={file}',
+        ], cwd=cwd, text=True)
+    labels = set()
+    for row in rows.splitlines():
+        entry = json.loads(row)
+        rule = entry.get('rule') or {}
+        label = MAIN_REPOSITORY.sub('', rule.get('name', ''))
+        if (entry.get('type') != 'RULE' or not rule.get('ruleClass', '').endswith('_test')
+                or not queryable(label) or (wanted is not None and label not in wanted)):
+            sys.exit(f'Unexpected Bazel result: {row!r}')
+        tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
+        if not any('manual' in attr.get('stringListValue', []) for attr in tags):
+            labels.add(label)
+    return labels
+
+
+def affected_larger(path):
+    """The medium, large and enormous tests not tagged manual among the main repository's targets that
+    the file at PATH names: Bazel-diff's affected rules, one a line, or the one line //... for all.
+    Another repository's rule is no test of this one, so a well-formed label of one is dropped."""
+    lines = Path(path).read_text().splitlines()
+    if lines == ['//...']:
+        return query_tests(LARGER_TESTS.format('//...'))
+    wanted = set()
+    for line in lines:
+        label = MAIN_REPOSITORY.sub('', line)
+        if queryable(label):
+            wanted.add(label)
+        elif not EXTERNAL_LABEL.fullmatch(line):
+            sys.exit(f'Cannot query the affected target {line!r} safely')
+    if not wanted:
+        return set()
+    return query_tests(LARGER_TESTS.format(label_set(wanted)), wanted=wanted)
+
+
+def print_labels(name, labels):
+    print(f'{name}: {len(labels)} targets', file=sys.stderr)
+    for label in sorted(labels):
+        print(label)
+
+
 if __name__ == '__main__':
-    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
+    if len(sys.argv) == 3 and sys.argv[1] == 'affected-larger':
+        print_labels('Affected larger', affected_larger(sys.argv[2]))
+    elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
         sys.exit(__doc__)
-    select(*sys.argv[1:])
+    else:
+        select(*sys.argv[1:])

@@ -1156,6 +1156,118 @@ class AffectedTargetsStepTest(unittest.TestCase):
         self.assertEqual(self.marker(head), (self.runner / 'env').read_text())
 
 
+class QueryFileFixture(RequiredFixture):
+    """A stub Bazel that takes its query from --query_file, logs each call, and answers from
+    QUERY_ROWS/<side>-<kind>.jsonl: the side is base where it runs in GITHUB_WORKSPACE, and the kind is rdeps,
+    all (a //... pool) or set."""
+
+    def setUp(self):
+        super().setUp()
+        tools = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rows_dir, self.query_log = tools / 'rows', tools / 'queries.jsonl'
+        self.rows_dir.mkdir()
+        (tools / 'bazel.py').write_text(r'''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+files = [arg.removeprefix('--query_file=') for arg in args if arg.startswith('--query_file=')]
+query = Path(files[0]).read_text() if len(files) == 1 else None
+workspace = os.environ.get('GITHUB_WORKSPACE')
+side = 'base' if workspace and Path.cwd() == Path(workspace).resolve() else 'head'
+with open(os.environ['QUERY_LOG'], 'a') as log:
+    log.write(json.dumps({'side': side, 'args': args, 'query': query}) + '\n')
+if args[:1] != ['query'] or query is None:
+    sys.exit(2)
+kind = 'rdeps' if 'rdeps(' in query else 'all' if '//...' in query else 'set'
+rows = Path(os.environ['QUERY_ROWS'], f'{side}-{kind}.jsonl')
+sys.stdout.write(rows.read_text() + '\n' if rows.exists() else '')
+sys.exit(int(os.environ.get('QUERY_STATUS', '0')))
+''')
+        (tools / 'bazel').write_text('#!/bin/sh\nexec "$STUB_PYTHON" -I "$0.py" "$@"\n')
+        (tools / 'bazel').chmod(0o755)
+        self.env.update(BAZEL=str(tools / 'bazel'), LEGION_TARGET_BAZEL=str(tools / 'bazel'),
+                        STUB_PYTHON=sys.executable, QUERY_LOG=str(self.query_log), QUERY_ROWS=str(self.rows_dir))
+
+    def rows(self, name, text, tags=None):
+        self.results(text, tags, path=self.rows_dir / f'{name}.jsonl')
+
+    def queries(self):
+        if not self.query_log.exists():
+            return []
+        calls = [json.loads(line) for line in self.query_log.read_text().splitlines()]
+        for call in calls:
+            self.assertEqual(1, sum(arg.startswith('--query_file=') for arg in call['args']), call)
+            self.assertTrue(all(len(arg) < 4096 for arg in call['args']), call)
+            self.assertIn('--nokeep_going', call['args'])
+        return [(call['side'], call['query']) for call in calls]
+
+    def required(self, *args, fails=False, **given):
+        result = subprocess.run([sys.executable, '-I', self.root / '.github/scripts/ci-required.py', *args],
+                                env=self.env | given, cwd=self.root, capture_output=True, text=True)
+        if fails:
+            self.assertNotEqual(0, result.returncode, result)
+            self.assertEqual('', result.stdout)
+        else:
+            self.assertEqual(0, result.returncode, result.stderr)
+        return result
+
+
+class AffectedLargerTest(QueryFileFixture):
+    LARGER = 'attr(size, "^(medium|large|enormous)$", kind(".*_test rule$", {}))\n'
+
+    def affected(self, *lines):
+        path = self.rows_dir.parent / 'affected.txt'
+        path.write_text(''.join(line + '\n' for line in lines))
+        return path
+
+    def test_the_larger_tests_of_the_main_repository_rules(self):
+        path = self.affected('//pkg:big_test', '@//pkg:lib', '@@//other:huge_test', '@@//other:manual_test',
+                             '@rules_go//go:tool', '@@rules_go+//go/private:x')
+        self.rows('head-set', 'go_test rule //pkg:big_test\nsh_test rule @@//other:huge_test\n'
+                              'sh_test rule //other:manual_test', {'//other:manual_test': ['manual']})
+        result = self.required('affected-larger', path)
+        self.assertEqual(['//other:huge_test', '//pkg:big_test'], result.stdout.splitlines())
+        pool = 'set("//other:huge_test" "//other:manual_test" "//pkg:big_test" "//pkg:lib")'
+        self.assertEqual([('head', self.LARGER.format(pool))], self.queries())
+        self.assertIn('Affected larger: 2 targets', result.stderr)
+
+    def test_every_target_takes_every_larger_test(self):
+        self.rows('head-all', 'go_test rule //pkg:big_test\nsh_test rule //far:far_test')
+        result = self.required('affected-larger', self.affected('//...'))
+        self.assertEqual(['//far:far_test', '//pkg:big_test'], result.stdout.splitlines())
+        self.assertEqual([('head', self.LARGER.format('//...'))], self.queries())
+
+    def test_no_main_repository_rule_queries_nothing(self):
+        for lines in ((), ('@rules_go//go:tool',)):
+            with self.subTest(lines=lines):
+                self.assertEqual('', self.required('affected-larger', self.affected(*lines)).stdout)
+        self.assertEqual([], self.queries())
+
+    def test_a_label_that_cannot_be_queried_fails(self):
+        for line in ('//pkg:bad target', 'pkg:x', '//pkg/...', '//pkg', '', '@//pkg:x y', '//pkg:x"y', '@ext//:a b'):
+            with self.subTest(line=line):
+                result = self.required('affected-larger', self.affected('//pkg:ok_test', line), fails=True)
+                self.assertIn('Cannot query the affected target', result.stderr)
+        self.assertEqual([], self.queries())
+
+    def test_a_failed_query_or_an_unexpected_result_fails(self):
+        path = self.affected('//pkg:big_test')
+        self.rows('head-set', 'go_test rule //pkg:big_test')
+        self.required('affected-larger', path, fails=True, QUERY_STATUS='1')
+        for rows in ('go_test rule //pkg:other_test', 'go_library rule //pkg:big_test', 'go_test rule @ext//pkg:big_test'):
+            with self.subTest(rows=rows):
+                self.rows('head-set', rows)
+                result = self.required('affected-larger', path, fails=True)
+                self.assertIn('Unexpected Bazel result', result.stderr)
+
+    def test_a_selection_longer_than_one_argument_goes_through_the_query_file(self):
+        labels = [f'//packages/generated/package_{n:05d}/with/a/long/path:target_number_{n:05d}_test' for n in range(3000)]
+        self.rows('head-set', f'go_test rule {labels[0]}\ngo_test rule {labels[1]}')
+        result = self.required('affected-larger', self.affected(*labels))
+        self.assertEqual(labels[:2], result.stdout.splitlines())
+        (side, query), = self.queries()
+        self.assertGreater(len(query.encode()), 128 * 1024)
+
+
 class SelectionGuardTest(RequiredFixture):
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
