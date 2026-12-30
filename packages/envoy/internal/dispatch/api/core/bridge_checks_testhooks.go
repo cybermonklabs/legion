@@ -206,6 +206,14 @@ var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
 var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
 
+func DeliveryHubDirtyAllForTest(v *DeliveryHub, now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.dirtyAllLocked(v.generation, now, deliveryMarkFeed)
+}
+
+func DeliveryViewSubscribersForTest(v *deliveryView) int { return len(v.subs) }
+
 var EqualCheckWordsForTest = EqualCheckWords
 
 var EventAbsenceVerifiedForTest = EventAbsenceVerified

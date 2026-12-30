@@ -257,13 +257,36 @@ func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
 	})
 }
 
+// Owing answers each view that owes work now or whose body was made for an access that has ended, but for the views whose
+// key holds without.
+func (r *HubRig) Owing(without string) []string {
+	now := r.Clock.Now()
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+	var owing []string
+	for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(r.Hub)) {
+		if without != "" && strings.Contains(key, without) {
+			continue
+		}
+		if what := viewOwes(view, now, true); what != "" {
+			owing = append(owing, key+": "+what)
+		} else if core.DeliveryViewStaleEpochForTest(view) {
+			owing = append(owing, key+": made for an access that has ended")
+		}
+	}
+	return owing
+}
+
 func viewOwes(view *core.DeliveryViewForTest, now time.Time, still bool) string {
 	if core.DeliveryViewComputingForTest(view) {
 		return "computing"
 	}
+	if core.DeliveryViewOwesReaderForTest(view, now) {
+		return "the present access of a reader"
+	}
 	at, _, due := core.DeliveryViewDueAtForTest(view)
 	switch {
-	case !due:
+	case !due || !core.DeliveryViewHasPresentReaderForTest(view):
 		return ""
 	case core.DeliveryViewDirtyForTest(view) && !still:
 		return "dirty"
