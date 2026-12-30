@@ -265,6 +265,8 @@ type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
 
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
