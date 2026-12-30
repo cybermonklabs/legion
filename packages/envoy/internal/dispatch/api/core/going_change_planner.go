@@ -277,7 +277,7 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 			return refusal
 		}
 		if try.final {
-			return w.keepFailed(ctx, final, request, try, refusal)
+			return w.keepFailed(ctx, request, try, refusal)
 		}
 		if refusal.Reason != "" {
 			try.named = refusal
@@ -294,8 +294,8 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest, l
 	}
 }
 
-func (w *changeWork) keepFailed(run, call context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) *agentwire.Error {
-	if refusal.Code != agentwire.CodeCallFailed || !errors.Is(call.Err(), context.DeadlineExceeded) || errors.Is(run.Err(), context.Canceled) {
+func (w *changeWork) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) *agentwire.Error {
+	if refusal.Code != agentwire.CodeCallFailed || errors.Is(run.Err(), context.Canceled) {
 		return refusal
 	}
 	code, told := apicode.InternalError.Name(), goingRowUnwrittenWords

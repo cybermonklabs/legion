@@ -32,6 +32,8 @@ func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.ro
 
 func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
 
+func AgentListenerCallTimeForTest(v *AgentListener) *time.Duration { return &v.callTime }
+
 var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse
