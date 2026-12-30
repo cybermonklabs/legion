@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -815,30 +816,38 @@ func TestANameThePlannerOnlyAskedWithIsNoNameItRead(t *testing.T) {
 	}
 }
 
-func afterRead(t *testing.T, w testserver.CommandWitness, path string, then func()) {
+func aroundRead(t *testing.T, w testserver.CommandWitness, path string, first, then func()) {
 	t.Helper()
 	reads := api.ServerAgentReadsForTest(w.Server)
 	served := *reads
 	t.Cleanup(func() { *reads = served })
 	var done atomic.Bool
 	*reads = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		served.ServeHTTP(out, r)
-		if r.URL.Path == path && done.CompareAndSwap(false, true) {
-			then()
+		if r.URL.Path != path || !done.CompareAndSwap(false, true) {
+			served.ServeHTTP(out, r)
+			return
 		}
+		first()
+		served.ServeHTTP(out, r)
+		then()
 	})
 }
 
-func TestANameItsReaderSawBeforeOrAfterThePlannersReadIsANameItRead(t *testing.T) {
+func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing.T) {
 	t.Parallel()
 	const secret = "Unannounced moon launch"
 	for _, row := range []struct {
-		name                  string
-		seenBefore, seenAfter bool
+		name, read                        string
+		only                              bool
+		seenBefore, seenDuring, seenAfter bool
 	}{
-		{"lost between the read and the record", true, false},
-		{"gained between the read and the record", false, true},
-		{"seen at neither moment", false, false},
+		{name: "returned while she held it only during the read", read: "list", seenDuring: true},
+		{name: "returned, lost between the read and the record", read: "list", seenBefore: true, seenDuring: true},
+		{name: "named in a title, lost between the read and the record", read: "issue", seenBefore: true, seenDuring: true},
+		{name: "named in a title, gained between the read and the record", read: "issue", seenAfter: true},
+		{name: "named in a title she never saw", read: "issue"},
+		{name: "a title that is only the name she never saw", read: "issue", only: true},
+		{name: "a comment that is only the name she never saw", read: "text", only: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -848,45 +857,259 @@ func TestANameItsReaderSawBeforeOrAfterThePlannersReadIsANameItRead(t *testing.T
 			if !row.seenBefore {
 				w.LeaveVault(t, private)
 			}
-			naming := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work after "+private)
+			title := "Ferry work after " + private
+			if row.only {
+				title = private
+			}
+			if row.read == "text" {
+				title = "Ferry work"
+			}
+			naming := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, title)
+			if row.read == "text" {
+				apitest.RequireCommandStatus(t, "comment the name alone", apitest.DispatchRequest(t, w.Alice, http.MethodPost,
+					"/api/v1/issues/"+naming+"/comments", map[string]string{"body": private}, ""), http.StatusCreated)
+			}
 			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
 			path, run, work := claimPlanned(t, w, planner, "what comes before the ferry work", "planner-race")
-			afterRead(t, w, "/api/v2/issues", func() {
+			grant := func() {
+				testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessAlice, "full", "VAULT")
+			}
+			read := "/api/v2/issues/" + naming
+			if row.read == "list" {
+				read = "/api/v2/issues"
+			}
+			aroundRead(t, w, read, func() {
+				if row.seenDuring && !row.seenBefore {
+					grant()
+				}
+			}, func() {
 				switch {
-				case row.seenBefore && !row.seenAfter:
+				case row.seenDuring && !row.seenAfter:
 					w.LeaveVault(t, private)
-				case !row.seenBefore && row.seenAfter:
-					testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessAlice, "full", "VAULT")
+				case !row.seenDuring && row.seenAfter:
+					grant()
 				}
 			})
-			issues, _, err := work.Issues(ctx, changeplan.Filter{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			listed := map[string]string{}
-			for _, issue := range issues {
-				listed[issue.Key] = issue.Title
-			}
-			if _, read := listed[naming]; !read || (listed[private] == secret) != row.seenBefore {
-				t.Fatalf("control: the planner lists %v; want %s and %s with its title %t", listed, naming, private, row.seenBefore)
+			switch row.read {
+			case "list":
+				issues, _, err := work.Issues(ctx, changeplan.Filter{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed := map[string]string{}
+				for _, issue := range issues {
+					listed[issue.Key] = issue.Title
+				}
+				if _, held := listed[naming]; !held || (listed[private] == secret) != row.seenDuring {
+					t.Fatalf("control: the planner lists %v; want %s, and %s with its title %t", listed, naming, private, row.seenDuring)
+				}
+			case "issue":
+				if issue, found, err := work.Issue(ctx, naming); err != nil || !found || issue.Title != title {
+					t.Fatalf("control: the planner reads %s as %+v, found %t, %v; want the title %q", naming, issue, found, err, title)
+				}
+			case "text":
+				if said, err := work.Text(ctx, naming); err != nil || !strings.Contains(said, private) {
+					t.Fatalf("control: the planner reads the text of %s as %q, %v; want the comment %s", naming, said, err, private)
+				}
 			}
 			words := "The ferry work comes after " + private
-			if row.seenBefore {
+			if row.read == "list" && row.seenDuring {
 				words = "Read " + secret
 			}
 			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
-			shown := row.seenAfter || !row.seenBefore
+			shown := row.seenAfter || !row.seenBefore && !row.seenDuring
 			if _, said := runTells(t, w, path, true); strings.Contains(said, words) != shown {
-				t.Errorf("seen before the read %t, after it %t: the run tells alice %s; want %q shown %t", row.seenBefore, row.seenAfter, said, words, shown)
+				t.Errorf("seen before the read %t, during it %t, after it %t: the run tells alice %s; want %q shown %t",
+					row.seenBefore, row.seenDuring, row.seenAfter, said, words, shown)
 			}
 			if row.seenAfter {
 				w.LeaveVault(t, private)
 				if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
 					t.Errorf("once alice loses VAULT the run that read %s while she gained it tells her %s; want %q withheld", private, said, words)
 				}
+			}
+		})
+	}
+}
+
+func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIsOnlyAMention(t *testing.T) {
+	t.Parallel()
+	for _, seen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("she sees VAULT while the planner reads %t", seen), func(t *testing.T) {
+			t.Parallel()
+			ctx, w := t.Context(), testserver.NewCommandWitness(t)
+			private := w.VaultIssue(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			filed := func(what string, fields map[string]any) string {
+				fields["project"], fields["force"] = apitest.CommandWitnessProject, true
+				return apitest.CreatedIssue(t, what, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues", fields, "")).Key
+			}
+			waiting := filed("file the ferry work waiting on the vault", map[string]any{"title": "Waiting on the vault", "blocked_by": []string{private}})
+			under := filed("file the ferry work under the vault", map[string]any{"title": "Under the vault", "parent": private})
+			if !seen {
+				w.LeaveVault(t, private)
+			}
+			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			path, run, work := claimPlanned(t, w, planner, "what waits on the vault", "planner-blocked")
+			limit := url.Values{"limit": {"200"}}
+			for _, read := range []struct {
+				path  string
+				query url.Values
+			}{
+				{"/api/v2/issues/" + waiting, nil},
+				{"/api/v2/issues/" + under, nil},
+				{"/api/v2/issues", limit},
+				{"/api/v2/projects/" + apitest.CommandWitnessProject + "/issues", limit},
+				{"/api/v2/projects", limit},
+			} {
+				var answer json.RawMessage
+				if found, err := core.ChangeWorkReadForTest(work, ctx, read.path, read.query, &answer); err != nil || !found {
+					t.Fatalf("the planner reads %s: found %t, %v", read.path, found, err)
+				}
+				if seen || read.path == "/api/v2/projects" {
+					continue
+				}
+				var decoded any
+				if err := json.Unmarshal(answer, &decoded); err != nil {
+					t.Fatalf("GET %s: %v", read.path, err)
+				}
+				eachAnswerString(decoded, "", func(field, value string) {
+					if strings.Contains(value, private) {
+						t.Logf("GET %s names %s, which alice cannot see, in %q", read.path, private, field)
+						if !core.GoingAnswerReferenceForTest(field) && !core.GoingAnswerTextForTest(field) {
+							t.Errorf("GET %s names %s, which alice cannot see, in %q, which is neither a reference nor a text field", read.path, private, field)
+						}
+					}
+				})
+			}
+			words := waiting + " waits on " + private
+			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+				t.Fatal(err)
+			}
+			endPlanned(t, planner, run, agentwire.StateDone)
+			if seen {
+				w.LeaveVault(t, private)
+			}
+			if _, said := runTells(t, w, path, true); strings.Contains(said, words) == seen {
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q shown %t",
+					waiting, under, private, seen, said, words, !seen)
+			}
+		})
+	}
+}
+
+func TestAWorkersListReadKeepsAnIssueItsReaderLostBeforeTheStep(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	const secret = "Unannounced moon launch"
+	private := w.VaultIssue(t)
+	apitest.SeedExec(t, w.Db, "title the vault work", `update issues set title = $2 where key = $1`, private, secret)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	listed := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues", nil, "")
+	apitest.RequireCommandStatus(t, "alice lists her issues", listed, http.StatusOK)
+	if !strings.Contains(listed.Body.String(), secret) {
+		t.Fatalf("control: alice's list holds no %q: %s", secret, listed.Body)
+	}
+	w.LeaveVault(t, private)
+	step := agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Listed the issues", Body: apitest.CommandJSON(t, map[string]any{
+		"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues"}},
+		"result": "step 1, call 1: status 200\n" + listed.Body.String()})}
+	words := "Read " + secret
+	path := workerReplied(t, w, "what is in my issues", words, step)
+	if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
+		t.Errorf("a worker that listed %s before alice lost VAULT tells her %s; want %q withheld", private, said, words)
+	}
+}
+
+func eachAnswerString(value any, field string, each func(field, value string)) {
+	switch value := value.(type) {
+	case string:
+		each(field, value)
+	case []any:
+		for _, one := range value {
+			eachAnswerString(one, field, each)
+		}
+	case map[string]any:
+		for name, one := range value {
+			eachAnswerString(one, name, each)
+		}
+	}
+}
+
+func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	unseen := unseenIssue(t, w)
+	issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, unseen, unseen)
+	apitest.RequireCommandStatus(t, "comment the name alone", apitest.DispatchRequest(t, w.Alice, http.MethodPost,
+		"/api/v1/issues/"+issue.Key+"/comments", map[string]string{"body": unseen}, ""), http.StatusCreated)
+	apitest.SeedExec(t, w.Db, "label the issue MOAT", `update issues set labels = array['MOAT'] where key = $1`, issue.Key)
+	apitest.SeedExec(t, w.Db, "name the project MOAT-1", `update projects set name = $2 where key = $1`, apitest.CommandWitnessProject, unseen)
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	_, _, work := claimPlanned(t, w, planner, "what is the moat work", "planner-fields")
+	reads := api.ServerAgentReadsForTest(w.Server)
+	served := *reads
+	t.Cleanup(func() { *reads = served })
+	var held sync.Mutex
+	answers := map[string][]byte{}
+	*reads = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		answered := httptest.NewRecorder()
+		served.ServeHTTP(answered, r)
+		held.Lock()
+		answers[r.URL.Path] = answered.Body.Bytes()
+		held.Unlock()
+		maps.Copy(out.Header(), answered.Header())
+		out.WriteHeader(answered.Code)
+		_, _ = out.Write(answered.Body.Bytes())
+	})
+	if _, _, err := work.Issues(ctx, changeplan.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject}); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := work.Text(ctx, issue.Key); err != nil || !strings.Contains(said, unseen) {
+		t.Fatalf("control: the planner reads the text of %s as %q, %v", issue.Key, said, err)
+	}
+	if _, err := work.Closest(ctx, apitest.CommandWitnessProject, unseen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := work.Labels(ctx, apitest.CommandWitnessProject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := work.Projects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := work.People(ctx); err != nil {
+		t.Fatal(err)
+	}
+	project := "/api/v2/projects/" + apitest.CommandWitnessProject
+	for _, path := range []string{"/api/v2/issues", project + "/issues", "/api/v2/issues/" + issue.Key, "/api/v2/issues/" + issue.Key + "/comments",
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID, "/api/v2/search-results", project + "/labels", "/api/v2/projects", "/api/v1/people"} {
+		if _, read := answers[path]; !read {
+			t.Errorf("control: the planner never read %s; it read %v", path, slices.Sorted(maps.Keys(answers)))
+		}
+	}
+	for path, answer := range answers {
+		identity := core.GoingIdentityNamesForTest(path, answer)
+		for _, name := range []string{unseen, "MOAT"} {
+			if slices.Contains(identity, name) {
+				t.Errorf("GET %s takes %s, which it holds only in text or in its list of projects, for an identity: %s", path, name, answer)
+			}
+		}
+		if path == "/api/v2/issues" && !slices.Contains(identity, issue.Key) {
+			t.Errorf("control: GET %s gives the identities %v, without the key %s it lists", path, identity, issue.Key)
+		}
+		var decoded any
+		if err := json.Unmarshal(answer, &decoded); err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		eachAnswerString(decoded, "", func(field, value string) {
+			if strings.ContainsAny(value, " \n") && !core.GoingAnswerTextForTest(field) {
+				t.Errorf("GET %s holds text in %q, which is no text field: %q", path, field, value)
 			}
 		})
 	}
