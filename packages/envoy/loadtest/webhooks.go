@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha1"
@@ -123,6 +124,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 			"status": status, "conclusion": conclusion, "started_at": d.when(),
 			"app":           map[string]any{"id": 15368, "slug": "github-actions"},
 			"details_url":   fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", d.head.Repo, d.id(2), d.id(0)),
+			"html_url":      fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", d.head.Repo, d.id(2), d.id(0)),
 			"check_suite":   map[string]any{"id": d.id(1), "head_branch": d.branch()},
 			"pull_requests": d.pullRequests(),
 		}
@@ -448,6 +450,7 @@ type webhooksRecord struct {
 	Deliveries    int                 `json:"deliveries"`
 	Acked         int                 `json:"acked"`
 	Answered      map[string]int      `json:"answered"`
+	Bodies        *webhooksBodies     `json:"bodies"`
 	Minutes       []webhooksMinute    `json:"minutes"`
 	Waiting       *webhooksWaiting    `json:"waiting"`
 	MergeState    *webhooksMergeState `json:"merge_state,omitempty"`
@@ -550,10 +553,11 @@ type webhookPoster struct {
 	listener string
 	secret   string
 	receipts *phaseReceiptCollector
+	bodies   *webhookBodyCounts
 }
 
 func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
-	body, err := json.Marshal(webhookBodies[d.event](d))
+	body, err := webhookBody(d)
 	if err != nil {
 		return "error", time.Time{}
 	}
@@ -565,7 +569,7 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 			}
 		},
 	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, p.listener, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, p.listener, bytes.NewReader(body))
 	if err != nil {
 		return "error", time.Time{}
 	}
@@ -593,6 +597,7 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	}
 	if w := wrote.Load(); w != 0 {
 		sent = time.Unix(0, w).UTC()
+		p.bodies.add(d.event, len(body))
 	}
 	if receiptID != 0 {
 		end := sent
@@ -761,6 +766,7 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds. It plans")
 		_, _ = fmt.Fprintln(fs.Output(), "deliveries for -duration or until SIGTERM or SIGINT, waits for the answer of each request in flight, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","share","copies","started","planned_until","ended","last_sent","sent":[{"event","action","attempts","sent","acked","answered"}],"dropped","max_in_flight","left_out":[{"event","deliveries","why"}],"attempts","deliveries","acked","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"bodies":{"mean_bytes","production_mean_bytes","production_mean_source","events":[{"event","sent","mean_bytes","production":{"median","mean"}}],"events_source"},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"minutes":[{"minute","planned","sent","acked","dropped"}],"waiting":{"not_read","readings":[{"at","consumers":{<consumer>:{"not_delivered","unacknowledged","not_read"}}}]},`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
 		_, _ = fmt.Fprintln(fs.Output(), "minutes runs from started, and counts a delivery in the minute it was planned for: planned counts every copy, and one dropped at max_in_flight is planned and not sent.")
@@ -887,20 +893,25 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		case <-ctx.Done():
 		}
 	}
+	if _, err := webhookExamples(); err != nil {
+		return err
+	}
 	client := newWebhookClient(*maxInFlight)
 	defer client.CloseIdleConnections()
 	endReadings := func() *webhooksWaiting { return &webhooksWaiting{NotRead: webhooksNoNATS} }
 	if *natsURL != "" {
 		endReadings = watchWebhookIntakes(func() webhooksWaitingReading { return readWebhookIntakes(*natsURL) })
 	}
+	bodies := &webhookBodyCounts{}
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: int64(*maxInFlight), subscriptions: subscriptions,
-		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts}, sleep: sleepUntil}
+		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	run.send(ctx, start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
 	record.Waiting = endReadings()
+	record.Bodies = bodies.record()
 	if receipts != nil {
 		ledger := receipts.snapshot()
 		record.PhaseReceipts = &ledger

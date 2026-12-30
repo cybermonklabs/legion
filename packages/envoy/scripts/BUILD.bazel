@@ -1,7 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_library")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -801,4 +801,39 @@ harness_test(
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+)
+
+go_library(
+    name = "scripts",
+    srcs = ["recorded.go"],
+    embedsrcs = [
+        "fixtures/github/recorded/check_run-completed.json",
+        "fixtures/github/recorded/check_run-created.json",
+        "fixtures/github/recorded/check_run-rerequested.json",
+        "fixtures/github/recorded/check_suite-completed.json",
+        "fixtures/github/recorded/check_suite-requested.json",
+        "fixtures/github/recorded/issue_comment-created.json",
+        "fixtures/github/recorded/issue_comment-deleted.json",
+        "fixtures/github/recorded/issue_comment-edited.json",
+        "fixtures/github/recorded/issues-edited.json",
+        "fixtures/github/recorded/issues-opened.json",
+        "fixtures/github/recorded/merge_group-checks_requested.json",
+        "fixtures/github/recorded/pull_request-closed.json",
+        "fixtures/github/recorded/pull_request-labeled.json",
+        "fixtures/github/recorded/pull_request-opened.json",
+        "fixtures/github/recorded/pull_request-ready_for_review.json",
+        "fixtures/github/recorded/pull_request-review_requested.json",
+        "fixtures/github/recorded/pull_request-synchronize.json",
+        "fixtures/github/recorded/pull_request_review-submitted.json",
+        "fixtures/github/recorded/pull_request_review_comment-created.json",
+        "fixtures/github/recorded/push.json",
+        "fixtures/github/recorded/workflow_job-completed.json",
+        "fixtures/github/recorded/workflow_job-in_progress.json",
+        "fixtures/github/recorded/workflow_job-queued.json",
+        "fixtures/github/recorded/workflow_job-waiting.json",
+        "fixtures/github/recorded/workflow_run-completed.json",
+        "fixtures/github/recorded/workflow_run-requested.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/scripts",
+    visibility = ["//visibility:public"],
 )

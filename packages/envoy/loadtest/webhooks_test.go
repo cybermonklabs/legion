@@ -285,12 +285,14 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	const secret = "the copy's webhook secret"
 	srv, spy := listenerRoute(t, secret, webhook.WithStatusApp(webhookTargetApp))
 	var sent http.Header
+	var bytes int64
 	route := srv.Client().Transport
 	keepHeader := apiTestTransport(func(r *http.Request) (*http.Response, error) {
-		sent = r.Header.Clone()
+		sent, bytes = r.Header.Clone(), r.ContentLength
 		return route.RoundTrip(r)
 	})
-	poster := webhookPoster{client: &http.Client{Transport: keepHeader}, listener: srv.URL, secret: secret}
+	bodies := &webhookBodyCounts{}
+	poster := webhookPoster{client: &http.Client{Transport: keepHeader}, listener: srv.URL, secret: secret, bodies: bodies}
 	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
 		want, ok := webhookActions[event]
 		if !ok {
@@ -304,6 +306,12 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 		}
 		if kind, app := sent.Get("X-GitHub-Hook-Installation-Target-Type"), sent.Get("X-GitHub-Hook-Installation-Target-ID"); kind != "integration" || app != webhookTargetApp {
 			t.Errorf("the sender's %s names the target %q %q, want the App %s, as GitHub names it in each delivery", event, kind, app, webhookTargetApp)
+		}
+		if size, ok := webhookBodySizes[event]; ok && bytes < int64(size.Median)*95/100 {
+			t.Errorf("the sender posted a %s of %d bytes, want production's middle size %d", event, bytes, size.Median)
+		}
+		if got := bodies.events[event]; got != (webhookBodyTotal{sent: 1, bytes: bytes}) {
+			t.Errorf("the sender counts %+v of its %s, want one delivery of the %d bytes it posted", got, event, bytes)
 		}
 		published, recorded, lane := spy.take()
 		switch {

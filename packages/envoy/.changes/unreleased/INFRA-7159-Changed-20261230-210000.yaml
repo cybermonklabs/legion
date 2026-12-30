@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The load test's webhook sender lays its fields over GitHub's recorded example of each event and
+  pads the example's own text to the size of production's deliveries. Its record gives the mean
+  body it sent beside production's.
+time: 2026-12-30T21:00:00Z
+custom:
+  Issue: INFRA-7159

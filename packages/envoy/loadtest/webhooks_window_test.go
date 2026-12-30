@@ -218,6 +218,9 @@ func TestTheWebhookCommandWritesItsRecordOnSIGTERM(t *testing.T) {
 		t.Fatalf("the sender ended with %v after SIGTERM, want its record and no error", err)
 	}
 	rec := readTestJSON[webhooksRecord](t, out)
+	if rec.Bodies == nil || rec.Bodies.MeanBytes < 1000 || rec.Bodies.ProductionMeanBytes != webhookProductionMeanBytes {
+		t.Errorf("the record says %+v of the bodies, want their mean beside production's", rec.Bodies)
+	}
 	if !rec.PlannedUntil.Before(released) || rec.Ended.Before(released) {
 		t.Errorf("the record plans until %s and ends at %s, want the planning ended before the answer at %s and the sender after it", rec.PlannedUntil, rec.Ended, released)
 	}
