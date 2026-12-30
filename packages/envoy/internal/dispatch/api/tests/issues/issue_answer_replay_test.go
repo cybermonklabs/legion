@@ -322,6 +322,7 @@ func TestAKeptRefusalShowsOnlyWhatItsCallerMaySee(t *testing.T) {
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
 	const whole = ""
+	const noReason = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + core.KeptRefusalTextForTest + `"}`
 	for _, row := range []struct {
 		name       string
 		answer     any
@@ -333,6 +334,14 @@ func TestAKeptRefusalShowsOnlyWhatItsCallerMaySee(t *testing.T) {
 			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + core.KeptRefusalTextForTest + `","changed":[],"steps":[{"key":"note"}]}`},
 		{"a text that names a visible issue", model.Issue{}, true,
 			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + visible + ` stays todo."}`, whole},
+		{"a text that names a hidden issue between underscores", model.Issue{}, true,
+			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"regression_` + hidden + `_case stays todo."}`, noReason},
+		{"a text that names a hidden issue between hyphens", model.Issue{}, true,
+			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"regression-` + hidden + `-case stays todo."}`, noReason},
+		{"a text that joins a visible and a hidden issue by an underscore", model.Issue{}, true,
+			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + visible + `_` + hidden + ` stays todo."}`, noReason},
+		{"a text that names a visible issue between underscores", model.Issue{}, true,
+			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"regression_` + visible + `_case stays todo."}`, whole},
 		{"a hidden issue, while no project is private", model.Issue{}, false,
 			`{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + hidden + ` stays todo."}`, whole},
 		{"a hidden candidate of a refused create", model.Issue{}, true,

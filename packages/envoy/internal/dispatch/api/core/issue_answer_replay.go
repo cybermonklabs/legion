@@ -353,7 +353,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var issueKeyInText = regexp.MustCompile(`\b` + text.IssueKeyShape + `\b`)
+var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(value any) []string {
 	var keys []string

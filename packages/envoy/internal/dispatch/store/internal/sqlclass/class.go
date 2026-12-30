@@ -66,7 +66,8 @@ var bookkeepingTables = [...]string{
 	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
 }
 
-// BookkeepingTables is the tables that only the keyed layer and its queues write.
+// BookkeepingTables is the tables that hold request keys, invocations and queued conditional edits,
+// and nothing that a reader of Dispatch sees.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
 // IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.
