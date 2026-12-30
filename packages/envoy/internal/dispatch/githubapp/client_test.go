@@ -1127,6 +1127,31 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 }
 
+func TestGraphQLTimedWithinTakesItsCallersLimit(t *testing.T) {
+	const answer = `{"data":{"text":"%s"}}`
+	text := strings.Repeat("x", responseLimit)
+	size := int64(len(fmt.Sprintf(answer, text)) + len("\n"))
+	fake := &fakeGitHub{t: t, graphQLResponse: map[string]any{"data": map[string]any{"text": text}}}
+	client, token := newReaderFixture(t, fake)
+	const query = "query { text }"
+	tooLargeAt := func(limit int64, err error) {
+		t.Helper()
+		var tooLarge *ResponseTooLargeError
+		if !errors.As(err, &tooLarge) || tooLarge.Limit != limit {
+			t.Errorf("an answer of %d bytes: err = %v, want a *ResponseTooLargeError with limit %d", size, err, limit)
+		}
+	}
+
+	body, status, _, times, err := client.GraphQLTimedWithin(t.Context(), token, query, nil, GraphQLBulk, size)
+	if err != nil || status != http.StatusOK || int64(len(body)) != size || !times.Sent {
+		t.Errorf("GraphQLTimedWithin at the answer's size = %d bytes, status %d, sent %t, %v; want the %d bytes", len(body), status, times.Sent, err, size)
+	}
+	_, _, _, _, err = client.GraphQLTimedWithin(t.Context(), token, query, nil, GraphQLBulk, size-1)
+	tooLargeAt(size-1, err)
+	_, _, _, _, err = client.GraphQLTimed(t.Context(), token, query, nil, GraphQLBulk)
+	tooLargeAt(responseLimit, err)
+}
+
 // A query refusal whose JSON GitHub ended before it closed, with nothing missing from its declared
 // length, is the rate limit with no body, beside GitHub's status and headers, held as the whole
 // refusal is held. The limit is marked incomplete, and its text leaves out the bytes that arrived.

@@ -112,6 +112,10 @@ A read that finds a run still running must not use up the one ask of that run id
 
 For repositories whose merge bot is enabled, a pass judges a stored body claim by GitHub's `lastEditedAt`, because reviews and comments can advance `updatedAt` without changing the body.
 A pass that reads the whole pull request compares `lastEditedAt` even where the head has not moved, because the event of a body edit can be lost.
+After a merge bot is switched on, no open pull request has a stored claim.
+So where more than `windowClaimsByREST` open pull requests have neither a claim nor an owed link read, a complete read asks for each text in its list query, and stores the claims with no REST read.
+A pull request still gets a REST read where its stored head row is behind the list, where its last event is later than the list's answer, and where its text was edited after that event.
+A page of texts over `windowClaimPageLimit` is asked for once more without them, and each claim of that page takes a REST read.
 GitHub's answer to a read can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
 A permanent commit-list refusal can stop ordinary retries but does not complete an already-owed issue-link read.
 A pass reads up to `windowHeadReads` of each repository's attributions already owed before it repairs heads, so it does not read a failed repair a second time.

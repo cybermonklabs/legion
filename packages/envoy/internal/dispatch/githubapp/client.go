@@ -1231,7 +1231,13 @@ type GraphQLTimes struct {
 
 // GraphQLTimed sends a query in lane and reports the request and slot times, including on errors.
 func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables map[string]any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
-	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit, lane)
+	return c.GraphQLTimedWithin(ctx, token, query, variables, lane, responseLimit)
+}
+
+// GraphQLTimedWithin is GraphQLTimed with the caller's own body limit; a body past limit is a
+// *ResponseTooLargeError.
+func (c *Client) GraphQLTimedWithin(ctx context.Context, token, query string, variables map[string]any, lane GraphQLLane, limit int64) ([]byte, int, http.Header, GraphQLTimes, error) {
+	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, limit, lane)
 }
 
 func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {

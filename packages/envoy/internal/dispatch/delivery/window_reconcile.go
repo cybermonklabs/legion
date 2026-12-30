@@ -873,7 +873,7 @@ func (r *WindowReconcile) send(ctx context.Context, repo windowRepo, query strin
 			return nil, 0, nil, githubapp.GraphQLTimes{}, err
 		}
 		started = at
-		body, status, header, times, err := r.github.GraphQLTimed(asked, token, query, vars, cost.lane)
+		body, status, header, times, err := r.askGraphQL(asked, token, query, vars, cost.lane, dest)
 		if times.Sent {
 			cost.queries++
 		}
@@ -987,6 +987,14 @@ const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
 
 const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+
+const windowClaimSelection = ` body headRepository{nameWithOwner}`
+
+const windowClaimsByREST = 100
+
+// A page of 100 pull requests' texts was up to 2.9 MB in a busy repository, past the client's own
+// limit of 1 MiB.
+const windowClaimPageLimit = 8 << 20
 
 const windowApprovalCheckPage = 2
 
@@ -1134,6 +1142,10 @@ type windowGitHubPull struct {
 	Repository     struct {
 		DatabaseID json.Number `json:"fullDatabaseId"`
 	} `json:"repository"`
+	Body           *string `json:"body"`
+	HeadRepository *struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"headRepository"`
 	ReadinessBase *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
@@ -1174,6 +1186,7 @@ type windowOpenRead struct {
 			Nodes    []windowGitHubPull `json:"nodes"`
 		} `json:"pullRequests"`
 	} `json:"repository"`
+	withClaims bool
 }
 
 type windowDirectRead struct {
@@ -1211,8 +1224,48 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+func (r *WindowReconcile) askGraphQL(ctx context.Context, token, query string, vars map[string]any, lane githubapp.GraphQLLane, dest any) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
+	if list, ok := dest.(*windowOpenRead); ok && list.withClaims {
+		return r.github.GraphQLTimedWithin(ctx, token, query, vars, lane, windowClaimPageLimit)
+	}
+	return r.github.GraphQLTimed(ctx, token, query, vars, lane)
+}
+
+func (r *WindowReconcile) listBringsClaims(ctx context.Context, repo windowRepo) (bool, error) {
+	if !r.attributor.readsMergeBotClaims(repo.full) {
+		return false, nil
+	}
+	var many bool
+	err := r.pool.QueryRow(ctx, `
+		select count(*) > $2::integer from (
+			select from pull_request_heads h
+			where lower(h.repo) = lower($1) and h.state = 'open' and merge_bot_claimed_issue(h) is null
+				and not exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = h.number)
+			limit $2::integer + 1) missing`, repo.full, windowClaimsByREST).Scan(&many)
+	if err != nil {
+		return false, fmt.Errorf("count the merge bot claims that are missing: %w", err)
+	}
+	return many, nil
+}
+
+func (r *WindowReconcile) queryOpenPage(ctx context.Context, repo windowRepo, cursor *string, withClaims bool, cost *windowPassCost) (windowOpenRead, time.Time, error) {
+	data, fields := windowOpenRead{withClaims: withClaims}, r.selection
+	if withClaims {
+		fields += windowClaimSelection
+	}
+	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{`+fields+`}}}rateLimit{cost}}`,
+		map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+	if tooLarge := (*githubapp.ResponseTooLargeError)(nil); withClaims && errors.As(err, &tooLarge) {
+		return r.queryOpenPage(ctx, repo, cursor, false, cost)
+	}
+	return data, started, err
+}
+
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+	withClaims, err := r.listBringsClaims(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
 	var failed []error
@@ -1223,9 +1276,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	}()
 	var cursor *string
 	for {
-		var data windowOpenRead
-		started, err := r.query(ctx, repo, query,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+		data, started, err := r.queryOpenPage(ctx, repo, cursor, withClaims, cost)
 		if err != nil {
 			return nil, err
 		}
@@ -1695,6 +1746,11 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	case open && (!differs || p.Head == "" || p.HeadRef == "" || p.BaseRef == ""):
 		return nil
 	}
+	if stored && needsClaim && p.Body != nil {
+		if claimed, err := r.storeListedClaim(ctx, repo, p); err != nil || claimed {
+			return err
+		}
+	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
 		return err
@@ -1768,6 +1824,47 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, mergewindow.MergeWindowChannel, MergeWindowRefreshChannel)
 	}
 	return err
+}
+
+// storeListedClaim answers whether it stored the claim that p's text names. It stores none where an
+// event is newer than p, or where the text was edited after the last event that Dispatch stored:
+// that edit's event was lost, or is still to come. The read of the row is a statement of its own
+// after the lock, so that it sees the claim of an event that held the lock.
+func (r *WindowReconcile) storeListedClaim(ctx context.Context, repo windowRepo, p windowGitHubPull) (bool, error) {
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := LockPullRequestHead(ctx, tx, repo.full, p.Number); err != nil {
+		return false, err
+	}
+	var full string
+	var eventAt time.Time
+	err = tx.QueryRow(ctx, `
+		select h.repo, h.event_at from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
+			and h.head_sha = $3 and h.head_ref = $4 and h.base_ref = $5
+			and h.event_at <= $6 and h.event_at >= coalesce($7, h.event_at)
+			and merge_bot_claimed_issue(h) is null
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, p.UpdatedAt, p.LastEditedAt).Scan(&full, &eventAt)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read whether #%d lacks only its merge bot claim: %w", p.Number, err)
+	}
+	var key string
+	var inRepo bool
+	if p.HeadRepository != nil {
+		name := p.HeadRepository.NameWithOwner
+		key = dispatchClaimKey(*p.Body)
+		inRepo = headInOwnRepository(repo.full, name) || headInOwnRepository(repo.gitHubName(), name)
+	}
+	if _, err := tx.Exec(ctx, storeWindowClaim, full, p.Number, key, inRepo, p.Head, eventAt, mergewindow.MergeWindowChannel); err != nil {
+		return false, fmt.Errorf("store the merge bot claim of #%d: %w", p.Number, err)
+	}
+	return true, tx.Commit(ctx)
 }
 
 const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
@@ -2165,6 +2262,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			case pull == nil:
 				return windowGraphQLRefusal(e)
 			case pull.Refused != "":
+				continue
+			case pull.Number > 0 && refused == "headRepository":
+				pull.Body = nil
 				continue
 			case pull.Number <= 0 || refused != "stack" && refused != "approvalCheck":
 				pull.Refused = e.answer()

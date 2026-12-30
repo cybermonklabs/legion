@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  After a merge bot is switched on in a repository with more than 100 open pull requests, the merge window's list query brings the `Dispatch: <key>` line of each pull request's text, in place of one REST read for each.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: merge-window-listed-claims

@@ -7,6 +7,7 @@ WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 CALLS_AT_TEN_TIMES = {
     "complete_read": "TestTheWindowsCompleteReadCallsAtTenTimes",
     "delivery_reconcile": "TestTheDeliveryReconcileCallsAtTenTimes",
+    "listed_claims": "TestTheListBringsTheClaimsAfterAMergeBotIsSwitchedOn",
     "parent_pull_requests": "TestTheParentPullRequestReadCallsAtTenTimes",
     "push_intake": "TestAPushsIntakeCallsAtTenTimes",
     "readiness_read": "TestTheWindowsReadinessReadCallsAtTenTimes",
@@ -377,6 +378,7 @@ go_test(
         "window_link_issue_test.go",
         "window_link_parking_test.go",
         "window_link_test.go",
+        "window_listed_claims_test.go",
         "window_mergeable_first_read_test.go",
         "window_mergeable_test.go",
         "window_native_cost_test.go",
