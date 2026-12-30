@@ -315,7 +315,7 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 	kindsOf := func(owner, place string) []string {
 		var kinds []string
 		for _, input := range sent {
-			if input.OwnerKey == owner && strings.Contains(input.OwnerTitle+input.Text, place) {
+			if input.OwnerKey == owner && strings.Contains(input.OwnerTitle+input.Text+input.Passage, place) {
 				kinds = append(kinds, input.Kind)
 			}
 		}
@@ -514,13 +514,14 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		chars := []rune(text)
-		if len(chars) <= 600 || hit.Kind == "issue" && strings.HasPrefix(text, hit.Owner.Title) ||
+		collapsed := strings.TrimSpace(space.ReplaceAllString(text, " "))
+		chars := []rune(collapsed)
+		if len(chars) <= 600 || len(chars) > 1600 || hit.Kind == "issue" && strings.HasPrefix(text, hit.Owner.Title) ||
 			hit.Kind == "document" && (name == "" || slug == "" || !strings.HasPrefix(text, name+" "+slug)) {
 			t.Fatalf("fixture did not distinguish indexed text from a title or body: %s %q", hit.Kind, text)
 		}
 		expected[i] = rerank.Input{Kind: hit.Kind, OwnerKey: hit.Owner.Key, OwnerTitle: hit.Owner.Title,
-			DocumentName: name, Text: space.ReplaceAllString(string(chars[:600]), " ")}
+			DocumentName: name, Text: collapsed}
 	}
 	denied := storetest.SecondProcess(t, database)
 	denied.Pool.Close()
@@ -553,6 +554,39 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 			t.Fatalf("without reranking %d statements, with %d; reranker calls %d", without, with, calls)
 		}
 		t.Logf("provider inputs: %d, statements: %d without, %d with, read denial: %t", len(expected), without, with, blockReads)
+	}
+}
+
+// The statement gives the step each hit's whole text as the item holds it now, so a word past the
+// first passage reaches the reranker, also where the issue's indexed row is older than the issue.
+func TestSearchRerankerReadsAMatchPastTheFirstPassage(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	body := "Tide survey.\n\n" + strings.Repeat("The team met and the notes were kept for the record.\n\n", 60) + "Nine pelicans landed."
+	apitest.CreateInteractionIssue(t, handler, "FARPAGE", "Harbour ledger", body)
+	testserver.AwaitBackgroundWrites(t, served)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	stale, err := database.Pool.Exec(t.Context(), `update search_items set text = 'Tide survey of pelicans.' where kind = 'issue' and id = 'FARPAGE-1'`)
+	if err != nil || stale.RowsAffected() != 1 {
+		t.Fatalf("leave the issue an older indexed row: %v, %d rows", err, stale.RowsAffected())
+	}
+	var sent []rerank.Input
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
+		sent = slices.Clone(inputs)
+		return reverseRerank(ctx, query, inputs)
+	})}
+	apitest.SearchResponse(t, handler, "q=pelicans")
+	api.ServerDetachedForTest(served).Wait()
+	kinds := make([]string, 0, len(sent))
+	for _, input := range sent {
+		kinds = append(kinds, input.Kind)
+		if strings.Contains(input.Text, "pelicans") || !strings.Contains(input.Passage, "Nine pelicans landed.") {
+			t.Errorf("the %s is sent with the opening %q and the passage %q, want the match in the passage alone", input.Kind, input.Text, input.Passage)
+		}
+	}
+	slices.Sort(kinds)
+	if want := []string{"document", "issue"}; !slices.Equal(kinds, want) {
+		t.Fatalf("the reranker got %v, want %v", kinds, want)
 	}
 }
 

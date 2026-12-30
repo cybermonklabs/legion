@@ -19,6 +19,7 @@ go_library(
 go_test(
     name = "rerank_test",
     srcs = [
+        "azure_passage_test.go",
         "azure_test.go",
         "rerank_test.go",
     ],
