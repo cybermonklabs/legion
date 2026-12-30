@@ -49,6 +49,7 @@ go_test(
         "issue_close_races_test.go",
         "issue_close_rename_ingestion_witness_test.go",
         "issue_close_repository_branches_test.go",
+        "issue_close_respelled_checks_test.go",
         "issue_close_rooms_test.go",
         "issue_close_test.go",
         "issue_close_unloadable_hooks_test.go",

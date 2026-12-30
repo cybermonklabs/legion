@@ -2511,6 +2511,27 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 	return changed, nil
 }
 
+// ChangedSinceVersion reports whether a document's content changed after its latest version, an
+// edit that only its open room holds included. Read the text first: where this then answers false,
+// that text is the version's.
+func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID string) (bool, error) {
+	if live := s.srv.GetDoc(artifactID); live != nil && len(s.unstoredSnapshot(artifactID, live)) > 0 {
+		return true, nil
+	}
+	var changed bool
+	if err := s.store.Pool.QueryRow(ctx, `
+		select exists(
+			select 1 from doc_updates
+			where artifact_id = $1 and content_changed and version > (
+				select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			)
+		)
+	`, artifactID).Scan(&changed); err != nil {
+		return false, fmt.Errorf("check content updates since the latest version: %w", err)
+	}
+	return changed, nil
+}
+
 type versionWriteResult struct {
 	version model.Version
 	changes model.ReferenceChanges

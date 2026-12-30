@@ -134,6 +134,10 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 	if err != nil {
 		return err
 	}
+	return stampChecks(markdown, offsets, checks, version)
+}
+
+func stampChecks(markdown string, offsets []pmdoc.BlockOffset, checks []displaymodel.CheckBlock, version int) error {
 	byID := make(map[string]*displaymodel.CheckBlock, len(checks))
 	for i := range checks {
 		byID[checks[i].BlockID] = &checks[i]
@@ -155,6 +159,8 @@ type IssueStateVerification struct {
 	Markdown string `json:"-" dispatch:"private"`
 	Version  int    `json:"-" dispatch:"private"`
 	Approved int    `json:"-" dispatch:"private"`
+
+	unchanged bool
 }
 
 func preparedCheckBlocks(
@@ -190,7 +196,25 @@ func liveVerification(ctx context.Context, documents docs.API, artifactID string
 	if err != nil {
 		return nil, err
 	}
-	return &IssueStateVerification{Artifact: artifactID, Markdown: markdown}, nil
+	changed, err := documents.ChangedSinceVersion(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return &IssueStateVerification{Artifact: artifactID, Markdown: markdown, unchanged: !changed}, nil
+}
+
+func (projection *IssueStateVerification) isIndexedVersion(ctx context.Context, q Queryer) (bool, error) {
+	var latest int
+	var indexed bool
+	if err := q.QueryRow(ctx, `
+		select v.number, exists (
+			select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
+		)
+		from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1
+	`, projection.Artifact).Scan(&latest, &indexed); err != nil {
+		return false, fmt.Errorf("read whether the latest version of %s is indexed: %w", projection.Artifact, err)
+	}
+	return indexed && (projection.unchanged || projection.Version == latest), nil
 }
 
 func projectedCheckBlocks(ctx context.Context, q Queryer, projection *IssueStateVerification, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
@@ -202,10 +226,44 @@ func projectedCheckBlocks(ctx context.Context, q Queryer, projection *IssueState
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
-	if err := stampChecksFromStoredVersion(tree, checks, projection.Version); err != nil {
+	indexed, err := projection.isIndexedVersion(ctx, q)
+	if err != nil {
 		return nil, err
 	}
-	return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
+	if indexed {
+		return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
+	}
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return nil, err
+	}
+	if err := stampChecks(markdown, offsets, checks, 0); err != nil {
+		return nil, err
+	}
+	if err := completeLiveCheckIndex(ctx, q, projection.Artifact, checks); err != nil {
+		return nil, err
+	}
+	var moved []string
+	for _, check := range checks {
+		if check.Version == 0 {
+			moved = append(moved, check.BlockID)
+		}
+	}
+	if len(moved) == 0 {
+		return checks, nil
+	}
+	kept, err := refs.KeptTexts(ctx, q, projection.Artifact, markdown, offsets, moved)
+	if err != nil {
+		return nil, err
+	}
+	for i := range checks {
+		if text, held := kept[checks[i].BlockID]; held {
+			checks[i].Version, checks[i].SHA256 = text.Version, text.SHA256
+		} else if checks[i].Version == 0 {
+			checks[i].Version = projection.Version
+		}
+	}
+	return checks, nil
 }
 
 func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVerification, checks []displaymodel.CheckBlock) error {
@@ -227,10 +285,11 @@ func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 		if offset.Type != "check" {
 			continue
 		}
+		text := markdown[offset.From:offset.To]
 		for _, check := range checks {
-			if check.BlockID == offset.ID && check.Version == projection.Version {
+			if check.BlockID == offset.ID && check.Version == projection.Version && check.SHA256 == refs.BlockTextSum(text) {
 				reader.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}] = checkWordsHistory{
-					current: markdown[offset.From:offset.To], moved: make(map[checkWordStamp]bool),
+					current: text, moved: make(map[checkWordStamp]bool),
 				}
 			}
 		}
