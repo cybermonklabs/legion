@@ -249,6 +249,7 @@ filegroup(
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
@@ -369,6 +370,7 @@ exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/outbox:__pkg__",

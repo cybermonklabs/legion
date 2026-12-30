@@ -58,6 +58,7 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 	rig := newStateRig(t)
 	claims := rig.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: observedAt.Add(-time.Hour),
 		now: func() time.Time { return observedAt }, stateRun: stateTestRun})
+	rig.showClaimsAsOf(t, observedAt)
 	approved, opened := 1, observedAt.Add(-time.Hour)
 	rig.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, issue := range []record.Issue{

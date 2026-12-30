@@ -263,7 +263,7 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 }
 
 func (r *resetBootRig) boot(run string, records record.Store) error {
-	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, projectID: "legion", dispatchProject: "LEGION",
 		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)}
 	err := w.recordBoot(context.Background(), r.st, run, api.Settings{})
