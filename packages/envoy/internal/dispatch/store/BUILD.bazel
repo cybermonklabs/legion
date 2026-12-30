@@ -38,6 +38,16 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 _TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
 
 # keep
+_ONE_SOURCE = [
+    "TestEachCopiedColumn",
+    "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
+    "TestOneSourceFactsStartNoFunctionForAnotherItem",
+    "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+]
+
+# keep
 _FUNCTION_LIST = [
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -93,7 +103,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + _ONE_SOURCE + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -149,6 +159,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -228,6 +239,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
     ],
     deadline = 60,
     services = ["postgres"],

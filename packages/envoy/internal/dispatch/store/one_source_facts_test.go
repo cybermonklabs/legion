@@ -1,0 +1,335 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const commandBarFollowsGraph = 20261230193000
+
+const (
+	factsRequest      = "30000000-0000-4000-8000-000000000001"
+	factsRun          = "40000000-0000-4000-8000-000000000001"
+	factsNewRun       = "40000000-0000-4000-8000-000000000002"
+	factsNewRequest   = "30000000-0000-4000-8000-000000000002"
+	factsOther        = "50000000-0000-4000-8000-000000000001"
+	factsAsker        = `{"id":"s1","kind":"session","owner":"Alice@example.com"}`
+	factsAskedAt      = "2026-12-01T10:00:00.123456Z"
+	factsRequestGuard = "going_requests_follow_graph"
+	factsRunGuard     = "going_runs_follow_graph"
+)
+
+func requestNodeSQL(id string) string {
+	return `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, attributes) values
+		('interaction', '` + id + `', 'interaction', 'author', 'live', '` + factsAskedAt + `', '` + factsAsker + `', 0, 'BAR',
+		 '{"words":"why","ends_at":"2026-12-01T10:01:00.123456Z","source":"going_requests"}');`
+}
+
+func runNodeSQL(id, conversation string) string {
+	return `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes) values
+		('interaction', '` + id + `', 'interaction', 'author', 'live', '` + factsAskedAt + `', '{"id":"alice@example.com","kind":"user","proven":true}', 0,
+		 '{"source":"going_runs","conversation":"` + conversation + `"}');` + conversationFactSQL(id, conversation)
+}
+
+func conversationFactSQL(id, conversation string) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+		('interaction', '` + id + `', 'conversation', 'value', '` + conversation + `', '` + factsAskedAt + `', '{}', 0);`
+}
+
+func partFactSQL(id, sequence, name, data string) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+		('interaction', '` + id + `', 'frame', 'value', jsonb_build_object('sequence', ` + sequence + `, 'name', '` + name + `', 'data', '` + data + `'::jsonb)::text, '` + factsAskedAt + `', '{}', 0);`
+}
+
+const (
+	factsRequestRow = `insert into going_requests (id, author, project, words, created_at, ends_at, card_person) values
+		('` + factsRequest + `', '` + factsAsker + `', 'BAR', 'why', '` + factsAskedAt + `', '2026-12-01T10:01:00.123456Z', 'alice@example.com');`
+	factsRunRow = `insert into going_runs (id, author_login, words, created_at, conversation_id, state) values
+		('` + factsRun + `', 'alice@example.com', 'do it', '` + factsAskedAt + `', '` + factsRun + `', 'queued');`
+	factsPartRow = `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 1, 'text', '{"text":"because"}');`
+)
+
+func seedCommandBar(t *testing.T, database *Store) {
+	t.Helper()
+	execFixture(t, t.Context(), database, "seed a short answer and a queued run", `
+		insert into projects (key, name, default_assignee) values ('BAR', 'Bar', 'alice@example.com'), ('ELSE', 'Else', 'alice@example.com');`+
+		requestNodeSQL(factsRequest)+factsRequestRow+partFactSQL(factsRequest, "1", "text", `{"text":"because"}`)+factsPartRow+
+		runNodeSQL(factsRun, factsRun)+factsRunRow)
+}
+
+func commandBarOf(t *testing.T, database *Store) string {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n',
+		(select string_agg(to_jsonb(r)::text, E'\n' order by r.id) from going_requests r),
+		(select string_agg(to_jsonb(r)::text, E'\n' order by r.id) from going_runs r),
+		(select string_agg(to_jsonb(e)::text, E'\n' order by e.request_id, e.sequence) from going_events e),
+		(select string_agg(to_jsonb(n)::text, E'\n' order by n.id) from graph_nodes n where n.kind = 'interaction'),
+		(select string_agg(to_jsonb(f)::text, E'\n' order by f.seq) from graph_tuples f where f.from_kind = 'interaction'))`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func commitOf(ctx context.Context, database *Store, statements string) error {
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, statements)
+		return err
+	})
+}
+
+func requireGuardRefused(t *testing.T, err error, constraint, id string) {
+	t.Helper()
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.CheckViolation || refused.ConstraintName != constraint {
+		t.Fatalf("the commit answered %v, want a check violation of %s", err, constraint)
+	}
+	if !strings.HasPrefix(refused.Message, constraint+": ") || !strings.Contains(refused.Message, id) {
+		t.Errorf("the message is %q, want it to begin with %s and to name %s", refused.Message, constraint, id)
+	}
+}
+
+func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	request, run := `where id = '`+factsRequest+`'`, `where id = '`+factsRun+`'`
+	conversation := `where from_kind = 'interaction' and from_id = '` + factsRun + `' and kind = 'conversation'`
+	for _, test := range []struct{ name, write, constraint, id string }{
+		{"a short answer without a node", `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', '{}', '', 'w', now())`, factsRequestGuard, factsNewRequest},
+		{"a new short answer with another author", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author, words, ends_at) values ('` + factsNewRequest + `', '{"kind":"user","id":"bob@example.com"}', 'w', now())`, factsRequestGuard, factsNewRequest},
+		{"a new short answer with another project", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, project, words, ends_at) values ('` + factsNewRequest + `', 'ELSE', 'w', now())`, factsRequestGuard, factsNewRequest},
+		{"the author of a short answer", `update going_requests set author = '{"kind":"user","id":"bob@example.com"}' ` + request, factsRequestGuard, factsRequest},
+		{"the project of a short answer", `update going_requests set project = 'ELSE' ` + request, factsRequestGuard, factsRequest},
+		{"the id of a short answer", `delete from going_events; update going_requests set id = '` + factsNewRequest + `' ` + request, factsRequestGuard, factsNewRequest},
+		{"the author on the node of a short answer", `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' ` + request, factsRequestGuard, factsRequest},
+		{"the project on the node of a short answer", `update graph_nodes set project_key = 'ELSE' ` + request, factsRequestGuard, factsRequest},
+		{"the node of a short answer removed", `delete from graph_nodes ` + request, factsRequestGuard, factsRequest},
+		{"the node of a short answer under another id", `update graph_nodes set id = '` + factsOther + `' ` + request, factsRequestGuard, factsRequest},
+		{"the node of a short answer under another kind", `update graph_nodes set kind = 'x' ` + request, factsRequestGuard, factsRequest},
+		{"a queued run without a node", `insert into going_runs (id, author_login, words) values ('` + factsNewRun + `', 'alice@example.com', 'w')`, factsRunGuard, factsNewRun},
+		{"a new queued run of another person", runNodeSQL(factsNewRun, factsRun) + `insert into going_runs (id, author_login, words, created_at) values ('` + factsNewRun + `', 'bob@example.com', 'w', null)`, factsRunGuard, factsNewRun},
+		{"a new queued run of another time", runNodeSQL(factsNewRun, factsRun) + `insert into going_runs (id, words) values ('` + factsNewRun + `', 'w')`, factsRunGuard, factsNewRun},
+		{"a new queued run in another conversation", runNodeSQL(factsNewRun, factsRun) + `insert into going_runs (id, words, created_at, conversation_id) values ('` + factsNewRun + `', 'w', null, '` + factsNewRun + `')`, factsRunGuard, factsNewRun},
+		{"the person of a queued run", `update going_runs set author_login = 'bob@example.com' ` + run, factsRunGuard, factsRun},
+		{"the time of a queued run", `update going_runs set created_at = now() ` + run, factsRunGuard, factsRun},
+		{"the conversation of a queued run", `update going_runs set conversation_id = '` + factsOther + `' ` + run, factsRunGuard, factsRun},
+		{"the person on the node of a queued run", `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' ` + run, factsRunGuard, factsRun},
+		{"the time on the node of a queued run", `update graph_nodes set made_at = now() ` + run, factsRunGuard, factsRun},
+		{"the conversation on the node of a queued run", `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' ` + run, factsRunGuard, factsRun},
+		{"a newer fact with another conversation", conversationFactSQL(factsRun, factsOther), factsRunGuard, factsRun},
+		{"a changed fact about the conversation", `update graph_tuples set to_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
+		{"an ended fact about the conversation", `update graph_tuples set asserted = false ` + conversation, factsRunGuard, factsRun},
+		{"a fact about the conversation given to another item", `update graph_tuples set from_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
+		{"a removed fact about the conversation", `delete from graph_tuples ` + conversation, factsRunGuard, factsRun},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before := commandBarOf(t, database)
+			requireGuardRefused(t, commitOf(t.Context(), database, test.write), test.constraint, test.id)
+			if after := commandBarOf(t, database); after != before {
+				t.Errorf("the refused commit left\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+}
+
+func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, write, read, want string }{
+		{"a short answer that says nothing gets both from its node",
+			requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			`select author::text || ' ' || project from going_requests where id = '` + factsNewRequest + `'`,
+			`{"id": "s1", "kind": "session", "owner": "Alice@example.com"} BAR`},
+		{"a short answer whose node names no project gets an empty text",
+			strings.Replace(requestNodeSQL(factsNewRequest), `'BAR'`, `null`, 1) + `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			`select '[' || project || ']' from going_requests where id = '` + factsNewRequest + `'`, `[]`},
+		{"a queued run that says nothing gets all three from its node",
+			runNodeSQL(factsNewRun, factsRun) + `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null)`,
+			`select concat_ws(' ', author_login, created_at = '` + factsAskedAt + `', conversation_id) from going_runs where id = '` + factsNewRun + `'`,
+			`alice@example.com t ` + factsRun},
+		{"a queued run before its node, as the release before writes it",
+			`insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `', '` + factsRun + `');` + runNodeSQL(factsNewRun, factsRun),
+			`select count(*)::text from going_runs`, `2`},
+		{"a first run without a conversation is its own",
+			runNodeSQL(factsNewRun, factsNewRun) + `insert into going_runs (id, author_login, words, created_at) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `'); update going_runs set conversation_id = null where id = '` + factsNewRun + `'`,
+			`select (conversation_id is null)::text from going_runs where id = '` + factsNewRun + `'`, `true`},
+		{"both sides changed together",
+			`update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsRun + `'; update going_runs set author_login = 'bob@example.com' where id = '` + factsRun + `'`,
+			`select author_login from going_runs`, `bob@example.com`},
+		{"both sides removed together",
+			`delete from graph_nodes where kind = 'interaction'; delete from graph_tuples where from_kind = 'interaction'; delete from going_requests; delete from going_runs`,
+			`select count(*)::text from (select id from going_requests union all select id from going_runs) left_over`, `0`},
+		{"a run that is gone for the reader", `update graph_nodes set state = 'gone' where kind = 'interaction'`,
+			`select count(*)::text from going_requests`, `1`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedCommandBar(t, database)
+			if err := commitOf(t.Context(), database, test.write); err != nil {
+				t.Fatalf("the commit was refused: %v", err)
+			}
+			var got string
+			if err := database.Pool.QueryRow(t.Context(), test.read).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Errorf("read %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	const started = "a guard started"
+	starts := func(t *testing.T, statements string) bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		for _, guard := range []string{"graph_nodes_interaction_guard", "graph_tuples_interaction_guard"} {
+			if _, err := tx.Exec(t.Context(), `create or replace function `+guard+`() returns trigger language plpgsql as $$ begin raise exception '`+started+`'; end $$`); err != nil {
+				t.Fatalf("replace %s: %v", guard, err)
+			}
+		}
+		_, err = tx.Exec(t.Context(), statements+`;set constraints all immediate`)
+		if err != nil && !strings.Contains(err.Error(), started) {
+			t.Fatalf("%s: %v", statements, err)
+		}
+		return err != nil
+	}
+	conversation := ` where from_kind = 'interaction' and from_id = '` + factsRun + `' and kind = 'conversation'`
+	for _, test := range []struct {
+		name, write string
+		starts      bool
+	}{
+		{"another item", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('issue', 'BAR-1', 'issue', 'project', 'live', now(), '{}', 0);
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('issue', 'BAR-1', 'conversation', 'value', 'x', now(), '{}', 0);
+			update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}', project_key = 'ELSE' where kind = 'issue';
+			update graph_tuples set to_id = 'y' where from_kind = 'issue';
+			delete from graph_tuples where from_kind = 'issue'; delete from graph_nodes where kind = 'issue'`, false},
+		{"a part of a short answer", partFactSQL(factsRequest, "2", "text", `{}`), false},
+		{"the protection keys of the facts", `update graph_tuples set project_key = 'BAR', owner = 'person:alice@example.com', parties = '{person:alice@example.com}'` + conversation + `;
+			update graph_nodes set owner = 'person:alice@example.com', parties = '{person:alice@example.com}' where kind = 'interaction'`, false},
+		{"the state of a short answer", `update graph_nodes set state = 'gone' where kind = 'interaction'`, false},
+		{"a fact about the conversation", conversationFactSQL(factsRun, factsRun), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := starts(t, test.write); got != test.starts {
+				t.Errorf("the write starts a guard: %t, want %t", got, test.starts)
+			}
+		})
+	}
+}
+
+func TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	first, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := first.Exec(t.Context(), `
+		update graph_nodes set attributes = attributes || '{"conversation":"`+factsOther+`"}' where id = '`+factsRun+`';`+
+		conversationFactSQL(factsRun, factsOther)+`
+		update going_runs set conversation_id = '`+factsOther+`' where id = '`+factsRun+`';
+		set constraints all immediate`); err != nil {
+		t.Fatal(err)
+	}
+	second, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Rollback(context.WithoutCancel(t.Context())) }()
+	var backend int32
+	if err := second.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Exec(t.Context(), conversationFactSQL(factsRun, factsRun)); err != nil {
+		t.Fatal(err)
+	}
+	committed := make(chan error, 1)
+	go func() { committed <- second.Commit(context.WithoutCancel(t.Context())) }()
+	testwait.Until(t, "the second writer's guard to wait for the first writer's row", func() (struct{}, bool) {
+		select {
+		case err := <-committed:
+			t.Fatalf("the second writer committed beside the open first one: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, backend).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, waiting
+	})
+	if err := first.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireGuardRefused(t, <-committed, factsRunGuard, factsRun)
+}
+
+func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, commandBarFollowsGraph)
+	request, run := ` where id = '`+factsRequest+`'`, ` where id = '`+factsRun+`'`
+	for _, test := range []struct{ name, write, want string }{
+		{"every row equal to the graph", `select 1`, ``},
+		{"a short answer without a node", `delete from graph_nodes` + request, `short answer ` + factsRequest + ` has no node`},
+		{"another author", `update going_requests set author = '{"kind":"user","id":"alice@example.com"}'` + request, `short answer ` + factsRequest + ` differs from the graph: author`},
+		{"another project", `update going_requests set project = 'ELSE'` + request, `short answer ` + factsRequest + ` differs from the graph: project`},
+		{"other words", `update going_requests set words = 'when'` + request, `short answer ` + factsRequest + ` differs from the graph: words`},
+		{"another time and end", `update going_requests set created_at = now(), ends_at = now()` + request, `short answer ` + factsRequest + ` differs from the graph: created_at, ends_at`},
+		{"another person of the card", `update going_requests set card_person = 'session:s1'` + request, `short answer ` + factsRequest + ` differs from the graph: card_person`},
+		{"another part", `update going_events set data = '{"text":"no"}'`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
+		{"a part that the graph lacks", `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 2, 'end', '{}')`, `part 2 of short answer ` + factsRequest + ` differs from the graph`},
+		{"a part that the table lacks", partFactSQL(factsRequest, "2", "end", `{}`), `part 2 of short answer ` + factsRequest + ` differs from the graph`},
+		{"a queued run without a node", `delete from graph_nodes` + run, `queued run ` + factsRun + ` has no node`},
+		{"another person, time and conversation of a run", `update going_runs set author_login = 'bob@example.com', created_at = now(), conversation_id = '` + factsOther + `'` + run,
+			`queued run ` + factsRun + ` differs from the graph: author_login, created_at, conversation_id`},
+		{"two rows", `delete from graph_nodes where kind = 'interaction'`, `queued run ` + factsRun + ` has no node; short answer ` + factsRequest + ` has no node`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, before)
+			seedCommandBar(t, database)
+			execFixture(t, t.Context(), database, "change one side", test.write)
+			stored := commandBarOf(t, database)
+			err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph))
+			if after := commandBarOf(t, database); after != stored {
+				t.Errorf("the migration left\n%s\nwant\n%s", after, stored)
+			}
+			triggers := readNames(t, database.Pool, `select tgname::text from pg_trigger where tgname in ('item_fill', 'item_guard_insert', 'interaction_guard_insert') group by 1 order by 1`)
+			if test.want == "" {
+				if err != nil {
+					t.Fatalf("the migration stopped: %v", err)
+				}
+				if want := []string{"interaction_guard_insert", "item_fill", "item_guard_insert"}; !slices.Equal(triggers, want) {
+					t.Errorf("the migration left the triggers %q, want %q", triggers, want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "command_bar_follows_graph: "+test.want) {
+				t.Errorf("the migration answered %v, want it to stop and list %q", err, test.want)
+			}
+			if len(triggers) != 0 {
+				t.Errorf("the stopped migration left %q", triggers)
+			}
+		})
+	}
+}

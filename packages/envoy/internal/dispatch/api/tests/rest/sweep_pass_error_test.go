@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) {
@@ -31,12 +32,10 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			id      *string
 			overdue float64
 		}{{&failing, 2}, {&next, 1}} {
-			if err := database.Pool.QueryRow(ctx, `
+			facts.Row(t, database.Pool, run.id, `
 				insert into going_requests (author, project, words, ends_at)
 				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - make_interval(secs => $1))
-				returning id::text`, run.overdue).Scan(run.id); err != nil {
-				t.Fatalf("record an overdue run: %v", err)
-			}
+				returning id::text`, run.overdue)
 		}
 		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 			create function going_sweep_test_time_out() returns trigger language plpgsql as $$

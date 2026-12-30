@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -443,28 +444,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Drive:  func(t *testing.T) { r.askRun(t, "What do the writers write?") },
 		Counts: runNodeCounted,
 	}, {
-		// A run a process of the release before recorded with no node and left past its window
-		// with no terminal frame: a pass of the maintenance sweep ends it with the deadline's error,
-		// and that frame's write gives the run its node from its row first (lockGoingRun,
-		// graphstore.WriteRun).
-		Name: "api/going.go#lockGoingRun, a run an older pod recorded", Database: r.database,
-		Sites: []string{"api/going.go#lockGoingRun", "graphstore/interaction.go#WriteRun", "api/going.go#appendGoingEvent"},
-		Ready: func(t *testing.T) {
-			if _, err := r.database.Pool.Exec(ctx, `
-				insert into going_requests (author, project, words, created_at, ends_at)
-				values ('{"kind":"user","id":"alice"}', 'SIZE', 'Who answered this?', now() - interval '1 minute', now() - interval '30 seconds')
-			`); err != nil {
-				t.Fatalf("record a run as an older pod does, with no node: %v", err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			r.sweepUntil(t, "the maintenance sweep ending the older pod's run", `
-				select exists (select 1 from going_events e join going_requests q on q.id = e.request_id
-				               where q.words = 'Who answered this?')
-			`)
-		},
-		Counts: runNodeCounted,
-	}, {
 		// A run alice asked an hour and a minute ago, ended with the no-model error: a pass of the
 		// maintenance sweep states its interaction node gone and removes its rows (goRunGone, under
 		// its node's row, which lockGoingRun takes), which appends the node's state tuple alone.
@@ -472,12 +451,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Sites: []string{"api/going.go#goRunGone", "api/going.go#lockGoingRun"},
 		Ready: func(t *testing.T) {
 			swept = r.askRun(t, "Which run goes after an hour?")
-			if _, err := r.database.Pool.Exec(ctx, `
+			facts.Exec(t, r.database.Pool, `
 				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
-			`, swept); err != nil {
-				t.Fatalf("date run %s an hour and a minute back: %v", swept, err)
-			}
+			`, swept)
 		},
 		Drive: func(t *testing.T) {
 			r.sweepUntil(t, "the maintenance sweep stating run "+swept+" gone and removing its rows", `

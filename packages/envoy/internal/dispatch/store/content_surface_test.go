@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func init() {
@@ -334,7 +336,7 @@ func moveContentConversationDocument(t *testing.T, database *Store) map[string]s
 }
 
 func moveContentCatalogRuns(t *testing.T, database *Store) map[string]string {
-	contentExec(t, database, `update going_requests set project = 'SEEDB'`)
+	facts.Exec(t, database.Pool, `update going_requests set project = 'SEEDB'`)
 	contentExec(t, database, `update going_runs set context = '{"project":"SEEDB"}'`)
 	return map[string]string{"going_requests": `{"project":"SEEDB"}`, "going_runs": `{"context":{"project":"SEEDB"}}`}
 }
@@ -754,7 +756,7 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 				return fmt.Errorf("seed %s: %w", table.name, err)
 			}
 		}
-		return nil
+		return facts.Follow(ctx, tx)
 	})
 }
 

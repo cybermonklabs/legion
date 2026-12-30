@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -293,14 +294,12 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			var id string
-			if err := r.Database.Pool.QueryRow(ctx, `
+			facts.RowWithoutFacts(t, r.Database.Pool, &id, `
 				insert into going_requests (author, project, words, ends_at)
 				values (jsonb_build_object('kind', 'user', 'id', $1::text), 'LOCK', 'Which node does the older pod''s run hold?',
 				        now() + interval '1 hour')
 				returning id::text
-			`, r.fresh("lock-steps-older-pod-asker")).Scan(&id); err != nil {
-				t.Fatalf("record a run as a pod of the release before: %v", err)
-			}
+			`, r.fresh("lock-steps-older-pod-asker"))
 			if _, err := r.Database.Pool.Exec(ctx, `
 				insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 			`, id); err != nil {
@@ -368,12 +367,10 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			if _, err := api.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
-			if _, err := r.Database.Pool.Exec(ctx, `
+			facts.Exec(t, r.Database.Pool, `
 				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
-			`, run.ID); err != nil {
-				t.Fatalf("date run %s an hour and a minute back: %v", run.ID, err)
-			}
+			`, run.ID)
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				Write: func() error {
