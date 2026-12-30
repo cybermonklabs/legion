@@ -3,8 +3,8 @@
 # must fail: TestARangeOnWhichThePageRestsStaysWhileTheSameCallNotesAnotherLoss
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -246,7 +246,7 @@
- 		})
+@@ -251,7 +251,7 @@
+ 		return slices.ContainsFunc(named, func(lost NumberRange) bool { return lost.From <= each.To && each.From <= lost.To })
  	}
  	for _, older := range record.NotedLost {
 -		if older.To > place || f.First <= place || restsOn(older) {

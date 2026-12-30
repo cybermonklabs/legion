@@ -38,7 +38,11 @@ func TestRefusedTopics(t *testing.T) {
 		{"limited slack", "notifications.slack.a.>", func(f *TopicFacts) { f.Member = "limited"; f.NoProjectTopic = true }, "limited_member", "", false, nil},
 		{"limited meeting", "notifications.meeting.a.>", func(f *TopicFacts) { f.Member = "limited"; f.NoProjectTopic = true }, "limited_member", "", false, nil},
 		{"merge state", "notifications.github._._.merge_state.other.owner.repo.1", func(f *TopicFacts) { f.Member = "limited" }, "limited_member", "", false, nil},
-		{"other subagent", "notifications.agent.subagent~other~child", nil, "name_of_another_session", "", false, nil},
+		{"other subagent", "notifications.agent.subagent~b3RoZXI~child", nil, "name_of_another_session", "", false, nil},
+		{"plain id in a subagent's name", "notifications.agent.subagent~self~child", nil, "name_of_another_session", "", false, nil},
+		{"own subagent that the caller did not read", "notifications.agent.subagent~c2VsZg~child", nil, "name_of_another_session", "", false, nil},
+		{"wildcard beside the own subagent", "notifications.agent.*", func(f *TopicFacts) { f.OwnSubagent = true }, "name_of_another_session", "", false, nil},
+		{"longer name than the own subagent", "notifications.agent.subagent~c2VsZg~child.more", func(f *TopicFacts) { f.OwnSubagent = true }, "name_of_another_session", "", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := TopicFacts{Session: "self", Allowed: []string{">"}, Member: "full", ProjectAccess: "open"}
@@ -54,8 +58,8 @@ func TestRefusedTopics(t *testing.T) {
 	if got := JudgeTopic("notifications.github.owner.*.>", TopicFacts{Allowed: []string{"notifications.github.owner.repo.>"}, Member: "full"}); got.Reason != "no_right" {
 		t.Fatalf("wildcard widened a grant: %+v", got)
 	}
-	for _, topic := range []string{"notifications.agent.self", "notifications.agent.subagent~self~child"} {
-		verdict := JudgeTopic(topic, TopicFacts{Session: "self"})
+	for topic, subagent := range map[string]bool{"notifications.agent.self": false, "notifications.agent.subagent~c2VsZg~child": true} {
+		verdict := JudgeTopic(topic, TopicFacts{Session: "self", OwnSubagent: subagent})
 		got := ChangeList(ListFacts{LogID: "l", AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, Add: []string{topic}}, []TopicVerdict{verdict})
 		if !verdict.Omit || len(got.Refused) != 0 || got.List == nil || len(got.List.Topics) != 0 {
 			t.Fatalf("own name was followed or refused: %+v", got)

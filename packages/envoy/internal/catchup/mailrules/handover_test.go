@@ -179,6 +179,29 @@ func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	}
 }
 
+func TestTwoHandoversThatGoBackInTheOtherOrderKeepTheirPlaces(t *testing.T) {
+	goesBack := func(finished ListEntry, last uint64) ListEntry {
+		t.Helper()
+		got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, LogLast: last, AtFirst: &ListBaseRead{LogID: "l", Number: firstNumber(finished), First: 1, Leader: true, NothingForTenMinutes: true}})
+		if !got.Send {
+			t.Fatalf("the handover %s was not sent: %+v", finished.WriteID, got)
+		}
+		landed := got.Writing.Entry
+		landed.Number = last + 1
+		return landed
+	}
+	node := func(session, to string, entry ListEntry) HandoverNode {
+		return HandoverNode{Session: session, Number: entry.Number, FirstNumber: entry.FirstNumber, To: to, Known: true, OnNewPath: true}
+	}
+	aToB := goesBack(ListEntry{LogID: "l", Number: 10, WriteID: "a-to-b", OfList: 4, OfWrite: "a", Count: 2, Kind: "handover"}, 25)
+	bToC := goesBack(ListEntry{LogID: "l", Number: 20, WriteID: "b-to-c", OfList: 11, OfWrite: "b", Count: 2, Kind: "handover"}, 26)
+	aToB = goesBack(aToB, 27)
+	got := FollowHandovers("a", []HandoverNode{node("a", "b", aToB), node("b", "c", bToC), node("c", "", ListEntry{Number: 21})})
+	if got.End != "c" || !reflect.DeepEqual(got.Places, []uint64{28, 27, 21}) {
+		t.Fatalf("the chain ends at %+v", got)
+	}
+}
+
 func TestAHandoverKeepsOnlyANumberThatIsStillItsOwn(t *testing.T) {
 	once := ListEntry{LogID: "l", Number: 10, WriteID: "handover", OfList: 4, OfWrite: "list", Count: 2, Kind: "handover"}
 	renewed := once

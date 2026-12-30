@@ -7,8 +7,11 @@ import (
 )
 
 // TopicFacts supplies rights and project-family facts known by the caller.
+// OwnSubagent says that the topic is the name of a subagent of Session. That name holds the session's id in another form,
+// so only the caller can read it there.
 type TopicFacts struct {
 	Session                string
+	OwnSubagent            bool
 	Allowed                []string
 	Member                 string
 	ProjectAccess          string
@@ -38,9 +41,8 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	}
 	parts := strings.Split(topic, ".")
 	if subset(topic, "notifications.agent.>") {
-		name := parts[len(parts)-1]
-		own := len(parts) == 3 && (name == f.Session || strings.HasPrefix(name, "subagent~"+f.Session+"~"))
-		if own && !strings.ContainsAny(topic, "*>") {
+		own := parts[len(parts)-1] == f.Session || f.OwnSubagent
+		if own && len(parts) == 3 && !strings.ContainsAny(topic, "*>") {
 			out.Omit = true
 		} else {
 			out.Reason = "name_of_another_session"
