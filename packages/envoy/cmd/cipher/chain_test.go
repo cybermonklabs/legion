@@ -762,14 +762,25 @@ func TestABoundGrantRechecksTheSignInAfterTheLaunchDiagnostic(t *testing.T) {
 	const enrollment = "signin-enrollment"
 	binding, _ := rig.requireBindingReport(broker.URL(), "sign-in", enrollment)
 	fresh := newChainRig(t, "", nil)
+	fresh.state = filepath.Join(fresh.state, `tmp with space-q?x-sq'x-back\slash-sq[x`)
 	writeSignInFixture(t, fresh, "ada@example.com")
 	recordPath := func(r *chainRig) string {
 		t.Helper()
-		paths, err := filepath.Glob(filepath.Join(r.state, "agent-secrets", "signins", "*.json"))
-		if err != nil || len(paths) != 1 {
-			t.Fatalf("found %d sign-in records, want one: %v", len(paths), err)
+		dir := filepath.Join(r.state, "agent-secrets", "signins")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return paths[0]
+		var records []string
+		for _, entry := range entries {
+			if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
+				records = append(records, entry.Name())
+			}
+		}
+		if len(records) != 1 {
+			t.Fatalf("found %d sign-in records, want one", len(records))
+		}
+		return filepath.Join(dir, records[0])
 	}
 	selected, replacement := recordPath(rig), recordPath(fresh)
 	freshRecord, err := os.ReadFile(replacement)
