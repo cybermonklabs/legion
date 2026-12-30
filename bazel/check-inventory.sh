@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 0 )); then
-  echo 'usage: bazel/check-inventory.sh' >&2
+base_rules=
+if (( $# == 2 )) && [[ $1 == --base-rules && $2 == /* && -s $2 ]]; then
+  base_rules=$2
+elif (( $# != 0 )); then
+  echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
 
@@ -106,8 +109,11 @@ run_inventory() {
   local tree=$1 where=$2 name=$3 result_dir=$4 status=0 started=$SECONDS
   shift 4
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
+  local -a timeout_flags=(--kill-after=10s)
+  # The warm workflow owns this process group and reaps it on cancellation or failure.
+  if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout --kill-after=10s 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -218,6 +224,23 @@ SH
     git show "$base:$path" > "$head_tree/$path" || unknown "could not read $path at $base"
     [[ $mode != 100755 ]] || chmod +x "$head_tree/$path"
   done < "$scratch/checkers"
+  shard_base=2121ea9672b281b644972373e0ce0eab79e9347c
+  shard_change=face9e6d26dc98f7212fa80f733cd1439d54cde8
+  shard_blob=7851135139275001dbfdd85dc9a451a5468ee48f
+  if [[ $base == "$shard_base" ]]; then
+    if git merge-base --is-ancestor "$shard_change" "$head"; then
+      git show "$shard_change:bazel/slow_tests.py" > "$scratch/shard-checker" ||
+        unknown 'could not read the merged slow-test checker for moved shards'
+      [[ $(git hash-object "$scratch/shard-checker") == "$shard_blob" ]] ||
+        unknown 'the moved-shard checker does not match its reviewed contents'
+      for tree in "$head_tree" "$base_tree"; do
+        cp "$scratch/shard-checker" "$tree/bazel/slow_tests.py" || unknown 'could not install the moved-shard checker'
+      done
+      printf 'test inventory: replay moved shards with bazel/slow_tests.py from %s on both trees; comparison base %s\n' "$shard_change" "$base"
+    elif (( $? != 1 )); then
+      unknown 'could not check the ancestry of the moved-shard checker'
+    fi
+  fi
   base_blob=$(git rev-parse --verify "$base:bazel/test-inventory.sh") ||
     unknown "the inventory of $base has no committed script"
   git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $base"
@@ -247,13 +270,28 @@ if [[ $checker_changed == true ]]; then
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
+
+candidate_matches_head() {
+  local extra
+  [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
+    git diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
+      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+}
+
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]]; then
+if [[ $checker_changed == true && $graph_compatible == true ]] && candidate_matches_head; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+elif [[ $checker_changed == false && -n $base_rules ]]; then
+  head_arguments=(--base-rules "$base_rules")
 fi
 run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
+if [[ ${head_arguments[0]:-} == --rules ]] && ! candidate_matches_head; then
+  echo '::error::The candidate changed during inventory. Run the check again.' >&2
+  exit 1
+fi
 head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"

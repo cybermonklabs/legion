@@ -13,11 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const policyHeadCommand = "policy-head"
@@ -68,13 +66,12 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 		}
 		reference = data
 	}
-	cfg, err := config.LoadDatabase(os.Getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
-		return 2
+	st, database, code := commandStore(ctx, policyHeadCommand, stderr)
+	if st == nil {
+		return code
 	}
-	database := "BROKER_DATABASE_URL " + redact.URL(cfg.DatabaseURL)
-	head, err := readCommittedHead(ctx, cfg)
+	defer st.Close()
+	head, err := readCommittedHead(ctx, st)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %s: %v\n", policyHeadCommand, database, err)
 		return exitUnknown
@@ -129,14 +126,9 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 	return 1
 }
 
-func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, error) {
-	st, err := openStore(ctx, cfg)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	defer st.Close()
+func readCommittedHead(ctx context.Context, st *store.Store) (policyrev.Head, error) {
 	var head policyrev.Head
-	err = pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		head, err = store.ReadPolicyIdentity(ctx, tx)
 		return err

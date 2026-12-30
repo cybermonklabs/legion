@@ -46,9 +46,15 @@ const REAL_TIME: TranscriptClock = {
   sleep: (ms) => delay(ms),
 }
 
+export interface ClaudeChildRecord {
+  readonly agentId: string
+  readonly path: string
+}
+
 interface TranscriptOptions {
   readonly configDir: string
   readonly sessionId: string
+  readonly child?: ClaudeChildRecord
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
@@ -412,6 +418,7 @@ function nativeAppend(
   type: AppendType,
   uuid: string,
   time: number | undefined,
+  child: boolean,
 ): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
   if (data["isCompactSummary"] === true) return undefined
   const isMeta = data["isMeta"] === true
@@ -468,7 +475,7 @@ function nativeAppend(
       origin:
         isObject(data["origin"]) && typeof data["origin"]["kind"] === "string"
           ? (data["origin"] as unknown as AppendEvent["origin"])
-          : { kind: "unclassified" },
+          : { kind: child ? "engine" : "unclassified" },
       ...(submitted && { submitted }),
       uuid,
     },
@@ -513,7 +520,7 @@ function describeNativeRow(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ): readonly [string, NativeRow] | undefined {
-  const timeline = claudeTimelineRow(data, options.sessionId)
+  const timeline = claudeTimelineRow(data, options.sessionId, options.child?.agentId)
   if (timeline === undefined) return undefined
   const { compaction, event: projected, takesPlace, time, type, uuid } = timeline
   const { parentUuid, logicalParentUuid } = data
@@ -535,7 +542,7 @@ function describeNativeRow(
     const assistant = describeAssistant(data)
     return [uuid, assistant === undefined ? row : { ...row, assistant }]
   }
-  const input = nativeAppend(data, type, uuid, time)
+  const input = nativeAppend(data, type, uuid, time, options.child !== undefined)
   if (input === undefined) return [uuid, row]
   const { event, requiresVisibility } = input
   const append: IndexedAppend = { door: event.door, requiresVisibility, type }
@@ -590,19 +597,26 @@ function describeNativeRow(
   ]
 }
 
-function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
+function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeRow[] {
+  if (inFileOrder) return [...native.rows.values()]
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  let leaf = native.leaf
-  while (leaf !== undefined && !visited.has(leaf)) {
-    const row = native.rows.get(leaf)
+  let parentAt: ParentAt | undefined
+  let leaf = resumedLeaf(native)
+  while (leaf !== undefined) {
+    let row = visited.has(leaf) ? undefined : native.rows.get(leaf)
+    if (row === undefined) {
+      parentAt ??= parentByTime(native, visited)
+      row = parentAt(chain.at(-1))
+    }
     if (row === undefined) break
-    visited.add(leaf)
+    visited.add(row.uuid)
     chain.push(row)
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
   }
+
   const lastBatchResult = new Map<string, number>()
   for (const row of chain) {
     const source = row.append?.sourceToolAssistantUuid
@@ -638,6 +652,66 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
   }
   if (chain.length === chainLength) return chain.reverse()
   return chain.sort((left, right) => left.start - right.start)
+}
+
+function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined {
+  if (leaf === undefined) return undefined
+  const children = new Map<string, NativeRow[]>()
+  for (const row of rows.values()) {
+    if (row.parent === undefined) continue
+    const siblings = children.get(row.parent)
+    if (siblings === undefined) children.set(row.parent, [row])
+    else siblings.push(row)
+  }
+  const seen = new Set([leaf])
+  const below = [...(children.get(leaf) ?? [])]
+  let newest: NativeRow | undefined
+  for (let row = below.pop(); row !== undefined; row = below.pop()) {
+    if (seen.has(row.uuid)) continue
+    seen.add(row.uuid)
+    below.push(...(children.get(row.uuid) ?? []))
+    const later =
+      newest === undefined ||
+      ((row.time ?? Number.NEGATIVE_INFINITY) - (newest.time ?? Number.NEGATIVE_INFINITY) ||
+        row.start - newest.start) > 0
+    if (later) newest = row
+  }
+  return newest?.uuid ?? leaf
+}
+
+const PARENT_BY_TIME_MS = 5_000
+
+type TimedRow = NativeRow & { readonly time: number }
+type ParentAt = (child: NativeRow | undefined) => NativeRow | undefined
+
+function parentByTime({ rows }: JsonlIndex<NativeRow>, walked: ReadonlySet<string>): ParentAt {
+  const byTime = [...rows.values()]
+    .filter((row): row is TimedRow => row.time !== undefined)
+    .reverse()
+    .sort((left, right) => left.time - right.time)
+  const takenFrom = byTime.map((_, index) => index)
+  return (child) => {
+    const time = child?.time
+    if (time === undefined) return undefined
+    let low = 0
+    let high = byTime.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
+      else high = middle
+    }
+    let found = low - 1
+    for (let row = byTime[found]; row !== undefined && walked.has(row.uuid); row = byTime[found]) {
+      found = (takenFrom[found] ?? 0) - 1
+    }
+    for (let index = low - 1; index > found; ) {
+      const next = (takenFrom[index] ?? 0) - 1
+      takenFrom[index] = found + 1
+      index = next
+    }
+    const row = byTime[found]
+    return row !== undefined && time - row.time <= PARENT_BY_TIME_MS ? row : undefined
+  }
 }
 
 interface TimelinePlaces {
@@ -682,7 +756,7 @@ function transcriptMessages(
   tagOf: (uuid: string) => string | undefined,
   options: TranscriptOptions,
 ): NativeMessage[] {
-  const chain = activeRows(native)
+  const chain = activeRows(native, options.child !== undefined)
   const summaries = new Map<string, NativeRow>()
   for (const row of chain) if (row.summaryFor !== undefined) summaries.set(row.summaryFor, row)
   const groups = new Map<string, ResponseGroup>()
@@ -751,9 +825,11 @@ function transcriptMessages(
     const delivered = claimed && tagOf(row.uuid) !== undefined
     const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
     if (row.eventOrigin !== undefined && !delivered) {
+      const shown = identityOf(row.uuid)?.visible
       if (
         append !== undefined &&
-        !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
+        ((options.child !== undefined && append.requiresVisibility && shown !== true) ||
+          !options.canShowNativeAppend(row.uuid, append.door, shown))
       ) {
         continue
       }
@@ -913,7 +989,12 @@ function indexedBodies(
           ...(content === undefined ? {} : { content }),
         }
       }
-      const event = readClaudeTranscriptEvent(await readRow(file, row), message.id, timestamp)
+      const event = readClaudeTranscriptEvent(
+        await readRow(file, row),
+        message.id,
+        timestamp,
+        options.child !== undefined,
+      )
       if (event === undefined) throw new Error("an indexed event no longer produces a message")
       return event
     }
@@ -921,7 +1002,7 @@ function indexedBodies(
     if (append === undefined) throw new Error("an indexed append has no body")
     if (lastAppend?.row !== row) {
       const data = await readRow(file, row)
-      const input = nativeAppend(data, append.type, row.uuid, row.time)
+      const input = nativeAppend(data, append.type, row.uuid, row.time, options.child !== undefined)
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
@@ -1024,10 +1105,10 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
 }
 
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
-  const { clock = REAL_TIME, configDir, sessionId } = options
+  const { child, clock = REAL_TIME, configDir, sessionId } = options
   const projects = join(configDir, "projects")
   const index = join(projects, `.${sessionId}${ANNOTATION_SUFFIX}`)
-  void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
+  if (child === undefined) void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
@@ -1046,9 +1127,21 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
 
   async function locateTranscript(): Promise<string | undefined> {
     if (path !== undefined) return path
-    const found = await findClaudeTranscript(configDir, sessionId, true)
+    const found =
+      child === undefined ? await findClaudeTranscript(configDir, sessionId, true) : await childAt()
     path ??= found
     return path
+  }
+
+  async function childAt(): Promise<string | undefined> {
+    if (child === undefined) return undefined
+    const found = await stat(child.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined
+      throw error
+    })
+    if (found === undefined) return undefined
+    if (!found.isFile()) throw new Error("the subagent's transcript is not a regular file")
+    return child.path
   }
 
   const flush = async (): Promise<void> => {
@@ -1102,6 +1195,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   }
 
   async function refreshIdentities(wait: ChangeWait): Promise<void> {
+    if (child !== undefined) return
     const inFlight = writing
     try {
       identities = await refreshIndexAcrossAppends(
@@ -1216,7 +1310,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
 
   return {
     noteRow(identity) {
-      if (!isNativeClaudeSessionId(sessionId)) return
+      if (child !== undefined || !isNativeClaudeSessionId(sessionId)) return
       pending.set(identity.uuid, identity)
       if (writing === undefined) void flush()
     },

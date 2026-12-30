@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -123,8 +124,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // the consumer is gone (tryDelete answers what else became of it); a failure is logged, not
 // returned, since the deregistration that asked for it answers the same either way. A delete
 // whose read of the session's record did not answer, or whose delete call failed, keeps the
-// consumer's name, and the next interval deletes it by that name with no list
-// (failedDeletes, retryFailedDeletes), on every listener.
+// consumer's name for a retry by name with no list in the holder-owned sweep loop
+// (failedDeletes, retryFailedDeletes).
 //
 // Under the session's lock the bucket is read again (listenerDeps.sessions), and only
 // nats.ErrKeyNotFound - no record for the session at all - lets the delete through. A record
@@ -138,8 +139,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // listener's, and neither half carries it alone. The lock: the subscribe path holds it from its
 // consumer call through the write of its entry (register, api.go), so a registration in flight
 // is either not started here, or finished by the time this reads. The read: it is the leader
-// of the session bucket's stream that answers it (session.SessionRegistry.RefreshFromLeader,
-// through bus.KeyValue.GetFromLeader), not the direct get session.SessionRegistry.Refresh makes,
+// of the session bucket's stream that answers it (session.SessionRegistry.RefreshNewestFromLeader),
+// not the direct get session.SessionRegistry.Refresh makes,
 // because on a replicated bucket a direct get is answered by whichever copy is near enough to
 // current, and a copy that has not applied the registration's own write answers not found for a
 // session that is live. Without both halves a clean stop answered session.EntryDeleted on the
@@ -217,7 +218,8 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	locked := bus.WithLockHeld(ctx)
 	m.awaitCreate(ctx, sessionID)
 	for {
-		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
+		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
+		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			m.forgetKept(sessionID)
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
@@ -236,9 +238,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
+		m.keepSettledPosition(locked, sessionID)
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
 		if deleted.Deleted {
-			m.outcomes.expired(expirySessionGone, deleted.Owed)
+			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
+			endedByLapse(sessionID, absent)
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
@@ -275,6 +279,38 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		return consumerDeleted
 	}
+}
+
+func endedByLapse(sessionID string, absent bool) {
+	if absent {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+	}
+}
+
+type finishedDeletes struct {
+	ctx        context.Context
+	delivery   *sessionDelivery
+	sessions   *session.SessionRegistry
+	running    sync.WaitGroup
+	beforeRead func(sessionID string)
+}
+
+func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *session.SessionRegistry) *finishedDeletes {
+	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
+}
+
+func (f *finishedDeletes) finished(sessionID string) {
+	f.running.Add(1)
+	go func() {
+		defer f.running.Done()
+		if f.beforeRead != nil {
+			f.beforeRead(sessionID)
+		}
+		ctx, cancel := clock.WithShownTimeout(f.delivery.clk(), f.ctx, sessionConsumerCallTimeout)
+		defer cancel()
+		_, absent, err := f.sessions.RefreshNewestFromLeader(ctx, sessionID)
+		endedByLapse(sessionID, absent && errors.Is(err, nats.ErrKeyNotFound))
+	}()
 }
 
 func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {

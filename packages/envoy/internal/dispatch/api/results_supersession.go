@@ -14,61 +14,53 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type checkResultSupersessionInput struct {
-	Actor                *model.Actor                         `json:"actor"`
-	Supersedes           string                               `json:"supersedes" required:"true"`
-	Reason               string                               `json:"reason" required:"true"`
-	EarlierContext       displaymodel.CheckMeasurementContext `json:"earlier_context" required:"true"`
-	LaterContext         displaymodel.CheckMeasurementContext `json:"later_context" required:"true"`
-	AttestLegacyBranches bool                                 `json:"attest_legacy_branches" description:"Attest to missing run branches of measurements recorded before Dispatch captured run branches. Only a signed-in person can attest."`
-}
-
 func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
-	caller, human, ok := s.admittedCaller(w, r)
+	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireResultV2(w, r, id) {
+	if !s.RequireResultV2(w, r, id) {
 		return
 	}
-	if !human && (!credentialProvesSession(caller) || !caller.Proven) {
-		writeError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
+	if !human && (!core.CredentialProvesSession(caller) || !caller.Proven) {
+		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
 		return
 	}
-	input := v2Body[checkResultSupersessionInput](r)
+	input := core.V2Body[core.CheckResultSupersessionInput](r)
 	if input.AttestLegacyBranches && !human {
-		writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
 		return
 	}
-	actor, err := recordedActor(r, caller, human, input.Actor)
+	actor, err := s.RecordedActor(r, caller, human, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
 	earlier, err := uuid.Parse(input.Supersedes)
 	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
 	if err != nil {
-		writeError(w, r, apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
+		core.WriteError(w, r, apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
 		return
 	}
 	if !explainsSupersession(reason) {
-		writeError(w, r, apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
+		core.WriteError(w, r, apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
 		return
 	}
 	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
-	if !validResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
+	if !core.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
 		earlierContext.Environment == "" || laterContext.Environment == "" {
-		writeError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
+		core.WriteError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
 		return
 	}
 	annotation := displaymodel.CheckResultSupersession{
@@ -76,21 +68,21 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _, err := s.callerProject(r)
+	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, annotation)
+	core.WriteJSON(w, http.StatusOK, annotation)
 }
 
 func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	later, err := readSupersessionPair(ctx, pool, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -106,7 +98,7 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, err
 	}
 
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
@@ -129,7 +121,7 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	}
 	if !sameMeasurementSubject(later, current) || later.CheckIssueKey != current.CheckIssueKey ||
 		!strings.EqualFold(repository, currentRepository) {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionConflict,
+		return displaymodel.CheckResultSupersession{}, core.Errorf(apicode.ResultSupersessionConflict,
 			"the measurement's subject changed while Dispatch checked the branch; retry the annotation")
 	}
 	if err := tx.QueryRow(ctx, `
@@ -139,7 +131,7 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(current.CheckIssueKey).event("result.superseded", annotation.Actor, map[string]string{
+	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(current.CheckIssueKey).Event("result.superseded", annotation.Actor, map[string]string{
 		"result_id": current.ID, "supersedes": annotation.Supersedes, "check_block_id": current.CheckBlockID, "commit_sha": current.CommitSHA,
 	}))
 	if err != nil {
@@ -148,11 +140,11 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	s.publish(ctx, event)
+	s.Publish(ctx, event)
 	return annotation, nil
 }
 
-func readSupersessionPair(ctx context.Context, q queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
+func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
 	later, err := readCheckResult(ctx, q, id)
 	if err != nil {
 		return displaymodel.CheckResult{}, err
@@ -161,12 +153,12 @@ func readSupersessionPair(ctx context.Context, q queryer, id string, annotation 
 		return displaymodel.CheckResult{}, err
 	}
 	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
-		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
 	}
-	if !independentSupersessionActor(annotation.Actor, later) {
-		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
+	if !core.IndependentSupersessionActor(annotation.Actor, later) {
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
-	earlier, err := scanCheckResult(q.QueryRow(ctx, checkResultSelect+`
+	earlier, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+`
 		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
 		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -176,12 +168,12 @@ func readSupersessionPair(ctx context.Context, q queryer, id string, annotation 
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
 	if callerProject != "" {
-		project, private, err := issueProject(ctx, q, earlier.IssueKey)
+		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
 			return displaymodel.CheckResult{}, err
 		}
-		if project == "" || !access.CredentialCovers(listedCredential(ctx, callerProject), project, private) {
-			return displaymodel.CheckResult{}, outsideProjectScopeError(callerProject)
+		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, callerProject), project, private) {
+			return displaymodel.CheckResult{}, core.OutsideProjectScopeError(callerProject)
 		}
 	}
 	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
@@ -194,10 +186,10 @@ func readSupersessionPair(ctx context.Context, q queryer, id string, annotation 
 		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
 			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
 			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
-			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
+			core.ActorIdentity(present.Actor) == core.ActorIdentity(annotation.Actor) {
 			return later, nil
 		}
-		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
 	}
 	var retracted bool
 	err = q.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
@@ -205,7 +197,7 @@ func readSupersessionPair(ctx context.Context, q queryer, id string, annotation 
 		return displaymodel.CheckResult{}, fmt.Errorf("read the retractions for supersession: %w", err)
 	}
 	if retracted {
-		return displaymodel.CheckResult{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
 	return later, nil
 }
@@ -217,7 +209,7 @@ func (s *server) supersessionRepository(ctx context.Context, q store.Queryer, re
 	}
 	if result.CommitRepo == nil {
 		if own == nil {
-			return "", errorf(apicode.ResultSupersessionInput, "the measurement has no repository in which to verify the branch")
+			return "", core.Errorf(apicode.ResultSupersessionInput, "the measurement has no repository in which to verify the branch")
 		}
 		return *own, nil
 	}
@@ -225,81 +217,50 @@ func (s *server) supersessionRepository(ctx context.Context, q store.Queryer, re
 	if own == nil || strings.EqualFold(*own, repo) {
 		return repo, nil
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, result.CheckIssueKey, delivery.HeadAnswers{}, nil, nil)
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, result.CheckIssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return "", err
 	}
-	if parentReadThroughOwn(heads, *own, repo) {
+	if core.ParentReadThroughOwn(heads, *own, repo) {
 		return *own, nil
 	}
 	return repo, nil
 }
 
 func (s *server) verifySupersessionBranch(ctx context.Context, repository, branch, commit string) error {
-	ctx, cancel := s.clock().WithTimeout(ctx, githubapp.RequestTimeout)
+	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
-	contains, err := s.exactResultCommitOnBranch(ctx, repository, branch, commit)
+	contains, err := s.ExactResultCommitOnBranch(ctx, repository, branch, commit)
 	switch {
 	case errors.Is(err, githubapp.ErrNoBranch):
-		return errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")
+		return core.Errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")
 	case err != nil:
-		return errorf(apicode.GitHubUnreadable, "Dispatch could not verify the branch of the measurement's repository")
+		return core.Errorf(apicode.GitHubUnreadable, "Dispatch could not verify the branch of the measurement's repository")
 	case !contains:
-		return errorf(apicode.ResultSupersessionInput, "the measurement's commit is not on the annotation branch")
+		return core.Errorf(apicode.ResultSupersessionInput, "the measurement's commit is not on the annotation branch")
 	default:
 		return nil
 	}
 }
 
-func (s *server) exactResultCommitOnBranch(ctx context.Context, repository, branch, commit string) (bool, error) {
-	owner, repo, err := refs.SplitGitHubRepo(repository)
-	if err != nil {
-		return false, err
-	}
-	client := s.deps.resultsGitHub()
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return false, err
-	}
-	head, err := client.Branch(ctx, token, owner, repo, branch)
-	if err != nil {
-		return false, err
-	}
-	if head == commit {
-		return true, nil
-	}
-	return client.CommitOnBranch(ctx, token, owner, repo, head, commit)
-}
-
 func validateSupersessionBranches(earlier, later displaymodel.CheckResult, annotation displaymodel.CheckResultSupersession) error {
-	attested := verifiedLegacyBranchAttestation(annotation)
+	attested := core.VerifiedLegacyBranchAttestation(annotation)
 	if annotation.LegacyBranchesAttested && earlier.RunBranch != "" && later.RunBranch != "" {
-		return errorf(apicode.ResultSupersessionInput, "attest_legacy_branches requires a missing historical run branch")
+		return core.Errorf(apicode.ResultSupersessionInput, "attest_legacy_branches requires a missing historical run branch")
 	}
 	for _, result := range []displaymodel.CheckResult{earlier, later} {
-		if matchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
+		if core.MatchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
 			continue
 		}
 		if result.RunBranch != "" {
-			return errorf(apicode.ResultSupersessionInput, "the annotation branch disagrees with a recorded run branch")
+			return core.Errorf(apicode.ResultSupersessionInput, "the annotation branch disagrees with a recorded run branch")
 		}
 		if !result.RecordedAt.IsZero() {
-			return errorf(apicode.ResultSupersessionInput, "a newly recorded measurement must carry its own run branch")
+			return core.Errorf(apicode.ResultSupersessionInput, "a newly recorded measurement must carry its own run branch")
 		}
-		return errorf(apicode.ResultSupersessionInput, "a signed-in person must use attest_legacy_branches to attest to a missing historical run branch")
+		return core.Errorf(apicode.ResultSupersessionInput, "a signed-in person must use attest_legacy_branches to attest to a missing historical run branch")
 	}
 	return nil
-}
-
-func verifiedLegacyBranchAttestation(annotation displaymodel.CheckResultSupersession) bool {
-	return annotation.LegacyBranchesAttested && annotation.Actor.Kind == "user" && annotation.Actor.Proven
-}
-
-func matchesSupersessionBranch(result displaymodel.CheckResult, branch string, attested bool) bool {
-	if result.RunBranch != "" {
-		return result.RunBranch == branch
-	}
-	return attested && result.RecordedAt.IsZero()
 }
 
 func measurementContext(context displaymodel.CheckMeasurementContext) displaymodel.CheckMeasurementContext {
@@ -324,50 +285,14 @@ func explainsSupersession(reason string) bool {
 	return words >= 3 && letters >= 12
 }
 
-func independentSupersessionActor(reviewer model.Actor, later displaymodel.CheckResult) bool {
-	recorder := later.Actor
-	// Only a signed-in person can review an unverified result from before the insertion
-	// clock was added. New measurements have that clock even when an older writer records them.
-	if !recorder.Proven && (!later.RecordedAt.IsZero() || reviewer.Kind != "user") {
-		return false
-	}
-	if actorIdentity(reviewer) == actorIdentity(recorder) ||
-		sameSupersessionSession(reviewer, recorder) || sameSupersessionSession(recorder, reviewer) {
-		return false
-	}
-	person := supersessionPerson(recorder)
-	if person != "" && person == supersessionPerson(reviewer) {
-		return false
-	}
-	if recorder.Service != nil && reviewer.Service != nil && *recorder.Service == *reviewer.Service {
-		return false
-	}
-	return true
-}
-
-func sameSupersessionSession(subject, delegate model.Actor) bool {
-	return subject.Kind == "session" && delegate.Act != nil && delegate.Act.SessionProven &&
-		subject.ID == delegate.Act.Session
-}
-
-func supersessionPerson(actor model.Actor) string {
-	if actor.Kind == "user" {
-		return model.CanonicalLogin(actor.ID)
-	}
-	if actor.Owner != nil {
-		return model.CanonicalLogin(*actor.Owner)
-	}
-	return ""
-}
-
 func invalidSupersessionPair() error {
-	return errorf(apicode.ResultSupersessionInput, "supersedes must name a strictly earlier measurement of the same check words, subject, program, and commit in the same repository")
+	return core.Errorf(apicode.ResultSupersessionInput, "supersedes must name a strictly earlier measurement of the same check words, subject, program, and commit in the same repository")
 }
 
-func readCheckResult(ctx context.Context, q queryer, id string) (displaymodel.CheckResult, error) {
-	result, err := scanCheckResult(q.QueryRow(ctx, checkResultSelect+` where id = $1`, id))
+func readCheckResult(ctx context.Context, q core.Queryer, id string) (displaymodel.CheckResult, error) {
+	result, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+` where id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.CheckResult{}, errorf(apicode.ResultNotFound, "result not found")
+		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultNotFound, "result not found")
 	}
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read result %s: %w", id, err)
