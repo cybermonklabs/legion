@@ -91,7 +91,7 @@ const (
 	Expired Reason = listenerwire.ReasonExpired
 	// DeliveryMode: the session that held the role does not take the message's delivery mode.
 	DeliveryMode Reason = "delivery_mode"
-	// KeyConflict: the message's key names a withdrawn forward for another role.
+	// KeyConflict: the message's key belongs to another message or another role's withdrawn forward.
 	KeyConflict Reason = "key_conflict"
 	// TooLarge: the message no longer fits the bus with the data Envoy adds when it sends it to a session.
 	TooLarge Reason = "too_large"
@@ -143,7 +143,7 @@ func (d Drop) summary() string {
 func (d Drop) cause() string {
 	switch {
 	case d.Reason == KeyConflict:
-		return "its key is already in use for another role"
+		return "its key is already in use"
 	case d.Reason == TooLarge && d.Forwarded:
 		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
@@ -179,7 +179,7 @@ func (d Drop) explanation() string {
 func (d Drop) causeText() string {
 	switch d.Reason {
 	case KeyConflict:
-		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
+		return "Envoy could not send this copy. Its key belongs to another message or another role's withdrawn forward." + d.earlierForward()
 	case TooLarge:
 		return "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
