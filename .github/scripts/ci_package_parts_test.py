@@ -75,11 +75,23 @@ class RoutingTest(unittest.TestCase):
                           client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
                           other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
         packages = {listener, client, infra}
-        for package in packages:
+        for package in [listener, infra]:
             with self.subTest(package=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
         self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
         self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
+        self.assertEqual(ROUTER['plan']({'', *packages}), ['infra', 'client', 'tools', 'programs', 'other'])
+
+    def test_listener_with_infrastructure_without_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        infra = 'packages/envoy/infra/core'
+        self.assert_parts(infra=[f'//{infra}:test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        for packages in [{listener}, {infra}, {listener + '-old', infra},
+                         {listener, 'packages/envoy/infrastructure'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+        self.assertEqual(ROUTER['plan']({'', listener, infra}), ROUTER['plan']({'', listener}))
 
     def test_listener_with_both_plugins_and_client(self):
         listener = 'packages/envoy/cmd/listener'
