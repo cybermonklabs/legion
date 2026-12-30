@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -48,11 +49,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
 		},
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  askroutes.AnswerAskStateInput{},
-			"resolved":  askroutes.ResolveAskStateInput{},
-			"retracted": askroutes.ResolveAskStateInput{},
-			"declined":  askroutes.DeclineAskStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"answered":  reflect.TypeFor[askroutes.AnswerAskStateInput](),
+			"resolved":  reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"retracted": reflect.TypeFor[askroutes.ResolveAskStateInput](),
+			"declined":  reflect.TypeFor[askroutes.DeclineAskStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},

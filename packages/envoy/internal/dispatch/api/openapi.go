@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
@@ -152,6 +153,8 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		declaredAs:     map[reflect.Type]string{},
 		writeAnswers:   map[string]bool{},
 	}
+	emitter.reflector.InlineDefinition(model.EditAttributes{})
+	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
@@ -277,7 +280,7 @@ func openAPIUnionArms(route core.ApiRoute) []any {
 	}
 	arms := make([]any, 0, len(route.Body.Arms))
 	for _, value := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-		arms = append(arms, route.Body.Arms[value])
+		arms = append(arms, reflect.Zero(route.Body.Arms[value]).Interface())
 	}
 	return arms
 }
@@ -291,7 +294,7 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 	openAPIReachFields(t, into, carried)
 	if union, named := itemUnions[t]; named {
 		for _, value := range slices.Sorted(maps.Keys(union.Arms)) {
-			arm := reflect.TypeOf(union.Arms[value])
+			arm := union.Arms[value]
 			if carried != nil {
 				*carried = append(*carried, arm)
 			}
@@ -1400,10 +1403,10 @@ func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath 
 	}
 }
 
-func (e *openAPIEmitter) unionArms(byValue map[string]any) ([]UnionArm, map[string]any, error) {
+func (e *openAPIEmitter) unionArms(byValue map[string]reflect.Type) ([]UnionArm, map[string]any, error) {
 	return GroupArms(slices.Sorted(maps.Keys(byValue)),
-		func(value string) reflect.Type { return reflect.TypeOf(byValue[value]) },
-		func(value string) (map[string]any, error) { return e.schema(byValue[value]) })
+		func(value string) reflect.Type { return byValue[value] },
+		func(value string) (map[string]any, error) { return e.schema(reflect.Zero(byValue[value]).Interface()) })
 }
 
 func GroupArms(values []string, typeOf func(string) reflect.Type, schemaOf func(string) (map[string]any, error)) ([]UnionArm, map[string]any, error) {

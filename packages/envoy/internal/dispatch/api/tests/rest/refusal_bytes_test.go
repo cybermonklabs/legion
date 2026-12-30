@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -931,7 +932,9 @@ func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 
 type hookRefusalDocs struct{ *docs.Service }
 
-func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]map[string]any, error) {
+var _ core.DocumentTestHooks = hookRefusalDocs{}
+
+func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]pmdoc.BlockValues, error) {
 	return nil, errors.New("fixed document hook read failure")
 }
 
