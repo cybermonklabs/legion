@@ -334,12 +334,19 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	if _, err := accessLogOutput(t, args("mix.txt", "counts.tsv")); err == nil || !strings.Contains(err.Error(), "1 of 8 rules of the /api/v1 issue list fail") {
 		t.Errorf("a step with a read that did not end whole answers %v", err)
 	}
+	t.Run("missing whole", func(t *testing.T) {
+		_, err := accessLogOutput(t, args("other.txt", "counts.tsv"))
+		want := "route mix " + path("other.txt") + ": v1-one-priority-1 GET /api/v1/issues?advances={il_largest_priority}" +
+			" names no whole. Add whole so the load test reads each response body to its end"
+		if err == nil || err.Error() != want {
+			t.Fatalf("invalid mix diagnostic = %v, want %q", err, want)
+		}
+	})
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{args("mix.txt", "missing.tsv"), "no count of the form v1-one-priority-1"},
-		{args("other.txt", "counts.tsv"), "names no whole"},
 		{args("mix.txt", "counts.tsv")[2:], "-log is required"},
 		{append(args("mix.txt", "counts.tsv"), "-counts", ""), "-v1-forms needs"},
 		{[]string{"-log", path("dispatch.log"), "-counts", path("counts.tsv")}, "give -v1-forms"},
