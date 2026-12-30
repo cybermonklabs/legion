@@ -260,3 +260,28 @@ test("rule 2: a live copy behind one that was put off is dropped, and a read bri
       .map(({ call }) => call)
   ).toEqual([1, 2]);
 });
+
+test("rule 11: a late bad_request to a list whose sign-in still waits its turn counts for nothing", () => {
+  const rig = idle();
+  saveAll(rig);
+  const old = changes(rig, "c1").last("list");
+  const newer = rig.advance(5_000).last("list");
+  answerTo(rig, newer, refusal("unavailable", { retry_after_ms: 60_000 }));
+  beat(rig, { ...known(), replaces_wanted: true });
+  answerTo(rig, old, refusal("bad_request"));
+  const lists = rig.calls("list").length;
+  expect(rig.advance(64_999).calls("list")).toHaveLength(lists);
+  expect(rig.advance(65_000).calls("list")).toHaveLength(lists + 1);
+  expect(rig.last("list").request.request).toMatchObject({ start: true });
+});
+
+test("rule 11: a bad_request to an older try of a list counts for nothing while a newer one is out", () => {
+  const rig = idle();
+  saveAll(rig);
+  const old = changes(rig, "c1").last("list");
+  const newer = rig.advance(5_000).last("list");
+  expect(newer.call).toBeGreaterThan(old.call);
+  answerTo(rig, old, refusal("bad_request"));
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  expect(rig.advance(15_000).last("list").call).toBeGreaterThan(newer.call);
+});

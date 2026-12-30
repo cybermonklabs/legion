@@ -52,9 +52,10 @@ test("rule 11: neither an answer nor a regular heartbeat shortens a named wait o
     named({}, 60_000, 0, () => 0),
     10
   );
-  const open = regular(opened(pace, 20), 30_000);
-  expect(canGo(open, 59_999)).toBe(false);
-  expect(canGo(open, 60_000)).toBe(true);
+  for (const open of [regular(opened(pace, 20), 30_000), regular(idle(pace, 20), 30_000)]) {
+    expect(canGo(open, 59_999)).toBe(false);
+    expect(canGo(open, 60_000)).toBe(true);
+  }
 });
 
 test("RD3: an unreadable answer keeps its growing pause, and a break ends it", () => {

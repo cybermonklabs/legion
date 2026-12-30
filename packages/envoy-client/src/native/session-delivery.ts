@@ -54,7 +54,7 @@ export const forgetMail = (row: Row<Queued>): Row<Queued> => forget(row, (item) 
 
 export function movedStore(turn: Turn): void {
   update(turn, {
-    refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? ""),
+    refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? "", turn.now),
     row: forgetMail(turn.state.row),
     atHost: 0n,
     handledAnswered: null,
@@ -79,7 +79,7 @@ function refuse(
 ): void {
   let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason, turn.now);
   if (store !== turn.state.mailbox.store) {
-    refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "");
+    refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "", turn.now);
     const current = turn.state.mailbox.passed
       .filter(({ message_id }) => message_id === mail.message_id)
       .at(-1);
