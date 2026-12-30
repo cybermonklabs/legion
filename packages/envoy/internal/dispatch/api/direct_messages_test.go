@@ -419,6 +419,108 @@ func TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads(t *test
 	}
 }
 
+func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "An issue conversation", "A spec.")
+	root := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Who has the notes?"}, "alice")
+	ref := func(kind, id string) string { return "dispatch://" + issue.Key + "/" + kind + "/" + id }
+	destination := createReferenceAPIComment(t, handler, issue.Key, "The notes from the meeting.")
+	const excerpt = "The draft stays with the reviewer."
+	reply := decodeBody[model.Message](t, wantStatus(t, "post a reply on the issue",
+		bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			"body": excerpt + "\n\nSee " + ref("comment", destination.ID) + ".",
+			"in_reply_to": root.ID,
+			"actor":       namedSession("s-replier"),
+		}), http.StatusCreated))
+	if reply.IssueKey == nil || *reply.IssueKey != issue.Key {
+		t.Fatalf("reply issue = %v, want %s", reply.IssueKey, issue.Key)
+	}
+	replyRef := ref("message", reply.ID)
+	source := createReferenceAPIComment(t, handler, issue.Key, "See "+replyRef+".")
+	seedExec(t, database, "move only the root off the issue",
+		`update messages set issue_key = null, target = 'session:s-recipient' where id = $1`, root.ID)
+
+	outside := bearerCaller("without a session", "agent-token", "")
+	inside := bearerCaller("the root's recipient", "agent-token", "s-recipient")
+	for _, version := range []string{"v1", "v2"} {
+		api := "/api/" + version
+		for _, trees := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/trees=%t", version, trees), func(t *testing.T) {
+				read := func(caller directReadCaller, path string) *httptest.ResponseRecorder {
+					return readDirectAs(handler, caller, api+path, trees)
+				}
+				conversationPath := "/messages/" + reply.ID
+				refusal := wantStatus(t, "read the conversation without a session", read(outside, conversationPath), http.StatusBadRequest)
+				if code := responseCode(t, refusal); code != "SESSION_REQUIRED" {
+					t.Fatalf("conversation returned %s, want SESSION_REQUIRED", code)
+				}
+				conversation := wantStatus(t, "read the conversation as its recipient", read(inside, conversationPath), http.StatusOK)
+				if !strings.Contains(conversation.Body.String(), root.ID) || !strings.Contains(conversation.Body.String(), excerpt) {
+					t.Fatalf("conversation omitted the root or reply: %s", conversation.Body)
+				}
+
+				for _, direction := range []string{"to", "from"} {
+					path := "/references?" + direction + "=" + url.QueryEscape(replyRef)
+					denied := read(outside, path)
+					if denied.Code != refusal.Code || responseCode(t, denied) != "SESSION_REQUIRED" ||
+						strings.Contains(denied.Body.String(), root.ID) || strings.Contains(denied.Body.String(), excerpt) {
+						t.Errorf("reply as %s node returned %d %s, want the conversation's 400 SESSION_REQUIRED without the root or text",
+							direction, denied.Code, denied.Body)
+					}
+					allowed := wantStatus(t, "read the reply's node as the recipient", read(inside, path), http.StatusOK)
+					node := decodeBody[graphReferencesRead](t, allowed).Node
+					if node.ID != reply.ID || node.Parent == nil || node.Parent.ID != root.ID {
+						t.Errorf("reply as %s node = %+v, want reply %s with parent %s", direction, node, reply.ID, root.ID)
+					}
+				}
+
+				for _, edge := range []struct{ direction, comment string }{
+					{"from", source.ID}, {"to", destination.ID},
+				} {
+					path := "/references?" + edge.direction + "=" + url.QueryEscape(ref("comment", edge.comment))
+					for _, caller := range []directReadCaller{outside, inside} {
+						response := wantStatus(t, "read the comment's edges "+caller.name, read(caller, path), http.StatusOK)
+						var edges []graphEdgeRead
+						if version == "v1" {
+							edges = decodeBody[graphReferencesRead](t, response).Edges
+						} else {
+							edges = decodeBody[referencesV2](t, response).Items
+						}
+						listed := slices.ContainsFunc(edges, func(edge graphEdgeRead) bool { return edge.Node.ID == reply.ID })
+						if listed != (caller.name == inside.name) || caller.name == outside.name &&
+							(strings.Contains(response.Body.String(), excerpt) || strings.Contains(response.Body.String(), root.ID)) {
+							t.Errorf("%s read %s edges and returned %s", caller.name, edge.direction, response.Body)
+						}
+					}
+				}
+
+				for _, caller := range []directReadCaller{outside, inside} {
+					path := "/reference-targets?ref=" + url.QueryEscape(replyRef)
+					response := wantStatus(t, "read the reply's target "+caller.name, read(caller, path), http.StatusOK)
+					var targets []displaymodel.ReferenceTarget
+					if version == "v1" {
+						targets = decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+					} else {
+						targets = decodeBody[page[displaymodel.ReferenceTarget]](t, response).Items
+					}
+					if len(targets) != 1 {
+						t.Fatalf("%s read %d targets, want one: %s", caller.name, len(targets), response.Body)
+					}
+					target := targets[0]
+					if caller.name == outside.name {
+						if !target.Gone || target.Name != "" || target.Author != nil {
+							t.Errorf("reply target read %s returned %s, want gone with no name or author", caller.name, response.Body)
+						}
+					} else if target.Gone || target.Name != excerpt || target.Author == nil || target.Author.ID != "s-replier" {
+						t.Errorf("reply target read %s returned %s, want the reply's first line and author", caller.name, response.Body)
+					}
+				}
+			})
+		}
+	}
+}
+
 // An edge whose other end is a direct message is listed only to a caller its conversation admits
 // (GET /api/v1/messages/{id}), on both routes, with or without display trees: to any other caller the
 // item that cites the message lists no edge to it, so its answer carries none of the message's node,

@@ -368,6 +368,35 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	}
 }
 
+func TestAForeignSessionReadsAnUnreadableMessagePrefixAsMissing(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, alice := p.tokens(t, []string{})
+	const id = "e0000005-0000-4000-8000-000000000001"
+	const body = "The private report is ready."
+	paths := []string{"/api/v1/messages/" + id[:8], "/api/v2/messages/" + id[:8]}
+	foreign := bearerCaller("bob naming alice's session", bob.Token, brokerTestSession)
+	owner := bearerCaller("alice naming her session", alice.Token, brokerTestSession)
+	before := make([]*httptest.ResponseRecorder, len(paths))
+	for index, path := range paths {
+		before[index] = wantStatus(t, "read a prefix nobody carries", readDirectAs(p.rig.handler, foreign, path, false), http.StatusNotFound)
+	}
+	seedExec(t, p.rig.database, "a direct message for alice's session",
+		`insert into messages (id, author, body, target) values ($1, $2::jsonb, $3, $4)`,
+		id, idPrefixAuthor, body, "session:"+brokerTestSession)
+	for index, path := range paths {
+		after := readDirectAs(p.rig.handler, foreign, path, false)
+		if after.Code != before[index].Code || after.Body.String() != before[index].Body.String() {
+			t.Errorf("%s returned %d %s before the insert and %d %s after, want identical 404 responses",
+				path, before[index].Code, before[index].Body, after.Code, after.Body)
+		}
+		allowed := wantStatus(t, "read the prefix as its recipient", readDirectAs(p.rig.handler, owner, path, false), http.StatusOK)
+		if !strings.Contains(allowed.Body.String(), id) || !strings.Contains(allowed.Body.String(), body) {
+			t.Errorf("%s omitted the recipient's message %s with text %q: %s", path, id, body, allowed.Body)
+		}
+	}
+}
+
 func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)

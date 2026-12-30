@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -387,6 +388,56 @@ func runScopedReadCostsPart(t *testing.T) {
 	compareScopedReadCosts(t, allReads, reads, costs, rig)
 }
 
+func TestOrdinaryReferencesReadCostsTheSameWithANamedSession(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
+	issue := createInteractionIssue(t, seedHandler, "TEST", "Ordinary References", "A spec.")
+	message := createIssueMessage(t, seedHandler, issue.Key, map[string]any{"body": "The issue update."}, "alice")
+	seedExec(t, database, "record the token owner's session",
+		`insert into session_owners (session_id, login) values ('s-reader', 'alice')`)
+	caller := bearerCaller("a personal token", personalTokenOwnedBy(t, database, "alice"), "")
+	if err := seedDeps.Docs.(*docs.Service).Quiesce(t.Context()); err != nil {
+		t.Fatalf("close the seed's document rooms: %v", err)
+	}
+	drainSearchItems(t, t.Context(), database)
+	rig := newScopedCostRig(t, database)
+	ref := "dispatch://" + issue.Key + "/message/" + message.ID
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/references?to=" + url.QueryEscape(ref)
+		for _, trees := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/trees=%t", version, trees), func(t *testing.T) {
+				serve := func(target string) *httptest.ResponseRecorder {
+					request := caller.request(target).WithContext(context.WithValue(t.Context(), scopedCostRequest{}, true))
+					if trees {
+						request.Header.Set(displayTreesHeader, "1")
+					}
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, request)
+					return wantStatus(t, "read "+target, response, http.StatusOK)
+				}
+				withSession := path + "&session=s-reader"
+				serve(path)
+				serve(withSession)
+				without, baseline, _ := rig.measureResponse(t, "without session", func() *httptest.ResponseRecorder { return serve(path) })
+				with, named, _ := rig.measureResponse(t, "with session", func() *httptest.ResponseRecorder { return serve(withSession) })
+				if node := decodeBody[graphReferencesRead](t, without).Node; node.ID != message.ID {
+					t.Fatalf("the ordinary read returned node %q, want %s", node.ID, message.ID)
+				}
+				if without.Body.String() != with.Body.String() {
+					t.Errorf("naming the session changed the response body: without %s with %s", without.Body, with.Body)
+				}
+				if baseline.Statements == 0 || baseline.RoundTrips == 0 || named.Statements == 0 || named.RoundTrips == 0 {
+					t.Fatalf("UNKNOWN: the recorder saw no statements or no database calls in a measured read: without %+v with %+v", baseline, named)
+				}
+				if baseline != named {
+					t.Errorf("warmed References costs with session = %+v, without session = %+v, want equal statement and round-trip counts", named, baseline)
+				}
+			})
+		}
+	}
+}
+
 func scopedCostOnlyReads() []scopedRead {
 	reads := make([]scopedRead, len(referenceTargetsRoutes))
 	for index, route := range referenceTargetsRoutes {
@@ -480,10 +531,17 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 
 func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount, [2]int) {
 	t.Helper()
+	return r.measureResponse(t, pass, func() *httptest.ResponseRecorder {
+		return r.serve(t, target, trees, etag, status, pass)
+	})
+}
+
+func (r *scopedCostRig) measureResponse(t *testing.T, pass string, serve func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, scopedReadCount, [2]int) {
+	t.Helper()
 	awaitQuietDatabase(t, r.database, false)
 	statements, trips := r.sent.StatementCount(), r.sent.RoundTripCount()
 	r.guard.begin()
-	response := r.serve(t, target, trees, etag, status, pass)
+	response := serve()
 	awaitQuietDatabase(t, r.database, false)
 	if foreign := r.guard.end(); len(foreign) != 0 {
 		t.Errorf("%s: a caller other than the read sent statements on the counted pools while it was counted: %v", pass, foreign)
