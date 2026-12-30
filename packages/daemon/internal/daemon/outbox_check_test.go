@@ -1196,9 +1196,11 @@ func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
 
 // TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement parks a verifying root and moves it
 // back to todo through the native issue worker, as production applies each move. The controller's
-// park records the root's own stop, its own todo keeps that stop, and the person's todo clears it in
-// the same transaction that resumes the park (R36: a stopped root resumes only on a person's todo).
-// A park that records no stop is the shape the release before wrote, which resumes on any move.
+// park records the root's own stop, its own todo and a person's in_progress keep that stop, and the
+// person's todo clears it in the same transaction that resumes the park (R36: a stopped root resumes
+// only on a person's todo).
+// A park that records no stop is the shape the release before wrote, which resumes on any move back
+// into the workflow.
 func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1255,11 +1257,20 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	if got := readCheckOpenedAt(t, pool, records, check); got.LookOpen || got.Looks != check.Looks {
 		t.Fatalf("the parked delivery unexpectedly started a look: %+v", got)
 	}
-	move(3, controller, "todo", string(claim.RoleController))
-	if got := readIssue(t, pool, issue.Key); got.Status != "backlog" || got.StoppedBy != issue.Key {
-		t.Fatalf("after the controller's todo %s reads status %s, stopped by %q; want backlog, stopped by itself", issue.Key, got.Status, got.StoppedBy)
+	held := func(after string, seq int64, shown string) {
+		t.Helper()
+		got := readIssue(t, pool, issue.Key)
+		if got.DispatchStatus != shown || got.LastDispatchSeq != seq || got.Status != "backlog" || got.StoppedBy != issue.Key {
+			t.Fatalf("after %s %s shows %s at %d and reads status %s, stopped by %q; want %s at %d taken from its event, and the root held at backlog, stopped by itself",
+				after, issue.Key, got.DispatchStatus, got.LastDispatchSeq, got.Status, got.StoppedBy, shown, seq)
+		}
 	}
-	move(4, dispatch.Actor{Kind: "user", ID: "operator@example.org"}, "todo", "")
+	move(3, controller, "todo", string(claim.RoleController))
+	held("the controller's todo", 3, "todo")
+	person := dispatch.Actor{Kind: "user", ID: "operator@example.org"}
+	move(4, person, "in_progress", "")
+	held("the person's in_progress", 4, "in_progress")
+	move(5, person, "todo", "")
 	var status string
 	runner.settle(ctx, row, nil)
 	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "in_progress" {
