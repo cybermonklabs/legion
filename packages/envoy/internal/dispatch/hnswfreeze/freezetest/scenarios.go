@@ -210,7 +210,7 @@ func (h Harness) lockWaitOf(line string) error {
 	}
 	read, parse := time.ParseDuration(raw)
 	if parse != nil || read != want {
-		return failed("lock_timeout", "the freeze's session read lock_timeout %q (%v) between its set_config and its VACUUM, want %s: %s",
+		return failed("lock_timeout", "the freeze's session set lock_timeout to %q (%v) for its VACUUM, want %s: %s",
 			raw, parse, want, line)
 	}
 	return nil

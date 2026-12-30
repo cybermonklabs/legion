@@ -194,6 +194,104 @@ func TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError(t *testing.T) {
 	}
 }
 
+// failNthTracer fails statement n (from 0) of the statements sent while it is armed, before the
+// statement reaches the server: its TraceQueryStart hands pgx a context that is already canceled,
+// and pgx refuses such a statement and keeps the connection open. The caller's own context stays
+// live.
+type failNthTracer struct {
+	armed  bool
+	n      int
+	sent   int
+	failed string
+}
+
+func (f *failNthTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed {
+		return ctx
+	}
+	f.sent++
+	if f.sent-1 != f.n {
+		return ctx
+	}
+	f.failed = data.SQL
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	return canceled
+}
+
+func (*failNthTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestVacuumLeavesAnOpenSessionsTimeoutsAsItFoundThemWhicheverStatementFails fails one statement of a
+// vacuum call per run, each statement in turn, before it reaches the server and with the caller's
+// own context still live. Whichever fails, vacuum returns an error, and a connection it leaves open
+// holds the lock_timeout, statement_timeout and transaction_timeout it had before the call: Pass
+// sends its next statements on that connection, and a session left with statement_timeout 0 would
+// run them without a limit.
+func TestVacuumLeavesAnOpenSessionsTimeoutsAsItFoundThemWhicheverStatementFails(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(ctx, `create table failed_statement_heap (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	var oid uint32
+	if err := db.Pool.QueryRow(ctx, `select 'failed_statement_heap'::regclass::oid`).Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	target := table{Schema: "public", Name: "failed_statement_heap", OID: oid}
+	var failed []string
+	for n := 0; ; n++ {
+		tracer := &failNthTracer{n: n}
+		config := db.Pool.Config().ConnConfig
+		config.Tracer = tracer
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sql := range []string{`set lock_timeout='7s'`, `set statement_timeout='11s'`, `set transaction_timeout='13s'`} {
+			if _, err = conn.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tracer.armed = true
+		_, err = vacuum(ctx, conn, target, LockTimeout)
+		tracer.armed = false
+		if tracer.failed == "" {
+			conn.Close(context.Background())
+			if err != nil {
+				t.Fatalf("a vacuum call that sent %d statements, none failed, returned %v", tracer.sent, err)
+			}
+			break
+		}
+		statement := strings.Join(strings.Fields(tracer.failed), " ")
+		failed = append(failed, statement)
+		if err == nil {
+			t.Errorf("statement %d of the vacuum call (%s) failed, and vacuum returned no error", n, statement)
+		}
+		if !conn.IsClosed() {
+			var lock, statementTimeout, transaction string
+			if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'),current_setting('statement_timeout'),current_setting('transaction_timeout')`).Scan(&lock, &statementTimeout, &transaction); err != nil {
+				t.Fatal(err)
+			}
+			if lock != "7s" || statementTimeout != "11s" || transaction != "13s" {
+				t.Errorf("statement %d of the vacuum call (%s) failed, and vacuum left its connection open with lock_timeout=%s statement_timeout=%s transaction_timeout=%s, want 7s, 11s and 13s",
+					n, statement, lock, statementTimeout, transaction)
+			}
+		}
+		conn.Close(context.Background())
+	}
+	// A loop that failed no statement of the window this case judges proves nothing: the failed
+	// statements must include the one that sets the timeouts and the VACUUM.
+	var setsTimeouts, vacuums bool
+	for _, statement := range failed {
+		setsTimeouts = setsTimeouts || strings.Contains(statement, "set_config('lock_timeout', $1, false)")
+		vacuums = vacuums || strings.HasPrefix(statement, "VACUUM ")
+	}
+	if !setsTimeouts || !vacuums {
+		t.Fatalf("the vacuum calls failed %d statements, %q, which do not include both the one that sets lock_timeout and the VACUUM", len(failed), failed)
+	}
+}
+
 // TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt holds the wait a deployment makes:
 // a worker no test configures sends PostgreSQL a 30-second lock_timeout, a worker whose LockWait a
 // test set sends that wait in its place, and the VACUUM leaves the heap when the wait passes.
