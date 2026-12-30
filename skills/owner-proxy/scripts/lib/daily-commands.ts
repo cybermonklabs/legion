@@ -1,5 +1,5 @@
 import { registerCommand } from "./cli.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, type ProxyConfig } from "./config.ts";
 import { type FeedbackInput, recordDailyFeedback } from "./daily-feedback.ts";
 import { dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
@@ -8,11 +8,11 @@ import { dailyReviewDispatch } from "./daily-review-dispatch.ts";
 import { dailyReviewRepairDelivery } from "./daily-review-repair.ts";
 import { renderDailyReview, selectDailyReview } from "./daily-review-selection.ts";
 import { processReviewComment } from "./daily-review-worker.ts";
-import { dailyWindow } from "./daily-schedule.ts";
-import { newEntry } from "./entry.ts";
+import { type DailyWindow, dailyWindow } from "./daily-schedule.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
 import { stopIsCurrent } from "./judge-work.ts";
-import { openLedger } from "./ledger.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
 import {
@@ -20,6 +20,7 @@ import {
   readDailyRunReports,
   runReportPath,
   saveDailyRunReport,
+  withDailyReportDelivery,
 } from "./run-report-file.ts";
 
 async function dailyDestination(destination: string | undefined) {
@@ -75,7 +76,19 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
   await reconcileModeHolds({ ...input, delivery, localOnly });
 }
 
-function dailyCommand(command: "review" | "report", args: string[], configPath?: string) {
+interface DailyCommandContext {
+  config: ProxyConfig;
+  now: Date;
+  window?: DailyWindow;
+  ledger: Ledger;
+  session?: string;
+}
+
+function dailyCommand(
+  command: "review" | "report",
+  args: string[],
+  configPath?: string
+): DailyCommandContext {
   if (args.length) throw new Error(`Usage: owner-proxy ${command} [--config <path>]`);
   const config = loadConfig(configPath);
   const now = new Date();
@@ -155,25 +168,40 @@ export async function dailyReviewCommand(args: string[], configPath?: string) {
 }
 
 export async function dailyReportCommand(args: string[], configPath?: string) {
-  const { config, now, window, ledger, session } = dailyCommand("report", args, configPath);
+  const context = dailyCommand("report", args, configPath);
+  const { window } = context;
   if (!window) return { due: false };
+  return withDailyReportDelivery(() => reportDailyWindow(context, window));
+}
+
+async function reportDailyWindow(
+  { config, now, ledger, session }: DailyCommandContext,
+  window: DailyWindow
+) {
   const { day, from, to } = window;
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) return { stopped: true };
-  const sent = records.findLast(
-    (entry) =>
+  const completed = new Map<string, ProxyEntry>();
+  for (const entry of records) {
+    if (
       entry.type === "daily_report" &&
-      entry.day === day &&
+      typeof entry.day === "string" &&
       (entry.state === "sent" || entry.state === "local")
-  );
-  if (sent) return { day, state: sent.state, link: sent.link, acts: sent.acts };
-  if (!session) throw new Error("The owner proxy has no parent session ID");
-  const review = records.findLast((entry) => entry.type === "daily_review" && entry.day === day);
-  if (!review) throw new Error("Run today's owner-proxy review before reporting it");
+    )
+      completed.set(entry.day, entry);
+  }
+  const sent = completed.get(day);
+  let result = sent && { day, state: sent.state, link: sent.link, acts: sent.acts };
+  if (!session) {
+    if (result) return result;
+    throw new Error("The owner proxy has no parent session ID");
+  }
   const stream = JSON.stringify([config.path, config.owner.email.toLowerCase()]);
   const fileReports = await readDailyRunReports(stream);
   let report = fileReports.find((saved) => saved.day === day);
-  if (!report) {
+  if (!sent && !report) {
+    const review = records.findLast((entry) => entry.type === "daily_review" && entry.day === day);
+    if (!review) throw new Error("Run today's owner-proxy review before reporting it");
     const destination = await dailyDestination(config.report_to);
     let feedbackCounts: FeedbackCounts | undefined;
     try {
@@ -215,34 +243,77 @@ export async function dailyReportCommand(args: string[], configPath?: string) {
       body,
       correction_entry_ids: correctionEntryIds,
       owner: config.owner.github,
+      session,
       destination,
     });
   }
-  if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
-  const destination = await dailyDestination(report.destination);
-  const posted = destination
-    ? await dailyReviewDispatch({ ...config, report_to: destination }, session, records).postReport(
-        `daily-report-${day}`,
-        report.body
-      )
-    : undefined;
-  const state = posted ? "sent" : "local";
-  const link = posted?.link ?? runReportPath();
-  await ledger.append(
-    newEntry({
-      type: "daily_report",
-      kind: "proxy",
-      day,
-      state,
-      link,
-      acts: report.acts,
-      act_keys: report.act_keys,
-      correction_entry_ids: report.correction_entry_ids,
-      session,
-      actor: `agent:${session}`,
-    })
-  );
-  return { day, state, link, acts: report.acts };
+  const due = fileReports.filter((saved) => saved.day < day && !completed.has(saved.day));
+  if (!sent && report) due.push(report);
+  due.sort((left, right) => left.day.localeCompare(right.day));
+  let earlierFailure: unknown;
+  for (const saved of due) {
+    if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
+    try {
+      const destination = await dailyDestination(
+        saved.destination === config.report_to ? saved.destination : undefined
+      );
+      const common = {
+        type: "daily_report",
+        kind: "proxy",
+        day: saved.day,
+        session,
+        actor: `agent:${session}`,
+      };
+      let posted: { link: string } | undefined;
+      if (destination) {
+        const senders = new Set(
+          records
+            .filter(
+              (row) =>
+                row.type === "daily_report" &&
+                row.day === saved.day &&
+                row.state === "posting" &&
+                row.destination === destination
+            )
+            .map((row) => row.session)
+        );
+        if (saved.session) senders.add(saved.session);
+        posted = await dailyReviewDispatch(
+          { ...config, report_to: destination },
+          session,
+          records
+        ).postReport(`daily-report-${saved.day}`, saved.body, {
+          senders,
+          async beforePost() {
+            await ledger.append(newEntry({ ...common, state: "posting", destination }), {
+              ifRunning: true,
+            });
+          },
+        });
+      }
+      const state = posted ? "sent" : "local";
+      const link = posted?.link ?? runReportPath();
+      await ledger.append(
+        newEntry({
+          ...common,
+          state,
+          link,
+          acts: saved.acts,
+          act_keys: saved.act_keys,
+          correction_entry_ids: saved.correction_entry_ids,
+        })
+      );
+      if (saved.day === day) result = { day, state, link, acts: saved.acts };
+    } catch (error) {
+      if (saved.day === day) throw error;
+      earlierFailure ??= new Error(`Could not deliver the report for ${saved.day}`, {
+        cause: error,
+      });
+    }
+  }
+  if (earlierFailure) throw earlierFailure;
+  if (!result) throw new Error("Could not finish today's report");
+  return result;
 }
 
 export function registerDailyCommands() {

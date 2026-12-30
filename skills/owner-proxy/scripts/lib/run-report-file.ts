@@ -14,6 +14,7 @@ export interface DailyRunReport {
   correction_entry_ids: string[];
   body: string;
   owner: string;
+  session?: string;
   destination?: string;
 }
 
@@ -22,8 +23,11 @@ export function runReportPath(): string {
   return join(state, "legion", "owner-proxy", "reports.jsonl");
 }
 
-async function withRunReport<T>(readable: boolean, use: (file: FileHandle) => Promise<T>) {
-  const path = runReportPath();
+async function withRunReport<T>(
+  readable: boolean,
+  use: (file: FileHandle) => Promise<T>,
+  path = runReportPath()
+) {
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
@@ -57,9 +61,33 @@ async function withRunReport<T>(readable: boolean, use: (file: FileHandle) => Pr
   }
 }
 
+async function readReportText(file: FileHandle): Promise<string> {
+  const contents = await file.readFile();
+  const end = contents.lastIndexOf(10) + 1;
+  if (end === contents.length) return contents.toString("utf8");
+  try {
+    JSON.parse(contents.subarray(end).toString("utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    await file.truncate(end);
+    await file.writeFile(
+      `${JSON.stringify({
+        type: "report_tail_recovered",
+        at: new Date().toISOString(),
+        discarded_bytes: contents.length - end,
+      })}\n`
+    );
+    await file.sync();
+    return contents.subarray(0, end).toString("utf8");
+  }
+  await file.writeFile("\n");
+  await file.sync();
+  return contents.toString("utf8");
+}
+
 async function readDailyReports(file: FileHandle, stream: string) {
   const reports: DailyRunReport[] = [];
-  for (const line of (await file.readFile("utf8")).split("\n")) {
+  for (const line of (await readReportText(file)).split("\n")) {
     if (!line) continue;
     const row = asObject(JSON.parse(line));
     if (row?.type !== "daily_report" || row.stream !== stream) continue;
@@ -83,6 +111,7 @@ async function readDailyReports(file: FileHandle, stream: string) {
       at: row.at,
       body: row.body,
       owner: row.owner,
+      session: typeof row.session === "string" ? row.session : undefined,
       acts: row.acts,
       act_keys: row.act_keys,
       correction_entry_ids: correctionEntryIds,
@@ -108,6 +137,18 @@ export function saveDailyRunReport(report: DailyRunReport): Promise<DailyRunRepo
   });
 }
 
+export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T> {
+  return withRunReport(false, deliver, `${runReportPath()}.delivery.lock`);
+}
+
 export async function appendRunReport(record: Record<string, unknown>): Promise<void> {
-  await withRunReport(false, (file) => file.writeFile(`${JSON.stringify(record)}\n`));
+  await withRunReport(true, async (file) => {
+    const { size } = await file.stat();
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      await file.read(last, 0, 1, size - 1);
+      if (last[0] !== 10) await readReportText(file);
+    }
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+  });
 }

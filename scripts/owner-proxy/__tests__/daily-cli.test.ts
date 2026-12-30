@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
@@ -54,8 +54,15 @@ if (command === 'artifact') {
   print({markdown:state.markdown,token:'document-token',blocks});
 } else if (path === '/api/v1/issues/TEST-7/asks' || path === '/api/v1/issues/TEST-7/comments') {
   const rows = path.endsWith('/asks') ? state.asks : state.comments;
-  if (!write) print(rows);
-  else {
+  if (!write) {
+    if (state.failReportRead) {
+      state.failReportRead = false;
+      save();
+      console.error('fixture report receipt read unavailable');
+      process.exit(1);
+    }
+    print(rows);
+  } else {
     const input = JSON.parse(await Bun.stdin.text());
     if (state.failDailyReport && input.body?.includes('<!-- owner-proxy:daily-report-')) {
       state.failDailyReport = false;
@@ -66,6 +73,13 @@ if (command === 'artifact') {
     if (path.endsWith('/asks') && input.asked_of !== 'owner@example.test') process.exit(74);
     const row = {id:'row-'+rows.length, author:{kind:'session',id:process.env.OMP_SESSION_ID}, ...input};
     rows.push(row);
+    if (state.loseReportReceipt && input.body?.includes('<!-- owner-proxy:daily-report-')) {
+      state.loseReportReceipt = false;
+      state.failReportRead = true;
+      save();
+      console.error('fixture lost the accepted report receipt');
+      process.exit(1);
+    }
     save();
     print(row);
   }
@@ -86,7 +100,7 @@ credentials: {dispatch: TEST_READ}
 review_at: 00:00Z
 `
   );
-  const invoke = async (command: string) => {
+  const invoke = async (command: string, session = "local-review-parent") => {
     const output = await captureCommand([process.execPath, cli, command, "--config", config], {
       timeoutMs: 10_000,
       env: {
@@ -96,7 +110,7 @@ review_at: 00:00Z
         DISPATCH_URL: "http://127.0.0.1:1",
         OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: attested ? "http://127.0.0.1:1" : "",
         XDG_STATE_HOME: directory,
-        OMP_SESSION_ID: "local-review-parent",
+        OMP_SESSION_ID: session,
       },
     });
     if (output.code !== 0)
@@ -441,6 +455,121 @@ test.each([
       options.reportTo ? 1 : 0
     );
     expect(JSON.parse(await readFile(f.statePath, "utf8"))).toEqual({ asks: [], comments: [] });
+  },
+  30_000
+);
+
+test("a later session recognizes a report accepted during an earlier retry with a lost receipt", async () => {
+  const f = await fixture();
+  expect((await f.invoke("review")).state).toBe("empty");
+  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], failDailyReport: true }));
+  await expect(f.invoke("report", "original-parent")).rejects.toThrow(/Cannot confirm the report/);
+
+  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], loseReportReceipt: true }));
+  await expect(f.invoke("report", "retry-parent")).rejects.toThrow(/did not succeed/);
+  const accepted = JSON.parse(await readFile(f.statePath, "utf8")).comments;
+  expect(accepted).toHaveLength(1);
+
+  expect(await f.invoke("report", "next-parent")).toMatchObject({ state: "sent", acts: 0 });
+  expect(JSON.parse(await readFile(f.statePath, "utf8")).comments).toEqual(accepted);
+}, 40_000);
+
+test.each([false, true])(
+  "an unfinished prior-day report is delivered once when its earlier post was accepted: %s",
+  async (accepted) => {
+    const f = await fixture();
+    const today = new Date().toISOString().slice(0, 10);
+    const boundary = Date.parse(`${today}T00:00:00Z`);
+    const day = new Date(boundary - 86_400_000).toISOString().slice(0, 10);
+    const at = `${day}T00:01:00Z`;
+    const id = "01KAA000000000000000000009";
+    const item = "dispatch://TEST-7/ask/from-prior-report";
+    const session = "prior-report-parent";
+    const body = `Saved verdict for ${item}.\n\nCorrect act ${id}:`;
+    const destination = "dispatch://TEST-7";
+    const directory = join(f.directory, "legion", "owner-proxy");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(
+      join(directory, "reports.jsonl"),
+      `${JSON.stringify({
+        type: "daily_report",
+        stream: JSON.stringify([f.config, "owner@example.test"]),
+        day,
+        at,
+        acts: 1,
+        act_keys: [JSON.stringify(["questions", item, id])],
+        correction_entry_ids: [id],
+        body,
+        destination,
+        owner: "example-owner",
+        session,
+      })}\n`,
+      { mode: 0o600 }
+    );
+    await f.ledger.append(
+      newEntry({
+        type: "confirmed",
+        kind: "questions",
+        id,
+        item,
+        revision: null,
+        mode: "decide",
+        acted_at: new Date(boundary - 86_460_000).toISOString(),
+        at,
+        session: "judge",
+        actor: "agent:judge",
+      })
+    );
+    const published = {
+      id: "previously-accepted",
+      author: { kind: "session", id: session },
+      body: `${body}\n\n<!-- owner-proxy:daily-report-${day} -->`,
+    };
+    await writeFile(
+      f.statePath,
+      JSON.stringify({ asks: [], comments: accepted ? [published] : [] })
+    );
+    expect((await f.invoke("review")).state).toBe("empty");
+    expect(await f.invoke("report")).toMatchObject({ day: today, acts: 0, state: "sent" });
+    const posts = JSON.parse(await readFile(f.statePath, "utf8")).comments;
+    expect(posts).toHaveLength(2);
+    expect(posts.filter((post: { body: string }) => post.body.includes(item))).toHaveLength(1);
+    expect(posts[0].body).toEqual(published.body);
+    if (accepted) expect(posts[0].id).toBe(published.id);
+    expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ day, state: "sent", acts: 1, correction_entry_ids: [id] }),
+        expect.objectContaining({ day: today, state: "sent", acts: 0 }),
+      ])
+    );
+  },
+  40_000
+);
+
+test.each([false, true])(
+  "the daily CLI recovers a private file with an unterminated final record (valid JSON: %s)",
+  async (valid) => {
+    const f = await fixture({ reportTo: false });
+    const directory = join(f.directory, "legion", "owner-proxy");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const path = join(directory, "reports.jsonl");
+    const receipt = { type: "fixture", receipt: "previous delivery" };
+    const tail = valid ? JSON.stringify({ type: "fixture", receipt: "last delivery" }) : '{"type":';
+    await writeFile(path, `${JSON.stringify(receipt)}\n${tail}`, { mode: 0o600 });
+    expect((await f.invoke("review")).state).toBe("empty");
+    expect(await f.invoke("report")).toMatchObject({ acts: 0, state: "local" });
+    const rows = (await readFile(path, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows[0]).toEqual(receipt);
+    expect(rows[1]).toMatchObject(
+      valid
+        ? { type: "fixture", receipt: "last delivery" }
+        : { type: "report_tail_recovered", discarded_bytes: Buffer.byteLength(tail) }
+    );
+    expect(rows[2]).toMatchObject({ type: "daily_report", acts: 0 });
+    expect(rows).toHaveLength(3);
   },
   30_000
 );

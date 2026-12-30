@@ -10,6 +10,16 @@ function issueEventsPath(issue: string) {
   return `/api/v1/issues/${issue}/events`;
 }
 
+function answerLinkOrigin(origin: string | undefined): string {
+  try {
+    return dispatchOrigin(origin);
+  } catch (error) {
+    const publicUrl = process.env.DISPATCH_PUBLIC_URL;
+    if (origin !== undefined || !publicUrl) throw error;
+    return dispatchOrigin(publicUrl);
+  }
+}
+
 export function dispatchAnswerEventLink(
   item: string,
   kind: unknown,
@@ -27,7 +37,7 @@ export function dispatchAnswerEventLink(
     const path = issue
       ? `${issueEventsPath(issue)}?ids=${eventId}`
       : `/api/v2/events/${eventId}?${query}`;
-    return new URL(path, dispatchOrigin(origin)).href;
+    return new URL(path, answerLinkOrigin(origin)).href;
   } catch {
     return;
   }

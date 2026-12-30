@@ -40,12 +40,15 @@ export function dailyReviewDispatch(
       .filter((entry) => entry.kind === "proxy" && entry.type === "start")
       .map((entry) => entry.session),
   ]);
-  function publishedByProxy(row: unknown): boolean {
+  function publishedByProxy(row: unknown, senders?: ReadonlySet<string>): boolean {
     const author = asObject(field(row, "author"));
-    if (author?.kind === "session" && typeof author.id === "string") return parents.has(author.id);
+    if (author?.kind === "session" && typeof author.id === "string")
+      return parents.has(author.id) || senders?.has(author.id) === true;
     const act = asObject(author?.act);
     return (
-      act?.session_proven === true && typeof act.session === "string" && parents.has(act.session)
+      act?.session_proven === true &&
+      typeof act.session === "string" &&
+      (parents.has(act.session) || senders?.has(act.session) === true)
     );
   }
   const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(config.report_to ?? "")?.[1];
@@ -163,7 +166,11 @@ export function dailyReviewDispatch(
     readComments(document: string): Promise<ReviewComment[]> {
       return readReviewComments(document, get);
     },
-    async postReport(key: string, body: string) {
+    async postReport(
+      key: string,
+      body: string,
+      delivery?: { senders: ReadonlySet<string>; beforePost(): Promise<void> }
+    ) {
       if (!issue) throw new Error("Daily report delivery requires report_to");
       assertReportDestination(config);
       const path = `/api/v1/issues/${issue}/comments`;
@@ -173,12 +180,17 @@ export function dailyReviewDispatch(
         if (!Array.isArray(rows))
           throw new Error(`Dispatch returned no comments list for ${issue}`);
         return field(
-          rows.find((row) => publishedByProxy(row) && String(field(row, "body")).includes(marker)),
+          rows.find(
+            (row) =>
+              publishedByProxy(row, delivery?.senders) &&
+              String(field(row, "body")).includes(marker)
+          ),
           "id"
         );
       };
       let id = await readCurrent();
       if (typeof id !== "string") {
+        await delivery?.beforePost();
         const result = await dispatch(path, {
           body: `${body}\n\n${marker}`,
           mentions: [{ target: `person:${config.owner.email}` }],

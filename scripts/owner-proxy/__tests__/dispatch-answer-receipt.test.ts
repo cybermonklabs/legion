@@ -147,14 +147,43 @@ function fixture(events: AnswerEvent[], alreadyRepaired = false) {
   };
 }
 
-function withDispatchOrigin(run: () => Promise<void>) {
+function withDispatchOrigin(run: () => Promise<void>, server = origin, isolatedOrigin?: string) {
   const prior = process.env.DISPATCH_URL;
-  process.env.DISPATCH_URL = origin;
+  const publicOrigin = process.env.DISPATCH_PUBLIC_URL;
+  const priorIsolatedOrigin = process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
+  process.env.DISPATCH_URL = server;
+  process.env.DISPATCH_PUBLIC_URL = origin;
+  if (isolatedOrigin === undefined) delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
+  else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN = isolatedOrigin;
   return run().finally(() => {
     if (prior === undefined) delete process.env.DISPATCH_URL;
     else process.env.DISPATCH_URL = prior;
+    if (publicOrigin === undefined) delete process.env.DISPATCH_PUBLIC_URL;
+    else process.env.DISPATCH_PUBLIC_URL = publicOrigin;
+    if (priorIsolatedOrigin === undefined) delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN;
+    else process.env.OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN = priorIsolatedOrigin;
   });
 }
+
+test("a historical answer link uses the public origin when the API uses a service address", () =>
+  withDispatchOrigin(async () => {
+    expect(dispatchAnswerEventLink(item, "questions", 42)).toBe(
+      "https://dispatch.example/api/v1/issues/FIX-10/events?ids=42"
+    );
+  }, "http://dispatch.example-ns.svc.cluster.local:8766"));
+
+test("an attested isolated answer link stays on the isolated origin", () => {
+  const isolated = "http://127.0.0.1:8766";
+  return withDispatchOrigin(
+    async () => {
+      expect(dispatchAnswerEventLink(item, "questions", 42)).toBe(
+        `${isolated}/api/v1/issues/FIX-10/events?ids=42`
+      );
+    },
+    isolated,
+    isolated
+  );
+});
 
 test("a question repair names the replacement answer event and the chosen option", () =>
   withDispatchOrigin(async () => {
