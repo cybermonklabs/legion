@@ -1,6 +1,6 @@
 # nats-session-path-login-one-silent-connection-counts-as-away: one connection that goes silent counts as a database that gives no answer, so a new copy joins the hub's queue beside the ones that serve.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/2-silent-before-it-says-whether-a-change-is-due
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/2-silent-before-it-says-whether-a-change-is-due
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
 @@ -27,7 +27,7 @@
