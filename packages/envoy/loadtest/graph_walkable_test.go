@@ -20,7 +20,8 @@ import (
 )
 
 const graphWalkableSchema = `create extension if not exists vector;
-create table public.projects (key text primary key);
+create table public.projects (key text primary key, visibility text not null default 'public');
+create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 create function public.meaning_vectors_partition_name(p_key text) returns text
 language sql immutable strict parallel safe as $$
   select 'meaning_vectors_p_' || pg_catalog.lower(p_key)
@@ -318,6 +319,30 @@ func TestGraphWalkableCountsCopiesAsTheSearchCountsThem(t *testing.T) {
 	big := graphOf(t, readGraphs(t, pgFile).meaningGraphsReading, graphWalkableBig)
 	if big.CopiesFrom != "statistics" || !maps.Equal(big.Copies, copiesOf(6, 0)) || !big.Large {
 		t.Errorf("BIG is %+v, want 6 issue copies from its statistics (8 capped at the bound and one more), above the bound", big)
+	}
+}
+
+// TestGraphWalkableLeavesOutAProjectThatTheServerHides: the server gives a hidden project no
+// partition, so its copies in the default one never get a graph, and a wait that counted them
+// would never end.
+func TestGraphWalkableLeavesOutAProjectThatTheServerHides(t *testing.T) {
+	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows,
+		`insert into public.projects values ('LOOSE')`,
+		`insert into public.meaning_vectors select 'LOOSE', 'issue', 'LOOSE-' || g, '[1,2,3]' from generate_series(1, 6) g`)
+	for _, c := range []struct {
+		change string
+		issues int64
+	}{
+		{`update public.projects set visibility = 'private' where key = 'LOOSE'`, 0},
+		{`update public.projects set visibility = 'public' where key = 'LOOSE'`, 6},
+		{`insert into public.project_privacy_preparations values ('LOOSE', 1, 'preparing')`, 0},
+		{`insert into public.project_privacy_preparations values ('LOOSE', 2, 'cancelled')`, 6},
+	} {
+		graphWalkableExec(t, conn, c.change)
+		def := graphOf(t, readGraphs(t, pgFile).meaningGraphsReading, "public.meaning_vectors_default")
+		if !maps.Equal(def.Copies, copiesOf(c.issues, 0)) || def.Large != (c.issues > 0) {
+			t.Errorf("after %s the default partition is %+v, want %d issue copies", c.change, def, c.issues)
+		}
 	}
 }
 
