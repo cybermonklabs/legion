@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -199,7 +200,59 @@ func (a *Admission) HoldReasonOf(key string) string {
 	return ""
 }
 
-// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+const personOrControllerEventSQL = `(
+	(actor->>'kind' = 'user' and actor->>'id' <> '')
+	or payload->>'status_role' in ('person', 'controller')
+)`
+
+const statusStopReasonSQL = `case
+	when payload->>'status_role' = 'controller' then 'The project''s controller stopped this child.'
+	when ` + personOrControllerEventSQL + ` then 'A person stopped this child.'
+	when actor->>'kind' = 'session' and actor->>'id' <> '' and actor->'proven' = 'true'::jsonb
+		then 'Dispatch cannot verify the permission used to park this child.'
+	else 'Dispatch cannot verify who parked this child.'
+end`
+
+const managingParentParkEventSQL = `(
+	type = 'issue.updated' and payload->>'status' = 'backlog' and payload->'changed' ? 'status'
+	and payload->>'status_role' = 'managing_parent'
+	and actor->>'kind' = 'session' and actor->>'id' <> '' and actor->'proven' = 'true'::jsonb
+)`
+
+// RecordedStopReasonSQL reads the stop reason from an event that ends local work.
+// The expression yields NULL for other events. It reads the child's own event log,
+// including notices that Dispatch writes when an ancestor stops.
+const RecordedStopReasonSQL = `case
+	when type = '` + contracts.DispatchIssueStopped + `' then 'An ancestor stopped this child.'
+	when type in ('issue.updated', 'issue.closed') and payload->>'legion_label_change' = 'removed'
+		then 'The child''s Legion label was removed.'
+	when type = 'issue.closed' and payload->'close'->>'disposition' = 'cancelled'
+		then 'The child was closed as cancelled.'
+	when type = 'issue.updated' and payload->>'status' = 'backlog'
+		and payload->'status_rights' = 'true'::jsonb
+		and not coalesce(payload->'changed' ? 'status', false)
+		then case when ` + personOrControllerEventSQL + ` then ` + statusStopReasonSQL + `
+			else 'Dispatch cannot verify the last stop.' end
+end`
+
+// ManagingParentParkNoticeSQL checks an event against the exact ancestor park that issued the notice.
+// The actor and source role must agree, since a managing session can also write as a controller.
+const ManagingParentParkNoticeSQL = `(
+	event.type = '` + contracts.DispatchIssueStopped + `'
+	and event.payload->>'cause' = '` + contracts.DispatchStopCauseBacklog + `'
+	and event.actor->>'kind' = 'session' and event.actor->>'id' <> ''
+	and event.actor->'proven' = 'true'::jsonb
+	and exists (
+		select from events source
+		where source.issue_key = event.payload->>'by'
+			and source.seq::text = event.payload->>'by_seq'
+			and source.actor = event.actor
+			and ` + managingParentParkEventSQL + `
+	)
+)`
+
+// ChildStartHistory reports whether a child started and whether its history holds a pause.
+// Todo history and recorded stops make a child ineligible for first admission.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
@@ -210,10 +263,46 @@ func ChildStartHistory(ctx context.Context, q interface {
 		select from legion_observations where project = $2 and issue_key = $1 and field = $4
 		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
 	), exists (
-		select from events where issue_key = $1 and type = 'issue.updated'
-		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
+		select from events where issue_key = $1 and (
+			(`+RecordedStopReasonSQL+`) is not null
+			or (type in ('issue.created', 'issue.updated') and payload->>'status' = 'todo')
+		)
 	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
 	return started, paused, err
+}
+
+// UnclearedChildStop reads the newest stop the session cannot clear. An authorized Todo only
+// clears stops in earlier events. A later park by an architect preserves other writers' stops.
+func UnclearedChildStop(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, key, session string, backlogStatuses []string) (string, error) {
+	var reason string
+	err := q.QueryRow(ctx, `with last_resume as (
+		select seq from events where issue_key = $1 and type = 'issue.updated'
+			and payload->>'status' = 'todo' and payload->'changed' ? 'status'
+			and `+personOrControllerEventSQL+`
+		order by seq desc limit 1
+	), stops as (
+		select seq, case when `+ManagingParentParkNoticeSQL+` then
+			case when event.actor->>'id' <> $3 then 'Another session parked this child. The stop came from an ancestor.' end
+		else coalesce((`+RecordedStopReasonSQL+`), case
+			when type = 'issue.updated' and payload->'changed' ? 'status'
+				and payload->>'status' = any($2)
+				and (select previous.payload->>'status' from events previous
+					where previous.issue_key = $1 and previous.seq < event.seq
+						and previous.type in ('issue.created', 'issue.updated', 'issue.closed')
+						and previous.payload ? 'status'
+					order by previous.seq desc limit 1) <> all($2)
+				then case when `+managingParentParkEventSQL+` then
+					case when event.actor->>'id' <> $3 then 'Another session parked this child.' end
+					else `+statusStopReasonSQL+` end
+		end) end as reason
+		from events event where issue_key = $1
+			and seq >= coalesce((select seq from last_resume), 0)
+	)
+	select coalesce((select reason from stops where reason is not null order by seq desc limit 1), '')`,
+		key, backlogStatuses, session).Scan(&reason)
+	return reason, err
 }
 
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
@@ -244,17 +333,6 @@ func (a *Admission) BlockersOf(key string) []string {
 		return blockers
 	}
 	return []string{}
-}
-
-func (a *Admission) withheldBlockers() map[string]bool {
-	if a == nil {
-		return nil
-	}
-	withheld := make(map[string]bool, len(a.Blocked))
-	for _, blocked := range a.Blocked {
-		withheld[blocked.Issue] = blocked.Withheld
-	}
-	return withheld
 }
 
 // IssueCurrent is one issue's Legion state as Dispatch holds it (ReadIssue): whether the daemon

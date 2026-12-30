@@ -15,16 +15,15 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
@@ -157,9 +156,13 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			row := rowNamed(t, "a merge-conflict notice")
 			r := row.served(t, reply)
 			r.run(t, 0)
-			launch, err := r.runner.heldClaim(t.Context(), nil, claim.Token(r.role))
+			token := claim.Token(r.role)
+			launch, err := r.runner.heldClaim(t.Context(), nil, token)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if launch.Generation == 0 {
+				t.Fatal("the conflict notice's role has no launch")
 			}
 			var notice record.ConflictNoticeState
 			if err := r.runner.pool.QueryRow(t.Context(), `select conflict_notice from pull_requests where number = 86`).Scan(&notice); err != nil {
@@ -168,16 +171,54 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			if notice.Delivered || notice.SentLaunch != launch.Generation {
 				t.Fatalf("the notice is recorded as %+v, want it not delivered and sent to launch %d", notice, launch.Generation)
 			}
-			engine := workflow.New(r.runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			for i, state := range []record.Mergeability{record.MergeabilityMergeable, record.MergeabilityConflicting, record.MergeabilityConflicting} {
-				read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1", Mergeable: state,
-					MergeState: record.MergeStateDirty, ReadAt: time.Now().Add(time.Duration(i) * time.Minute)}
-				if state == record.MergeabilityMergeable {
-					read.MergeState = record.MergeStateClean
+			delivery := record.ConflictDelivery{Generation: notice.Generation, Phase: notice.Phase,
+				Repo: "acme/widgets", Number: 86, Head: "sha-1"}
+			const issue, base = "LEGION-208", "main"
+			now := time.Now().UTC()
+			for i, read := range []struct {
+				mergeability record.Mergeability
+				state        record.MergeState
+				first        *record.ConflictRead
+				confirmed    string
+			}{
+				{mergeability: record.MergeabilityMergeable, state: record.MergeStateClean},
+				{mergeability: record.MergeabilityConflicting, state: record.MergeStateDirty,
+					first: &record.ConflictRead{Head: delivery.Head, Base: base, At: now.Add(time.Minute)}},
+				{mergeability: record.MergeabilityConflicting, state: record.MergeStateDirty, confirmed: delivery.Head},
+			} {
+				at := now.Add(time.Duration(i) * time.Minute)
+				err := store.TransactScoped(t.Context(), r.runner.pool, "recheck the conflict notice after a pull request read", treelock.Exclusive(),
+					func(ctx context.Context, tx pgx.Tx) error {
+						records := r.runner.records
+						pr, err := records.PullRequestByNumber(ctx, tx, delivery.Repo, delivery.Number)
+						if err != nil {
+							return err
+						}
+						if pr == nil || pr.Issue != issue || pr.HeadSHA != delivery.Head || pr.Base != base {
+							return fmt.Errorf("read %s#%d for %s at %s with base %s: got %+v", delivery.Repo, delivery.Number, issue, delivery.Head, base, pr)
+						}
+						pr.Mergeability, pr.MergeState = read.mergeability, read.state
+						pr.StateReadAt, pr.EvidenceReadAt = at, at
+						pr.ConflictRead, pr.ConflictingHead = read.first, read.confirmed
+						if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+							return err
+						}
+						if read.confirmed != "" {
+							owed, _, err := workflow.ConflictNoticeAt(ctx, records, tx, issue, delivery, token)
+							if err != nil {
+								return err
+							}
+							if owed == nil {
+								return fmt.Errorf("the confirmed conflict of %s#%d owes no notice to %s", delivery.Repo, delivery.Number, token)
+							}
+						}
+						return workflow.ConflictNoticeEnded(ctx, records, tx, issue, delivery, token, false, 0, launch.Generation, at)
+					})
+				if err != nil {
+					t.Fatalf("recheck the conflict notice after read %d: %v", i+1, err)
 				}
-				applyFact(t, r.runner.pool, "github", fmt.Sprintf("conflict-again-%d", i), read, engine)
 			}
-			if again := roleMessageRows(t, r.runner.pool, "LEGION-208"); len(again) != 0 {
+			if again := roleMessageRows(t, r.runner.pool, issue); len(again) != 0 {
 				t.Fatalf("a second conflict notice waits for the same launch: %+v", again)
 			}
 		})
@@ -252,25 +293,6 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				t.Fatalf("the owner step counts as told to %s, want nobody", session)
 			}
 		})
-
-		t.Run(reply.name+", the notices of a pod that no path can read", func(t *testing.T) {
-			t.Parallel()
-			service := newRoleService(t, reply)
-			rig := newNoReaderReholdRig(t, false, service)
-			registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-			service.holds(legionController, "ses_controller", 0)
-			if err := rig.runner.RunOnce(t.Context()); err != nil {
-				t.Fatalf("run both notices: %v", err)
-			}
-			want := store.NoReaderStored
-			if reply.answer.Outcome == "ended" {
-				want = (&notify.EndedError{Reason: "expired"}).Error()
-			}
-			rig.wantOutcome(t, "after the answer", want, time.Time{})
-			if got := rig.observed(t).Controller; got.Outcome != want || !got.DeliveredAt.IsZero() {
-				t.Fatalf("the controller's record is %+v, want %q and no time of delivery", got, want)
-			}
-		})
 	}
 }
 
@@ -299,7 +321,7 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn
 	if sends := service.sends(); len(sends) != 1 {
 		t.Fatalf("the owner step went out %d times, want once", len(sends))
 	}
-	if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
+	if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and (attempt).place = 5 and (attempt).starts = 1`,
 		r.issue.Key).Scan(&told); err != nil {
 		t.Fatalf("read whom the owner step reached: %v", err)
 	}
@@ -591,7 +613,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 			return notify.Holder{Session: "ses_other", State: notify.StateLive, Epoch: uint64(min(4+asked, 6)), Side: notify.RoleService}, nil
 		}
 		startHeldController(t, sup, held)
-		k := newControllerKeeper(t.Context(), sup, "legion", time.Minute, 90*time.Minute, quietLogger())
+		k := newControllerKeeper(t.Context(), sup, "legion", controllerRetryFirst, quietLogger())
 		m, _ := sup.Machine(token)
 		if err := m.Handle(t.Context(), supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); !errors.Is(err, supervise.ErrForgetWaitsForRole) {
 			t.Fatalf("the fresh session = %v, want it refused, since a newer holder was seen after the process ended", err)
@@ -834,7 +856,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"the merger's message that its pull request left the merge queue", "a controller's notice"} {
+	for _, name := range []string{"a merge-conflict notice", "a controller's notice"} {
 		t.Run(name+", refused at the question who holds the role", func(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, name).served(t, serviceDelivers("ses_live", 0))
@@ -885,7 +907,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a setup fault, and then a wait for the holder that the question alone says", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "the merger's message that its pull request left the merge queue").served(t, serviceCaller)
+		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller)
 		a := r.alerting(t)
 		a.at(5 * time.Minute)
 		a.at(50 * time.Minute)

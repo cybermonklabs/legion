@@ -10,8 +10,8 @@ It needs no agent, live GitHub App, deployed Dispatch, archived builds or instal
 
 | Target under `//scripts` | Step | What it checks |
 | --- | --- | --- |
-| `delivery_rank_admission_test` | `c-one-order-admission` | With one full slot, a lower-priority issue above its rival on the board is first in `legion state` text and JSON, with no priority band. When the slot frees, the issue appears in `admission.active` and Dispatch reports it `in_progress`. |
-| `delivery_rank_cross_project_test` | `c-dependencies-other-project` | One project's daemon holds its issue on a prerequisite in another project. When the other project's slot frees, its daemon admits the prerequisite ahead of its independent issue, which remains waiting. |
+| `delivery_rank_admission_test` | `c-one-order-admission` | With one full slot, a lower-priority issue above its rival on the board is first in `legion state` text and JSON, with no priority band. The text names the committed revision of Dispatch's order, and so does the JSON unless that revision is 0, when it has no `revision` key. When the slot frees, the issue appears in `admission.active` and Dispatch reports it `in_progress`. |
+| `delivery_rank_cross_project_test` | `c-dependencies-other-project` | One project's daemon holds its issue on a prerequisite in another project and names that prerequisite under `admission.blocked`. When the other project's slot frees, its daemon admits the prerequisite ahead of its independent issue, which remains waiting. |
 | `delivery_rank_clients_test` | `c-clients` | The actual Codex server's `dispatch` tool and a session's own `dispatch` command each send `next-issue`, project `delivery-rank`, and keys-only `delivery-rank`. All six sends exit zero, report no error, and return the order that Dispatch gives across projects. |
 
 The fixtures place issues through Dispatch's board moves and read their rank, creation time and key back before checking the consumers.
@@ -53,10 +53,10 @@ Each step owns its Dispatch and daemon databases; the archived daemon first boot
 
 | Steps | What the manual group exercises |
 | --- | --- |
-| `c-no-setting-reader` | The reader-release daemon follows the one board order while its project's row of `project_rank_orders` holds `priority_first`. |
+| `c-no-setting-reader` | The reader-release daemon follows the one board order while its project's row of `project_rank_orders` holds `priority_first`. It has no committed revision, so its `legion state` gives the time it read the order. |
 | `c-event-upgrade` | This checkout's daemon takes over the Dispatch durable of a pre-reader daemon, neither replaces nor rewinds it, and adds the project subject to it. |
 | `c-compat-mixed` | On one Dispatch, a pre-reader daemon orders its line by priority and stores no rank, while this checkout's daemon reads its rank decision. |
-| `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | `legion rank-readers` verdicts against live stored admission blocks. It names a pre-reader daemon, a daemon that never ran and a stopped daemon, prints `CLEAR` when every daemon reads the rank, and prints `UNKNOWN` when Dispatch lists no project or refuses the token. |
+| `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | `legion rank-readers` verdicts against live stored admission blocks. It names a pre-reader daemon, a daemon that never ran and a stopped daemon, prints `CLEAR` when every daemon reads the rank, and prints `UNKNOWN` when Dispatch lists no project or refuses the token. Dispatch stores the rank's setting and unread reason but not its committed revision, so these steps wait for a stored rank with a setting and no unread reason. |
 
 Every step needs the loopback PostgreSQL above, Go, Git, Jujutsu, tmux, Python 3 and libpq.
 `c-no-setting-reader`, `c-event-upgrade`, `c-compat-mixed`, `c-release-read-mixed` and `c-release-read-omitted` also build and start an archived daemon, so they need jq, tar and the history of the archived commit.

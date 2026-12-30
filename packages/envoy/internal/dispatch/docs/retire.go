@@ -115,7 +115,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
+	event, err := retirementEvents.Append(ctx, tx, documentOwnerEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,
@@ -126,7 +126,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	sent, err := AnnounceDocumentRemoved(ctx, tx, artifactID)
+	sent, err := announceDocumentRetired(ctx, tx, artifactID)
 	if err != nil {
 		return Retirement{}, err
 	}

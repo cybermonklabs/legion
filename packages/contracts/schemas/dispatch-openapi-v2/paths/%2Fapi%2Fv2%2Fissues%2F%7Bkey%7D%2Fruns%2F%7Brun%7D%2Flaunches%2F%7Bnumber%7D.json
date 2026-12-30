@@ -1,6 +1,165 @@
 {
+  "get": {
+    "description": "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. The bound worker proves its own session and omits those headers when receiving notices about its launch. task_text says when a text of the task was saved with the launch and when the worker first read it, without the text.",
+    "operationId": "getApiV2IssuesByKeyRunsByRunLaunchesByNumber",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "run",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "number",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "task",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskLaunchEligibility"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-cli": {
+      "no_command": "program-only:task-workflow"
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
+      "RUN_REPORT_INPUT": 400,
+      "RUN_REPORT_NOT_FOUND": 404,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  },
   "put": {
-    "description": "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. The launch number starts at 1 and increases within a run; start increases across runs of the slot. The same binding can be replayed. A superseded, retired or ended launch cannot be restored. A downgrade seal refuses the first bind of that exact launch. Answers {}.",
+    "description": "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A task confirmation can save the text of the task for the launch's worker, in task_text with the plan and the review inputs that it was written from. Dispatch saves it only while the launch still has these inputs, and a saved text never changes: a later confirmation answers the saved text, also when it brings another one. The task_text of each answer to a task confirmation is empty while the launch has no text. A downgrade seal consumes its exact launch number. A task can confirm the next number once every preceding number is accounted for.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -28,6 +187,16 @@
         }
       },
       {
+        "name": "report_write_route",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "reports"
+          ],
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -49,6 +218,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -59,22 +237,34 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
-              "additionalProperties": false,
-              "properties": {
-                "write_recipients": {
-                  "$ref": "#/components/schemas/WriteRecipients"
-                }
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/Confirmation"
             }
           }
         }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -105,6 +295,8 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -130,8 +322,10 @@
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
       "RUN_REPORT_NOT_FOUND": 404,
+      "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE": 503,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
@@ -139,7 +333,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Retire the exact launch as the issue's own proven daemon. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. If the daemon finds that report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. Downgrade retirement also returns any accepted report stranded by an earlier retirement. An absent launch is sealed against a later first bind. A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. Ordinary retirement returns 404 for an absent launch and {} for a retired launch. A retired launch cannot accept a new report.",
+    "description": "Retire the exact launch as the issue's own proven daemon or, for a task launch, as the proven daemon of the project that executes its attempt. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. If the daemon finds an accepted step report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. Downgrade retirement also returns an accepted step report stranded by an earlier retirement. A task receipt cannot be returned. An absent launch is sealed against a later first bind. A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. With result=checkout_mismatch, require X-Dispatch-Task-Binding for the exact launch and return the recorded result. The result option cannot be combined with cancel or downgrade. Ordinary retirement returns 404 for an absent launch and answers with the stored result or {} for a retired launch. A retired step launch cannot submit a new report; a retired task launch can submit authenticated history but not a new current report.",
     "operationId": "deleteApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -188,6 +382,16 @@
         }
       },
       {
+        "name": "result",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "checkout_mismatch"
+          ],
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -199,6 +403,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -209,6 +422,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -219,6 +441,15 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -249,6 +480,8 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -272,6 +505,7 @@
       "RUN_REPORT_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401

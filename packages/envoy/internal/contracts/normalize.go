@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -55,6 +56,46 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
 	}
+}
+
+// GithubRepositoryCacheEnvelope carries the identity and exact branch a daemon must recheck.
+func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	owner, repo := githubRepo(input.Body)
+	if owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	change := listenerwire.GitHubRepositoryCacheChange{Repository: owner + "/" + repo}
+	switch input.Event {
+	case "push":
+		branch, ok := strings.CutPrefix(stringValue(input.Body["ref"]), "refs/heads/")
+		if !ok || branch == "" {
+			return Envelope{}, false
+		}
+		change.Branch = branch
+	case GitHubAuthorityKindRepository:
+		action := stringValue(input.Body["action"])
+		if action != "renamed" && action != "transferred" && (action != "edited" || nested(input.Body, "changes", "default_branch") == nil) {
+			return Envelope{}, false
+		}
+		change.RepositoryID = githubAuthorityID(nested(input.Body, "repository", "id"))
+		if change.RepositoryID == "" {
+			return Envelope{}, false
+		}
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(change)
+	return Envelope{
+		EventID:        input.EventID,
+		Source:         "github",
+		SourceEventID:  input.Delivery,
+		Topic:          listenerwire.GitHubRepositoryCacheSubject,
+		DedupeKey:      "github." + input.Delivery,
+		IssuedAt:       NowMillis(),
+		PayloadSummary: "GitHub repository cache invalidation",
+		Payload:        string(payload),
+		TraceID:        input.TraceID,
+	}, true
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
@@ -978,6 +1019,8 @@ func GithubPRNumber(value any) string {
 		return strconv.FormatInt(number, 10)
 	case uint64:
 		return strconv.FormatUint(number, 10)
+	case json.Number:
+		return GithubPRNumber(number.String())
 	case string:
 		if number == "" {
 			return ""
@@ -1347,6 +1390,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",
@@ -1356,6 +1400,12 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
+		}
+		if repositoryID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")); repositoryID != "" {
+			data["pull_repository_id"] = repositoryID
+		}
+		if pullID := githubAuthorityID(nested(body, "pull_request", "id")); pullID != "" {
+			data["pull_request_id"] = pullID
 		}
 		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
 		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
@@ -1656,23 +1706,42 @@ func slackPayload(body map[string]any, text string) string {
 	files := slackEventSlice(event, message, "files")
 	if len(files) > 0 {
 		data["file_count"] = strconv.Itoa(len(files))
-		var filePairs []string
-		for _, file := range files {
-			if len(filePairs) == 10 {
-				break
-			}
-			fileData := mapValue(file)
-			if fileData == nil {
-				continue
-			}
-			filePairs = append(filePairs, stringValue(fileData["name"])+"|"+stringValue(fileData["filetype"]))
-		}
-		data["files"] = strings.Join(filePairs, ",")
 	}
 	if attachments := slackEventSlice(event, message, "attachments"); len(attachments) > 0 {
 		data["attachment_count"] = strconv.Itoa(len(attachments))
 	}
-	return payloadJSON(data)
+	payload := make(map[string]any, len(data)+1)
+	for key, value := range payloadStrings(data) {
+		payload[key] = value
+	}
+	if listed := slackFiles(files); len(listed) > 0 {
+		payload["files"] = listed
+	}
+	out, _ := json.Marshal(payload)
+	return string(out)
+}
+
+func slackFiles(files []any) []map[string]string {
+	var listed []map[string]string
+	for _, file := range files {
+		if len(listed) == 10 {
+			break
+		}
+		fileData := mapValue(file)
+		if fileData == nil {
+			continue
+		}
+		entry := payloadStrings(map[string]string{
+			"id":          stringValue(fileData["id"]),
+			"name":        stringValue(fileData["name"]),
+			"mimetype":    stringValue(fileData["mimetype"]),
+			"url_private": stringValue(fileData["url_private"]),
+		})
+		if len(entry) > 0 {
+			listed = append(listed, entry)
+		}
+	}
+	return listed
 }
 
 func slackMessage(event map[string]any) map[string]any {
@@ -1884,6 +1953,11 @@ func slackFilesSuffix(files []any) string {
 }
 
 func payloadJSON(data map[string]string) string {
+	out, _ := json.Marshal(payloadStrings(data))
+	return string(out)
+}
+
+func payloadStrings(data map[string]string) map[string]string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
@@ -1898,8 +1972,7 @@ func payloadJSON(data map[string]string) string {
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
-	out, _ := json.Marshal(data)
-	return string(out)
+	return data
 }
 
 func nested(body map[string]any, keys ...string) any {

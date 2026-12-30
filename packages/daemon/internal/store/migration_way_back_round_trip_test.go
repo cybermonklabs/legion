@@ -18,9 +18,13 @@ var sliceRoundTripVersions = []int{
 	claimSuspensionRemovedVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
+	admissionSlotReservationsVersion,
+	roundAndCloseReadNothingVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014
+
+const admissionSlotReservationsVersion = 20261228153518
 
 const (
 	suspensionRemovedVersion    = 20261225235259
@@ -66,6 +70,34 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 	}
 	againExtra, againMissing = shapeDiff(databaseState(t, store), after)
 	return backExtra, backMissing, againExtra, againMissing
+}
+func TestTheAdmissionReservationWayBackKeepsPendingCapacity(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, admissionSlotReservationsVersion)
+	ctx := t.Context()
+	if _, err := st.pool.Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'Waiting for admission', 'admitted', 2, 'todo', 'A', 8)`); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := st.pool.QueryRow(ctx, `insert into admission_slot_reservations
+		(issue, tree, generation, dispatch_revision, slot_index, reserved_at)
+		values ('LEGION-1', 'LEGION-1', 2, 8, 0, now()) returning id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(admissionSlotReservationsVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runWayBack(t, st, back); err == nil || !strings.Contains(err.Error(), "admission slot reservations are still pending") {
+		t.Fatalf("rollback with a pending slot returned %v", err)
+	}
+	var persisted string
+	if err := st.pool.QueryRow(ctx, `select id::text from admission_slot_reservations where issue = 'LEGION-1'`).Scan(&persisted); err != nil || persisted != id {
+		t.Fatalf("pending reservation after refusal = %q (%v), want %q", persisted, err, id)
+	}
 }
 
 func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
@@ -147,6 +179,26 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 	return shapeDiff(databaseState(t, store), before)
 }
 
+// These ways back forget their migration versions but keep data the old
+// release can ignore. Require those catalog entries to survive the rollback.
+func keptAfterSliceRollback(line string) bool {
+	if cancelledCloseSeqKept(line) {
+		return true
+	}
+	switch line {
+	case "column claims.start_kind text NO ''::text",
+		"column claims.stopped_start_row bigint NO 0",
+		"column issues.stopped_by text NO ''::text",
+		"constraint claims.claims_start_kind_not_null NOT NULL start_kind",
+		"constraint claims.claims_stopped_start_row_not_null NOT NULL stopped_start_row",
+		"constraint issues.issues_stopped_by_not_null NOT NULL stopped_by",
+		"constraint dispatch_issues.dispatch_issues_cancelled_close_seq_not_null NOT NULL cancelled_close_seq":
+		return true
+	default:
+		return false
+	}
+}
+
 func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -154,6 +206,9 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	migrateThrough(t, releaseBefore, idleReleaseRemovedVersion-1)
 	applyNoWayBackAbove(t, releaseBefore, idleReleaseRemovedVersion-1)
 	want := databaseState(t, releaseBefore)
+	// The earlier daemon ignores the recovery version. Keep it recorded so a roll
+	// forward does not clear markers for notices the controller already received.
+	want = append(want, "version "+strconv.Itoa(quietTreeNoticeRecoveryVersion))
 
 	store := emptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
@@ -165,6 +220,20 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 	}) {
 		t.Fatalf("this release's database differs from the release before's in its versions alone (%q, %q): the comparison cannot see the slice's schema", extra, missing)
 	}
+	for _, line := range head {
+		if keptAfterSliceRollback(line) && !slices.Contains(want, line) {
+			want = append(want, line)
+		}
+	}
+	// The retro way back restores the original nullability, constraints and index.
+	retroSchema := emptyStore(t)
+	migrateThrough(t, retroSchema, migrations.TaskRetros)
+	for _, line := range schemaShape(t, retroSchema) {
+		if severalMergesRollbackResidue(line) && !slices.Contains(want, line) {
+			want = append(want, line)
+		}
+	}
+	slices.Sort(want)
 	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the slice's ways back the database holds %q the release before's does not, and lacks %q", extra, missing)

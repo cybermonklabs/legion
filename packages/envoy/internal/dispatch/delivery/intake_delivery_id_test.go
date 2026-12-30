@@ -120,13 +120,13 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	merge := map[string]string{
+	merge := withTestIDs(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
 		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
 		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-	}
+	}, "acme/widgets", 42)
 	run := map[string]string{
 		"kind": "workflow", "action": "completed", "repo": "acme/widgets", "path": settings.DeployWorkflowPath, "run_id": "78",
 	}
@@ -294,5 +294,36 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	}
 	if gaps := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); gaps != 1 {
 		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
+	}
+}
+
+func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for i, row := range []struct {
+		id      string
+		applied string
+	}{{"applied", "1 minute"}, {"waits", ""}, {"applied-too-long-ago-to-outlive-its-receipt", "97 hours"}} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ($1, 1, $2, 'check_run', $3, '', 0, $4, 1, 1, now())`, repairRepo, repairSHA(98), 91+i, row.id); err != nil {
+			t.Fatal(err)
+		}
+		if row.applied == "" {
+			continue
+		}
+		if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+			values ($1, 'ci_check_run', now() - $2::text::interval)`, row.id, row.applied); err != nil {
+			t.Fatal(err)
+		}
+	}
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by object_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{"waits", "applied-too-long-ago-to-outlive-its-receipt"}; err != nil || !slices.Equal(left, want) {
+		t.Fatalf("the pass kept %v, %v; want %v", left, err, want)
 	}
 }

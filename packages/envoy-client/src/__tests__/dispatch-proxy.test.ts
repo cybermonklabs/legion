@@ -15,6 +15,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
@@ -59,6 +60,7 @@ const DEAD = {
   code: "BROKER_TOKEN_NOT_ACTIVE",
   error: "the secrets broker does not hold this access token as live",
 };
+const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
@@ -566,6 +568,12 @@ function standInDispatch() {
         return Response.json(DEAD, { status: 401 });
       }
       return jsonAnswer({ served: true });
+    }
+    if (path === "/api/v1/ambiguous-401") {
+      return new Response(AMBIGUOUS_401, {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     if (method === "POST" && path === COMMENTS) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
@@ -1875,6 +1883,23 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
 }, 15_000);
 
+test("forwards an ambiguous 401 as received without trading a fresh token", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/ambiguous-401");
+
+  expect(answer.status).toBe(401);
+  expect(answer.body.toString("utf8")).toBe(
+    '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}'
+  );
+  expect(dispatch.received).toHaveLength(1);
+  expect(broker.tokens()).toHaveLength(1);
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -2029,6 +2054,26 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE when Dispatch does not answer", asy
       code: "PROXY_DISPATCH_UNREACHABLE",
     });
   }
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
+test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kept connection to Dispatch breaks", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = await spendsEachProof(2, ISSUES);
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  expect((await viaSocket(run.socket, "/api/v1/issues")).status).toBe(200);
+  const broken = await viaSocket(run.socket, "/api/v1/issues?page=2");
+
+  expect({ status: broken.status, code: refusalOf(broken).code }).toEqual({
+    status: 502,
+    code: "PROXY_DISPATCH_UNREACHABLE",
+  });
+  expect(dispatch.taken).toMatchObject([
+    { request: "GET /api/v1/issues", outcome: "answered" },
+    { request: "GET /api/v1/issues?page=2", outcome: "cut" },
+  ]);
   expect((await finish(run)).code).toBe(0);
 }, 15_000);
 
@@ -2326,6 +2371,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   acceptMessageDelivery: "api",
   acceptCommentDelivery: null,
   nameArtifactVersion: "api",
+  reportWorkflowRun: null,
+  writePersonWait: null,
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
@@ -2349,6 +2396,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
     const command = COMMAND_OF[call];
+    if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({

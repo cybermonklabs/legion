@@ -456,7 +456,9 @@ test("the editor preserves a stored task pull request on a prose edit but cannot
   );
 });
 
-test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
+const beforeAttestsManifest = { ...manifest, version: 24 } as BlockSchema;
+
+test("a stored task keeps its attestation target, which the editor of the version before this manifest cannot add", async () => {
   const target = "dispatch://ACME-1/artifact/plan-md#b-build";
   const markdown =
     ":::plan_task{#build}\nBuild it.\n:::\n\n" +
@@ -473,7 +475,7 @@ test("a stored task keeps its attestation target but the reader cannot introduce
         /cannot write .* into typed block "plan_task" attribute "attests" yet/
       );
     },
-    { blockSchema: manifest }
+    { blockSchema: beforeAttestsManifest }
   );
 });
 

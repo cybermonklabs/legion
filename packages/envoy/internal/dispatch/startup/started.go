@@ -35,11 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// Subject is where Dispatch publishes its fleet's build, from the shared contract.
 // JetStream acknowledges the publish because the notification stream serves this subject
 // (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
-const Subject = "notifications.dispatch.server.started"
+const Subject = contracts.DispatchServerStartedSubject
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
@@ -168,8 +167,7 @@ type Deps struct {
 	// what to run once the transaction has committed (nil for nothing), such as handing the events
 	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
 	// (api.DeliveryRankCutover), so this package imports no part of the API server.
-	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
-	TestCutoverHoldDirectory string
+	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -346,7 +344,7 @@ type announced struct {
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
+	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
@@ -388,11 +386,6 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
 				latest, read.unpublished = &commit, true
 			}
-		}
-	}
-	if CutoverTestHooks && committed != nil && a.deps.TestCutoverHoldDirectory != "" {
-		if err := holdRankCutover(ctx, a.deps.TestCutoverHoldDirectory); err != nil {
-			return announced{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

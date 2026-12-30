@@ -56,25 +56,29 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		}
 	})
 
-	t.Run("in a turn of its own a restart left open, so it is relaunched once the reconnected shim says that turn is over", func(t *testing.T) {
+	t.Run("the reconnected shim replays the end of a turn a restart left open", func(t *testing.T) {
 		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateIdle)
 		h.must(StreamTurnStart{Claim: h.token})
 		h.wantState(StateWorking)
 		h.restart()
-		if !h.m.askFirst {
-			t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
+		h.wantState(StateWorking)
+		if !h.m.restoredTurn {
+			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
 		}
 		h.m.deps.PluginContract = podUpdateContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 		if h.m.staleRelaunch == nil {
 			t.Fatal("no relaunch is held for the turn")
 		}
-		h.conn.SetStreaming(false)
 
-		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
-			t.Fatalf("the reconnected shim's hello = %v, want nil: the turn's end runs the relaunch held for it", err)
+		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
+			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
 		}
+		h.wantState(StateWorking)
+		h.wantCalls("Resume", 0)
+
+		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
 
 		h.wantState(StateLaunching)
 		h.wantCalls("Resume", 1)
@@ -119,7 +123,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
 	if h.m.staleRelaunch != nil {
-		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", *h.m.staleRelaunch)
+		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", h.m.staleRelaunch.trigger)
 	}
 	h.wantCalls("Resume", 0)
 }

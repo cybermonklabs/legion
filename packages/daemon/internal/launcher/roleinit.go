@@ -318,6 +318,12 @@ func (c RoleCover) requiredUnder(root string) []string {
 	return paths
 }
 
+// RoleInitConfig is one run of role-init. OwnHome says that this role-init runs a command of the
+// launcher for the role (the skill installer, agent-secrets, dispatch), not the role's program: it
+// then builds a home layer of its own in memory and a stage of its own, and touches neither of the
+// program's, which the program holds for as long as it lives. Every other directory of the role is
+// the same as the program's, so such a command reads and writes the role's private, state,
+// agent-secrets and gh directories and the issue's disk.
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -325,6 +331,7 @@ type RoleInitConfig struct {
 	StatusFD   int       `json:"statusFd"`
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
+	OwnHome    bool      `json:"ownHome,omitempty"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	launch     roleInitLauncher
@@ -335,6 +342,9 @@ type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+
+	OwnHomeFlag      = "own-home"
+	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
 )
 
 func launcherUIDMap(text string) bool {
@@ -392,6 +402,7 @@ const (
 )
 
 const RoleInitSetupFailedExit = 71
+const RoleInitMissingCheckoutExit = 72
 
 const RoleLeftExit = 1
 
@@ -491,6 +502,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
+	}
+	if cfg.OwnHome {
+		argv = append(argv, "--"+OwnHomeFlag)
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),

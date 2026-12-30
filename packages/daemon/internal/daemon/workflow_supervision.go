@@ -47,6 +47,9 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if w.taskClaimObservation(c, state) {
+		return
+	}
 	if state == supervise.StateWorking || state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
 	}
@@ -93,6 +96,9 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
+	if c.Pending != nil && c.Pending.TaskLaunch != nil {
+		return
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -130,7 +136,7 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 		return s.Store.PutClaimAndDelivery(ctx, c, d)
 	}
 	var over bool
-	err := store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
 			return err
 		}
@@ -213,6 +219,8 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		}
 	}()
 }
+
+const stallBackstopNotice = "worker-stalled"
 
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
 	if c.Issue == "" || s.plan.enqueue == nil {

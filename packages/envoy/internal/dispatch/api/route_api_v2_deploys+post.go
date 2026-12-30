@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var routePostDeploys = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/deploys", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -28,17 +29,17 @@ var routePostDeploys = declareRow(func(s *server) routeRow {
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
 			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
-		Handler:  s.createDeployV2,
-		Resource: "deploys", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: deployInput{}},
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).createDeployV2,
+		Resource: "deploys", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deployInput{}},
+		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
+			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope:        scopeDeployment,
+		Scope:        core.ScopeDeploymentForAPI,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},

@@ -63,6 +63,10 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
+const addedCallerHeader = "Dispatch-Caller"
+
+var callerVaryFields = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+
 type readingBuilds int
 
 const (
@@ -72,12 +76,149 @@ const (
 
 var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
+func versionCallerCacheDifference(previous, current http.Header, status int) string {
+	if status < http.StatusBadRequest {
+		if values := current.Values(addedCallerHeader); len(values) != 1 || values[0] == "" {
+			return fmt.Sprintf("its signed-in answer carries Dispatch-Caller %q, want one resolved caller", values)
+		}
+	}
+	wantVary := slices.Clone(previous.Values("Vary"))
+	for _, name := range callerVaryFields {
+		found := false
+		for _, line := range wantVary {
+			for member := range strings.SplitSeq(line, ",") {
+				found = found || strings.EqualFold(strings.TrimSpace(member), name)
+			}
+		}
+		if !found {
+			wantVary = append(wantVary, name)
+		}
+	}
+	if got := current.Values("Vary"); !slices.Equal(got, wantVary) {
+		return fmt.Sprintf("its caller-aware Vary is %q, want the manifest's fields plus credential fields %q", got, wantVary)
+	}
+	wantCache := previous.Values("Cache-Control")
+	noStore := false
+	for _, line := range wantCache {
+		for directive := range strings.SplitSeq(line, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			noStore = noStore || strings.EqualFold(strings.TrimSpace(name), "no-store")
+		}
+	}
+	if current.Get(addedCallerHeader) != "" && !noStore {
+		policy := "private, no-cache"
+		if status >= http.StatusBadRequest {
+			policy = "private, no-store"
+		}
+		wantCache = []string{policy}
+	}
+	if got := current.Values("Cache-Control"); !slices.Equal(got, wantCache) {
+		return fmt.Sprintf("its caller-aware Cache-Control is %q, want %q", got, wantCache)
+	}
+	return ""
+}
+
+func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		cache  []string
+		want   string
+	}{
+		{"success", http.StatusOK, nil, "private, no-cache"},
+		{"fresh version", http.StatusOK, []string{"private, max-age=31536000, immutable"}, "private, no-cache"},
+		{"error", http.StatusInternalServerError, nil, "private, no-store"},
+		{"existing no-store", http.StatusOK, []string{"no-store"}, "no-store"},
+		{"mixed no-store", http.StatusInternalServerError, []string{"private", "max-age=60, No-StOrE"}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			previous := http.Header{"Vary": {"Accept-Encoding", "Dispatch-Trees, cookie"}, "Etag": {`"same"`}}
+			if row.cache != nil {
+				previous["Cache-Control"] = row.cache
+			}
+			current := previous.Clone()
+			current.Add("Vary", "Authorization")
+			current.Add("Vary", "X-Dispatch-User")
+			current.Add("Vary", "X-Goog-IAP-JWT-Assertion")
+			current.Set(addedCallerHeader, `kind="user", person="alice"`)
+			if row.want != "" {
+				current.Set("Cache-Control", row.want)
+			}
+			base := versionAnswer{status: row.status, header: previous, body: []byte("unchanged")}
+			other := versionAnswer{status: row.status, header: current, body: []byte("unchanged")}
+			if difference, _ := answerDifference("GET /api/v1/artifacts/{id}/versions/{number}", base, other, acrossBuilds); difference != "" {
+				t.Fatalf("the exact policy delta differs: %s", difference)
+			}
+			if difference, _ := answerDifference("", base, other, oneBuild); difference == "" {
+				t.Error("the policy delta was ignored within one build")
+			}
+			for _, change := range []struct {
+				name string
+				edit func(*versionAnswer)
+			}{
+				{"fresh caller cache", func(answer *versionAnswer) { answer.header.Set("Cache-Control", "private, max-age=300") }},
+				{"missing credential field", func(answer *versionAnswer) { answer.header["Vary"] = slices.Clone(previous.Values("Vary")) }},
+				{"missing previous field", func(answer *versionAnswer) { answer.header["Vary"] = slices.Clone(current.Values("Vary")[1:]) }},
+				{"extra field", func(answer *versionAnswer) { answer.header.Add("Vary", "X-Unrelated") }},
+				{"validator", func(answer *versionAnswer) { answer.header.Del("ETag") }},
+				{"body", func(answer *versionAnswer) { answer.body = []byte("changed") }},
+				{"status", func(answer *versionAnswer) { answer.status = http.StatusNotFound }},
+				{"other header", func(answer *versionAnswer) { answer.header.Set("X-Unrelated", "changed") }},
+			} {
+				t.Run(change.name, func(t *testing.T) {
+					changed := other
+					changed.header = current.Clone()
+					change.edit(&changed)
+					if difference, _ := answerDifference("", base, changed, acrossBuilds); difference == "" {
+						t.Error("the comparison ignored a change outside the permitted policy delta")
+					}
+				})
+			}
+			if row.status < http.StatusBadRequest {
+				missingCaller := other
+				missingCaller.header = current.Clone()
+				missingCaller.header.Del(addedCallerHeader)
+				if difference, _ := answerDifference("", base, missingCaller, acrossBuilds); difference == "" {
+					t.Error("the signed-in success lost its caller without failing the comparison")
+				}
+			} else {
+				unresolved := other
+				unresolved.header = current.Clone()
+				unresolved.header.Del(addedCallerHeader)
+				unresolved.header.Del("Cache-Control")
+				if row.cache != nil {
+					unresolved.header["Cache-Control"] = row.cache
+				}
+				if difference, _ := answerDifference("", base, unresolved, acrossBuilds); difference != "" {
+					t.Errorf("a refusal that resolved no caller differs: %s", difference)
+				}
+			}
+		})
+	}
+}
+
 func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
 	}
 	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
+	_, baseNames := baseHeader[addedCallerHeader]
+	_, otherNames := otherHeader[addedCallerHeader]
+	if builds == acrossBuilds && !baseNames && (otherNames || other.status >= http.StatusBadRequest) {
+		if difference := versionCallerCacheDifference(baseHeader, otherHeader, other.status); difference != "" {
+			return difference, nil
+		}
+		for _, name := range []string{"Vary", "Cache-Control"} {
+			if values := otherHeader.Values(name); len(values) != 0 {
+				baseHeader[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+			} else {
+				baseHeader.Del(name)
+			}
+		}
+		otherHeader.Del(addedCallerHeader)
+	}
 	for _, unread := range unreadHeaders {
 		if unread.presence {
 			name := http.CanonicalHeaderKey(unread.name)
@@ -110,6 +251,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
+			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(route, baseHeader[name], values) {
+				continue
+			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
 		}
 	}
@@ -424,6 +568,58 @@ func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T)
 	}
 }
 
+func addsCheckApplicabilityVary(route string, previous, current []string) bool {
+	const member = "Dispatch-Check-Applicability"
+	switch route {
+	case "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks":
+		// The opt-in changes the comparison inventory. Keep the previous
+		// cache keys and require one new member on this representation.
+		return !slices.Contains(previous, member) &&
+			len(current) == len(previous)+1 &&
+			current[len(previous)] == member &&
+			slices.Equal(current[:len(previous)], previous)
+	default:
+		return false
+	}
+}
+
+func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
+	const v1 = "GET /api/v1/issues/{key}/results"
+	const v2 = "GET /api/v2/issues/{key}/checks"
+	const member = "Dispatch-Check-Applicability"
+	const body = `{"checks":[{"block_id":"build"}]}`
+	base := versionAnswer{status: http.StatusOK, body: []byte(body), header: http.Header{
+		"Content-Type": {"application/json"},
+		"Vary":         {"Accept-Encoding", "Dispatch-Trees"},
+	}}
+	more := []string{"Accept-Encoding", "Dispatch-Trees", member}
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		vary        []string
+		body        string
+		equal       bool
+	}{
+		{"v1 gains one member", v1, acrossBuilds, more, body, true},
+		{"v2 gains one member", v2, acrossBuilds, more, body, true},
+		{"same build changes", v2, oneBuild, more, body, false},
+		{"different route", "GET /api/v2/issues/{key}", acrossBuilds, more, body, false},
+		{"known member missing", v1, acrossBuilds, []string{"Accept-Encoding", member}, body, false},
+		{"known member replaced", v1, acrossBuilds, []string{"Accept-Encoding", "Authorization", member}, body, false},
+		{"duplicate member", v1, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", member, member}, body, false},
+		{"unrelated member", v1, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", "Authorization"}, body, false},
+		{"old body changed", v2, acrossBuilds, more, `{"checks":[{"block_id":"different"}]}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
+			current.header["Vary"] = row.vary
+			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
 func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer)) versionManifest {
 	answer := m.answers[read.key()]
 	answer.header = answer.header.Clone()
@@ -531,6 +727,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		reads[6].key(): func() versionAnswer {
 			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
 			refusal.status = http.StatusBadRequest
+			refusal.header["Vary"] = slices.Clone(callerVaryFields)
 			return refusal
 		}(),
 	}
@@ -638,6 +835,40 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		if len(lines) != 1 || !names(lines[0], change.read) {
 			t.Errorf("%s fails the comparison with %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
 		}
+	}
+
+	callerRead := reads[0]
+	withoutCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Cache-Control", "private, no-cache")
+		answer.header["Vary"] = slices.Clone(callerVaryFields)
+	})
+	withCaller := withoutCaller.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="alice"`)
+	})
+	changedCaller := withCaller.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="bob"`)
+	})
+	for _, caller := range []struct {
+		name           string
+		base, other    versionManifest
+		builds         readingBuilds
+		wantDifference bool
+	}{
+		{"introduced across builds", withoutCaller, withCaller, acrossBuilds, false},
+		{"introduced within one build", withoutCaller, withCaller, oneBuild, true},
+		{"changed after introduction", withCaller, changedCaller, acrossBuilds, true},
+		{"removed after introduction", withCaller, withoutCaller, acrossBuilds, true},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			line, _ := caller.base.difference(callerRead, caller.other, caller.builds)
+			if caller.wantDifference {
+				if !names(line, callerRead) || !strings.Contains(line, "Dispatch-Caller") {
+					t.Errorf("caller-header change differs with %q; want its read and header", line)
+				}
+			} else if line != "" {
+				t.Errorf("new caller header across builds differs with %q", line)
+			}
+		})
 	}
 
 	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 3 ||

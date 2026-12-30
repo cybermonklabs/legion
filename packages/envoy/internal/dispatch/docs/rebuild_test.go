@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -256,16 +257,25 @@ type rebuildCaptureStore struct {
 	rebuilds int
 }
 
-func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.invalid {
-		s.invalid = false
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
+// history's own head and generation, so the rebuild that follows judges the history that stands.
+func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	invalid := s.invalid
+	s.invalid = false
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -278,9 +288,9 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -501,6 +511,32 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the corruption: %v", err)
+	}
+}
+
+func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.runRoomSync(t)
+	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	corruptStoredHistory(t, pair.database, pair.artifactID)
+	head := storedHead(t, pair.database, pair.artifactID)
+	sender := pair.taskA.roomSyncSender
+	sender.turn <- struct{}{}
+	_, _, err := rebuildDocument(t, pair.taskA, pair.artifactID, nil)
+	<-sender.turn
+	if !errors.Is(err, ErrServiceUnavailable) {
+		t.Errorf("a rebuild that could not ask who else holds the document = %v, want ErrServiceUnavailable", err)
+	}
+	if after := storedHead(t, pair.database, pair.artifactID); after != head {
+		t.Errorf("the refused rebuild moved the head from %d to %d", head, after)
+	}
+	var update []byte
+	if err := pair.database.Pool.QueryRow(context.Background(), `select update from doc_updates where artifact_id = $1`, pair.artifactID).Scan(&update); err != nil || !bytes.Equal(update, []byte{0xde, 0xad, 0xbe, 0xef}) {
+		t.Errorf("the refused rebuild left the stored history %x (%v), want it as it stood", update, err)
 	}
 }
 

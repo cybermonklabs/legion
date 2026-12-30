@@ -65,6 +65,18 @@
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
     },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"
@@ -140,10 +152,6 @@
     "./stall-limits": {
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
-    },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
     },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",

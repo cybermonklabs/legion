@@ -236,10 +236,22 @@ export async function requestSpecApproval(issue: Tracked, example: Example): Pro
 export async function approve(approval: string): Promise<void> {
   const api = await dispatchApi();
   const read = await api.getAsk(approval);
-  await api.answerAsk(approval, {
+  const answer = {
     expected_edited_at: read.ask.edited_at ?? null,
     selected: ["Approve"],
-  });
+  };
+  try {
+    await api.answerAsk(approval, answer);
+  } catch (error) {
+    if (!(error instanceof api.ApiError) || error.status !== 409 || error.code !== "ASK_EDITED") {
+      throw error;
+    }
+    const current = await api.getAsk(approval);
+    await api.answerAsk(approval, {
+      ...answer,
+      expected_edited_at: current.ask.edited_at ?? null,
+    });
+  }
 }
 
 export async function linkPullRequest(issue: Tracked, example: Example): Promise<void> {
@@ -251,24 +263,11 @@ export async function linkPullRequest(issue: Tracked, example: Example): Promise
   );
 }
 
-export const PHASE_STATUSES = ["testing", "needs_review"] as const;
-
-export async function setStatus(issue: Tracked, status: string): Promise<void> {
-  const api = await dispatchApi();
-  await api.patchIssue(issue.key, { status }, DAEMON);
-}
-
 export const statusOf = (page: Page) => page.locator("[data-issue-status]");
 
 export async function accept(issue: Tracked, example: Example): Promise<void> {
   const api = await dispatchApi();
   await api.createComment(issue.key, { body: example.acceptance }, agent(issue.key, "architect"));
-  await api.patchIssue(issue.key, { status: "retro" }, DAEMON);
-}
-
-export async function enterVerifying(issue: Tracked): Promise<void> {
-  const api = await dispatchApi();
-  await api.patchIssue(issue.key, { status: "testing" }, DAEMON);
 }
 
 export async function closeOnChecks(issue: Tracked): Promise<void> {
@@ -283,9 +282,7 @@ export async function finish(issue: Tracked, example: Example): Promise<void> {
   await answerDecision(issue, example);
   await approve(await requestSpecApproval(issue, example));
   await linkPullRequest(issue, example);
-  for (const status of PHASE_STATUSES) await setStatus(issue, status);
   await accept(issue, example);
-  await enterVerifying(issue);
   await closeOnChecks(issue);
 }
 
