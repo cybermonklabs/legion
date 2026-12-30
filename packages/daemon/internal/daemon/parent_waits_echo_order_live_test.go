@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -23,18 +24,22 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
 	moved := r.seq + 1
+	// The issue worker reads the child's Dispatch history from its recorded sequence through the event's,
+	// so the stand-in serves that history and shows the move's revision, as Dispatch does.
+	r.board.feed(r.child, r.seq)
 	r.board.place(r.child, "in_progress", r.key, false)
+	r.board.sequence(r.child, "U", moved)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "in_progress", Seq: moved})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Status != "done" || child.DispatchStatus != "done" || mirror.Status != "in_progress" || mirror.Seq != moved {
@@ -45,10 +50,9 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	}
 	r.noParentEffects(mark)
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	testwait.Eventually(t, "the move to reach the child's record", func() bool {
-		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == moved
-	})
+	// The issue worker writes nothing to a closed child's record for a move that changes no work, so the
+	// Dispatch consumer's acknowledgement shows that the daemon took the event.
+	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
 	child, _ = r.childAndMirror(r.child)
 	r.note("after the move's event: record phase %s, status %s, tree %s, in the workflow %t", child.Phase, child.Status, child.Tree, record.InWorkflow(*child))
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
@@ -85,17 +89,45 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	return r
 }
 
+func (r *parentWaitsCloseLive) eventHandled(subject string) {
+	r.t.Helper()
+	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	message, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+	if err != nil {
+		r.t.Fatalf("read the last envelope on %s: %v", subject, err)
+	}
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	var info *jetstream.ConsumerInfo
+	if !testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
+		consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			return false
+		}
+		if info, err = consumer.Info(r.t.Context()); err != nil {
+			return false
+		}
+		return info.AckFloor.Stream >= message.Sequence
+	}) {
+		r.t.Fatalf("the Dispatch consumer %s did not acknowledge stream message %d, the envelope on %s, within 20s: %+v",
+			name, message.Sequence, subject, info)
+	}
+	r.note("the daemon's Dispatch consumer acknowledged stream message %d, the envelope on %s", message.Sequence, subject)
+}
+
 //nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
+	r.imp.startTurn("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 {
-		t.Fatalf("the parent is not working in its slot: %+v", before)
+	if before.phase != phase.Implementing || before.slot < 0 || before.entry != parentWaitsEntry {
+		t.Fatalf("the parent is not working in its slot on its implementer's entry %d: %+v", parentWaitsEntry, before)
 	}
 	var mark int64
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {

@@ -114,7 +114,7 @@ func prepareHeldMergeCloseLive(t *testing.T, nativeFold bool) *heldMergeCloseLiv
 	project.ProductionCheck = ""
 	r.cfg.Projects[r.cfg.Project] = project
 	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead})
-	r.seedGatedRoot(heldMergeCloseHead)
+	r.seedGatedRoot(heldMergeCloseHead, 0)
 	r.seedVerifyingFold(r.folded)
 	r.seedVerifyingFold(r.missedFold)
 	r.serveFoldWorkflows()
