@@ -37,7 +37,7 @@ func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPoint
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
 
-const PlanHolderIssueLockWaitForTest = planHolderIssueLockWait
+
 
 type PlanTaskCancellationForTest = PlanTaskCancellation
 
