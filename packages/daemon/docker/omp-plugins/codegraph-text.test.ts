@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -52,6 +52,46 @@ const { format_output: format } = await import(join(pluginSrc, "output.ts"));
 const { render_result: render } = await import(join(pluginSrc, "render.ts"));
 const { UNSUPPORTED } = await import(join(pluginSrc, "unsupported.ts"));
 
+const __acct: Record<string, { n: number; wall: number; kids: number; self: number }> = {};
+const __kids = () => {
+  const f = readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ");
+  return (Number(f[13]) + Number(f[14])) / 100;
+};
+const __self = () => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1e6;
+};
+function __timeSync<T>(key: string, work: () => T): T {
+  const w = performance.now(), k = __kids(), c = __self();
+  try {
+    return work();
+  } finally {
+    const a = (__acct[key] ??= { n: 0, wall: 0, kids: 0, self: 0 });
+    a.n++;
+    a.wall += (performance.now() - w) / 1000;
+    a.kids += __kids() - k;
+    a.self += __self() - c;
+  }
+}
+async function __time<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const w = performance.now(), k = __kids(), c = __self();
+  try {
+    return await work();
+  } finally {
+    const a = (__acct[key] ??= { n: 0, wall: 0, kids: 0, self: 0 });
+    a.n++;
+    a.wall += (performance.now() - w) / 1000;
+    a.kids += __kids() - k;
+    a.self += __self() - c;
+  }
+}
+const __start = performance.now(), __kids0 = __kids(), __self0 = __self();
+afterAll(() => {
+  let s = `ACCT total wall=${((performance.now() - __start) / 1000).toFixed(3)} kids=${(__kids() - __kids0).toFixed(2)} self=${(__self() - __self0).toFixed(3)}\n`;
+  for (const [k, a] of Object.entries(__acct).sort((x, y) => y[1].wall - x[1].wall))
+    s += `ACCT ${k}\tn=${a.n}\twall=${a.wall.toFixed(3)}\tkids=${a.kids.toFixed(2)}\tself=${a.self.toFixed(3)}\n`;
+  process.stderr.write(s);
+});
 type Params = Record<string, unknown>;
 type Result = { content: { text: string }[]; details: Record<string, unknown> };
 type Prompt = string | string[];
@@ -1091,7 +1131,8 @@ const readerProbes: Probe[] = [
 ];
 
 function command(bin: string, args: string[], cwd: string, env: Env) {
-  const result = spawnSync(bin, args, { cwd, env, encoding: "utf8", timeout: 30_000 });
+  const key = bin === node ? "spawn node -e" : bin === cli ? `spawn cli ${args[0]}` : `spawn git ${args[0]}`;
+  const result = __timeSync(key, () => spawnSync(bin, args, { cwd, env, encoding: "utf8", timeout: 30_000 }));
   expect(
     result.status,
     `${bin} ${args.join(" ")} in ${cwd}: ${result.error ?? ""}\n${result.stdout}\n${result.stderr}`
@@ -1118,6 +1159,9 @@ const setMetadata = (key: string, value: string) =>
   `INSERT OR REPLACE INTO project_metadata(key, value, updated_at) VALUES ('${key}', '${value}', 0);`;
 
 function sql(project: string, statement: string, env: Env) {
+  return __timeSync("sql", () => sql0(project, statement, env));
+}
+function sql0(project: string, statement: string, env: Env) {
   command(
     node,
     [
@@ -1138,6 +1182,9 @@ function sql(project: string, statement: string, env: Env) {
 }
 
 async function holdWalReader(project: string, env: Env, work: () => Promise<void>) {
+  return __time("holdWalReader incl. inner", () => holdWalReader0(project, env, work));
+}
+async function holdWalReader0(project: string, env: Env, work: () => Promise<void>) {
   const child: ChildProcessWithoutNullStreams = spawn(
     node,
     [
@@ -1195,13 +1242,13 @@ for (const { label, warning, ...terminal } of terminalModes)
     };
     const copy = (name: string) => {
       const dir = join(root, name);
-      cpSync(base, dir, { recursive: true, preserveTimestamps: true });
+      __timeSync("copy base", () => cpSync(base, dir, { recursive: true, preserveTimestamps: true }));
       return dir;
     };
     const init = (dir: string) => command(cli, ["init", dir, "--yes"], dir, env);
     const git = (dir: string, ...args: string[]) => command("/usr/bin/git", args, dir, env);
 
-    beforeAll(() => {
+    beforeAll(() => __timeSync(`H ${label} beforeAll`, () => {
       root = join(scratch, label);
       mkdirSync(root);
       env = {
@@ -1225,14 +1272,14 @@ for (const { label, warning, ...terminal } of terminalModes)
       base = fresh("base");
       writeSources(base);
       init(base);
-    }, 35_000);
+    }), 35_000);
 
     async function live(dir: string, params: Params, extra: Env = {}) {
       const cwd = process.cwd();
       return withEnv({ ...env, ...extra }, async () => {
         process.chdir(dir);
         try {
-          return (await route({ project_path: dir, ...params })) as Result;
+          return (await __time(`probe ${params.action}`, () => route({ project_path: dir, ...params }))) as Result;
         } finally {
           process.chdir(cwd);
         }
