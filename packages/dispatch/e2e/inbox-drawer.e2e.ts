@@ -500,7 +500,7 @@ const HEAD_PARTS = [
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): an open question nobody has with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed and taken.
-  test(`at ${width} px the drawer's card of an open question the reader replied to offers Snooze and Assign to me in its one head, which stands still when the question's read lands, and no other thread's card does${width < 1024 ? " @phone" : ""}`, async ({
+  test(`at ${width} px the drawer's card of an open question the reader replied to offers Snooze in its one head and Assign to me in the head's More, which stands still when the question's read lands, and no other thread's card does${width < 1024 ? " @phone" : ""}`, async ({
     browser,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -559,12 +559,12 @@ for (const width of [1440, 1024, 390]) {
 
       const snooze = listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`));
       const name = `Assign ${issue.key} to me`;
-      const assign =
-        width < 768
-          ? thread.getByRole("menuitem", { exact: true, name })
-          : head.getByRole("button", { exact: true, name });
+      const assign = thread.getByRole("menuitem", { exact: true, name });
       await expect(snooze, "the question's Snooze").toBeVisible();
-      if (width >= 768) await expect(assign, "the question's Assign to me").toBeVisible();
+      await expect(
+        head.getByRole("button", { exact: true, name }),
+        "no Assign to me on the head's lines"
+      ).toHaveCount(0);
       await expect(thread.locator("[data-ask-more]"), "More keeps the focus").toBeFocused();
       const after = await boxes();
       expect(
@@ -592,7 +592,7 @@ for (const width of [1440, 1024, 390]) {
         head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}\\b`) }),
         "the thread's row stays, and its head brings the question back"
       ).toBeVisible();
-      if (width < 768) await thread.locator("[data-ask-more]").click();
+      await thread.locator("[data-ask-more]").click();
       await assign.click();
       await expect.poll(async () => (await getIssue(issue.key)).assignee).toBe("alice");
     } finally {
