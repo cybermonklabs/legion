@@ -423,6 +423,9 @@ func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
 			}
 			if !tc.away {
 				open(nil)
+				for _, page := range pages {
+					page.forget()
+				}
 			}
 			rig.write(t, "take bob off VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 				_, _, err := access.RemovePrincipal(t.Context(), tx, broker, "VAULT", access.PrincipalPerson, bob, by)
