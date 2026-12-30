@@ -459,8 +459,14 @@ type statementAnswer struct {
 	call           callAnswer
 }
 
+// beginCheck begins a check's transaction without the session's idle limit. Between two statements the check works in Go,
+// and the first parse of a process compiles the SQL parser, which takes longer than the limit on a busy runner.
+func beginCheck(ctx context.Context, conn *pgx.Conn) (pgx.Tx, error) {
+	return conn.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local idle_in_transaction_session_timeout = 0"})
+}
+
 func askDatabase(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (askedStatements, error) {
-	tx, err := conn.Begin(ctx)
+	tx, err := beginCheck(ctx, conn)
 	if err != nil {
 		return askedStatements{}, fmt.Errorf("begin the check's transaction: %w", err)
 	}
