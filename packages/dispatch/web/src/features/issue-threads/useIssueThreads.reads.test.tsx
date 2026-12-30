@@ -2081,6 +2081,79 @@ test("a refresh of the cached list that fails keeps every row, says so with Retr
   }
 });
 
+test("a refresh that fails while Show more waits keeps its line, Retry and no read mark after the older page loads, until a read of the first page answers", async () => {
+  const viewport = installIntersectionObserver();
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  const refreshed = Promise.withResolvers<CommentThreadPage>();
+  let first = () => refreshed.promise;
+  const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) =>
+    input?.before === undefined
+      ? first()
+      : { before: null, remaining: 0, threads: [commentThread("c-2", 2)] }
+  );
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    readSeeds(client);
+    drawThreads(client);
+    const newest = await rowDrawn("reply:c-4");
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    act(() => {
+      void client.invalidateQueries({ queryKey: key });
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    await act(async () => refreshed.reject(absent()));
+    await rowDrawn("reply:c-2");
+    const asked = reads.mock.calls.map(([, input]) => input?.before ?? "first");
+    expect(asked.at(-1), "the waiting press read the older page").toBe(CURSOR);
+    expect(asked.filter((before) => before === CURSOR)).toHaveLength(1);
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("success"));
+    const line = await screen.findByRole("alert");
+    expect(line.textContent, "the older page took the failure line away").toContain(
+      "Couldn't refresh this issue's threads."
+    );
+    const older = await rowDrawn("reply:c-3");
+    expect(watchers(viewport, newest), "the stale newest row is watched for the read mark").toBe(
+      watchers(viewport, older)
+    );
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, newest, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    first = async () => ({
+      before: CURSOR,
+      remaining: 1,
+      threads: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+    });
+    act(() => inside(line).getByRole("button", { name: "Retry" }).click());
+    const fresh = await rowDrawn("reply:c-5");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(watchers(viewport, fresh)).toBe(watchers(viewport, newest) + 1));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, fresh, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState.mock.calls).toEqual([[ISSUE.key, { last_read_seq: 7 }, keyedAttempt]]);
+  } finally {
+    reads.mockRestore();
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
 test("under Agents, a refresh of the handoffs that fails keeps every handoff row, says so with Retry, and Retry reads the handoffs again and clears the line", async () => {
   const handoffs = [
     handoff("handoff-5", "2026-11-26T12:05:00Z"),

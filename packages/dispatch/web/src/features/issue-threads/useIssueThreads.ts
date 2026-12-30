@@ -1,9 +1,12 @@
 import {
+  hashKey,
   infiniteQueryOptions,
+  type QueryKey,
   replaceEqualDeep,
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -204,15 +207,16 @@ export function useIssueThreads(
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const comments = useInfiniteQuery({ ...issueCommentThreadsQuery(key, mine), enabled: posts });
-  const messages = useInfiniteQuery({
-    ...issueMessageThreadsQuery(
-      key,
-      section === "agents" ? { person: "none" } : { author: mine, person: "in" }
-    ),
-    enabled: posts || section === "agents",
-  });
-  const asks = useInfiniteQuery({ ...issueAskThreadsQuery(key, mine), enabled: posts });
+  const commentRead = issueCommentThreadsQuery(key, mine);
+  const messageRead = issueMessageThreadsQuery(
+    key,
+    section === "agents" ? { person: "none" } : { author: mine, person: "in" }
+  );
+  const askRead = issueAskThreadsQuery(key, mine);
+  const comments = useInfiniteQuery({ ...commentRead, enabled: posts });
+  const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
+  const asks = useInfiniteQuery({ ...askRead, enabled: posts });
+  const lostFirstPages = useLostFirstPages();
   const handoffs = useQuery({ ...handoffsQuery(key), enabled: section === "agents" });
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
@@ -414,12 +418,24 @@ export function useIssueThreads(
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
+  const readKeys = new Map<PostRead, QueryKey>([
+    [comments, commentRead.queryKey],
+    [messages, messageRead.queryKey],
+    [asks, askRead.queryKey],
+  ]);
+  const firstPageLost = (read: PostRead) => {
+    const queryKey = readKeys.get(read);
+    return read.isRefetchError || (queryKey !== undefined && lostFirstPages.has(hashKey(queryKey)));
+  };
   const stale =
-    reads.some((read) => read.isRefetchError) ||
+    reads.some(firstPageLost) ||
     (section === "agents" && handoffs.isRefetchError) ||
     (section === "waiting" && (replies.isRefetchError || inbox.isRefetchError));
   const retrying =
-    reads.some((read) => (lostRead(read) || read.isRefetchError) && read.isFetching) ||
+    reads.some(
+      (read) =>
+        read.isFetching && (lostRead(read) || (firstPageLost(read) && !read.isFetchingNextPage))
+    ) ||
     ((handoffsLost || handoffs.isRefetchError) && handoffs.isFetching) ||
     (section === "waiting" &&
       ((replies.isError && replies.isFetching) || (inbox.isError && inbox.isFetching)));
@@ -473,14 +489,41 @@ export function useIssueThreads(
         if (inbox.isError) void inbox.refetch();
         for (const read of rootReads) if (read.isError) void read.refetch();
       }
-      for (const read of reads) if (read.isError) void read.refetch();
+      for (const read of reads) if (read.isError || firstPageLost(read)) void read.refetch();
       if (section === "agents" && handoffs.isError) void handoffs.refetch();
     },
     retrying,
     rows: paged.rows,
-    settled: !reads.some((read) => read.isError || read.isFetching),
+    settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),
     waiting: waiting?.length,
   };
+}
+
+const NO_HASHES: ReadonlySet<string> = new Set();
+
+function useLostFirstPages(): ReadonlySet<string> {
+  const client = useQueryClient();
+  const [lost, setLost] = useState(NO_HASHES);
+  useEffect(
+    () =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated") return;
+        const { action, query } = event;
+        if (!query.queryKey.includes(TAB_READ) || query.state.fetchMeta?.fetchMore !== undefined) {
+          return;
+        }
+        const hash = query.queryHash;
+        if (action.type === "error" && query.state.data !== undefined) {
+          setLost((was) => (was.has(hash) ? was : new Set([...was, hash])));
+        } else if (action.type === "success" && action.manual !== true) {
+          setLost((was) =>
+            was.has(hash) ? new Set([...was].filter((each) => each !== hash)) : was
+          );
+        }
+      }),
+    [client]
+  );
+  return lost;
 }
 
 const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
