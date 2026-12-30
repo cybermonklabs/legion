@@ -2,9 +2,15 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
+import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
+
+type SubagentDirectRender = RenderInboundResult & {
+  readonly subagentIdentity?: HandledIdentity;
+  readonly mayBeRepeat?: boolean;
+};
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
@@ -12,7 +18,7 @@ export interface SubagentTopicTarget {
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
     frame: SubagentTopicFrame,
-    direct?: RenderInboundResult,
+    direct?: SubagentDirectRender,
     writtenLate?: () => void
   ) => void | Promise<void>;
 }
@@ -272,7 +278,7 @@ function isDirectFrame(frame: unknown): frame is SubagentTopicFrame {
   );
 }
 
-function isDirectRender(render: unknown): render is RenderInboundResult {
+function isDirectRender(render: unknown): render is SubagentDirectRender {
   return (
     typeof render === "object" &&
     render !== null &&
@@ -281,6 +287,9 @@ function isDirectRender(render: unknown): render is RenderInboundResult {
     "content" in render &&
     typeof render.content === "string" &&
     !("delivery" in render && render.delivery !== undefined) &&
+    (!("subagentIdentity" in render) ||
+      HandledIdentitySchema.safeParse(render.subagentIdentity).success) &&
+    (!("mayBeRepeat" in render) || typeof render.mayBeRepeat === "boolean") &&
     "envelope" in render &&
     typeof render.envelope === "object" &&
     render.envelope !== null &&
