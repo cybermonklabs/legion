@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -25,6 +25,7 @@ import {
   useAddressFields,
   useAddressNavigate,
   useAddressParams,
+  useHistoryEntry,
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
@@ -218,6 +219,47 @@ function ArchitectureTreeView({
   const distrusted = distrustedSources(sources, now);
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
+
+  const { key: entryKey, navigationType } = useHistoryEntry();
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
+  const dependencyDestination = useRef<string | null>(null);
+  const dependencyOrigins = useRef(new Map<string, string>());
+  const dependencyLink = (id: string): ComponentLinkProps => {
+    const link = componentLink(id);
+    return {
+      ...link,
+      onClick: (event) => {
+        if (!event.defaultPrevented && isPlainClick(event.nativeEvent) && id !== selectedId) {
+          if (event.detail === 0) {
+            dependencyDestination.current = id;
+            dependencyOrigins.current.set(entryKey, id);
+          } else {
+            dependencyOrigins.current.delete(entryKey);
+          }
+        }
+        link.onClick(event);
+      },
+    };
+  };
+  useLayoutEffect(() => {
+    const destination = dependencyDestination.current;
+    dependencyDestination.current = null;
+    const heading = detailsHeading.current;
+    if (destination !== null && destination === selectedId) {
+      heading?.focus();
+      return;
+    }
+    if (navigationType !== "POP" || document.activeElement !== document.body) return;
+    const origin = dependencyOrigins.current.get(entryKey);
+    if (origin === undefined) return;
+    const links = heading
+      ?.closest("section")
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
+    const link = Array.from(links ?? []).find(
+      (anchor) => anchor.dataset.dependencyTarget === origin
+    );
+    (link ?? heading)?.focus();
+  }, [entryKey, navigationType, selectedId]);
 
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -477,6 +519,8 @@ function ArchitectureTreeView({
         <ComponentDetails
           component={selected}
           componentLink={componentLink}
+          dependencyLink={dependencyLink}
+          headingRef={detailsHeading}
           key={selected.id}
           project={project}
           tree={tree}

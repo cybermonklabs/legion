@@ -1,6 +1,14 @@
 import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEventHandler, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type {
@@ -52,11 +60,15 @@ export interface ComponentLinkProps {
 export function ComponentDetails({
   component,
   componentLink,
+  dependencyLink,
+  headingRef,
   project,
   tree,
 }: {
   component: ArchitectureComponentRead;
   componentLink: (id: string) => ComponentLinkProps;
+  dependencyLink: (id: string) => ComponentLinkProps;
+  headingRef: Ref<HTMLHeadingElement>;
   project: string;
   tree: ArchitectureTree;
 }): ReactNode {
@@ -107,7 +119,12 @@ export function ComponentDetails({
       ref={section}
     >
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2
+          className={`text-xl font-semibold ${textPrimaryOnSurface}`}
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+        >
           {component.title}
         </h2>
         <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
@@ -205,7 +222,7 @@ export function ComponentDetails({
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
             <DependencyDiagram
-              componentLink={componentLink}
+              componentLink={dependencyLink}
               dependencies={dependencies}
               title={component.title}
             />
@@ -229,14 +246,15 @@ function DependencyDiagram({
   dependencies: readonly DependencyTarget[];
   title: string;
 }): ReactNode {
+  const label = `${title} depends on`;
   return (
-    <figure aria-label={`${title} depends on`} className="max-w-lg">
+    <figure aria-label={label} className="max-w-lg">
       <div
         className={`w-fit max-w-full rounded-lg border px-3 py-2 font-medium [overflow-wrap:anywhere] ${borderStrong} ${surfaceMutedBg} ${textPrimaryOnSurface}`}
       >
         {title}
       </div>
-      <ul className="ml-3">
+      <ul aria-label={label} className="ml-3">
         {dependencies.map((dependency) => (
           <DependencyBranch
             componentLink={componentLink}
@@ -283,18 +301,17 @@ function DependencyBranch({
           </code>
         ) : (
           <Link
-            aria-describedby={kind === null ? undefined : kindId}
+            aria-describedby={kindId}
             className={`flex min-h-11 items-center rounded-lg px-3 py-2 font-medium ${linkText} ${linkHoverText}`}
+            data-dependency-target={id}
             {...componentLink(id)}
           >
             <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
           </Link>
         )}
-        {kind === null ? null : (
-          <span className="block px-3 pb-2 text-xs" id={kindId}>
-            {kind}
-          </span>
-        )}
+        <span className="block px-3 pb-2 text-xs" id={kindId}>
+          {kind ?? "Kind unspecified"}
+        </span>
       </div>
     </li>
   );

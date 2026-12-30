@@ -455,13 +455,15 @@ test("a component's details show each dependency with its kind, build or runtime
     expect(within(diagram).getByRole("link", { name: "Contracts" })).toHaveAccessibleDescription(
       "build"
     );
-    expect(within(diagram).getByRole("link", { name: "Docs" })).not.toHaveAccessibleDescription();
+    expect(within(diagram).getByRole("link", { name: "Docs" })).toHaveAccessibleDescription(
+      "Kind unspecified"
+    );
     expect(within(diagram).getByRole("link", { name: "Server" })).toHaveAccessibleDescription(
       "runtime"
     );
     expect(within(diagram).getByText("build", { exact: true })).toBeVisible();
     expect(within(diagram).getByText("runtime", { exact: true })).toBeVisible();
-    expectDependencyLinks(diagram);
+    expectDependencyLinks(within(diagram).getByRole("list", { name: "Web depends on" }));
   } finally {
     pane.restore();
   }
@@ -477,10 +479,12 @@ test("an answer with no dependencies, from a Dispatch before the kinds, still li
   try {
     const details = await screen.findByTestId("component-details");
     const diagram = within(details).getByRole("figure", { name: "Web depends on" });
-    expectDependencyLinks(diagram);
-    for (const link of within(diagram).getAllByRole("link")) {
-      expect(link).not.toHaveAccessibleDescription();
+    const dependencies = within(diagram).getByRole("list", { name: "Web depends on" });
+    expectDependencyLinks(dependencies);
+    for (const link of within(dependencies).getAllByRole("link")) {
+      expect(link).toHaveAccessibleDescription("Kind unspecified");
     }
+    expect(within(dependencies).getAllByText("Kind unspecified")).toHaveLength(3);
   } finally {
     pane.restore();
   }

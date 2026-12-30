@@ -222,6 +222,8 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     ).toBeVisible();
     const diagram = details.getByRole("figure", { exact: true, name: "Web depends on" });
     await expect(diagram).toBeVisible();
+    const dependencies = diagram.getByRole("list", { exact: true, name: "Web depends on" });
+    await expect(dependencies, "The dependency list has its accessible name").toBeVisible();
 
     await expectQueriesSettled(page, traffic, () => expect(diagram).toBeVisible());
     const openingReads = architectureReads();
@@ -234,12 +236,11 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     await expect(diagram.getByText("Web", { exact: true })).toBeVisible();
     const apiLink = diagram.getByRole("link", { exact: true, name: "API" });
     const runtimeLink = diagram.getByRole("link", { exact: true, name: longTitle });
-    const dashPatterns: (string | null)[] = [];
     for (const { id, kind, title } of [
       { id: "api", kind: "build", title: "API" },
       { id: "observability", kind: "runtime", title: longTitle },
     ]) {
-      const target = diagram.getByRole("listitem").filter({
+      const target = dependencies.getByRole("listitem").filter({
         has: page.getByRole("link", { exact: true, name: title }),
       });
       const link = target.getByRole("link", { exact: true, name: title });
@@ -254,24 +255,52 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
 
       const arrow = target.locator('svg[aria-hidden="true"]');
       await expect(arrow).toBeVisible();
-      const dashPattern = await arrow.evaluate((svg) => {
+      const drawing = await arrow.evaluate((svg) => {
         const minimumSpan = svg.getBoundingClientRect().width / 2;
-        const connector = Array.from(svg.querySelectorAll("path, line, polyline")).find((path) => {
-          const style = getComputedStyle(path);
+        const strokes = Array.from(
+          svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
+        ).filter((shape) => {
+          const style = getComputedStyle(shape);
           return (
             style.visibility === "visible" &&
             style.stroke !== "none" &&
             Number.parseFloat(style.strokeWidth) > 0 &&
-            Number.parseFloat(style.strokeOpacity) > 0 &&
-            path.getBoundingClientRect().width > minimumSpan
+            Number.parseFloat(style.strokeOpacity) > 0
           );
         });
-        return connector ? getComputedStyle(connector).strokeDasharray : null;
+        const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
+        const target = svg.closest("li")?.querySelector("a");
+        if (!shaft || !target) return null;
+        const end = shaft.getBoundingClientRect();
+        const distance = target.getBoundingClientRect().left - end.right;
+        const pointsTowardTarget =
+          distance >= 0 &&
+          distance < minimumSpan &&
+          strokes.some((shape) => {
+            const transform = shape.getScreenCTM();
+            if (!transform) return false;
+            const length = shape.getTotalLength();
+            const points = Array.from({ length: 25 }, (_, index) =>
+              shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
+            );
+            const center = end.top + end.height / 2;
+            const hasTip = points.some(
+              ({ x, y }) => Math.abs(x - end.right) < 1 && Math.abs(y - center) < 1
+            );
+            const upperWing = points.some(({ x, y }) => x < end.right - 1 && y < center - 1);
+            const lowerWing = points.some(({ x, y }) => x < end.right - 1 && y > center + 1);
+            return hasTip && upperWing && lowerWing;
+          });
+        return {
+          dashed: getComputedStyle(shaft).strokeDasharray !== "none",
+          pointsTowardTarget,
+        };
       });
-      expect(dashPattern, `${kind} arrow has a visible connector`).not.toBeNull();
-      dashPatterns.push(dashPattern);
+      expect(drawing, `${kind} arrow points at ${title} and shows its kind`).toEqual({
+        dashed: kind === "runtime",
+        pointsTowardTarget: true,
+      });
     }
-    expect(new Set(dashPatterns).size, "build and runtime connectors look different").toBe(2);
 
     await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-1280.png") });
 
@@ -307,15 +336,17 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     await page.emulateMedia({ forcedColors: "none" });
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`${architecture}?component=api`);
-    await expect(
-      details.getByRole("heading", { exact: true, level: 2, name: "API" })
-    ).toBeVisible();
+    const apiHeading = details.getByRole("heading", { exact: true, level: 2, name: "API" });
+    await expect(apiHeading).toBeFocused();
+    await expect(apiHeading).toBeInViewport();
     await expect(details.getByText("Nothing", { exact: true })).toBeVisible();
     await expect(details.getByRole("figure")).toHaveCount(0);
 
     await page.goBack();
     await expect(page).toHaveURL(`${architecture}?component=web`);
     await expect(diagram).toBeVisible();
+    await expect(apiLink).toBeFocused();
+    await expect(apiLink).toBeInViewport();
     await page.setViewportSize({ height: 844, width: 390 });
     await expect
       .poll(
