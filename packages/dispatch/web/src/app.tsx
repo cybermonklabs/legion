@@ -1,5 +1,10 @@
 import { Button } from "@legion/design/ui";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryFilters,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
@@ -1300,9 +1305,20 @@ export function AuthGate(): ReactNode {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
+  const previousLogin = useRef(login);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
+    if (
+      previousLogin.current !== undefined &&
+      login !== undefined &&
+      previousLogin.current !== login
+    ) {
+      const otherReads: QueryFilters = { predicate: (query) => query.queryKey[0] !== "whoami" };
+      void queryClient.cancelQueries(otherReads);
+      queryClient.removeQueries(otherReads);
+    }
+    previousLogin.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

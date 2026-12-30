@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
-import { act, render } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen } from "@testing-library/react";
+import { createElement, type ReactNode, Suspense } from "react";
 import {
   MemoryRouter,
   type NavigateFunction,
@@ -11,12 +12,14 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { whoAmIQuery } from "./api/queries";
 import { INBOX_PATH } from "./app-route-paths";
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { InboxPage } from "./features/inbox/inbox-surface";
+import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { preloadRoute, ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { preloadRoute, ROUTE_COMPONENTS, ROUTE_LOADERS, routeAt } from "./route-table";
 
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
@@ -139,4 +142,62 @@ test("the Inbox loads through the route preloader on both of its entry paths", a
   expect(page).toBeDefined();
   expect(preloadRoute(routeAt("/credentials"))).toBe(page);
   expect(await page).toBe(InboxPage);
+});
+
+test("/issues loads its page only for the signed-in reader with the preview enabled", async () => {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const alicePreview = userPreferenceStorageKey("alice", "issues.across");
+  const bobPreview = userPreferenceStorageKey("bob", "issues.across");
+  window.localStorage.setItem(bobPreview, "on");
+  const page = () => createElement("h1", null, "Issues across projects");
+  const load = spyOn(ROUTE_LOADERS, "issues").mockResolvedValue(page);
+  const route = routeAt("/issues");
+  const entry = ROUTES.find(({ id }) => id === "issues");
+  if (entry === undefined) throw new Error("/issues is missing from the route registry");
+  const tree = createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues"] },
+      createElement(
+        Suspense,
+        { fallback: null },
+        createElement(ROUTE_COMPONENTS.issues, { route: entry })
+      )
+    )
+  );
+  let view = render(tree);
+  try {
+    const boot = preloadRoute(route);
+    const whileOff = preloadRoute(route, "alice");
+    await act(async () => {
+      await boot;
+      await whileOff;
+    });
+    expect({ boot, whileOff, downloads: load.mock.calls.length }).toEqual({
+      boot: undefined,
+      whileOff: undefined,
+      downloads: 0,
+    });
+    expect(screen.getByRole("heading", { name: "Page not found" })).toBeTruthy();
+    view.unmount();
+
+    window.localStorage.setItem(alicePreview, "on");
+    view = render(tree);
+    expect(await screen.findByRole("heading", { name: "Issues across projects" })).toBeTruthy();
+    expect(await preloadRoute(route, "alice")).toBe(page);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    window.localStorage.removeItem(alicePreview);
+    window.localStorage.removeItem(bobPreview);
+    load.mockRestore();
+  }
 });

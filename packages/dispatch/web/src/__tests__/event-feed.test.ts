@@ -2147,15 +2147,30 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes only that project's access panel", () => {
+test("a project access change refreshes the cross-project list and the affected project's reads", () => {
   const queryClient = new QueryClient();
-  const changed = ["project-access", "PROJ"];
-  const unchanged = ["project-access", "OTHER"];
-  queryClient.setQueryData(changed, { owner: "previous@example.com" });
-  queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  const reads = {
+    access: ["project-access", "PROJ"],
+    across: ["issues-across", "open-rank"],
+    affected: ["issues", "project", "PROJ", "first-page"],
+    otherAccess: ["project-access", "OTHER"],
+    otherIssues: ["issues", "project", "OTHER", "first-page"],
+  };
+  for (const key of Object.values(reads)) queryClient.setQueryData(key, {});
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
-  expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
-  expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
+  expect(
+    Object.entries(reads)
+      .filter(([, key]) => queryClient.getQueryState(key)?.isInvalidated)
+      .map(([name]) => name)
+  ).toEqual(["access", "across", "affected"]);
+});
+
+test("closing an issue refreshes the cross-project list", () => {
+  const queryClient = new QueryClient();
+  const key = ["issues-across", "open-rank"];
+  queryClient.setQueryData(key, { pages: [{ items: [issue()] }], pageParams: [0] });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["issue.closed"], "alice"));
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {

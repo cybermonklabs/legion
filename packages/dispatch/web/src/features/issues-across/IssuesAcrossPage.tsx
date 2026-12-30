@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -29,14 +29,13 @@ import {
   ISSUE_ROW_ATTRIBUTE,
 } from "../project/issues-table-model";
 import { useKeymapScope } from "../shell/keymap";
-import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
 
 type IssuesAnswer = Json200<Op<"/api/v2/issues", "get">>;
 type IssuesPage = IssuesAnswer & { readonly total: number };
 
 const PAGE_SIZE = 100;
+const ISSUES_QUERY_KEY = ["issues-across", "open-rank"] as const;
 const NEAR_END_ROWS = 20;
 const COLUMNS = ["status", "key", "title", "project", "labels", "claim", "created"] as const;
 const COLUMN_LAYOUT = issueTableLayout(["project"], COLUMNS, {}, 0, ["key"]);
@@ -193,23 +192,34 @@ function IssuesAcrossTable({
   );
 }
 
-function IssuesAcross(): ReactNode {
+export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
+  const queryClient = useQueryClient();
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    queryKey: ["issues-across", "open-rank"],
-    queryFn: async ({ pageParam }) =>
+    queryKey: ISSUES_QUERY_KEY,
+    queryFn: async ({ pageParam, signal }) =>
       countedPage(
         await api.get(
           "/api/v2/issues",
           {},
-          { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
+          { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" },
+          { signal }
         )
       ),
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
+  useEffect(
+    () => () => {
+      queryClient.setQueryData<InfiniteData<IssuesPage, number>>(ISSUES_QUERY_KEY, (data) => {
+        if (data === undefined || data.pages.length <= 1) return undefined;
+        return { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) };
+      });
+    },
+    [queryClient]
+  );
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
   const rows = useMemo(() => {
@@ -247,9 +257,4 @@ function IssuesAcross(): ReactNode {
       )}
     </section>
   );
-}
-
-export function IssuesAcrossPage(): ReactNode {
-  const [shown] = useIssuesAcrossPreview();
-  return shown ? <IssuesAcross /> : <NotFoundPage />;
 }

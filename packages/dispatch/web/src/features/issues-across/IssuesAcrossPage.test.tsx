@@ -1,14 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { Suspense } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
 import { whoAmIQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
+import { ROUTES } from "../../route-data";
+import { ROUTE_COMPONENTS } from "../../route-table";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { IssuesAcrossPage } from "./IssuesAcrossPage";
 
 const PREVIEW_KEY = userPreferenceStorageKey("alice", "issues.across");
 
@@ -53,6 +56,21 @@ function issue(key: string): IssueSummary {
   };
 }
 
+function visitIssues(client: QueryClient) {
+  const route = ROUTES.find(({ id }) => id === "issues");
+  if (route === undefined) throw new Error("/issues is missing from the route registry");
+  const Page = ROUTE_COMPONENTS.issues;
+  return render(
+    <MemoryRouter initialEntries={["/issues"]}>
+      <QueryClientProvider client={client}>
+        <Suspense fallback={null}>
+          <Page route={route} />
+        </Suspense>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
 function renderPage(): string[] {
   const reads: string[] = [];
   answerRequests(
@@ -68,13 +86,7 @@ function renderPage(): string[] {
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  render(
-    <MemoryRouter initialEntries={["/issues"]}>
-      <QueryClientProvider client={client}>
-        <IssuesAcrossPage />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  visitIssues(client);
   return reads;
 }
 
@@ -91,4 +103,45 @@ test("with the preview on, /issues reads the first page of open issues in board 
   expect(screen.getByText("2 open issues in board order.")).toBeTruthy();
   expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
   expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
+});
+
+test("returning to /issues after reading three pages rereads only the first page", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const offsets: number[] = [];
+  answerRequests(
+    http.get("/api/v2/issues", ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      offsets.push(offset);
+      return Response.json({
+        items: Array.from({ length: 100 }, (_, index) => issue(`AA-${offset + index + 1}`)),
+        limit: 100,
+        offset,
+        total: 300,
+      });
+    })
+  );
+  const user = userEvent.setup();
+  const first = visitIssues(client);
+  for (const shown of [100, 200]) {
+    await screen.findByText(`Showing ${shown} of 300 open issues in board order.`);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+  }
+  await screen.findByText("300 open issues in board order.");
+  expect(offsets).toEqual([0, 100, 200]);
+  first.unmount();
+  offsets.length = 0;
+
+  const second = visitIssues(client);
+  try {
+    await waitFor(() => {
+      expect(offsets.length).toBeGreaterThan(0);
+      expect(client.isFetching({ queryKey: ["issues-across"] })).toBe(0);
+    });
+    expect(offsets).toEqual([0]);
+  } finally {
+    second.unmount();
+    client.clear();
+  }
 });

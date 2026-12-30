@@ -1,8 +1,12 @@
-import { type ComponentType, type FunctionComponent, lazy } from "react";
+import { type ComponentType, type FunctionComponent, lazy, type ReactNode } from "react";
 import { matchRoutes } from "react-router-dom";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
+import {
+  issuesAcrossPreviewFor,
+  useIssuesAcrossPreview,
+} from "./features/issues-across/IssuesAcrossPreference";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
@@ -94,9 +98,17 @@ export function routeAt(pathname: string): { id: string; markdown: boolean } | u
 }
 
 export function preloadRoute(
-  route: { id: string } | undefined
+  route: { id: string } | undefined,
+  login?: string
 ): Promise<RouteComponent> | undefined {
+  if (route?.id === "issues" && !issuesAcrossPreviewFor(login)) return undefined;
   return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
+}
+
+function IssuesAcrossRoute({ route }: { route: RouteEntry }): ReactNode {
+  const [shown] = useIssuesAcrossPreview();
+  const Page = LAZY_ROUTES.issues.component;
+  return shown ? <Page route={route} /> : <NotFoundPage />;
 }
 
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
@@ -107,4 +119,5 @@ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,
   ...LAZY_ROUTE_COMPONENTS,
+  issues: IssuesAcrossRoute,
 };

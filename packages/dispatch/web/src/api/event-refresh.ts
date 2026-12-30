@@ -783,7 +783,7 @@ function issueWriteTargets(
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
-  const targets: RefreshTarget[] = [];
+  const targets: RefreshTarget[] = [{ queryKey: ["issues-across"] }];
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -851,7 +851,6 @@ function issueWriteTargets(
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
-          // A status or rank change matters only when two options tie in the picker.
           return data.some((label: unknown, index) => {
             if (typeof label !== "string" || names?.includes(label) === false) return false;
             const spelling = label.trim();
@@ -1314,7 +1313,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
       ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: ["issues-across"] },
+          { queryKey: ["issues", "project", project] },
+        ];
   }
   if (event.type === "access_group.changed") {
     return [];
