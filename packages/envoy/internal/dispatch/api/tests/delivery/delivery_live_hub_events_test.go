@@ -240,7 +240,7 @@ func TestAHubBehindTheLogGoesOnFromItsPosition(t *testing.T) {
 	start := rig.Mark()
 	point := pause.At(testserver.NoteIs("event"))
 	testcleanup.Add(t, point.proceed)
-	unread := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{})
+	unread := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
 	first := testserver.AppendHubEvent(t, rig, unread)
 	point.Wait(t, "event")
 	patchHubIssue(t, rig.Handler, key, map[string]any{"title": "Ship the widgets"})
@@ -285,7 +285,7 @@ func TestAHubReadsOnPastTheLargestFourByteEventID(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `select setval('events_id_seq', $1)`, int64(math.MaxInt32)); err != nil {
 		t.Fatalf("move the event ids on: %v", err)
 	}
-	event := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{})
+	event := core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{})
 	for _, which := range []string{"first", "second"} {
 		appended := testserver.AppendHubEvent(t, rig, event)
 		if appended.ID <= math.MaxInt32 {
