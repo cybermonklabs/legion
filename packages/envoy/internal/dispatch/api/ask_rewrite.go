@@ -99,7 +99,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.AskID, "error", err)
 		return
 	}
-	subject.Reader = run.By.ID
+	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")

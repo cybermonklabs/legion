@@ -11,6 +11,8 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -245,12 +247,13 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			outlived, endOutliving := runlimit.Outliving(ctx)
+			outlived, endOutliving := runlimit.Outliving(source)
 			defer endOutliving()
 			shared, cancel := c.bound(outlived, calls)
 			defer cancel()
@@ -882,6 +885,18 @@ type installationPermissions struct {
 	named map[string]string
 }
 
+type installationPermissionAccess struct {
+	value string
+	text  bool
+}
+
+func (a *installationPermissionAccess) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var access any
+	err := jsonv2.UnmarshalDecode(dec, &access)
+	a.value, a.text = access.(string)
+	return err
+}
+
 // UnmarshalJSON decodes GitHub's permissions object into both its forms. The whole form is read
 // as values of any kind and keeps the strings: GitHub documents a string for every permission
 // today, and a value of another kind, a permission GitHub adds later, must fail no decode of an
@@ -891,14 +906,14 @@ func (p *installationPermissions) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p.read); err != nil {
 		return err
 	}
-	var named map[string]any
+	var named map[string]installationPermissionAccess
 	if err := json.Unmarshal(data, &named); err != nil {
 		return err
 	}
 	p.named = make(map[string]string, len(named))
 	for permission, access := range named {
-		if access, ok := access.(string); ok {
-			p.named[permission] = access
+		if access.text {
+			p.named[permission] = access.value
 		}
 	}
 	return nil
@@ -1223,7 +1238,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // answer's body as the first result beside the error, and reads the data there if at all.
 // Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
 // refusals if quota observation is enabled, without recording a shared hold.
-func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+func (c *Client) GraphQL(ctx context.Context, token string, query string, variables any) ([]byte, int, http.Header, error) {
 	body, status, header, _, err := c.GraphQLTimed(ctx, token, query, variables, GraphQLTargeted)
 	return body, status, header, err
 }
@@ -1246,16 +1261,21 @@ type GraphQLTimes struct {
 }
 
 // GraphQLTimed sends a query in lane and reports the request and slot times, including on errors.
-func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables map[string]any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
+func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit, lane)
 }
 
-func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
+type graphQLRequest struct {
+	Query     string `json:"query"`
+	Variables any    `json:"variables"`
+}
+
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
 	var times GraphQLTimes
 	if c == nil {
 		return nil, 0, nil, times, ErrNoAppKey
 	}
-	payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	payload, err := json.Marshal(graphQLRequest{Query: query, Variables: variables})
 	if err != nil {
 		return nil, 0, nil, times, fmt.Errorf("encode GraphQL request: %w", err)
 	}

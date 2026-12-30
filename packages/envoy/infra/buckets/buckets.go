@@ -403,8 +403,11 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		announce(bucket)
+		var sent bool
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			kv, err := bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			sent = sent || errors.Is(err, bus.ErrStreamCreateSent)
+			return kv, err
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
@@ -418,8 +421,8 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		if errors.Is(err, bus.ErrNoServerVersion) {
-			if errors.Is(err, bus.ErrStreamCreateSent) {
-				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
+			if sent {
+				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent")
 			}
 			return noServerVersion(stderr, "KV_"+bucket+" is not created")
 		}
@@ -428,7 +431,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return 1
 		}
 		maker, made := "was made by another client after the read", ", made by another client after the read"
-		if errors.Is(err, bus.ErrStreamCreateSent) {
+		if sent {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
 		var missing bool

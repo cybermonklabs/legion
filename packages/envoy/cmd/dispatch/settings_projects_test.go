@@ -38,6 +38,7 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ADMINS": func(t *testing.T) {
+		t.Parallel()
 		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
 			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
 		})))
@@ -91,6 +92,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {
+		t.Parallel()
 		const subject = "system:serviceaccount:stores:archive"
 		first, second := oidctest.New(t), oidctest.New(t)
 		settings := map[string]string{
@@ -170,6 +172,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {
 			t.Errorf("SpecRoots = %q", boot.SpecRoots)
 		}
