@@ -249,3 +249,37 @@ for (const stop of ["before", "after"] as const)
     expect(host.told().on).toEqual([]);
     expect(host.options.changes).toEqual([]);
   });
+
+for (const hasBase of [true, false])
+  test(`FO5: a quiet session reads once at once after its recovery, and that page ends the mark: ${hasBase ? "with" : "without"} a remembered list`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host.start().answer("list", stored(10n)).answer("mail", page([copy(1)]));
+    host.saveAll(rig);
+    host.handle(rig, "m1");
+    ack(rig);
+    const log = hasBase ? {} : { log_id: "l2" };
+    beat(rig, { list_seq: hasBase ? 9n : 1n, ...log });
+    rig.answer("list", { status: "no_list" });
+    host.saveAll(rig);
+    if (rig.state.whole !== undefined) host.whole(rig, [T]);
+    const reads = rig.calls("mail").length;
+    rig.answer("list", stored(11n, hasBase ? "l1" : "l2"));
+    host.saveAll(rig);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect([marks(host), ends(host)]).toEqual([1, 0]);
+    for (const [after, count] of [
+      [5_000, 2],
+      [15_000, 3],
+      [35_000, 4],
+    ] as const) {
+      rig.advance(after - 1);
+      expect(rig.calls("mail")).toHaveLength(reads + count - 1);
+      rig.advance(after);
+      expect(rig.calls("mail")).toHaveLength(reads + count);
+    }
+    rig.answer("mail", page([], 1n));
+    host.saveAll(rig);
+    expect([marks(host), ends(host), host.options.listWasAsked]).toEqual([1, 1, false]);
+    rig.advance(rig.now + 60_000);
+    expect(rig.calls("mail")).toHaveLength(reads + 4);
+  });

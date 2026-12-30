@@ -7,7 +7,15 @@ import type {
 import { isRecoveryOpen, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
-import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
+import {
+  acknowledge,
+  complete,
+  confirmIn,
+  isComplete,
+  outdateReads,
+  type ReadCall,
+  takePage,
+} from "./mailbox";
 import type { Entry } from "./row";
 import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
@@ -102,9 +110,12 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       turn.now,
       turn.random
     );
-    const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+    if (follows === turn.state.follows) {
+      defer(turn, attempt, paceOf(turn, attempt));
+      return;
+    }
     update(turn, { follows });
-    settle(turn, "list", isNew ? Infinity : attempt.call);
+    settle(turn, "list", Infinity);
     return;
   }
   if (refusal.code === "no_list" && attempt.kind === "mail") {
@@ -207,6 +218,11 @@ function pageAnswered(
 ): void {
   const { call } = attempt;
   const old = turn.state.mailbox.store;
+  const wereComplete = new Set(
+    page.copies
+      .map(({ message_id }) => message_id)
+      .filter((id) => isComplete(turn.state.mailbox, id))
+  );
   const isMoved = old !== undefined && old !== page.mailbox_id;
   const keep = new Set([
     ...turn.state.row.entries
@@ -264,7 +280,8 @@ function pageAnswered(
     }))
   );
   ingest(turn, next.copies, page.mailbox_id);
-  for (const mail of page.copies) reapply(turn, mail, page.mailbox_id);
+  for (const mail of page.copies)
+    if (!wereComplete.has(mail.message_id)) reapply(turn, mail, page.mailbox_id);
   update(turn, {
     counters: { ...turn.state.counters, page: turn.state.counters.page + next.copies.length },
   });
