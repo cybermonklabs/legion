@@ -4,17 +4,20 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"os"
-	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,35 +29,158 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func brokerCreateProofFixtures(routes []apiRoute) []createProofFixture {
+func brokerCreateProofFixtures() []createProofFixture {
+	const relayed = "Dispatch relays the call to the broker and appends no event; the broker keeps its own history"
 	var fixtures []createProofFixture
-	for _, route := range routes {
-		if !keyedMethod(route) {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		var v2 bool
-		switch name {
-		case "POST /api/v1/credential-requests/{id}/approve":
-		case "PUT /api/v2/credential-requests/{id}/state":
-			v2 = true
-		default:
-			continue
-		}
+	for _, route := range []string{"POST /api/v1/credential-requests/{id}/approve", "PUT /api/v2/credential-requests/{id}/state"} {
 		fixtures = append(fixtures, createProofFixture{
-			Route: name, Variant: "real-broker-launcher-credential", Arm: "approved", Status: http.StatusOK,
-			SetupExternal: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest, func(*testing.T) []createProofRow) {
-				return brokerCreateProofSetup(t, v2)
-			},
-			Stores:       map[string]int{"broker.launcher_credentials": 1},
-			Change:       brokerCreateProofChangedCode,
-			EventAbsence: "approveCredentialRecord and putCredentialRequestStateV2 relay the broker without appending a Dispatch event; the broker commits launcher_credentials and credential_request_events together in machine.Service.ApplyDecision",
+			Route: route, Variant: "real-broker-launcher-credential", Arm: "approved", Status: http.StatusOK,
+			Stores: map[string]int{"broker.launcher_credentials": 1}, EventAbsence: relayed,
+			Change: brokerCreateProofChangedCode,
+			SetupBroker: brokerCreateProofCall(route, "approved", func(t *testing.T, rig *contractRig) (string, map[string]any) {
+				code, id := rig.pendingMachineLogin(t)
+				return id, map[string]any{"code": code}
+			}),
 		})
+	}
+	for _, route := range []string{"POST /api/v1/credential-requests/{id}/dismiss", "PUT /api/v2/credential-requests/{id}/state"} {
+		fixtures = append(fixtures, createProofFixture{
+			Route: route, Variant: "real-broker-expired-login-dismissed", Arm: "dismissed", Status: http.StatusOK,
+			Stores: map[string]int{"broker.credential_request_dismissals": 1}, EventAbsence: relayed,
+			SetupBroker: brokerCreateProofCall(route, "dismissed", func(t *testing.T, rig *contractRig) (string, map[string]any) {
+				id, _ := rig.expiredMachineLogin(t, "keyed-create-expired-host", "BCDF-GHJK")
+				return id, nil
+			}),
+		})
+	}
+	for _, route := range []string{"POST /api/v1/credential-grants/{id}/revoke", "DELETE /api/v2/credential-grants/{id}"} {
+		for _, grant := range []struct {
+			variant, reason string
+			names           []string
+			automatic       int
+		}{
+			{variant: "automatic-grant", names: []string{"AUTO_TOKEN"}, automatic: 1},
+			{variant: "approved-grant-with-an-automatic-name", names: []string{"DEEL_API_KEY", "AUTO_TOKEN"}, automatic: 1},
+			{variant: "approved-grant-without-an-automatic-name", names: []string{"DEEL_API_KEY"},
+				reason: "a revoke withholds the names that the broker admitted by itself (revoke_approver.go: withhold), and a person decided every name of this request"},
+		} {
+			fixtures = append(fixtures, createProofFixture{
+				Route: route, Variant: "real-broker-" + grant.variant, Status: http.StatusOK, NoCreation: grant.reason,
+				Stores: map[string]int{"broker.withheld_secrets": grant.automatic}, EventAbsence: relayed,
+				SetupBroker: brokerCreateProofCall(route, "", func(t *testing.T, rig *contractRig) (string, map[string]any) {
+					session := rig.newSession(t, contractApprover)
+					requested := rig.request(t, session, "a grant that its operator ends", grant.names...)
+					if requested.RecordID != nil {
+						rig.approveOnBrokerPage(t, contractApprover, *requested.RecordID)
+					}
+					var automatic int
+					if err := rig.brokerStore.Pool.QueryRow(t.Context(), `select count(*) from request_secrets where request_id::text = $1 and decision = $2`,
+						requested.RequestID, policy.Automatic).Scan(&automatic); err != nil || automatic != grant.automatic {
+						t.Fatalf("the request holds %d names that the broker admitted by itself (%v), want %d", automatic, err, grant.automatic)
+					}
+					return rig.grantOf(t, session, requested.RequestID), nil
+				}),
+			})
+		}
 	}
 	return fixtures
 }
 
-func brokerCreateProofSetup(t *testing.T, v2 bool) (*routeTour, tourRequest, func(*testing.T) []createProofRow) {
+func brokerExcludedCalls() []createProofFixture {
+	denied := func(t *testing.T, rig *contractRig) (string, map[string]any) {
+		code, id := rig.pendingMachineLogin(t)
+		return id, map[string]any{"code": code}
+	}
+	lookedUp := func(t *testing.T, rig *contractRig) (string, map[string]any) {
+		return "", map[string]any{"code": rig.unreadMachineLogin(t)}
+	}
+	loggedIn := func(t *testing.T, rig *contractRig) (string, map[string]any) {
+		id, _ := rig.approveMachineLogin(t, contractApprover, "keyed-create-revoked-host")
+		return id, nil
+	}
+	signedIn := func(t *testing.T, rig *contractRig) (string, map[string]any) {
+		thumbprint, err := proof.Thumbprint(&contractSigningKey(t).PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var id string
+		if err := rig.brokerStore.Pool.QueryRow(t.Context(), `insert into person_signins (person, thumbprint, machine_account)
+			values ($1, $2, 'keyed-create-box') returning id::text`, contractApprover, thumbprint).Scan(&id); err != nil {
+			t.Fatalf("store a sign-in: %v", err)
+		}
+		return id, nil
+	}
+	var calls []createProofFixture
+	for _, call := range []struct {
+		route, arm string
+		decisions  int
+		status     int
+		setup      func(*testing.T, *contractRig) (string, map[string]any)
+	}{
+		{"POST /api/v1/credential-requests/{id}/deny", "denied", 1, http.StatusOK, denied},
+		{"PUT /api/v2/credential-requests/{id}/state", "denied", 1, http.StatusOK, denied},
+		{"POST /api/v1/credential-requests/machine-lookup", "", 0, http.StatusOK, lookedUp},
+		{"POST /api/v2/machine-login-lookups", "", 0, http.StatusOK, lookedUp},
+		{"POST /api/v1/machine-logins/{id}/revoke", "", 0, http.StatusOK, loggedIn},
+		{"DELETE /api/v2/machine-logins/{id}", "", 0, http.StatusNoContent, loggedIn},
+		{"POST /api/v1/signins/{id}/revoke", "", 0, http.StatusOK, signedIn},
+		{"DELETE /api/v2/me/signins/{id}", "", 0, http.StatusOK, signedIn},
+	} {
+		calls = append(calls, createProofFixture{
+			Route: call.route, Variant: "real-broker", Arm: call.arm, Status: call.status,
+			SetupBroker: brokerCreateProofCall(call.route, call.arm, call.setup),
+			Stores:      map[string]int{"broker.person_signins": 0, "broker.credential_request_events": call.decisions},
+		})
+	}
+	return calls
+}
+
+func brokerCreateProofCall(route, state string, setup func(*testing.T, *contractRig) (string, map[string]any)) func(*testing.T) (*routeTour, tourRequest, *pgxpool.Pool) {
+	return func(t *testing.T) (*routeTour, tourRequest, *pgxpool.Pool) {
+		t.Helper()
+		rig, tour := brokerCreateProofRig(t)
+		id, body := setup(t, rig)
+		request := tourRequest{Path: map[string]string{"id": id}, As: tourPerson(contractApprover)}
+		if strings.HasSuffix(route, "/state") {
+			body = maps.Clone(body)
+			if body == nil {
+				body = map[string]any{}
+			}
+			body["state"] = state
+		}
+		if body != nil {
+			request.Body = body
+		}
+		return tour, request, rig.brokerStore.Pool
+	}
+}
+
+func (rig *contractRig) unreadMachineLogin(t *testing.T) string {
+	t.Helper()
+	key := contractSigningKey(t)
+	compact, err := record.Sign(key, rig.BrokerURL,
+		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "keyed-create-proof-host"}},
+		"", contractApprover, nil, time.Now())
+	if err != nil {
+		t.Fatalf("sign the machine-login request: %v", err)
+	}
+	status, body := rig.deviceAuthorize(t, key, compact)
+	var created struct {
+		Code string `json:"user_code"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || status != http.StatusOK || created.Code == "" {
+		t.Fatalf("open a machine login: %d %s (%v), want a user code", status, body, err)
+	}
+	return created.Code
+}
+
+func (rig *contractRig) pendingMachineLogin(t *testing.T) (code, id string) {
+	t.Helper()
+	code = rig.unreadMachineLogin(t)
+	return code, rig.lookupMachineLogin(t, code, contractApprover).RecordID
+}
+
+func brokerCreateProofRig(t *testing.T) (*contractRig, *routeTour) {
 	t.Helper()
 	for _, name := range []string{brokerstoretest.DatabaseURLEnv, storetest.DatabaseURLEnv} {
 		if os.Getenv(name) == "" {
@@ -62,14 +188,6 @@ func brokerCreateProofSetup(t *testing.T, v2 bool) (*routeTour, tourRequest, fun
 		}
 	}
 	rig := newContractRig(t)
-	machineKey := contractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "keyed-create-proof-host"}},
-		"", contractApprover, nil, time.Now())
-	if err != nil {
-		t.Fatalf("sign the machine-login request: %v", err)
-	}
-	code, recordID := rig.startMachineLogin(t, machineKey, compact, contractApprover)
 
 	database := storetest.Open(t)
 	broker, documentClock := events.NewBroker(), clocktest.Held()
@@ -98,81 +216,7 @@ func brokerCreateProofSetup(t *testing.T, v2 bool) (*routeTour, tourRequest, fun
 	registerQuietServerUntil(cleanupsOf(t), database, served, documents, documentClock, mux, false)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	tour := &routeTour{handler: mux, database: database, served: served}
-	body := map[string]any{"code": code}
-	if v2 {
-		body["state"] = "approved"
-	}
-	request := tourRequest{
-		Path: map[string]string{"id": recordID}, Body: body, As: tourPerson(contractApprover),
-	}
-
-	var approved *createProofRow
-	var approvedCounts [4]int64
-	observe := func(t *testing.T) []createProofRow {
-		t.Helper()
-		var kind, approver string
-		var counts [4]int64
-		if err := rig.brokerStore.Pool.QueryRow(t.Context(), `
-			select kind, approver,
-			 (select count(*) from credential_requests),
-			 (select count(*) from launcher_credentials),
-			 (select count(*) from credential_request_events),
-			 (select count(*) from audit)
-			from credential_requests where id = $1`, recordID).
-			Scan(&kind, &approver, &counts[0], &counts[1], &counts[2], &counts[3]); err != nil {
-			t.Fatalf("read broker request linkage: %v", err)
-		}
-		if kind != "launcher_credential" || approver != contractApprover || counts[0] != 1 {
-			t.Fatalf("broker request %s: launcher-kind=%v expected-approver=%v request-count=%d", recordID, kind == "launcher_credential", approver == contractApprover, counts[0])
-		}
-		if counts[1] == 0 {
-			if counts[2] != 0 || approved != nil {
-				t.Fatalf("broker request %s has no credential: terminal-events=%d previously-approved=%v", recordID, counts[2], approved != nil)
-			}
-			return nil
-		}
-		if counts[1] != 1 || counts[2] != 1 {
-			t.Fatalf("broker request %s: credential-count=%d terminal-event-count=%d, want one each", recordID, counts[1], counts[2])
-		}
-		var credentialID, linkedRecord, event, eventCredential string
-		var credentialOperator, live, eventApprover, eventActor bool
-		var eventID int64
-		var expires time.Time
-		if err := rig.brokerStore.Pool.QueryRow(t.Context(), `
-			select c.id::text, c.record_id, coalesce(c.operator = $2, false),
-			 c.revoked_at is null, c.expires_at,
-			 e.id, e.event, e.credential_id, coalesce(e.login = $2, false), e.actor = $3
-			from launcher_credentials c
-			join credential_requests r on r.id = c.record_id
-			join credential_request_events e on e.record_id = r.id
-			where r.id = $1`, recordID, contractApprover, record.HumanActor(contractApprover)).
-			Scan(&credentialID, &linkedRecord, &credentialOperator, &live, &expires,
-				&eventID, &event, &eventCredential, &eventApprover, &eventActor); err != nil {
-			t.Fatalf("read broker credential and terminal approval linkage: %v", err)
-		}
-		if credentialID == "" || linkedRecord != recordID || eventCredential != credentialID ||
-			event != "approved" || !credentialOperator || !live || !eventApprover || !eventActor || eventID <= 0 {
-			t.Fatalf("broker approval linkage for request %s: credential=%s linked-record=%s event=%s event-credential=%s event-id=%d operator-matches=%v live=%v approver-matches=%v actor-matches=%v",
-				recordID, credentialID, linkedRecord, event, eventCredential, eventID, credentialOperator, live, eventApprover, eventActor)
-		}
-		row := createProofRow{
-			Table: "broker.launcher_credentials", Identity: credentialID,
-			Key: map[string]any{"id": credentialID},
-			Body: map[string]any{
-				"credential_id": credentialID, "record_id": linkedRecord, "state": event,
-				"approval_event_id": strconv.FormatInt(eventID, 10), "expires_at": expires.UTC().Format(time.RFC3339Nano),
-			},
-		}
-		if approved == nil {
-			approved, approvedCounts = &row, counts
-			t.Logf("keyed-broker-create-evidence record_id=%s credential_id=%s terminal_event_id=%d terminal_state=approved credential_count=%d terminal_event_count=%d",
-				recordID, credentialID, eventID, counts[1], counts[2])
-		} else if !reflect.DeepEqual(*approved, row) || approvedCounts != counts {
-			t.Fatalf("broker approval changed after its first ACK: request=%s credential=%s counts-before=%v counts-after=%v", recordID, credentialID, approvedCounts, counts)
-		}
-		return []createProofRow{row}
-	}
-	return tour, request, observe
+	return rig, tour
 }
 
 func brokerCreateProofChangedCode(t *testing.T, request tourRequest) tourRequest {

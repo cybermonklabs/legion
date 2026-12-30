@@ -381,7 +381,7 @@ func createProofCaptureDocument(t *testing.T, tour *routeTour, id, exceptAsk, ex
 	}
 	var effects int
 	if err := tour.database.Pool.QueryRow(t.Context(), `
-		select (select count(*) from artifact_reviews where artifact_id::text = $1)
+		select (select count(*) from artifact_reviews where artifact_id::text = $1 and state <> 'approved')
 		 + (select count(*) from asks where id::text <> $2 and
 		     ((approval is not null and approval::text like '%' || $1 || '%')
 		       or anchor->>'artifact_id' = $1))
@@ -666,6 +666,9 @@ func createProofAskEvents(fixture createProofFixture) func(*testing.T, *routeTou
 			owner, scope = target.Owner, id
 		} else if err := tour.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, request.Path["key"]).Scan(&scope); err != nil {
 			t.Fatal(err)
+		}
+		if anchor, anchored := body["anchor"].(map[string]any); anchored && anchor["artifact"] != "spec" {
+			scope = createProofText(anchor["artifact"])
 		}
 		return func(t *testing.T, first *httptest.ResponseRecorder, _ []createProofRow) []createProofExpectedEvent {
 			t.Helper()
@@ -1434,7 +1437,7 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *route
 						t.Errorf("sync ACK differs from captured repository and fixed commit: %+v", synced)
 					}
 					result = append(result, createProofEventFields("architecture.synced", "project:"+key, map[string]any{
-						"repo": source.Repo, "branch": source.Branch, "commit": shaOne, "components": 1,
+						"repo": source.Repo, "branch": source.Branch, "commit": shaOne, "components": 2,
 					}))
 				}
 				return result

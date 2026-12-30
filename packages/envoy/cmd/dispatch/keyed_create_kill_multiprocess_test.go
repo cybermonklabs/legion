@@ -63,19 +63,13 @@ func TestACommittedCreateSurvivesAProcessKillBeforeItsAnswer(t *testing.T) {
 	repeat := func() httpAnswer {
 		return replacement.send(t, http.MethodPost, run.path, createKillBody, asKeyed(dispatchTestLogin, killedKey))
 	}
-	refusals := []httpAnswer{live}
-	if left := run.leaseLeft(t, killedKey); left > leaseMargin {
-		refusals = append(refusals, repeat())
-		requireCreateInFlight(t, "after restart inside the dead holder's lease", refusals[1])
-		run.requireUnansweredKey(t, killedKey, committed.ID)
-		setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease-leaseMargin)
-		requireCreateInFlight(t, "before the dead holder's lease ends", repeat())
-	} else {
-		t.Logf("the restart left %v of the dead holder's lease, so no repeat was sent inside it", left)
-	}
-	if run.leaseLeft(t, killedKey) >= 0 {
-		setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease+time.Second)
-	}
+	setKeyLeaseAge(t, run.pair.database, killedKey, 0)
+	refusals := []httpAnswer{live, repeat()}
+	requireCreateInFlight(t, "after restart inside the dead holder's lease", refusals[1])
+	run.requireUnansweredKey(t, killedKey, committed.ID)
+	setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease-leaseMargin)
+	requireCreateInFlight(t, "before the dead holder's lease ends", repeat())
+	setKeyLeaseAge(t, run.pair.database, killedKey, contracts.IdempotencyLease+time.Second)
 	recovered := repeat()
 	recoveryACK := recordCreateACK(t, "post-lease recovery, not the killed request", createKillBody, recovered)
 	if recoveryACK.ID != committed.ID || recovered.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
@@ -311,17 +305,6 @@ func requireCreateInFlight(t *testing.T, when string, answer httpAnswer) {
 			when, answer, answer.header.Get("Retry-After"), answer.header.Get(contracts.IdempotencyReplayedHeader))
 	}
 	t.Logf("refusal_not_ACK when=%q answer=%v", when, answer)
-}
-
-func (run *createKillRun) leaseLeft(t *testing.T, key string) time.Duration {
-	t.Helper()
-	var seconds float64
-	if err := run.observer.QueryRow(t.Context(), `
-		select extract(epoch from leased_at - now()) from request_keys where login = $1 and idempotency_key = $2`,
-		dispatchTestLogin, key).Scan(&seconds); err != nil {
-		t.Fatalf("read the lease of key %s: %v", key, err)
-	}
-	return contracts.IdempotencyLease + time.Duration(seconds*float64(time.Second))
 }
 
 func (run *createKillRun) requireUnansweredKey(t *testing.T, key, commentID string) {

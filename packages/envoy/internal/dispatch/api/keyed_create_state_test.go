@@ -5,7 +5,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -434,7 +433,6 @@ func TestKeyedOutageChangedBodiesRemainValid(t *testing.T) {
 
 func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 	t.Helper()
-	tables := slices.Sorted(maps.Keys(fixture.Stores))
 	tour, request := fixture.Setup(t, newRouteTour(t))
 	route := createProofRoute(t, tour, fixture.Route)
 	first := tour.send(t, route, request, uuid.NewString())
@@ -442,9 +440,9 @@ func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 		t.Fatalf("first outage body: %d %s", first.Code, first.Body.String())
 	}
 	createProofQuiet(t, tour)
-	before, event := createProofRows(t, tour.database, tables), lastEventID(t, tour.database)
+	sources := createProofSources(t, tour, nil, nil)
+	before, event := createProofRows(t, sources), lastEventID(t, tour.database)
 	changed := fixture.Change(t, request)
-	fixture.Stores = map[string]int{"issues": 0, "comments": 1, "core_outage_items": 0, "core_outage_effects": 1}
 	buildEvents := fixture.ExpectEvents(t, tour, changed)
 	consumed, finishConsumer := createProofConsumer(t, tour)
 	answer := tour.send(t, route, changed, uuid.NewString())
@@ -452,8 +450,10 @@ func createProofFreshOutageChange(t *testing.T, fixture createProofFixture) {
 		t.Fatalf("changed outage body under a fresh key is not independently accepted: %d %s", answer.Code, answer.Body.String())
 	}
 	createProofQuiet(t, tour)
-	created := createProofNewRows(before, createProofRows(t, tour.database, tables))
-	createProofCounts(t, fixture, created)
+	created, stored, _, _ := createProofStored(map[string]int{"comments": 1, "core_outage_effects": 1}, before, createProofRows(t, sources))
+	for _, problem := range stored {
+		t.Error(problem)
+	}
 	createProofOutage(t, changed, answer, created)
 	expected := buildEvents(t, answer, created)
 	committed := createProofEvents(t, tour.database, event)

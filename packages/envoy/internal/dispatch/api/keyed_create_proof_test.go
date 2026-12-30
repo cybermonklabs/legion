@@ -4,7 +4,6 @@ package api
 
 import (
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +85,9 @@ func everyKeyedCreateReplaysWithoutAnotherCreation(t *testing.T, registry []apiR
 	if len(fixtures) == 0 {
 		t.Fatal("the full route registry supplied no create fixtures")
 	}
-	createProofCensus(t, registry, fixtures)
+	calls := createProofExcludedCalls(registry)
+	createProofCensus(t, registry, fixtures, calls)
+	fixtures = append(fixtures, calls...)
 	for bucket := range 4 {
 		t.Run(fmt.Sprintf("partition-%d", bucket), func(t *testing.T) {
 			t.Parallel()
@@ -97,14 +99,21 @@ func everyKeyedCreateReplaysWithoutAnotherCreation(t *testing.T, registry []apiR
 				t.Run(fixture.Route+"/"+fixture.Variant, func(t *testing.T) {
 					var fixtureTour *routeTour
 					var request tourRequest
-					var external func(*testing.T) []createProofRow
-					if fixture.SetupExternal != nil {
-						fixtureTour, request, external = fixture.SetupExternal(t, tour)
+					var broker *pgxpool.Pool
+					if fixture.SetupBroker != nil {
+						fixtureTour, request, broker = fixture.SetupBroker(t)
 					} else {
 						fixtureTour, request = fixture.Setup(t, tour)
 					}
 					route := createProofRoute(t, fixtureTour, fixture.Route)
-					createProofScenario(t, fixtureTour, route, fixture, request, external)
+					if arm, union := createProofArm(t, route, request); union && arm != fixture.Arm {
+						t.Fatalf("the case is for the body %q and sends the body %q", fixture.Arm, arm)
+					}
+					if fixture.Excluded != "" {
+						createProofExcludedCall(t, fixtureTour, route, fixture, request, broker)
+						return
+					}
+					createProofScenario(t, fixtureTour, route, fixture, request, broker)
 				})
 			}
 		})
@@ -134,20 +143,23 @@ func createProofRoute(t *testing.T, tour *routeTour, name string) apiRoute {
 	return apiRoute{}
 }
 
-func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture createProofFixture, request tourRequest, external func(*testing.T) []createProofRow) {
+func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture createProofFixture, request tourRequest, broker *pgxpool.Pool) {
 	t.Helper()
 	createProofQuiet(t, tour)
+	if fixture.Typed != nil {
+		fixture.Typed(t, tour)
+	}
 	request.Header = request.Header.Clone()
 	if request.Header == nil {
 		request.Header = make(http.Header)
 	}
 	request.Header.Set("Prefer", RecipientPreference)
-	tables := slices.DeleteFunc(slices.Sorted(maps.Keys(fixture.Stores)), func(table string) bool { return strings.HasPrefix(table, "broker.") })
-	before := createProofRows(t, tour.database, tables)
-	if external != nil {
-		before = append(before, external(t)...)
-	}
+	sources := createProofSources(t, tour, broker, fixture.Stores)
+	before := createProofRows(t, sources)
 	prior := createProofReadPrior(t, tour.database, request, before)
+	if fixture.Names != nil {
+		prior.names = fixture.Names(t, tour, request)
+	}
 	firstEvent := lastEventID(t, tour.database)
 	consumed, finishConsumer := createProofConsumer(t, tour)
 	var checkCreated func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent)
@@ -162,6 +174,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 		}
 	}
 	key := uuid.NewString()
+	prior.key = key
 	first := tour.send(t, route, request, key)
 	if first.Code != fixture.Status || first.Code < 200 || first.Code >= 300 {
 		t.Fatalf("valid create: %d %s, want %d", first.Code, first.Body.String(), fixture.Status)
@@ -170,13 +183,15 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 	if fixture.Acknowledgement != nil {
 		fixture.Acknowledgement(t, first)
 	}
-	createProofQuiet(t, tour)
-	after := createProofRows(t, tour.database, tables)
-	if external != nil {
-		after = append(after, external(t)...)
+	if fixture.Settle != nil {
+		fixture.Settle(t, tour, request, first)
 	}
-	created := createProofNewRows(before, after)
-	lost, doubled := createProofCounts(t, fixture, created)
+	createProofQuiet(t, tour)
+	after := createProofRows(t, sources)
+	created, problems, lost, doubled := createProofStored(fixture.Stores, before, after)
+	for _, problem := range problems {
+		t.Error(problem)
+	}
 	committed := createProofEvents(t, tour.database, firstEvent)
 	if strings.HasSuffix(fixture.Route, "/legion-outages") {
 		createProofOutage(t, request, first, created)
@@ -227,12 +242,8 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 	}
 	createProofQuiet(t, tour)
 	createProofUnchanged(t, "identical-body replay", baseline, databaseFingerprint(t, tour.database))
-	replayedRows := createProofRows(t, tour.database, tables)
-	if external != nil {
-		replayedRows = append(replayedRows, external(t)...)
-	}
-	if rows := replayedRows; !reflect.DeepEqual(rows, after) {
-		t.Fatalf("replay changed primary identities: new=%v before=%v after=%v", createProofNewRows(after, rows), after, rows)
+	if rows := createProofRows(t, sources); !reflect.DeepEqual(rows, after) {
+		t.Fatalf("replay changed the stored rows: new=%v gone=%v", createProofNewRows(after, rows), createProofNewRows(rows, after))
 	}
 	if events := createProofEvents(t, tour.database, firstEvent); !reflect.DeepEqual(events, committed) {
 		t.Fatalf("replay added or changed committed events: before=%v after=%v", committed, events)
@@ -298,10 +309,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 	}
 	evidence.ChangedBodyStatus = refused.Code
 	evidence.EventAbsence = fixture.EventAbsence
-	finalRows := createProofRows(t, tour.database, tables)
-	if external != nil {
-		finalRows = append(finalRows, external(t)...)
-	}
+	finalRows := createProofRows(t, sources)
 	extra := createProofNewRows(after, finalRows)
 	missing := createProofNewRows(finalRows, after)
 	evidence.Doubled += len(extra)
@@ -440,61 +448,6 @@ func createProofAcknowledgement(t *testing.T, answer *httptest.ResponseRecorder)
 	return createProofAck{Status: answer.Code, Digest: hex.EncodeToString(digest[:]), EventIDs: eventIDs, OpenedEvents: openedEvents}
 }
 
-func createProofRows(t *testing.T, database *store.Store, tables []string) []createProofRow {
-	t.Helper()
-	var result []createProofRow
-	for _, table := range tables {
-		var columns []string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select array_agg(a.attname order by k.ordinality)
-			from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, ordinality)
-			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-			where i.indrelid = $1::regclass and i.indisprimary`, table).Scan(&columns); err != nil {
-			t.Fatalf("read %s primary key: %v", table, err)
-		}
-		if len(columns) == 0 {
-			t.Fatalf("%s has no primary key for creation accounting", table)
-		}
-		var keys []string
-		for _, column := range columns {
-			keys = append(keys, "'"+column+"', to_jsonb(t."+pgx.Identifier{column}.Sanitize()+")")
-		}
-		rows, err := database.Pool.Query(t.Context(), "select jsonb_build_object("+strings.Join(keys, ",")+")::text, to_jsonb(t) from "+pgx.Identifier{table}.Sanitize()+" t order by 1")
-		if err != nil {
-			t.Fatalf("snapshot %s identities: %v", table, err)
-		}
-		for rows.Next() {
-			row := createProofRow{Table: table}
-			var body []byte
-			if err := rows.Scan(&row.Identity, &body); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(row.Identity), &row.Key); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(body, &row.Body); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			if table == "push_subscriptions" {
-				digest := sha256.Sum256([]byte(createProofText(row.Key["endpoint"])))
-				row.Body["endpoint_id"] = base64.RawURLEncoding.EncodeToString(digest[:])
-				row.Identity = "endpoint-sha256:" + hex.EncodeToString(digest[:])
-				row.Key = map[string]any{"endpoint_sha256": hex.EncodeToString(digest[:])}
-			}
-			result = append(result, row)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			t.Fatal(err)
-		}
-		rows.Close()
-	}
-	return result
-}
-
 func createProofNewRows(before, after []createProofRow) []createProofRow {
 	held := map[string]bool{}
 	for _, row := range before {
@@ -602,23 +555,6 @@ func createProofAwaitConsumed(t *testing.T, committed []createProofEvent, consum
 	}) {
 		t.Errorf("subscribed consumer did not receive committed event IDs %v before the wait ended", slices.Sorted(maps.Keys(pending)))
 	}
-}
-
-func createProofCounts(t *testing.T, fixture createProofFixture, created []createProofRow) (lost, doubled int) {
-	t.Helper()
-	for _, table := range slices.Sorted(maps.Keys(fixture.Stores)) {
-		var stored []createProofRow
-		for _, row := range created {
-			if row.Table == table {
-				stored = append(stored, row)
-			}
-		}
-		if want := fixture.Stores[table]; len(stored) != want {
-			t.Errorf("the first call stored %d new rows in %s, want %d: %v", len(stored), table, want, stored)
-			lost, doubled = lost+max(want-len(stored), 0), doubled+max(len(stored)-want, 0)
-		}
-	}
-	return lost, doubled
 }
 
 func createProofReconcile(t *testing.T, database *store.Store, fixture createProofFixture, ack createProofAck, write createProofWrite, consumed []model.Event) createProofEvidence {

@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func relationCreateProofFixtures() []createProofFixture {
-	return slices.Concat(memberCreateProofFixtures(), roleHolderCreateProofFixtures(), keptDecisionCreateProofFixtures(), issueLinkCreateProofFixtures())
+	return slices.Concat(memberCreateProofFixtures(), roleHolderCreateProofFixtures(), keptDecisionCreateProofFixtures(), issueRelationCreateProofFixtures(),
+		controllerCreateProofFixtures(), pointerCreateProofFixtures())
 }
 
 func memberCreateProofFixtures() []createProofFixture {
@@ -72,16 +75,19 @@ func roleHolderCreateProofFixtures() []createProofFixture {
 	for _, set := range []struct {
 		route              string
 		sessions, replaced int
+		folded             map[string]string
 		publish            func(*testing.T, *routeTour, tourIssue)
 		request            func(tourIssue) tourRequest
 	}{
 		{
 			route: "PUT /api/v2/issues/{key}/role-holder-set", sessions: 2, replaced: 1,
+			folded:  map[string]string{"implementer": "ses-tour-implementer", "tester": "ses-tour-tester"},
 			publish: func(t *testing.T, tour *routeTour, issue tourIssue) { tour.publishRoleHolders(t, issue, tourHolders) },
 			request: func(issue tourIssue) tourRequest { return roleHolderPublication(issue, tourHolders) },
 		},
 		{
 			route: "PUT /api/v2/issues/{key}/role-holder-session-set", sessions: 3, replaced: 3,
+			folded: map[string]string{"implementer": "ses-tour-implementer", "tester": "ses-tour-tester-a"},
 			publish: func(t *testing.T, tour *routeTour, issue tourIssue) {
 				tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 			},
@@ -112,6 +118,7 @@ func roleHolderCreateProofFixtures() []createProofFixture {
 					}
 					return tour, set.request(issue)
 				},
+				Names: func(*testing.T, *routeTour, tourRequest) map[string]string { return set.folded },
 				Change: func(_ *testing.T, request tourRequest) tourRequest {
 					return roleHolderPublication(tourIssue{Key: request.Path["key"]}, tourHolders[:1])
 				},
@@ -121,9 +128,8 @@ func roleHolderCreateProofFixtures() []createProofFixture {
 			} else {
 				fixture.ExpectEvents = func(t *testing.T, _ *routeTour, request tourRequest) createProofEventBuilder {
 					t.Helper()
-					sent := createProofObject(t, request.Body)["holders"].([]any)
 					fields := map[string]any{"key": request.Path["key"], "holders.0.role": "implementer", "holders.1.role": "tester",
-						"holders.0.session": createProofObject(t, sent[0])["session"], "holders.1.session": createProofObject(t, sent[1])["session"]}
+						"holders.0.session": set.folded["implementer"], "holders.1.session": set.folded["tester"]}
 					for index, holder := range held.previous {
 						fields[fmt.Sprintf("previous_holders.%d.role", index)], fields[fmt.Sprintf("previous_holders.%d.session", index)] = holder.Role, holder.Session
 					}
@@ -142,30 +148,69 @@ func roleHolderCreateProofFixtures() []createProofFixture {
 func keptDecisionCreateProofFixtures() []createProofFixture {
 	var fixtures []createProofFixture
 	for _, route := range []string{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", "PUT /api/v2/issues/{key}/decisions/{block_id}/state"} {
-		fixtures = append(fixtures, createProofFixture{
-			Route: route, Variant: "first-keep", Arm: "kept", Status: http.StatusOK, Stores: map[string]int{"decision_keeps": 1},
-			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
-				issue := tour.issue(t)
-				block, sum := tour.decision(t, issue)
-				path, body := map[string]string{"block_id": block, "key": issue.Key}, map[string]any{"text_sha256": sum}
-				if route == "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" {
-					delete(path, "key")
-					path["id"] = createProofDecisionDocument(t, tour, block)
-				} else {
-					body["state"] = "kept"
+		for _, kept := range []struct {
+			variant  string
+			stores   map[string]int
+			decision func(*testing.T, *routeTour, tourIssue) (block, sum string)
+		}{
+			{"first-keep", map[string]int{"decision_keeps": 1, "graph_tuples/kept_by": 1, "graph_tuples/kept_text_sum": 1}, func(t *testing.T, tour *routeTour, issue tourIssue) (block, sum string) {
+				return tour.decision(t, issue)
+			}},
+			{"first-keep-of-a-heading", map[string]int{"decision_keeps": 1}, func(t *testing.T, tour *routeTour, issue tourIssue) (block, sum string) {
+				const heading = "## The tour stays short"
+				service, _ := documentServiceOf(tour.served.deps.Docs)
+				decisions := seedDecisionsDocument(t, tour.database, service, issue.Key, "# Decisions\n\n"+heading+"\n\nIt reads one decision.\n")
+				block = blockIDsByText(t, tour.handler, decisions)[heading]
+				section, found, err := service.DecisionHeading(t.Context(), tour.database.Pool, decisions, block)
+				if err != nil || !found {
+					t.Fatalf("the heading %q reads no section (%t, %v)", block, found, err)
 				}
-				return tour, tourRequest{Path: path, Body: body, As: tourPerson("alice")}
-			},
-			ExpectEvents: func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
-				t.Helper()
-				document := createProofCaptureDocument(t, tour, createProofDecisionDocument(t, tour, request.Path["block_id"]), "", "")
-				return createProofEventList(createProofEventFields("decision.kept", document.Owner, map[string]any{
-					"artifact_id": document.Artifact.ID, "block_id": request.Path["block_id"], "changed_version": document.Version,
-				}))
-			},
-		})
+				return block, section.TextSHA256
+			}},
+		} {
+			fixtures = append(fixtures, createProofFixture{
+				Route: route, Variant: kept.variant, Arm: "kept", Status: http.StatusOK, Stores: kept.stores, Names: createProofKeptNames,
+				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+					issue := tour.issue(t)
+					block, sum := kept.decision(t, tour, issue)
+					path, body := map[string]string{"block_id": block, "key": issue.Key}, map[string]any{"text_sha256": sum}
+					if route == "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" {
+						delete(path, "key")
+						path["id"] = createProofDecisionDocument(t, tour, block)
+					} else {
+						body["state"] = "kept"
+					}
+					return tour, tourRequest{Path: path, Body: body, As: tourPerson("alice")}
+				},
+				ExpectEvents: func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
+					t.Helper()
+					document := createProofCaptureDocument(t, tour, createProofDecisionDocument(t, tour, request.Path["block_id"]), "", "")
+					return createProofEventList(createProofEventFields("decision.kept", document.Owner, map[string]any{
+						"artifact_id": document.Artifact.ID, "block_id": request.Path["block_id"], "changed_version": document.Version,
+					}))
+				},
+			})
+		}
 	}
 	return fixtures
+}
+
+func createProofComponentTour(t *testing.T) (*routeTour, tourIssue) {
+	t.Helper()
+	tour := createProofArchitecture(t)
+	outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v1/projects/"+createProofArchitectureProject+"/architecture-sources/sync", nil, http.StatusOK)
+	return tour, decodeBody[tourIssue](t, outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": createProofArchitectureProject, "title": "An issue of one component"}, http.StatusCreated))
+}
+
+func createProofKeptNames(t *testing.T, tour *routeTour, request tourRequest) map[string]string {
+	t.Helper()
+	var document string
+	if err := tour.database.Pool.QueryRow(t.Context(), `select ref_key from artifacts where id = $1::uuid`,
+		createProofDecisionDocument(t, tour, request.Path["block_id"])).Scan(&document); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"block": document + "#" + request.Path["block_id"]}
 }
 
 func createProofDecisionDocument(t *testing.T, tour *routeTour, block string) string {
@@ -179,26 +224,159 @@ func createProofDecisionDocument(t *testing.T, tour *routeTour, block string) st
 	return document
 }
 
-func issueLinkCreateProofFixtures() []createProofFixture {
+func issueRelationCreateProofFixtures() []createProofFixture {
+	const v1, v2 = "PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}"
+	onTour := func(body func(*testing.T, *routeTour, tourIssue) map[string]any) func(*testing.T, *routeTour) (*routeTour, tourRequest) {
+		return func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+			issue := tour.issue(t)
+			return tour, tourRequest{Path: map[string]string{"key": issue.Key}, Body: body(t, tour, issue), As: tourPerson("alice")}
+		}
+	}
 	var fixtures []createProofFixture
-	for _, route := range []string{"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}"} {
-		fixtures = append(fixtures, createProofFixture{
-			Route: route, Variant: "blocker-added", Status: http.StatusOK, Stores: map[string]int{"issue_links": 1},
-			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
-				issue, blocker := tour.issue(t), tour.issue(t)
-				return tour, tourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{"needs_add": []string{blocker.Key}}, As: tourPerson("alice")}
-			},
-			ExpectEvents: func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
-				t.Helper()
-				issue, err := createProofEventServer(t, tour).loadIssue(t.Context(), tour.database.Pool, request.Path["key"])
-				if err != nil {
-					t.Fatal(err)
+	for _, relation := range []struct {
+		variant, table, changed string
+		routes                  []string
+		setup                   func(*testing.T, *routeTour) (*routeTour, tourRequest)
+	}{
+		{"blocker-added", "issue_links", "blocked_by", []string{v1, v2}, onTour(func(t *testing.T, tour *routeTour, _ tourIssue) map[string]any {
+			return map[string]any{"needs_add": []string{tour.issue(t).Key}}
+		})},
+		{"first-blocker-list", "issue_links", "blocked_by", []string{v1, v2}, onTour(func(t *testing.T, tour *routeTour, _ tourIssue) map[string]any {
+			return map[string]any{"needs": []string{tour.issue(t).Key}}
+		})},
+		{"first-external-link", "issue_external_links", "external_links", []string{v1, v2}, onTour(func(*testing.T, *routeTour, tourIssue) map[string]any {
+			return map[string]any{"external_links": []map[string]string{{"url": "https://example.com/keyed-create/" + uuid.NewString(), "kind": "url"}}}
+		})},
+		{"first-design-gate", "design_gates", "", []string{v2}, onTour(func(_ *testing.T, _ *routeTour, issue tourIssue) map[string]any {
+			return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
+		})},
+		{"first-explicit-component", "issue_component_members", "components", []string{v1, v2}, func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
+			tour, issue := createProofComponentTour(t)
+			return tour, tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice"),
+				Body: map[string]any{"components": map[string]any{"mode": "explicit", "ids": []string{"keyed-import"}}}}
+		}},
+	} {
+		for _, route := range relation.routes {
+			fixture := createProofFixture{
+				Route: route, Variant: relation.variant, Status: http.StatusOK, Stores: map[string]int{relation.table: 1}, Setup: relation.setup,
+			}
+			if relation.changed == "" {
+				fixture.EventAbsence = "issue_design_gates.go: writeDesignGates publishes the gates without an event, and the request changes nothing else"
+			} else {
+				fixture.ExpectEvents = func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
+					t.Helper()
+					issue, err := createProofEventServer(t, tour).loadIssue(t.Context(), tour.database.Pool, request.Path["key"])
+					if err != nil {
+						t.Fatal(err)
+					}
+					body := createProofObject(t, request.Body)
+					fields := map[string]any{"key": issue.Key, "changed": []string{relation.changed}, "last_seq": issue.LastSeq + 1}
+					switch relation.changed {
+					case "blocked_by":
+						fields["blocked_by"] = body["needs"]
+						if added, given := body["needs_add"]; given {
+							fields["blocked_by"] = added
+						}
+					case "external_links":
+						fields["external_links"] = body["external_links"]
+					case "components":
+						fields["components.mode"], fields["components.ids"] = "explicit", createProofObject(t, body["components"])["ids"]
+					}
+					return createProofEventList(createProofEventFields("issue.updated", "issue:"+issue.Key, fields))
 				}
-				return createProofEventList(createProofEventFields("issue.updated", "issue:"+issue.Key, map[string]any{
-					"key": issue.Key, "changed": []string{"blocked_by"}, "blocked_by": createProofObject(t, request.Body)["needs_add"], "last_seq": issue.LastSeq + 1,
-				}))
-			},
-		})
+			}
+			fixtures = append(fixtures, fixture)
+		}
 	}
 	return fixtures
+}
+
+func controllerCreateProofFixtures() []createProofFixture {
+	const route, session = "PUT /api/v2/projects/{key}/controller", "session-keyed-controller"
+	stores := map[string]int{"project_controllers": 1}
+	var fixtures []createProofFixture
+	for _, controller := range []struct {
+		variant, noCreation string
+		stores              map[string]int
+		earlier             any
+		body                map[string]any
+	}{
+		{variant: "first-controller", stores: stores, body: map[string]any{"session": session, "revision": 1}},
+		{variant: "first-status-controller", stores: stores, body: map[string]any{"session": nil, "status_session": session, "revision": 1}},
+		{variant: "controller-replaced", stores: map[string]int{"project_controllers": 0}, earlier: "session-keyed-earlier",
+			body: map[string]any{"session": session, "revision": 2}, noCreation: "the project has a controller already, and its one row names another session"},
+	} {
+		fixture := createProofFixture{
+			Route: route, Variant: controller.variant, Status: http.StatusOK, Stores: controller.stores, NoCreation: controller.noCreation,
+			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+				request := outageByItsDaemon(t, tour, tour.project(t), map[string]any{"session": controller.earlier, "revision": 1})
+				if controller.earlier != nil {
+					if first := tour.send(t, createProofRoute(t, tour, route), request, ""); first.Code != http.StatusOK {
+						t.Fatalf("publish the earlier controller: %d %s", first.Code, first.Body.String())
+					}
+				}
+				request.Body = controller.body
+				return tour, request
+			},
+		}
+		if controller.body["session"] == nil {
+			fixture.EventAbsence = "project_controller.go: storeProjectController appends project.controller_changed only where session changes, and here status_session alone is set"
+		} else {
+			fixture.ExpectEvents = func(_ *testing.T, _ *routeTour, request tourRequest) createProofEventBuilder {
+				return createProofEventList(createProofEventFields("project.controller_changed", "project:"+request.Path["key"], map[string]any{
+					"previous_session": controller.earlier, "session": session,
+				}))
+			}
+		}
+		fixtures = append(fixtures, fixture)
+	}
+	return fixtures
+}
+
+func pointerCreateProofFixtures() []createProofFixture {
+	const route = "POST /api/v1/issues/{key}/nodes/{id}/pointers"
+	const absence = "pointer_routes.go: writePointer writes its tuples with graphstore.NoEvent and commits without an append"
+	return []createProofFixture{
+		{
+			Route: route, Variant: "kind-retargeted", Status: http.StatusOK, EventAbsence: absence,
+			Stores: map[string]int{"graph_tuples/has_kind": 2},
+			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+				issue, lens := createProofLens(t, tour)
+				return tour, tourRequest{Path: map[string]string{"key": issue.Key, "id": lens}, As: tourPerson("alice"),
+					Body: map[string]any{"kind": graphstore.TupleHasKind, "action": pointerRetarget, "to": "inversion", "from": "botec"}}
+			},
+			Names: func(_ *testing.T, _ *routeTour, request tourRequest) map[string]string {
+				kind, id, _ := strings.Cut(request.Path["id"], "/")
+				return map[string]string{"from kind": kind, "from": id, "to kind": "lens_kind", "to": "inversion", "retracted": "botec"}
+			},
+		},
+		{
+			Route: route, Variant: "constraint-appended", Status: http.StatusOK, EventAbsence: absence,
+			Stores: map[string]int{"graph_tuples/constrained_by": 1},
+			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+				issue, requirement, constraint := createProofRequirementAndConstraint(t, tour)
+				return tour, tourRequest{Path: map[string]string{"key": issue.Key, "id": requirement}, As: tourPerson("alice"),
+					Body: map[string]any{"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": constraint}}
+			},
+			Names: func(t *testing.T, _ *routeTour, request tourRequest) map[string]string {
+				_, id, _ := strings.Cut(createProofObject(t, request.Body)["to"].(string), "constraint/")
+				return map[string]string{"from kind": "block", "from": request.Path["id"], "to kind": "constraint", "to": id}
+			},
+		},
+	}
+}
+
+func createProofRequirementAndConstraint(t *testing.T, tour *routeTour) (issue tourIssue, requirement, constraint string) {
+	t.Helper()
+	issue = decodeBody[tourIssue](t, outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": tour.project(t), "title": "A requirement that the keyed pointer constrains",
+		"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n",
+	}, http.StatusCreated))
+	awaitSettled(t, tour.database, issue.Document)
+	if err := tour.database.Pool.QueryRow(t.Context(), `select ref_key || '#r1' from artifacts where id = $1::uuid`, issue.Document).Scan(&requirement); err != nil {
+		t.Fatal(err)
+	}
+	made := outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
+		map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}, http.StatusCreated)
+	return issue, requirement, decodeBody[lensInvoked](t, made).Address
 }

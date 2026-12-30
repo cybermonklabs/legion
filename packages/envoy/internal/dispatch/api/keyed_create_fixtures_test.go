@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,13 +22,17 @@ type createProofFixture struct {
 	Route           string
 	Variant         string
 	Setup           func(*testing.T, *routeTour) (*routeTour, tourRequest)
-	SetupExternal   func(*testing.T, *routeTour) (*routeTour, tourRequest, func(*testing.T) []createProofRow)
+	Typed           func(*testing.T, *routeTour)
+	SetupBroker     func(*testing.T) (*routeTour, tourRequest, *pgxpool.Pool)
 	EventAbsence    string
 	ExpectEvents    func(*testing.T, *routeTour, tourRequest) createProofEventBuilder
+	Names           func(*testing.T, *routeTour, tourRequest) map[string]string
+	Settle          func(*testing.T, *routeTour, tourRequest, *httptest.ResponseRecorder)
 	Change          func(*testing.T, tourRequest) tourRequest
 	Status          int
 	Stores          map[string]int
 	NoCreation      string
+	Excluded        string
 	Arm             string
 	ReplayMoves     []string
 	Acknowledgement func(*testing.T, *httptest.ResponseRecorder)
@@ -37,30 +42,30 @@ type createProofFixture struct {
 
 var createProofTourTables = map[string]map[string]int{
 	"POST /agents/{session_id}/artifacts":                     {"artifacts": 1, "artifact_versions": 1},
-	"POST /agents/{session_id}/messages":                      {"messages": 1},
+	"POST /agents/{session_id}/messages":                      {"messages": 1, "message_deliveries": 1, "delivery_intents": 1},
 	"POST /artifacts/{id}/approval-requests":                  {"asks": 1},
 	"POST /artifacts/{id}/asks":                               {"asks": 1},
 	"POST /artifacts/{id}/comments":                           {"comments": 1},
-	"POST /artifacts/{id}/edits":                              {"artifact_versions": 1},
+	"POST /artifacts/{id}/edits":                              {"artifact_versions": 1, "doc_updates": 1},
 	"POST /artifacts/{id}/plan-reviews":                       {"artifact_reviews": 1},
 	"POST /artifacts/{id}/rebuilds":                           {"doc_updates": 1},
 	"POST /artifacts/{id}/reviews":                            {"artifact_reviews": 1},
 	"POST /artifacts/{id}/versions":                           {"artifact_versions": 1},
-	"POST /issues/{key}/artifacts":                            {"artifacts": 1, "artifact_versions": 1},
-	"POST /projects/{key}/artifacts":                          {"artifacts": 1, "artifact_versions": 1},
-	"POST /issues":                                            {"issues": 1},
+	"POST /issues/{key}/artifacts":                            {"artifacts": 1, "artifact_versions": 1, "doc_updates": 1},
+	"POST /projects/{key}/artifacts":                          {"artifacts": 1, "artifact_versions": 1, "doc_updates": 1},
+	"POST /issues":                                            {"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1},
 	"POST /issues/{key}/asks":                                 {"asks": 1},
 	"POST /issues/{key}/comments":                             {"comments": 1},
-	"POST /issues/{key}/messages":                             {"messages": 1},
+	"POST /issues/{key}/messages":                             {"messages": 1, "message_deliveries": 1, "delivery_intents": 1},
 	"POST /comments/{id}/replies":                             {"comments": 1},
 	"POST /messages/{id}/replies":                             {"messages": 1},
-	"POST /comments/{id}/deliveries":                          {"comment_deliveries": 1},
-	"POST /messages/{id}/deliveries":                          {"message_deliveries": 1},
-	"POST /broadcasts":                                        {"broadcasts": 1, "messages": 1},
+	"POST /comments/{id}/deliveries":                          {"comment_deliveries": 1, "delivery_intents": 1},
+	"POST /messages/{id}/deliveries":                          {"message_deliveries": 1, "delivery_intents": 1},
+	"POST /broadcasts":                                        {"broadcasts": 1, "messages": 1, "message_deliveries": 1, "delivery_intents": 1},
 	"POST /issues/{key}/handoffs":                             {"handoffs": 1},
 	"POST /issues/{key}/parent-approvals":                     {"artifact_reviews": 1},
-	"POST /projects/{key}/legion-outages":                     {"issues": 1, "comments": 1, "core_outage_items": 1, "core_outage_effects": 1},
-	"POST /issues/{key}/lenses":                               {"graph_nodes": 1},
+	"POST /projects/{key}/legion-outages":                     {"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1, "comments": 1, "core_outage_items": 1, "core_outage_effects": 1},
+	"POST /issues/{key}/lenses":                               {"graph_nodes/lens": 1, "graph_tuples/has_kind": 1},
 	"POST /issues/{key}/results":                              {"check_results": 1},
 	"POST /issues/{key}/result-carries":                       {"check_results": 1},
 	"POST /me/agent-tokens":                                   {"agent_tokens": 1},
@@ -68,8 +73,8 @@ var createProofTourTables = map[string]map[string]int{
 	"POST /projects":                                          {"projects": 1},
 	"POST /deploys":                                           {"deploys": 1},
 	"POST /going-requests":                                    {"going_requests": 1},
-	"POST /going-runs":                                        {"going_runs": 1},
-	"POST /definitions":                                       {"definitions": 1},
+	"POST /going-runs":                                        {"going_runs": 1, "going_run_grants": 1},
+	"POST /definitions":                                       {"definitions": 1, "word_questions": 1},
 	"POST /asks/{id}/rewrites":                                {"ask_rewrites": 1},
 	"POST /asks/{id}/instructed-rewrites":                     {"ask_rewrites": 1},
 	"POST /me/push-subscriptions":                             {"push_subscriptions": 1},
@@ -84,10 +89,11 @@ var createProofTourTables = map[string]map[string]int{
 }
 
 var createProofStepStores = map[string]map[string]int{
-	"POST /artifacts/{id}/edits: a question block written":             {"artifact_versions": 1, "asks": 1},
-	"POST /artifacts/{id}/edits: a question block reworded":            {"artifact_versions": 1, "asks": 0},
-	"POST /artifacts/{id}/edits: an answered question block taken out": {"artifact_versions": 1, "asks": 0},
-	"POST /artifacts/{id}/edits: " + createProofPutBackVariant:         {"artifact_versions": 2, "asks": 0},
+	"POST /issues/{key}/artifacts: a file":                             {"artifacts": 1, "artifact_versions": 1},
+	"POST /artifacts/{id}/edits: a question block written":             {"artifact_versions": 1, "doc_updates": 1, "asks": 1},
+	"POST /artifacts/{id}/edits: a question block reworded":            {"artifact_versions": 1, "doc_updates": 1, "asks": 0},
+	"POST /artifacts/{id}/edits: an answered question block taken out": {"artifact_versions": 1, "doc_updates": 1, "asks": 0},
+	"POST /artifacts/{id}/edits: " + createProofPutBackVariant:         {"artifact_versions": 2, "doc_updates": 2, "asks": 0},
 }
 
 var createProofNonCreatingSteps = map[string]string{
@@ -139,6 +145,9 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 				fixture.Acknowledgement = createProofFreshApprovalAck
 			case "POST /projects/{key}/legion-outages":
 				fixture.Change = createProofChangedOutage
+			case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+				"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
+				fixture.Names = createProofAttestationNames
 			case "POST /issues/{key}/handoffs":
 				fixture.Change = func(t *testing.T, request tourRequest) tourRequest {
 					t.Helper()
@@ -167,6 +176,7 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 			}
 			if name == "POST /issues" && step.Name == "an import of a reference already imported" {
 				fixture.Variant, fixture.Status = "first-external-import", http.StatusCreated
+				fixture.Stores["issue_external_links"] = 1
 			}
 			fixtures = append(fixtures, fixture)
 		}
@@ -179,9 +189,14 @@ func createProofFixtures(routes []apiRoute) []createProofFixture {
 	fixtures = append(fixtures, correctionCreateProofFixtures()...)
 	fixtures = append(fixtures, closingCreateProofFixtures()...)
 	fixtures = append(fixtures, relationCreateProofFixtures()...)
+	fixtures = append(fixtures, conversationCreateProofFixtures()...)
+	fixtures = append(fixtures, documentCreateProofFixtures()...)
+	fixtures = append(fixtures, liveTextCreateProofFixtures()...)
+	fixtures = append(fixtures, effectCreateProofFixtures()...)
 	fixtures = append(fixtures, importCreateProofFixtures()...)
 	fixtures = append(fixtures, statusCreateProofFixtures()...)
-	fixtures = append(fixtures, brokerCreateProofFixtures(routes)...)
+	fixtures = append(fixtures, brokerCreateProofFixtures()...)
+	fixtures = append(fixtures, approvedCreateProofFixtures(fixtures)...)
 	for index := range fixtures {
 		fixture := &fixtures[index]
 		createProofEventContract(fixture)
@@ -203,7 +218,7 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 			stores, status := map[string]int{"artifact_versions": 1}, http.StatusCreated
 			if strings.HasSuffix(route.Pattern, "/edits") {
 				status = http.StatusOK
-				stores["asks"] = 1
+				stores["asks"], stores["doc_updates"] = 1, 1
 			}
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "legacy-slug-create", Status: status,
 				Stores: stores,
@@ -241,7 +256,7 @@ func additionalCreateProofFixtures(routes []apiRoute) []createProofFixture {
 		}
 		if name == "POST /api/v1/issues" || name == "POST /api/v2/issues" {
 			fixtures = append(fixtures, createProofFixture{Route: name, Variant: "issue-with-primary-document", Status: http.StatusCreated,
-				Stores: map[string]int{"issues": 1, "artifacts": 1, "artifact_versions": 1},
+				Stores: map[string]int{"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1},
 				Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 					body := maps.Clone(postCalls["POST /api/v1/issues"].body.(map[string]any))
 					body["project"], body["title"] = tour.project(t), "Keyed issue "+uuid.NewString()

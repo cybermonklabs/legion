@@ -1,0 +1,220 @@
+//go:build testhooks
+
+package api
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// createProofLiveTour is a server whose documents settle only when a test waits for them.
+func createProofLiveTour(t *testing.T) *routeTour {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, documentClock: clocktest.New(time.Now()), browserPeers: true,
+	})
+	return &routeTour{handler: handler, database: database, served: served}
+}
+
+func createProofTypes(t *testing.T, tour *routeTour, document string, change func(*pmdoc.Node) error) {
+	t.Helper()
+	service, ok := documentServiceOf(tour.served.deps.Docs)
+	if !ok {
+		t.Fatalf("a browser's text needs a document service, got %T", tour.served.deps.Docs)
+	}
+	peer, stored := connectBrowserPeer(t, service, document), storedUpdateCount(t, tour.database, document)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, change)
+	peer.barrier(t)
+	awaitStoredUpdates(t, tour.database, document, stored+1)
+	awaitOwedSettlement(t, tour.database, document)
+}
+
+func liveTextCreateProofFixtures() []createProofFixture {
+	return slices.Concat(quotedLiveTextCreateProofFixtures(), closedLiveTextCreateProofFixtures())
+}
+
+// A quote of text that no version holds yet makes the request store that version.
+func quotedLiveTextCreateProofFixtures() []createProofFixture {
+	const restored = "The service ships behind a flag."
+	var fixtures []createProofFixture
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, create := range []struct {
+			path, table string
+			project     bool
+			updates     int
+			body        map[string]any
+		}{
+			{"/issues/{key}/comments", "comments", false, 2, map[string]any{"body": "Say where this passage comes from."}},
+			{"/artifacts/{id}/comments", "comments", true, 2, map[string]any{"body": "Say where this passage comes from."}},
+			{"/issues/{key}/asks", "asks", false, 1, map[string]any{"question": "Is this passage right?"}},
+			{"/artifacts/{id}/asks", "asks", true, 1, map[string]any{"question": "Is this passage right?"}},
+		} {
+			held := &createProofDocument{}
+			base := createProofFixture{
+				Route: "POST " + version + create.path, Variant: "quotes-text-that-no-version-holds", Status: http.StatusCreated,
+				Stores: map[string]int{create.table: 1, "doc_updates": create.updates, "artifact_versions": 1, "artifact_reviews": 1},
+				Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
+					tour, body := createProofLiveTour(t), map[string]any{}
+					*held = *createProofUploaded(t, tour, create.project)
+					held.approve(t, tour)
+					held.change(t, tour)
+					maps.Copy(body, create.body)
+					body["anchor"] = map[string]any{"artifact": held.id, "quote": restored}
+					request := tourRequest{Path: map[string]string{"key": held.key}, Body: body, As: tourPerson("alice")}
+					if create.project {
+						request.Path = map[string]string{"id": held.id}
+					}
+					return tour, request
+				},
+				Typed: func(t *testing.T, tour *routeTour) {
+					createProofTypes(t, tour, held.id, createProofReplacesText("The service ships behind a canary.", restored))
+				},
+			}
+			createProofEventContract(&base)
+			build := base.ExpectEvents
+			base.ExpectEvents = func(t *testing.T, tour *routeTour, request tourRequest) createProofEventBuilder {
+				created, number := build(t, tour, request), tour.latestVersion(t, held.id)+1
+				return func(t *testing.T, first *httptest.ResponseRecorder, rows []createProofRow) []createProofExpectedEvent {
+					return append([]createProofExpectedEvent{
+						createProofCarriedEvent(held, number, createProofTextRestored),
+						createProofEventFields("artifact.version", held.owner, map[string]any{
+							"artifact_id": held.id, "name": "rollout.md", "version.number": number, "version.named": false,
+						}),
+					}, created(t, first, rows)...)
+				}
+			}
+			fixtures = append(fixtures, base)
+		}
+	}
+	return fixtures
+}
+
+func createProofReplacesText(from, to string) func(*pmdoc.Node) error {
+	return func(tree *pmdoc.Node) error {
+		index := slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool {
+			return len(block.Children) == 1 && block.Children[0].Text == from
+		})
+		if index < 0 {
+			return fmt.Errorf("the document holds no block of the one text run %q", from)
+		}
+		tree.Children[index].Children[0].Text = to
+		return nil
+	}
+}
+
+func createProofTypesQuestion(t *testing.T, tour *routeTour, document string) {
+	t.Helper()
+	asked, err := pmdoc.Parse(tourQuestionBlock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createProofTypes(t, tour, document, func(tree *pmdoc.Node) error {
+		tree.Children = append(tree.Children, asked.Children...)
+		return nil
+	})
+}
+
+// A close first settles the text that its issue's documents still owe, and that text may ask a question.
+// TestARefusedStatusWriteStoresAnUnsettledQuestionOnce has the two status-writes routes.
+func closedLiveTextCreateProofFixtures() []createProofFixture {
+	var fixtures []createProofFixture
+	for _, route := range []string{"PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}", "POST /api/v1/issues/{key}/status-change"} {
+		for _, bySession := range []bool{false, true} {
+			variant, stores := "closed-over-an-unsettled-question", map[string]int{"asks": 1, "artifact_versions": 2, "doc_updates": 1}
+			if bySession {
+				variant, stores = variant+"-of-a-session", map[string]int{"asks": 1, "ask_followers": 1, "artifact_versions": 1, "doc_updates": 1}
+			}
+			var issue tourIssue
+			fixtures = append(fixtures, createProofFixture{
+				Route: route, Variant: variant, Status: http.StatusOK, Stores: stores,
+				Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
+					tour := createProofLiveTour(t)
+					issue = tour.issue(t)
+					return tour, tourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{"status": "done"}, As: tourPerson("alice")}
+				},
+				Typed: func(t *testing.T, tour *routeTour) {
+					if bySession {
+						outsideSession(tourSession).must(t, tour.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Document+"/edits",
+							map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": tourQuestionBlock}}}, http.StatusOK)
+						awaitOwedSettlement(t, tour.database, issue.Document)
+						return
+					}
+					createProofTypesQuestion(t, tour, issue.Document)
+				},
+				ExpectEvents: func(t *testing.T, tour *routeTour, _ tourRequest) createProofEventBuilder {
+					document := createProofCaptureDocument(t, tour, issue.Document, "", "")
+					return func(_ *testing.T, _ *httptest.ResponseRecorder, rows []createProofRow) []createProofExpectedEvent {
+						var expected []createProofExpectedEvent
+						closed := document
+						if !bySession {
+							expected = append(expected, createProofVersionEvent(document, false, nil))
+							closed.Version++
+						}
+						return append(expected,
+							createProofBlockAskEvent(rows, document.Owner, issue.Document),
+							createProofEventFields("ask.resolved", document.Owner, map[string]any{
+								"id": createProofCreatedID(rows, "asks"), "state": "resolved", "resolution.kind": "withdrawn",
+								"resolution.reason": "Withdrawn by the close of " + issue.Key + ".",
+							}),
+							createProofEventFields("issue.closed", document.Owner, map[string]any{"key": issue.Key, "status": "done", "closed_by_person": true}),
+							createProofVersionEvent(closed, false, nil),
+						)
+					}
+				},
+			})
+		}
+	}
+	return fixtures
+}
+
+// The question that the close settles gets an event, so the sequence that the body names is no longer the last one.
+func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tour := createProofLiveTour(t)
+			issue, route := tour.issue(t), createProofRoute(t, tour, name)
+			closing := func() tourRequest {
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice"), Body: map[string]any{
+					"status": "done", "expected_sequence": issueLastSeq(t, tour.database, issue.Key), "write_id": uuid.NewString(),
+				}}
+			}
+			send := func(what, key string, request tourRequest, status int, stores map[string]int) {
+				t.Helper()
+				sources := createProofSources(t, tour, nil, stores)
+				before := createProofRows(t, sources)
+				if answer := tour.send(t, route, request, key); answer.Code != status {
+					t.Fatalf("%s: %d %s, want %d", what, answer.Code, answer.Body.String(), status)
+				}
+				createProofQuiet(t, tour)
+				_, problems, _, _ := createProofStored(stores, before, createProofRows(t, sources))
+				for _, problem := range problems {
+					t.Errorf("%s: %s", what, problem)
+				}
+			}
+			createProofQuiet(t, tour)
+			refused, key := closing(), uuid.NewString()
+			createProofTypesQuestion(t, tour, issue.Document)
+			send("the close over an unsettled question", key, refused, http.StatusConflict, map[string]int{"asks": 1, "artifact_versions": 1})
+			send("its repeat", key, refused, http.StatusConflict, nil)
+			send("a new close with the new sequence", uuid.NewString(), closing(), http.StatusOK, map[string]int{"event_write_ids": 1, "artifact_versions": 1, "doc_updates": 1})
+			closed, err := tour.served.loadIssue(t.Context(), tour.database.Pool, issue.Key)
+			if err != nil || closed.Status != "done" {
+				t.Fatalf("the issue after the new close: %q, %v, want done", closed.Status, err)
+			}
+		})
+	}
+}

@@ -29,7 +29,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 				return reasoningRequest(rig, map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})
 			},
 			Status: http.StatusCreated,
-			Stores: map[string]int{"graph_nodes": 2},
+			Stores: map[string]int{"graph_nodes/constraint": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/constraints",
@@ -41,7 +41,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 				})
 			},
 			Status: http.StatusCreated,
-			Stores: map[string]int{"graph_nodes": 2},
+			Stores: map[string]int{"graph_nodes/constraint": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/risks",
@@ -55,7 +55,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 				})
 			},
 			Status: http.StatusCreated,
-			Stores: map[string]int{"graph_nodes": 1},
+			Stores: map[string]int{"graph_nodes/risk": 1, "graph_tuples/prevented_by": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/lenses",
@@ -69,7 +69,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			},
 			Status: http.StatusCreated,
 			Before: createProofBeforeLens,
-			Stores: map[string]int{"graph_nodes": 4},
+			Stores: map[string]int{"graph_nodes/lens": 1, "graph_nodes/block": 2, "graph_tuples/has_kind": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/nodes/{id}/findings",
@@ -82,7 +82,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 				return tour, request
 			},
 			Status: http.StatusCreated,
-			Stores: map[string]int{"graph_nodes": 1},
+			Stores: map[string]int{"graph_nodes/block": 1},
 		},
 		{
 			Route:   "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
@@ -95,7 +95,15 @@ func nativeCreateProofFixtures() []createProofFixture {
 			},
 			Status: http.StatusOK,
 			Before: createProofBeforeConversion,
-			Stores: map[string]int{"graph_nodes": 13},
+			Names: func(t *testing.T, tour *routeTour, request tourRequest) map[string]string {
+				var id, address string
+				if err := tour.database.Pool.QueryRow(t.Context(), `select id::text, ref_key from artifacts where issue_key = $1 and slug = $2`,
+					request.Path["key"], request.Path["slug"]).Scan(&id, &address); err != nil {
+					t.Fatal(err)
+				}
+				return map[string]string{"retired": id, "document": address}
+			},
+			Stores: map[string]int{"graph_nodes/lens": 1, "graph_nodes/risk": 11, "graph_tuples/has_kind": 1, "graph_tuples/prevented_by": 3, "graph_tuples/moved_to": 1, "artifact_retirements": 1},
 		},
 		{
 			Route:   "POST /api/v1/projects/{key}/results",

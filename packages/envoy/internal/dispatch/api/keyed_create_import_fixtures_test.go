@@ -7,21 +7,28 @@ import (
 	"testing"
 )
 
+const createProofArchitectureProject = "KEYIMPORT"
+
+func createProofArchitecture(t *testing.T) *routeTour {
+	t.Helper()
+	fake := twoSourceFake()
+	fake.repos["legion/arch"].commit = shaOne
+	fake.repos["legion/arch"].files = map[string]string{
+		"keyed-import.md": "---\ntitle: Keyed import\ndepends_on: {keyed-store: build}\n---\nA component created by the first keyed import.\n",
+		"keyed-store.md":  "---\ntitle: Keyed store\n---\nThe component that the first one needs.\n",
+	}
+	handler, database := newArchitectureSourceServer(t, fake)
+	createTestProject(t, handler, createProofArchitectureProject)
+	putSource(t, handler, createProofArchitectureProject, "legion/arch", "main")
+	return &routeTour{handler: handler, database: database}
+}
+
 func importCreateProofFixtures() []createProofFixture {
 	architectureSetup := func(body any) func(*testing.T, *routeTour) (*routeTour, tourRequest) {
 		return func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
 			t.Helper()
-			fake := twoSourceFake()
-			fake.repos["legion/arch"].commit = shaOne
-			fake.repos["legion/arch"].files = map[string]string{
-				"keyed-import.md": "---\ntitle: Keyed import\n---\nA component created by the first keyed import.\n",
-			}
-			handler, database := newArchitectureSourceServer(t, fake)
-			const project = "KEYIMPORT"
-			createTestProject(t, handler, project)
-			putSource(t, handler, project, "legion/arch", "main")
-			return &routeTour{handler: handler, database: database}, tourRequest{
-				Path: map[string]string{"key": project, "owner": "legion", "repo": "arch"},
+			return createProofArchitecture(t), tourRequest{
+				Path: map[string]string{"key": createProofArchitectureProject, "owner": "legion", "repo": "arch"},
 				Body: body,
 				As:   tourPerson("alice"),
 			}
@@ -38,7 +45,7 @@ func importCreateProofFixtures() []createProofFixture {
 			Variant: "first-import-with-new-component",
 			Setup:   architectureSetup(nil),
 			Status:  http.StatusOK,
-			Stores:  map[string]int{"architecture_snapshots": 1, "components": 1},
+			Stores:  map[string]int{"architecture_snapshots": 1, "components": 2, "component_depends": 1},
 		})
 	}
 	for _, variant := range []struct {
@@ -53,7 +60,7 @@ func importCreateProofFixtures() []createProofFixture {
 			Variant: variant.name,
 			Setup:   architectureSetup(variant.body),
 			Status:  http.StatusOK,
-			Stores:  map[string]int{"architecture_snapshots": 1, "components": 1},
+			Stores:  map[string]int{"architecture_snapshots": 1, "components": 2, "component_depends": 1},
 		})
 	}
 	for _, retraction := range []struct {
