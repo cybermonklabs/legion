@@ -21,6 +21,11 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// else is in `out`. A name with a slash at its end is that of a directory, with the text in a file of it. Where a third word is
 /// `part`, the run says that it may miss something. `count` says what is there.
 fn drive(scratch: &Scratch, store: &Path, which: &str) -> [End; 2] {
+    drive_as("1", scratch, store, which)
+}
+
+/// The same with this version of the plug-in.
+fn drive_as(version: &'static str, scratch: &Scratch, store: &Path, which: &str) -> [End; 2] {
     let run = |name: &str| {
         if name == "count" {
             scratch.write("said", &there(scratch).join(" "));
@@ -38,7 +43,8 @@ fn drive(scratch: &Scratch, store: &Path, which: &str) -> [End; 2] {
     scratch.write("which", which);
     let mut plugin = Closures::new(vec![unit("make"), needs("count", &["make"])], |_, asked| yes(asked), run);
     plugin.root = Some(scratch.path(""));
-    let (world, store) = (World::new(scratch.path("")), Store::open(store).unwrap());
+    plugin.version = version;
+    let (world, store) = (World::new(scratch.path("")), Store::open_to_run(store).unwrap());
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default()).unwrap();
     let mut ends = drive::drive(&mut engine, &[], 1).unwrap();
     ["make", "count"].map(|unit| ends.remove(unit).unwrap())
@@ -157,6 +163,19 @@ fn a_directory_of_the_unit_is_known_however_many_came_later() {
     copy(&before, &out);
     let make = comes_alone(&scratch, &scratch.store_dir(), "a 31", "many came later");
     assert!(matches!(make, End::Restored(_)), "{make:?}");
+}
+
+/// Another version of the plug-in made what lies there. An engine takes in the records of its own version alone, and still knows
+/// from the others what is the unit's own.
+#[test]
+fn what_another_version_left_is_known() {
+    for left in ["b 1", "a/ 1"] {
+        let scratch = after(&["a 1"], left);
+        drive_as("2", &scratch, &scratch.store_dir(), left);
+        assert_eq!(there(&scratch), [own_of(left)]);
+        let make = comes_alone(&scratch, &scratch.store_dir(), "a 1", left);
+        assert!(matches!(make, End::Restored(_)), "{left}: {make:?}");
+    }
 }
 
 /// Where all results have the same places, each that is put back writes over the other one, and no more stay than the caller
