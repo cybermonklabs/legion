@@ -498,7 +498,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 //
 // With fixed names, a restart that finds the consumer gone saves the start after its floor before
 // it does anything that can fail: the next restart finds no consumer to read a floor from, and
-// without a saved start it creates none.
+// without a saved start it creates none. Where the stream it reads for its record has another
+// identity than the one at its first read, that start is a sequence of the old stream, so the
+// consumer starts at the new stream's first message instead.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.steppedRestart(ctx, sessionID, subjects, dropNothing)
 }
@@ -1522,9 +1524,11 @@ type consumerStart struct {
 // (firstStart) only when it is past that read's end too. A restart's start that its keep check
 // already judged that way (start.judged) is set to the first sequence of the read that judged it,
 // with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
-// and LastSeq come from. A start that is not past the stream's real end is never moved. A clamped
-// create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
-// true, for which a registration is answered gap: true (cmd/listener consumerFor).
+// and LastSeq come from. A start that is not past the stream's real end is moved in one case only:
+// a restart whose consumer is gone read another stream for its record than at its first read, so
+// its start names a sequence of the old stream (recordRestartFloor). A clamped create reports the
+// moved start as StartSeq, the sequence before it as AckFloor, and Clamped true, for which a
+// registration is answered gap: true (cmd/listener consumerFor).
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
