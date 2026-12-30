@@ -92,7 +92,7 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   } else if (key !== undefined) names.push(name("message", origin, key));
   if (key !== undefined && (person !== undefined || source === "dispatch"))
     names.push({ ...name("later-attempt", origin, "key", key), editedAt });
-  else if (person !== undefined)
+  if (person !== undefined)
     names.push({ ...name("later-attempt", origin, person.id), editedAt });
   return names;
 }
