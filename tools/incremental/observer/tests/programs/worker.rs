@@ -87,6 +87,7 @@ fn main() {
     let mut held: Vec<std::fs::File> = Vec::new();
     let mut helper: Option<std::process::Child> = None;
     let mut lost: Option<(i32, std::io::PipeReader)> = None;
+    let mut beside: Option<(i32, std::io::PipeWriter)> = None;
     if std::env::args().nth(1).as_deref() == Some("again") {
         println!("ok");
     }
@@ -313,7 +314,8 @@ fn main() {
                 let at = mark_at.as_ref().expect("a mark");
                 let (mut ended, end) = std::io::pipe().expect("a pipe");
                 let (mut opened, open) = std::io::pipe().expect("a pipe");
-                if unsafe { libc::fork() } == 0 {
+                let child = unsafe { libc::fork() };
+                if child == 0 {
                     drop(end);
                     mark(at, "begin", "beside");
                     let _file = std::fs::File::open(&what).expect("a file");
@@ -322,7 +324,7 @@ fn main() {
                     unsafe { libc::_exit(0) };
                 }
                 std::io::Read::read_exact(&mut opened, &mut [0]).expect("it has the file");
-                std::mem::forget(end);
+                beside = Some((child, end));
             }
             // A thread with a table of descriptors of its own.
             "apart" => {
@@ -372,5 +374,10 @@ fn main() {
         }
         println!("ok");
         std::io::stdout().flush().expect("its answer");
+    }
+    // An orphan goes to the process that runs all the tests, and there another recorder takes it for one of its own work.
+    if let Some((child, end)) = beside {
+        drop(end);
+        unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
     }
 }
