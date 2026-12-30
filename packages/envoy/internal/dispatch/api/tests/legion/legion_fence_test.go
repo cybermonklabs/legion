@@ -262,8 +262,12 @@ func sentThrough(handler http.Handler, request *http.Request) <-chan *httptest.R
 
 func (rig *fenceRig) oneConnectionServer(t *testing.T) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := testserver.OneConnectionStore(t, rig.Deps)
-	callDeps := rig.Deps
+	return rig.oneConnectionServerOn(t, rig.Deps)
+}
+
+func (rig *fenceRig) oneConnectionServerOn(t *testing.T, callDeps core.Deps) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := testserver.OneConnectionStore(t, callDeps)
 	callDeps.Store, callDeps.Metrics = callStore, nil
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), callDeps)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -570,6 +572,25 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 	}
 }
 
+func holdFailingGapSave(t *testing.T, rig *refusedWriteRig, peer *apitest.SyncedPeer, artifact string) (uint32, func()) {
+	t.Helper()
+	failGapCommit(t, rig.Database, artifact, 0)
+	commit := holdGapInsert(t, rig.Database, artifact, 0)
+	typeGapParagraph(t, rig, peer, true)
+	save := testwait.Until(t, "the browser's save to hold the document's lock", func() (uint32, bool) {
+		var pid uint32
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			select coalesce(min(pid), 0) from pg_locks
+			where locktype = 'advisory' and not granted and classid = 7307 and objsubid = 2
+				and database = (select oid from pg_database where datname = current_database())`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+	apitest.SeedExec(t, rig.Database, "select the browser save's backend", `insert into gap_failed_backend values ($1)`, save)
+	return save, commit
+}
+
 func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"comment", "ask", "version"} {
@@ -581,20 +602,7 @@ func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testin
 			rig.documents.BeforeFailedEvictionForTest(evictionHook)
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 			testcleanup.Add(t, peer.Close)
-			failGapCommit(t, rig.Database, artifact, 0)
-			commit := holdGapInsert(t, rig.Database, artifact, 0)
-			typeGapParagraph(t, rig, peer, true)
-			save := testwait.Until(t, "the browser's save to hold the document's lock", func() (uint32, bool) {
-				var pid uint32
-				if err := rig.Database.Pool.QueryRow(context.Background(), `
-					select coalesce(min(pid), 0) from pg_locks
-					where locktype = 'advisory' and not granted and classid = 7307 and objsubid = 2
-						and database = (select oid from pg_database where datname = current_database())`).Scan(&pid); err != nil {
-					t.Fatal(err)
-				}
-				return pid, pid != 0
-			})
-			apitest.SeedExec(t, rig.Database, "select the browser save's backend", `insert into gap_failed_backend values ($1)`, save)
+			save, commit := holdFailingGapSave(t, rig, peer, artifact)
 			waiting, waitingPID := rig.oneConnectionServer(t)
 			queued := sentThrough(waiting, gapRequest(t, issue, artifact, kind))
 			testwait.UntilBeforeAnswer(t, "the browser's save to block the request", "the queued "+kind, queued, func() (bool, bool) {
@@ -610,6 +618,114 @@ func TestServedRequestsThatWaitForAFailedBrowserSaveKeepStoredBlockIDs(t *testin
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, answer)
 			reload()
+		})
+	}
+}
+
+type gapJoinDocs struct {
+	docs.API
+	beforeJoin func(room string)
+}
+
+func (d gapJoinDocs) JoinMark(ctx context.Context, artifactID string, kind docs.MarkKind, id string) (docs.Anchored, error) {
+	d.beforeJoin(artifactID)
+	return d.API.JoinMark(ctx, artifactID, kind, id)
+}
+
+func TestServedAnchorsReadBeforeAFailedSaveClosesTheRoomKeepStoredBlockIDs(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"comment", "ask"} {
+		t.Run(kind, func(t *testing.T) {
+			rig := newRefusedWriteRig(t)
+			issue := rig.issues[fenceTestProject]
+			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
+			testcleanup.Add(t, peer.Close)
+			_, commit := holdFailingGapSave(t, rig, peer, artifact)
+			beforeJoin, read, join := holdGapRoom(t, artifact)
+			deps := rig.Deps
+			deps.Docs = gapJoinDocs{API: rig.documents, beforeJoin: beforeJoin}
+			paused, _ := rig.oneConnectionServerOn(t, deps)
+			queued := sentThrough(paused, gapRequest(t, issue, artifact, kind))
+			testwait.UntilBeforeAnswer(t, "the request to read its mark in the open document", "the "+kind, queued, func() (bool, bool) {
+				select {
+				case <-read:
+					return true, true
+				default:
+					return false, false
+				}
+			})
+			commit()
+			testwait.Eventually(t, "the failed room to close completely", func() bool {
+				return rig.failedRooms() != "" && !slices.Contains(rig.documents.ResidentRooms(), artifact)
+			})
+			if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+				t.Fatalf("the failed room's work did not end: %v", err)
+			}
+			join()
+			answer := testwait.Receive(t, "the "+kind, queued)
+			if answer.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s on a mark that no save stored: status=%d body=%s", kind, answer.Code, answer.Body.String())
+			}
+			requireGapRecords(t, rig, issue, artifact, kind, answer)
+		})
+	}
+}
+
+func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadSucceedOnceTheRoomCatchesUp(t *testing.T) {
+	t.Parallel()
+	const written = "Written through another process."
+	for _, kind := range []string{"comment", "ask"} {
+		t.Run(kind, func(t *testing.T) {
+			rig := newRefusedWriteRig(t)
+			issue := rig.issues[fenceTestProject]
+			artifact := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, artifact)
+			testcleanup.Add(t, peer.Close)
+			if err := rig.documents.HoldRoomPersistenceUntilFlush(artifact, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			typeGapParagraph(t, rig, peer, true)
+			elsewhere := docs.New(docs.Deps{Store: rig.Database, Settle: time.Hour})
+			testcleanup.Add(t, func() {
+				if err := docstest.Shutdown(t, testwait.Context(t), elsewhere); err != nil {
+					t.Errorf("shut the other process's document service down: %v", err)
+				}
+			})
+			deps := rig.Deps
+			deps.Docs = elsewhere
+			other, _ := rig.oneConnectionServerOn(t, deps)
+			edited := testwait.Receive(t, "the other process's edit", sentThrough(other, apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+				"ops": []map[string]any{{"op": "insert", "after": "Stored before the commit.", "markdown": written}},
+			}, "", ""), apitest.BrokerTestPerson)))
+			if edited.Code != http.StatusOK {
+				t.Fatalf("the other process's edit: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			send := func() *httptest.ResponseRecorder {
+				request := gapRequest(t, issue, artifact, kind)
+				request.Header.Set("Idempotency-Key", "an-unsaved-mark-behind-the-head-"+kind)
+				return rig.Serve(request)
+			}
+
+			early := send()
+			if early.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s on a mark that no save stored yet: status=%d body=%s", kind, early.Code, early.Body.String())
+			}
+			requireGapRecords(t, rig, issue, artifact, kind, early)
+
+			apitest.RunDocumentRoomSync(t, rig.Database, rig.documents)
+			if err := rig.documents.ReleaseRoomPersistenceHold(artifact); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the room to save the browser's paragraph and to take the other process's edit", func() bool {
+				return rig.documents.RoomFigures().DurableAppends == 0 && strings.Contains(rig.liveText(t, artifact), written)
+			})
+			repeat := send()
+			if repeat.Code != http.StatusCreated {
+				t.Errorf("the same %s under the same key once the room has caught up: status=%d body=%s", kind, repeat.Code, repeat.Body.String())
+			}
+			requireGapRecords(t, rig, issue, artifact, kind, repeat)
+			rig.requireNoRoomFailed(t, "after both requests")
 		})
 	}
 }

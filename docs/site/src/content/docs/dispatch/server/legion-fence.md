@@ -15,7 +15,8 @@ To go back past it, stop every Legion daemon, then delete every row of `legion_f
 A daemon that still runs can raise its fence again, and that brings the refusal back.
 Without those rows, every daemon is unfenced until it raises its fence again.
 
-A roll back past a later release that repaired the fence needs none of that, and the database does not refuse it.
+A roll back past the later release that repaired the fence needs none of that, and the database does not refuse it.
+The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
 It brings three faults back.
 A write that a daemon makes with a token borrowed from another session is not checked against the fence.
 Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.

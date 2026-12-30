@@ -161,11 +161,11 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 				return Anchored{}, err
 			}},
 			{name: "an anchor to a mark the document holds", make: func(ctx context.Context, service *Service, artifactID string) (Anchored, error) {
-				anchored, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark)
-				if err != nil {
+				if _, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark); err != nil {
 					return Anchored{}, err
 				}
-				if err := service.JoinWrite(ctx, artifactID); err != nil {
+				anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark)
+				if err != nil {
 					return Anchored{}, err
 				}
 				_, err = service.SnapshotVersion(ctx, artifactID, agent)
@@ -249,14 +249,14 @@ func TestARequestThatReadItsRoomBeforeTheRoomFailedIsRefused(t *testing.T) {
 			return Anchored{}, err
 		}},
 		{name: "an anchor to a mark the document holds", make: func(ctx context.Context, service *Service, artifactID string, lastRead func()) (Anchored, error) {
-			anchored, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark)
-			if err != nil {
-				return Anchored{}, err
-			}
-			if err := service.JoinWrite(ctx, artifactID); err != nil {
+			if _, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark); err != nil {
 				return Anchored{}, err
 			}
 			lastRead()
+			anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark)
+			if err != nil {
+				return Anchored{}, err
+			}
 			_, err = service.SnapshotVersion(ctx, artifactID, agent)
 			return anchored, err
 		}},

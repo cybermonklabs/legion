@@ -216,6 +216,24 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 }
 
+// JoinMark joins the transaction to the document's write, then reads a mark that VerifyMark found from the write's own
+// copy. A room can fail to save and close between the two calls, and then nothing stores what VerifyMark read there. A mark
+// that the copy lacks is refused at once, since a wait would hold the document's writer.
+func (s *Service) JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error) {
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return Anchored{}, err
+	}
+	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
+	if err != nil {
+		return Anchored{}, err
+	}
+	anchored, err := readAnchored(tree, kind, id)
+	if errors.Is(err, ErrAnchorMissing) {
+		return Anchored{}, fmt.Errorf("%w: mark %q is not in the document that the write joined", ErrServiceUnavailable, id)
+	}
+	return anchored, err
+}
+
 func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
 	timer := time.NewTimer(d)
 	return timer.C, timer.Stop

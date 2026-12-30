@@ -327,6 +327,8 @@ The three share one module, which pins their dependency versions, and one image;
   A browser's own save takes only the document's lock and can fail the room later, while a request is between its read of the document and its flush.
   An issue's close copies each of its changed documents before it flushes the first, so a save of one can also fail while the close waits for the lock of the next.
   The save marks the room failed before its edit leaves the queue, so the request and the close look for that mark after each flush and are refused.
+  The room can also close between a request's read of an existing comment or ask mark and its join of the document's write, so the request reads the mark again from the write's own copy, and answers `503` where the copy lacks it.
+  Where the room is behind the stored head, that copy comes from the store alone, so a comment or an ask on a mark that the room has not saved yet answers `503` with no failed save, and its repeat succeeds once the mark is saved.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
 
 - A settlement and `backfill-block-ids` count the items a document would hold before they write into its open room, at every size, because no reader loads a document past the items that ygo decodes in one update.

@@ -1,13 +1,16 @@
 kind: Fixed
 body: |-
   A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored.
-  A write to a document can fail at its commit after it has changed the open document. A request that
-  waited behind that write could then read the open document before Dispatch dropped it. Dispatch now
-  marks the open document as failed before the waiting request can read it. A browser's own save can
-  also fail after such a request read the document, so an ask and a named version now check for that
-  before they are stored. The close of an issue checks each of its documents too, so it no longer
-  stores a version with text that Dispatch never saved. Each of them answers `503`, and a repeat
-  works on the document as it is stored.
+  A write to a document can fail at its commit after it has changed the open document. A request
+  that waited behind that write could then read the open document before Dispatch dropped it.
+  Dispatch now marks the open document as failed before the waiting request can read it. A browser's
+  own save can also fail after such a request read the document, so an ask and a named version now
+  check for that before they are stored. A comment or an ask on an existing mark also reads that
+  mark again from the copy of the document that it writes. The close of an issue checks each of its
+  documents too, so it no longer stores a version with text that Dispatch never saved. Each of them
+  answers `503`, and a repeat works on the document as it is stored. A comment or an ask on a mark
+  that is not saved yet can answer `503` with no failed save too, while another process's edit has
+  not reached the open document. The page and the `dispatch` command repeat it by themselves.
 
   A caller who joins an architecture sync that a Legion daemon started no longer gets that daemon's
   `409 STALE_EPOCH`, whose text named the daemon's project and epoch. Dispatch runs the sync again
