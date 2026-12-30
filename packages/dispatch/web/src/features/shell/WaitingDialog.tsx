@@ -1,0 +1,130 @@
+import { Button, innermostModal } from "@legion/design/ui";
+import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
+import { createPortal } from "react-dom";
+
+import { LONE_MODIFIERS } from "../../components/focus-place";
+import { loadPanelParts } from "../../components/panel-parts-store";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { backdrop50, card, dangerText } from "../../theme/shell-classes";
+import { takesText } from "./keymap";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
+import { useDialog } from "./useDialog";
+
+function pressedControl(): HTMLElement | null {
+  const focused = document.activeElement;
+  return focused instanceof HTMLElement && focused !== document.body && !takesText(focused)
+    ? focused
+    : null;
+}
+
+export function WaitingDialog({
+  label,
+  onArrive,
+  onClose,
+}: {
+  label: string;
+  onArrive: () => void;
+  onClose: () => void;
+}): ReactNode {
+  const [failed, setFailed] = useState(false);
+  const [under] = useState(innermostModal);
+  const [opener] = useState(pressedControl);
+
+  const focusOpener = () => {
+    if (opener?.isConnected === true) opener.focus({ preventScroll: true });
+  };
+  const end = useEffectEvent((loaded: boolean) => {
+    if (innermostModal() !== under) {
+      onClose();
+      return;
+    }
+    focusOpener();
+    if (loaded) onArrive();
+    else setFailed(true);
+  });
+  const moveOn = useEffectEvent((event: Event) => {
+    const { target, type } = event;
+    if (!(target instanceof Element) || opener?.contains(target) === true) return;
+    if (type === "focusin" && !takesText(target)) return;
+    onClose();
+  });
+  const press = useEffectEvent((event: KeyboardEvent) => {
+    if (LONE_MODIFIERS[event.key] === true) return;
+    if (event.key !== "Escape") {
+      moveOn(event);
+      return;
+    }
+    if (inputMethodKey(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (document.activeElement === null || !takesText(document.activeElement)) focusOpener();
+    onClose();
+  });
+
+  useEffect(() => {
+    const wait = new AbortController();
+    const listens = { capture: true, signal: wait.signal };
+    window.addEventListener("pointerdown", moveOn, listens);
+    window.addEventListener("click", moveOn, listens);
+    window.addEventListener("focusin", moveOn, listens);
+    window.addEventListener("keydown", press, listens);
+    const settle = (loaded: boolean) => {
+      if (wait.signal.aborted) return;
+      wait.abort();
+      end(loaded);
+    };
+    loadPanelParts().then(
+      () => settle(true),
+      () => settle(false)
+    );
+    return () => wait.abort();
+  }, []);
+
+  return createPortal(
+    failed ? (
+      <FailedDialog label={label} onClose={onClose} />
+    ) : (
+      <p className="sr-only" role="status">
+        Loading “{label}”…
+      </p>
+    ),
+    document.body
+  );
+}
+
+function FailedDialog({ label, onClose }: { label: string; onClose: () => void }): ReactNode {
+  const reload = usePersonReload();
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-(--layer-modal) ${backdrop50}`}
+        onClick={onClose}
+      />
+      {/* biome-ignore lint/plugin: the code of the package's dialog is what could not load */}
+      <div
+        aria-label={label}
+        aria-modal="true"
+        className={`fixed inset-x-0 top-0 z-(--layer-modal) mx-auto max-h-dvh w-full max-w-lg space-y-3 overflow-y-auto border p-4 shadow-2xl xl:top-20 xl:rounded-lg ${card}`}
+        ref={dialog.containerRef}
+        role="dialog"
+      >
+        <h2 className={`text-sm font-semibold wrap-anywhere ${textPrimaryOnSurface}`}>{label}</h2>
+        <p className={`text-sm ${textPrimaryOnSurface}`} role="alert">
+          Could not load this dialog. Check your connection, then reload the page and try again.
+        </p>
+        {reload.held ? (
+          <p className={`text-sm ${dangerText}`} role="status">
+            {UNSAVED_HOLD_WORDS}
+          </p>
+        ) : null}
+        <div className="flex items-center justify-end gap-2">
+          <Button onClick={onClose}>Close</Button>
+          <Button onClick={reload.press}>Reload to retry</Button>
+        </div>
+      </div>
+    </>
+  );
+}

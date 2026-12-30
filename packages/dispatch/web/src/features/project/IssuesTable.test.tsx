@@ -1415,9 +1415,9 @@ async function askedToReopen(user: UserEvent) {
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
   await pick(user, "Move to epic", "Platform");
   await closeOncePicked(user, client, issues, "CORE-99", "Platform");
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   await user.click(screen.getByRole("button", { name: "Move" }));
   const asked = await screen.findByRole("dialog", { name: "Reopen CORE-99 too?" });
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   return { asked, bar, issues, last, listing, marked, next, sent };
 }
 
@@ -3717,10 +3717,12 @@ async function mergeInto(
   const link = await screen.findByRole("link", { name: new RegExp(`^${source} · `) });
   const heading = link.closest("tr");
   if (!heading) throw new Error(`The epic ${source} has no heading row`);
-  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  const trigger = within(heading).getByRole("button", { name: "Epic actions ▾" });
+  await user.click(trigger);
   await pick(user, "Merge into another epic", target);
   await picked?.();
   await user.click(screen.getByRole("button", { name: "Merge…" }));
+  return { heading, trigger };
 }
 
 async function noticeOnceDone(text: string, region = "Project issues") {
@@ -4213,13 +4215,9 @@ test.each([
     const rows = merge.rows();
     answerOnRows(rows);
     table(rows, "?group=epic", { inMain: true });
-    await mergeInto(user, merge.source, "Target");
-    const source = screen
-      .getByRole("link", { name: new RegExp(`^${merge.source} · `) })
-      .closest("tr");
-    if (!source) throw new Error("The source epic has no heading row");
-    const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+    await screen.findByRole("link", { name: new RegExp(`^${merge.source} · `) });
     const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
+    const { heading: source, trigger } = await mergeInto(user, merge.source, "Target");
     expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
     const landed: EventTarget[] = [];
     const note = ({ target }: FocusEvent) => {
@@ -4228,6 +4226,7 @@ test.each([
     document.addEventListener("focusin", note);
     restores.push(() => document.removeEventListener("focusin", note));
     const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+    expect(within(source).queryByRole("button", { name: "Epic actions ▾" })).toBeNull();
     await user.click(within(question).getByRole("button", { name: "Merge" }));
     await noticeOnceDone("Merged “Source” into “Target”.");
     await waitFor(() => expect(trigger.isConnected).toBe(false));
@@ -4268,12 +4267,9 @@ async function mergeDrawnBeforeClose(
     return savedIssue(key);
   });
   const { client } = table(rows, "?group=epic", { inMain: true });
-  await mergeInto(user, sourceKey, "Target");
+  const { heading: source, trigger } = await mergeInto(user, sourceKey, "Target");
   const lineOf = (key: string) =>
     screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
-  const source = lineOf(sourceKey);
-  if (!source) throw new Error("The source epic has no heading row");
-  const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
   const landed: Element[] = [];
   const note = ({ target }: FocusEvent) => {
     if (target instanceof Element) landed.push(target);

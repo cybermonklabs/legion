@@ -1,5 +1,6 @@
-/** @stack real the panels' script is a file of the served build, and the page under test is the
- *  Inbox drawer over a project's issues, whose rows and asks the server holds */
+/** @stack real the panels' script is a file of the served build, and the pages under test are the
+ *  Inbox drawer over a project's issues, whose rows and asks the server holds, and Settings, whose
+ *  buttons open the dialogs of that script */
 import type { Locator, Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
@@ -309,6 +310,123 @@ test("Reload Dispatch at a refused panel brings the panels' script @webkit @fire
     await trigger.click();
     await expect(page.getByRole("dialog", { exact: true, name: "Filter" })).toBeVisible();
     expect(loads()).toBe(2);
+  } finally {
+    await context.close();
+  }
+});
+
+async function settingsDrawn(page: Page): Promise<Locator> {
+  await expect(page.getByRole("button", { exact: true, name: "New project" })).toBeVisible();
+  const account = page.getByRole("region", { name: "GitHub account" });
+  await expect(account.getByRole("link", { name: "Sign in again" })).toBeVisible();
+  const list = page.getByText("No agent tokens yet.");
+  await expect(list).toBeVisible();
+  return list;
+}
+
+async function settingsWithoutDialogs(page: Page) {
+  const panels = await holdPanels(page);
+  await page.goto("/settings");
+  const list = await settingsDrawn(page);
+  await panels.asked;
+  const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
+  return {
+    dialog,
+    label: dialog.getByLabel("Label", { exact: true }),
+    list,
+    opener: page.getByRole("button", { exact: true, name: "New token" }),
+    panels,
+    waiting: page.getByRole("status").filter({ hasText: "Loading “New token”…" }),
+  };
+}
+
+for (const { by, hasTouch, press } of presses) {
+  // SLOW(>=2s): the script is held until the wait has said so, then the dialog is opened and closed.
+  test(`a press by ${by} of a button that opens a dialog, before the panels' script has come, opens the dialog as it comes @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      const page = await context.newPage();
+      const { dialog, label, list, opener, panels, waiting } = await settingsWithoutDialogs(page);
+      const before = [await place(opener), await place(list)];
+      await press(page, opener);
+      await expect(waiting).toHaveCount(1);
+      await expect(dialog).toHaveCount(0);
+      expect([await place(opener), await place(list)], "the wait moved the page").toEqual(before);
+
+      panels.release();
+      await expect(dialog).toBeVisible();
+      await expect(waiting).toHaveCount(0);
+      await expect(label).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the script is held while the reader goes on in a field, and then comes.
+test("a dialog whose script comes after the reader has gone on to type opens nothing and leaves the focus in the field @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const { dialog, opener, panels, waiting } = await settingsWithoutDialogs(page);
+    await opener.click();
+    await expect(waiting).toHaveCount(1);
+    const field = page
+      .locator("form")
+      .filter({ has: page.getByRole("button", { name: "New project" }) })
+      .getByLabel("Name", { exact: true });
+    await field.focus();
+    await expect(waiting).toHaveCount(0);
+    await page.keyboard.type("Ab");
+    const came = page.waitForResponse((response) => PANELS.test(response.url()));
+    panels.release();
+    await (await came).finished();
+    await page.keyboard.type("cd");
+    await expect(field).toHaveValue("Abcd");
+    await expect(field).toBeFocused();
+    await expect(dialog).toHaveCount(0);
+
+    await opener.click();
+    await expect(dialog, "UNKNOWN: the script never came").toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page is loaded, refused its script, and loaded again.
+test("a dialog whose script is refused says so in a dialog, whose Close gives the focus back and whose Reload to retry brings it @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route(PANELS, (route) => route.fulfill({ status: 404 }));
+    await page.goto("/settings");
+    await settingsDrawn(page);
+    const opener = page.getByRole("button", { exact: true, name: "New token" });
+    const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
+    await opener.click();
+    await expect(dialog.getByRole("alert")).toContainText("Could not load this dialog.");
+    expect(await focusWithin(dialog), "the words came without the focus").toBe(true);
+    await dialog.getByRole("button", { exact: true, name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    const reload = dialog.getByRole("button", { name: "Reload to retry" });
+    await expect(reload).toBeVisible();
+    await page.unroute(PANELS);
+    await Promise.all([page.waitForEvent("load"), reload.click()]);
+    await settingsDrawn(page);
+    await opener.click();
+    await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
   } finally {
     await context.close();
   }
