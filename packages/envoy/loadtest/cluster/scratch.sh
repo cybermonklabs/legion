@@ -767,6 +767,7 @@ prepare_run() {
   SCRATCH_STEPS=$(jq -c --argjson c "$COPY_STEPS" '. + $c' <<<"$SCRATCH_STEPS") || die "prepare: recording the copy's step times failed"
   scratch_step fills-after-multiply "$COPY_SEED_FINISH_STARTED" "$COPY_SEED_FINISH_ENDED"
   prepare_seed_finish_steps
+  prepare_first_count
   prepare_m1_join
   multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
     die "prepare: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed"
@@ -1050,7 +1051,8 @@ prepare_seed_vectors() {
   note "prepare: waiting until every search window of the seed has its vector (loadgen seed-finish -only vectors)"
   # shellcheck disable=SC2016
   copy_detached prepare-seed-vectors $((PREPARE_FILL_SECONDS + 600)) "loadgen seed-finish -only vectors" \
-    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents %s -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$SEED_UNINDEXED_DOCUMENTS" "$PREPARE_FILL_SECONDS")"
+    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents %s -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$SEED_UNINDEXED_DOCUMENTS" "$PREPARE_FILL_SECONDS")" \
+    "$(seed_finish_bound)"
   scratch_step seed-vectors "$started"
 }
 
@@ -1389,9 +1391,10 @@ scratch_settings() {
 prepare_seed_finish_steps() {
   local log=$RUN_DIR/logs/copy-seed-finish.log kv step at
   local waits=("graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-items-rebuild|waiting for Dispatch's search_items_fill:" \
-    "word-counts|waiting for Dispatch's term statistics refresh")
+    "word-counts|waiting for Dispatch's term statistics refresh" "search-upkeep|waiting for a server with the job search upkeep")
   if copy_image_migrated dispatch; then
-    waits=("graph-build-sized|waiting for Dispatch's meaning_vectors:" "word-counts|waiting for Dispatch's term statistics refresh")
+    waits=("graph-build-sized|waiting for Dispatch's meaning_vectors:" "word-counts|waiting for Dispatch's term statistics refresh"
+      "search-upkeep|waiting for a server with the job search upkeep")
   fi
   for kv in "${waits[@]}"; do
     step=${kv%%|*}
@@ -1404,6 +1407,14 @@ prepare_seed_finish_steps() {
       note "prepare: $log holds no settled read of the copy's $step, so prepare.json has no step of it"
     fi
   done
+}
+
+prepare_first_count() {
+  local log=$RUN_DIR/logs/copy-seed-finish.log
+  PREPARE_FIRST_COUNT=$(sed -n 's/^.*search_upkeep count: //p' "$log" 2>/dev/null | tail -n 1 | jq -ce 'select(type == "object")' 2>/dev/null) || {
+    PREPARE_FIRST_COUNT=null
+    note "prepare: $log holds no record of the search upkeep's first count, so prepare.json has none"
+  }
 }
 
 go_duration_seconds() {
@@ -1526,9 +1537,15 @@ neighbour_seed() {
   scratch_step neighbour-seed "$started"
 }
 
+sql_pod_read() { sql_pod_psql 600 "$1" -c "$2"; }
+
 scratch_freeze() {
   local started log=$RUN_DIR/logs/$CMD-freeze.log rc=0 sql
   sql_pod_up "$CMD: the freeze"
+  (upkeep_counted_check sql_pod_read dispatch "") || {
+    restore_delete
+    die "$CMD: database dispatch is not ready to be cloned (above), so nothing was frozen"
+  }
   for sql in 'VACUUM (FREEZE, ANALYZE)' CHECKPOINT; do
     note "$CMD: $sql on database dispatch in the SQL pod $RESTORE_POD; log $log"
     started=$(utc_ms)
@@ -1573,7 +1590,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1590,7 +1607,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
