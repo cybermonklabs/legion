@@ -39,7 +39,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/ec072540-1f4a-42b0-82cd-9c17785b1d8c",
+    request: "GET //stub/api/v1/artifacts/8aa7bc07-082b-4d83-a08c-520a4100fc82",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {

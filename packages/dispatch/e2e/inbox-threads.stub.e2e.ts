@@ -41,7 +41,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   request:
-    "PUT //stub/api/v1/me/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/state body:d07372b6d6a4f6c0dc2280d4a043eae0ff75981c182b2c3b666238b2fefb9d0e",
+    "PUT //stub/api/v1/me/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/state body:40ee9d5267c2406138d54c70de62ab53d776256f72f51710f65388ee5ebb2d21",
   row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
 });
 

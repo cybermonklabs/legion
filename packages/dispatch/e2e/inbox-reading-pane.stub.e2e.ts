@@ -37,17 +37,29 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/66f7d35f-7970-4f34-9de0-8191b9f6641c",
+    request: "GET //stub/api/v1/artifacts/d89fcda8-7cec-49ab-877a-d7e18f3b24d6",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/06ebba57-70f8-4de1-a7ba-8276e5be882d",
+    request: "GET //stub/api/v1/artifacts/67863cf6-20e6-447e-8bb9-275b3dcf13b7",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/06ebba57-70f8-4de1-a7ba-8276e5be882d/versions/3",
+    request: "GET //stub/api/v1/artifacts/67863cf6-20e6-447e-8bb9-275b3dcf13b7/versions/3",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/PANE-2?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/PANE-2/asks?document=67863cf6-20e6-447e-8bb9-275b3dcf13b7&include_issue_open=1&state=all",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   }
 );

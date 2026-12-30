@@ -26,13 +26,13 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F472be0c6-bd42-445d-a0f6-5ad75e9d1ffb&read=%2Fapi%2Fv1%2Fasks%2F6a073b84-a5ee-4610-ad95-2c954b612605",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fb0bf3d57-fbd9-491f-913a-1423018d9713&read=%2Fapi%2Fv1%2Fasks%2Fa076235d-143a-4a4c-a325-5bf2fc6ddd5a",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub",
     request:
-      "PUT //stub/api/v1/me/documents/ecb1807d-bdbf-4076-8c89-bccd9fca6d6f/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+      "PUT //stub/api/v1/me/documents/b77c2741-66a1-4ecd-be1e-de6f53df8774/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {

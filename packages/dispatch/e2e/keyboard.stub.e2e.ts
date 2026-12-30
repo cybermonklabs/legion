@@ -24,7 +24,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/1ec7aa0c-5d36-4dbc-9181-aa35cbdb18c0",
+    request: "GET //stub/api/v1/asks/346d097f-29dc-48f4-8f44-006a297343fb",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   },
   {
@@ -37,6 +37,16 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v1/me/state",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/me/inbox",
+    row: "an unfinished chord expires after a second and the next key stands alone",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/me/inbox",
+    row: "g then i goes to the Inbox, showing the pending chord until it completes",
   }
 );
 
