@@ -25,17 +25,15 @@ func (a Agents) AgentConnection(token claim.Token, podUID string, generation uin
 	return session.sequence, true
 }
 
-// AgentTurn says whether the agent of that run is in a turn, from the open conversation the launcher
-// reports in its state. It says connected only while that launcher runs the generation asked for.
-func (a Agents) AgentTurn(token claim.Token, podUID string, generation uint64) (open bool, connected bool) {
+// AgentTurn is the turn that the agent of that run is in, from the open conversation the launcher
+// reports in its state, and empty while it is in none. It says connected only while that launcher runs
+// the generation asked for.
+func (a Agents) AgentTurn(token claim.Token, podUID string, generation uint64) (turn string, connected bool) {
 	session := a.launchers.agentSession(token, podUID, generation)
 	if session == nil {
-		return false, false
+		return "", false
 	}
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	child := session.state.Child
-	return child != nil && child.Agent != nil && child.Agent.Turn != "", true
+	return session.agent().Turn, true
 }
 
 func (a Agents) AgentEnrollment(ctx context.Context, token claim.Token, podUID string, generation uint64, enrollmentID string) error {

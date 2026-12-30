@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-const writeBound = 30 * time.Second
+const (
+	writeBound  = 30 * time.Second
+	cancelBound = 30 * time.Second
+)
 
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
@@ -46,6 +49,7 @@ type Session struct {
 	ReadsWorkspace   bool
 	CredentialWait   bool
 	agentPrograms    []string
+	orders           []string
 	sequence         uint64
 
 	LeakCheckTag       string
@@ -69,7 +73,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms}
+		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	d.opened++
@@ -144,6 +149,10 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.AgentSecretsEnrollmentResult:
 			s.deliver(value.ID, value)
 		case shimwire.AgentSecretsTokenResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCancelTurnAnswer:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCompactAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStartTask:
 			go s.startTask(serving, value)
