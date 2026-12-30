@@ -114,7 +114,8 @@ describe.skipIf(!dispatchStackEnabled)("ask references and question length throu
   test("--ref replaces the stored Ref line and its artifact edge", async () => {
     const { key } = await createIssue(PROJECT, "Change a route reference");
     const first = await addRef(key, FIRST_NAME);
-    const second = await addRef(key, "southern-route.md");
+    const other = await createIssue(PROJECT, "Notes for the southern route");
+    const second = await addRef(other.key, "southern-route.md");
     const id = await ask(key, QUESTION, "--ref", first);
     await expectAsk(key, id, `${QUESTION}\n\nRef: ${first}`, [first]);
 
@@ -134,6 +135,54 @@ describe.skipIf(!dispatchStackEnabled)("ask references and question length throu
     await cli("edit-ask", "--ask", id, "--clear-ref");
 
     await expectAsk(key, id, authored, [manual]);
+  });
+
+  test("clearing an attached reference preserves the same Ref line written by the author", async () => {
+    const { key } = await createIssue(PROJECT, "Clear a reference already present in the text");
+    const ref = await addRef(key, FIRST_NAME);
+    const authored = `${QUESTION}\n\nRef: ${ref}`;
+    const id = await ask(key, authored, "--ref", ref);
+    await expectAsk(key, id, authored, [ref]);
+
+    await cli("edit-ask", "--ask", id, "--clear-ref");
+
+    await expectAsk(key, id, authored, [ref]);
+  });
+
+  test("edit-ask refuses --ref together with --clear-ref", async () => {
+    const { key } = await createIssue(PROJECT, "Reject two ways to edit the reference");
+    const ref = await addRef(key, FIRST_NAME);
+    const id = await ask(key, QUESTION, "--ref", ref);
+    await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
+
+    const run = await runAs(SESSION, "edit-ask", ["--ask", id, "--ref", ref, "--clear-ref"]);
+    const output = run.stdout + run.stderr;
+    expect(run.code, output).not.toBe(0);
+    expect(output).toMatch(/--ref and --clear-ref cannot be used together/);
+    await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
+  });
+
+  test("ask and edit-ask both refuse a ref whose document segment is missing", async () => {
+    const { key } = await createIssue(PROJECT, "Reject a malformed route reference");
+    const ref = await addRef(key, FIRST_NAME);
+    const id = await ask(key, QUESTION, "--ref", ref);
+    const malformed = `dispatch://${key}/artifact/`;
+
+    const create = await runAs(SESSION, "ask", [
+      "--issue",
+      key,
+      "--question",
+      QUESTION,
+      "--ref",
+      malformed,
+    ]);
+    const edit = await runAs(SESSION, "edit-ask", ["--ask", id, "--ref", malformed]);
+    for (const run of [create, edit]) {
+      const output = run.stdout + run.stderr;
+      expect(run.code, output).not.toBe(0);
+      expect(output).toContain("ref must be");
+    }
+    await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
   });
 
   test("an older HTTP editor can reword an ask and keep its attached reference", async () => {
@@ -214,7 +263,15 @@ describe.skipIf(!dispatchStackEnabled)("ask references and question length throu
 
     for (const flags of [[], ["--dry-run"]]) {
       const run = await runAs(SESSION, "ask", [
-        "--issue", key, "--question", overLimit, "--image", existing, "--image", fresh, ...flags,
+        "--issue",
+        key,
+        "--question",
+        overLimit,
+        "--image",
+        existing,
+        "--image",
+        fresh,
+        ...flags,
       ]);
       const output = run.stdout + run.stderr;
       expect(run.code, output).not.toBe(0);
