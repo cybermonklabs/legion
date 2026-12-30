@@ -122,16 +122,20 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
 The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
-- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or the CI record of a settled merge is gone.
-- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
-- **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
+- **Given up at once:** a part that no repeat can apply.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or the CI record of a settled merge is gone.
+
+- **Kept at once:** a part that another try within minutes does not help.
+  GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
+
+- **Handed back to NATS:** a part with any other failure.
+  After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
 Three parts are not kept.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
@@ -146,7 +150,7 @@ An event that it cannot keep goes back without a limit, unless PostgreSQL refuse
 A failure is only logged where other work makes the same thing again:
 
 - the write of `last_event_at`: the next event
-- the read of a CI-results run: its own repair
+
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
@@ -196,3 +200,23 @@ After a repository gives no answer, the pass asks nothing more for it, so that o
 A pull request's turn ends at the first deploy that GitHub gives no answer for, because a later deploy must not be taken for the first one that holds the merge.
 The attribution needs both `recorded_at` and `deployed_at` at or after the merge, because a sender can report a `deployed_at` that is too late, and a deploy can be recorded long after it ran.
 `attributionTurnCalls` allows more deploys than the one or two that a merge into the default branch usually needs, to leave room for rollbacks and several programs.
+
+### The App coverage check
+
+About once an hour (`delivery.AppCheckInterval`), a pass of the delivery reconcile compares the repositories that projects default to with the repositories that the App's installations cover (`delivery.AppCoverage`).
+The check runs before the pass reads the delivery settings, so it also runs where none are saved.
+GitHub gives Dispatch no token for a repository that no live installation covers.
+A person mends that by installing the App on the repository, by ending the suspension of its installation, or by changing the project's default repository.
+The check leaves out a repository that only an issue names, because a person or an agent can write any `owner/name` there.
+
+It writes these lines at WARN:
+
+- `dispatch: delivery reconcile skipped a repository it holds no token for`, with `repositories_without_app` and `count`: one line for all default repositories that no installation covers.
+
+- `dispatch: delivery reconcile skipped a repository whose App installation is suspended`, with `account` and `defaults_unchecked`: one line for each suspended account that owns a default repository.
+
+- `dispatch: delivery reconcile did not read the repositories of an App installation`, with `installation`, `account`, `defaults_unchecked` and `error`: the check goes on with the other installations.
+
+- `dispatch: delivery reconcile did not read the App's installations`, or `… the repositories projects default to`, with `error`: the next pass checks again.
+
+The repositories of the first two lines are noted together, as one failure, on the delivery reconcile's attempt, which a `worker` process's `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).

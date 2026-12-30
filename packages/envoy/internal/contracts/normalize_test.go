@@ -1695,50 +1695,6 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}
 }
 
-func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, fixture, path, event, branch string
-		topics                             []string
-	}{
-		{
-			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
-			path: CIResultsPath, event: "schedule", branch: "main",
-			topics: []string{
-				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
-				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
-			},
-		},
-		{
-			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
-			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
-			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body := githubFixture(t, tc.fixture)
-			run := mapValue(body["workflow_run"])
-			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
-			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
-			items := workflowRunEnvelopes(body)
-			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
-				t.Fatalf("topics = %q, want %q", got, tc.topics)
-			}
-			for _, item := range items {
-				if err := item.Validate(); err != nil {
-					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
-				}
-				payload := decodePayload(t, item.Payload)
-				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
-					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
-						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
-				}
-			}
-		})
-	}
-}
-
 func TestGithubEnvelopesDefaultBranchWorkflowRunOnAnotherBranchHasNoCopy(t *testing.T) {
 	t.Parallel()
 	items := workflowRunEnvelopes(githubFixture(t, "workflow-run-other-branch-dispatch"))
@@ -2766,9 +2722,8 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{
 		".github/workflows/checks.yml",
-		".github/workflows/ci-results.yml",
-		".github/workflows/CI-Results.yaml",
-		"tools/.github/workflows/ci-results-push.yaml",
+		".github/workflows/ci-results.yaml",
+		".github/workflows/ci-results-push.yaml",
 	} {
 		items := GithubEnvelopes(GithubEnvelopeInput{
 			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",

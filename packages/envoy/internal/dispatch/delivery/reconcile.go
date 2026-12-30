@@ -52,9 +52,7 @@ type Reconcile struct {
 	ciRepair          *cievents.RepairStep
 	atStart           bool
 	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
+	appCoverage       *AppCoverage
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	pushes            PushImports
@@ -197,7 +195,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
+	r.checkAppCoverage(ctx)
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
