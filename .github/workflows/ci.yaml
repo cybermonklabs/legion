@@ -525,7 +525,8 @@ jobs:
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               # The docs site's checks read sources from most of the repository, which its own package does not
-              # hold, so every pull request runs them. Bazel's cache returns an earlier result when no input changed.
+              # hold, so every pull request runs them. With the build service, its cache returns an earlier result
+              # when no input changed.
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' \
                 '//docs/site:typecheck' '//docs/site:build' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"

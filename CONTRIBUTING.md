@@ -17,8 +17,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change that removes or renames either of those two tests fails the check, as a demotion does.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
-  It also runs the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request, because they read sources from most of the repository.
-  Bazel's cache returns their earlier result when none of their inputs changed.
+  It also runs the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
+  When the job signs in to the build service, its cache returns their earlier result if none of their inputs changed; otherwise they run on the runner.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
