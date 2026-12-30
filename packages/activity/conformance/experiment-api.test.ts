@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { run } from "./experiment-api";
+import { experimentModel, fixtureProject } from "../server/surfaces/experiment/read.fixture";
+import { readerOracle, run } from "./experiment-api";
 import {
   experiment,
   type FakeOptions,
@@ -32,6 +33,7 @@ async function report(options: FakeOptions = {}, mutatePointer: string | null = 
       from: fixtureWindow.from,
       to: fixtureWindow.to,
       mutate: mutatePointer,
+      oracle: fake.oracle,
     });
   } finally {
     fake.stop();
@@ -209,7 +211,7 @@ test("an uncounted list names its reason and detail; a window the model does not
   });
   expect(silent.ok).toBe(false);
   expect(silent.report).toContain(
-    "FAIL  a list answers {items, total, limit, offset} (R1.4) [/api/v2/projects/ACME/activity/experiments]: total_unknown membership_refused carries no detail, which the design requires of every reason"
+    "FAIL  a list answers {items, total, limit, offset} (R1.4) [/api/v2/projects/GROVE/activity/experiments]: total_unknown membership_refused carries no detail, which the design requires of every reason"
   );
   const invented = await report({
     list: (answer) => ({
@@ -232,6 +234,7 @@ test("the item route is read with include=sessions only where the document decla
       experiment: selection,
       from: fixtureWindow.from,
       to: fixtureWindow.to,
+      oracle: takes.oracle,
     });
     expect(takes.itemQueries[0]).toContain("include=sessions");
   } finally {
@@ -245,6 +248,7 @@ test("the item route is read with include=sessions only where the document decla
       experiment: selection,
       from: fixtureWindow.from,
       to: fixtureWindow.to,
+      oracle: refuses.oracle,
     });
     expect(refuses.itemQueries[0]).not.toContain("include");
     expect(text).toContain("the document declares no include key");
@@ -401,7 +405,7 @@ test("a null per_proof.proofs reads as unknown under work_ms_reason and usd_reas
   );
 });
 
-test("the page's numbers can come from an oracle that is not the page route", async () => {
+test("the driver reads the page's numbers from the oracle it is given, once before and once after the API read", async () => {
   const fake = startFake();
   let reads = 0;
   try {
@@ -411,7 +415,7 @@ test("the page's numbers can come from an oracle that is not the page route", as
       from: fixtureWindow.from,
       to: fixtureWindow.to,
       oracle: {
-        name: "readExperiment in process",
+        name: "a counted page",
         read: async () => {
           reads += 1;
           return { experiment: pageAnswer() };
@@ -419,12 +423,50 @@ test("the page's numbers can come from an oracle that is not the page route", as
       },
     });
     expect(outcome.ok).toBe(true);
-    expect(outcome.report).toContain("page: readExperiment in process");
+    expect(outcome.report).toContain("page: a counted page");
     expect(reads).toBe(2);
-    expect(fake.pageReads).toBe(0);
   } finally {
     fake.stop();
   }
+});
+
+test("the reader oracle reads the page's selection: an ID reads its launch, a project's label only the label's sessions", async () => {
+  using model = experimentModel();
+  const labelled = `${fixtureProject}/experiment:forest-exp-a`;
+  model.db.run(
+    `INSERT INTO experiment_memberships
+       (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT ?, host, session_id, title, role, started_at, ended_at, '["issue_label"]'
+     FROM experiment_memberships WHERE experiment_id = 'forest-exp-a' AND session_id = 'measured'`,
+    [labelled]
+  );
+  const day = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
+  const sessions = async (value: string) => {
+    const read = await readerOracle(model, { experiment: value, ...day }, fixtureProject).read();
+    if (!("experiment" in read)) throw new Error(read.fault);
+    return {
+      sessions: read.experiment.total.sessions,
+      window: read.experiment.receipt.window,
+      projectless: read.experiment.delivered.reason?.includes("names no project") ?? false,
+    };
+  };
+  const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
+  expect(await sessions("forest-exp-a")).toEqual({ sessions: 4, window, projectless: false });
+  expect(await sessions(labelled)).toEqual({ sessions: 1, window, projectless: false });
+});
+
+test("the reader oracle gives the reader's refusal and a time the parser refuses as faults, not as numbers", async () => {
+  using model = experimentModel();
+  const fault = async (from: string, to: string) =>
+    readerOracle(model, { experiment: "forest-exp-a", from, to }, fixtureProject).read();
+  expect(await fault("2026-12-18T00:00:00Z", "2026-12-26T00:00:00.001Z")).toEqual({
+    fault:
+      "the page's reader refuses: The Experiment routes read at most 168 hours, and 2026-12-18T00:00:00.000Z to 2026-12-26T00:00:00.001Z is longer.",
+  });
+  expect(await fault("2026-12-26 00:00:00Z", "2026-12-27T00:00:00Z")).toEqual({
+    fault:
+      "the window is not two RFC 3339 times: Use an RFC 3339 timestamp with seconds and an offset.",
+  });
 });
 
 test("the experiment and label of a top-level route and a label route", async () => {
@@ -435,6 +477,7 @@ test("the experiment and label of a top-level route and a label route", async ()
       experiment,
       from: fixtureWindow.from,
       to: fixtureWindow.to,
+      oracle: fake.oracle,
     });
     expect(outcome.ok).toBe(false);
     expect(outcome.report).toContain("Result: FAILED");

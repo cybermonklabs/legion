@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
-import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { migrate } from "../../model/schema";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
-import type { SurfaceDependencies } from "../../surface-modules";
 import { type Experiment, experimentSchema } from "./contract";
-import { migrations, routes } from "./index";
+import { migrations } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
 import { answering, commitRow, coverage, mergeRow, type Raw } from "./merge-facts.fixture";
 import { readMerges } from "./merges";
+import { readExperiment } from "./read";
 import { day, experimentModel, fixtureProject } from "./read.fixture";
-import { withSettings } from "./settings.fixture";
+import { withExperimentSelection } from "./window";
 
 const readPath = "Sample/Read.lean";
 const survivorPath = "Sample/Surviving.lean";
@@ -314,18 +313,11 @@ async function checkItem(
 }
 
 async function readItem(model: Model, ids: string[]) {
-  const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-    routeRunner(routes({ model } as unknown as SurfaceDependencies))
+  const item = experimentSchema.parse(
+    withExperimentSelection(model, { scope: { kind: "experiments", ids }, window }, (read) =>
+      readExperiment(model.db, read, { project: fixtureProject })
+    )
   );
-  const query = new URLSearchParams(window);
-  for (const id of ids) query.append("experiment", id);
-  const response = await runner.run(
-    new Request(`http://activity.test/api/experiment?${query}`),
-    "tester",
-    new AbortController().signal
-  );
-  expect(response.status).toBe(200);
-  const item = experimentSchema.parse(JSON.parse(response.body));
   const { receipt } = item;
   expect(receipt.window).toEqual(window);
   const selected = receipt.scope.kind === "experiments" ? receipt.scope.ids.toSorted() : null;

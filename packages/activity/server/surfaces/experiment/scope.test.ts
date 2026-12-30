@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
@@ -15,8 +14,28 @@ import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import { type Experiment, experimentSchema, toolCostCoverageSource } from "./contract";
-import { routes as experimentRoutes, migrations } from "./index";
+import { migrations } from "./index";
+import { readExperiment } from "./read";
 import { hostLoadsSql, refresh } from "./storage";
+import { withExperimentSelection } from "./window";
+
+/** The item reader over the cut for `experiments`, as the Experiment page selected them. */
+function readCut(
+  model: Parameters<typeof withExperimentSelection>[0],
+  from: number,
+  experiments: string[]
+) {
+  return experimentSchema.parse(
+    withExperimentSelection(
+      model,
+      {
+        scope: { kind: "experiments", ids: experiments },
+        window: { from: new Date(from).toISOString(), to: new Date(cut.to).toISOString() },
+      },
+      (read) => readExperiment(model.db, read, { project: undefined })
+    )
+  );
+}
 
 const cut = {
   from: Date.parse("2026-12-27T06:00:00Z"),
@@ -140,26 +159,7 @@ test.each(["before", "after", "core"] as const)(
       throw new Error(`Unexpected Experiment read: ${sql.slice(0, 60)}`);
     };
     const model = openModel(":memory:", [...migrations, ...pullsMigrations]);
-    const handle = createHandler(experimentRoutes({ model, store, sources: sources() }));
-    const api = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request) {
-        return handle(
-          new Request(request.url, { headers: { [callerHeader]: "fixture@example.test" } })
-        );
-      },
-    });
-    const read = async (...experiments: string[]) => {
-      const query = new URLSearchParams({
-        from: new Date(cut.from).toISOString(),
-        to: new Date(cut.to).toISOString(),
-      });
-      for (const experiment of experiments) query.append("experiment", experiment);
-      const reply = await fetch(new URL(`/api/experiment?${query}`, api.url));
-      expect(reply.status).toBe(200);
-      return experimentSchema.parse(await reply.json());
-    };
+    const read = async (...experiments: string[]) => readCut(model, cut.from, experiments);
     const readAll = () =>
       Promise.all([read("trial-a"), read("trial-b"), read("trial-a", "trial-b")]);
     const values = (rows: Experiment[]) =>
@@ -258,7 +258,6 @@ test.each(["before", "after", "core"] as const)(
       expect(held[0]?.receipt.window).toEqual(before[0]?.receipt.window);
     } finally {
       model.close();
-      await api.stop(true);
     }
   }
 );
@@ -333,22 +332,8 @@ test.each([false, true])(
       ],
       store
     ).openWriter(join(await directories(), "model.sqlite"));
-    const handle = createHandler(experimentRoutes({ model, store, sources: historySources }));
-    const read = async (from = cut.from, ...experiments: string[]) => {
-      const params = new URLSearchParams({
-        from: new Date(from).toISOString(),
-        to: new Date(cut.to).toISOString(),
-      });
-      for (const id of experiments.length ? experiments : ["trial-a", "trial-b"])
-        params.append("experiment", id);
-      const response = await handle(
-        new Request(`http://localhost/api/experiment?${params}`, {
-          headers: { [callerHeader]: "fixture@example.test" },
-        })
-      );
-      expect(response.status).toBe(200);
-      return experimentSchema.parse(await response.json());
-    };
+    const read = async (from = cut.from, ...experiments: string[]) =>
+      readCut(model, from, experiments.length ? experiments : ["trial-a", "trial-b"]);
     try {
       const signal = new AbortController().signal;
       await model.refresh(historySources, failedCut, signal);

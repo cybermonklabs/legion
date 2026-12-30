@@ -1,12 +1,12 @@
 /*
  * The driver of check `c-api` (verification v38, dispatch://INFRA-9398): for the Experiment page it
- * reads every number the page shows and the same number from the version 2 route, at one cutoff,
- * and it checks the rules of INFRA-2946 that the API design lists for each route.
+ * reads every number the page's reader gives and the same number from the version 2 route, at one
+ * cutoff, and it checks the rules of INFRA-2946 that the API design lists for each route.
  *
- * Run it against a server:
+ * Run it against a server and the read model that server reads:
  *
- *   bun conformance/experiment-api.ts --base http://127.0.0.1:8788 \
- *     --experiment ACME/experiment:exp-a --from 2026-12-26T00:00:00Z --to 2026-12-27T00:00:00Z
+ *   bun conformance/experiment-api.ts --base http://127.0.0.1:8788 --model <read model .sqlite> \
+ *     --experiment <KEY>/experiment:<id> --from 2026-12-26T00:00:00Z --to 2026-12-27T00:00:00Z
  *
  * `--mutate <RFC 6901 pointer>` is the negative control: it changes that one value of the API's
  * answer before the comparison, so a run that passes with the change has a blind spot. The run
@@ -14,7 +14,12 @@
  * the change, the member is not compared, or the change went through a compared member unseen.
  */
 
+import { openReadModel, type ReadModel } from "../server/model";
 import { type Experiment, experimentSchema } from "../server/surfaces/experiment/contract";
+import { readExperiment } from "../server/surfaces/experiment/read";
+import { withExperimentSelection } from "../server/surfaces/experiment/window";
+import { experimentScopeOf } from "../shared/contract";
+import { formatExperimentTime, utcNanos } from "../shared/experiment-window";
 import { type Comparison, compare } from "./compare";
 import { type Json, mutate, type Scalar } from "./pointer";
 import {
@@ -28,13 +33,11 @@ import {
 import { canonicalInstant, showValue } from "./values";
 
 /**
- * Where the page's own numbers come from. The HTTP page route is one oracle; when `/api/experiment`
- * is deleted and the page reads `/api/v2`, the same comparison runs against `readExperiment` in
- * process, which the page route and the version 2 routes both read. The INFRA-2946 rule checks
- * stay over HTTP: they are about the HTTP surface, not about the numbers.
+ * Where the page's own numbers come from. The INFRA-2946 rule checks stay over HTTP: they are
+ * about the HTTP surface, not about the numbers.
  */
 export interface Oracle {
-  /** What the report calls this reading, such as `GET /api/experiment`. */
+  /** What the report calls this reading. */
   name: string;
   read(): Promise<{ experiment: Experiment } | { fault: string }>;
 }
@@ -47,8 +50,8 @@ export interface Options {
   to: string;
   caller?: string | null;
   mutate?: string | null;
-  /** The page's numbers; `GET /api/experiment` while that route exists. */
-  oracle?: Oracle;
+  /** The page's numbers. */
+  oracle: Oracle;
 }
 
 export interface Outcome {
@@ -56,22 +59,45 @@ export interface Outcome {
   report: string;
 }
 
-/** The page's own read, over HTTP, as the design's "Parity" paragraph compares the two servers. */
-export function pageRoute(read: Read, options: Options): Oracle {
-  const query = `experiment=${encodeURIComponent(options.experiment)}&from=${encodeURIComponent(options.from)}&to=${encodeURIComponent(options.to)}`;
+/**
+ * The page's numbers from `readExperiment` in process, over the read model the server reads, with
+ * the selection the page asked for: the scope its `experiment` value names and the exact window.
+ * The version 2 routes map the same reader's answer, so a difference is the mapping's.
+ */
+export function readerOracle(
+  model: ReadModel,
+  selection: { experiment: string; from: string; to: string },
+  project: string | undefined
+): Oracle {
+  const scope = experimentScopeOf([selection.experiment]);
+  const name = `readExperiment in process, experiment ${selection.experiment}, project ${project ?? "none"}`;
+  const [from, to] = [utcNanos(selection.from), utcNanos(selection.to)];
+  if (typeof from === "string" || typeof to === "string")
+    return {
+      name,
+      read: async () => ({
+        fault: `the window is not two RFC 3339 times: ${typeof from === "string" ? from : to}`,
+      }),
+    };
+  const window = { from: formatExperimentTime(from), to: formatExperimentTime(to) };
   return {
-    name: `GET /api/experiment?${query}`,
+    name,
     read: async () => {
-      const answer = await read("/api/experiment", query);
-      if (answer.status !== 200)
+      let read: Experiment;
+      try {
+        read = withExperimentSelection(model, { scope, window }, (selected) =>
+          readExperiment(model.db, selected, { project })
+        );
+      } catch (error) {
         return {
-          fault: `the page's read answers ${answer.status}: ${JSON.stringify(answer.body).slice(0, 300)}`,
+          fault: `the page's reader refuses: ${error instanceof Error ? error.message : String(error)}`,
         };
-      const parsed = experimentSchema.safeParse(answer.body);
+      }
+      const parsed = experimentSchema.safeParse(read);
       return parsed.success
         ? { experiment: parsed.data }
         : {
-            fault: `the page's read does not keep its own contract: ${parsed.error.issues[0]?.message ?? "unknown"}`,
+            fault: `the page's reader does not keep its own contract: ${parsed.error.issues[0]?.message ?? "unknown"}`,
           };
     },
   };
@@ -337,7 +363,7 @@ export async function run(options: Options): Promise<Outcome> {
   const read = reader(options.base, options.caller);
   const { item, collection } = routesOf(options.experiment);
   const window = `from=${encodeURIComponent(options.from)}&to=${encodeURIComponent(options.to)}`;
-  const oracle = options.oracle ?? pageRoute(read, options);
+  const { oracle } = options;
   const notes: string[] = [];
 
   const document = await read("/api/v2/openapi", "");
@@ -442,9 +468,13 @@ export async function run(options: Options): Promise<Outcome> {
 
 const usage = `Read the Experiment page's numbers and the version 2 route's numbers at one cutoff and compare them.
 
-  bun conformance/experiment-api.ts --base <url> --experiment <value> --from <time> --to <time>
+  bun conformance/experiment-api.ts --base <url> --model <path> --experiment <value> --from <time> --to <time>
 
   --base <url>          the server, such as http://127.0.0.1:8788
+  --model <path>        the read model (.sqlite) the server reads; the page's numbers are read from it
+                        in process, with readExperiment
+  --project <KEY>       the project of the page's merge and grade facts, as the server's
+                        ACTIVITY_EXPERIMENT_PROJECT names it; that variable by default
   --experiment <value>  <KEY>/experiment:<id> for a project's label, or <id> for a top-level experiment
   --from, --to          the window, RFC 3339, half-open, 7 days at most
   --caller <login>      the Tailscale-User-Login header an authenticated preview needs
@@ -475,19 +505,35 @@ export async function main(argv: readonly string[]): Promise<number> {
     given[name.slice(2)] = value;
     at += 1;
   }
-  const missing = ["base", "experiment", "from", "to"].filter((name) => given[name] === undefined);
+  const missing = ["base", "model", "experiment", "from", "to"].filter(
+    (name) => given[name] === undefined
+  );
   if (missing.length > 0) {
     console.error(`Give ${missing.map((name) => `--${name}`).join(", ")}.\n\n${usage}`);
     return 2;
   }
-  const outcome = await run({
-    base: new URL(given.base ?? ""),
+  const selection = {
     experiment: given.experiment ?? "",
     from: given.from ?? "",
     to: given.to ?? "",
-    caller: given.caller ?? null,
-    mutate: given.mutate ?? null,
-  });
+  };
+  const model = openReadModel(given.model ?? "");
+  let outcome: Outcome;
+  try {
+    outcome = await run({
+      ...selection,
+      base: new URL(given.base ?? ""),
+      caller: given.caller ?? null,
+      mutate: given.mutate ?? null,
+      oracle: readerOracle(
+        model,
+        selection,
+        given.project ?? (process.env.ACTIVITY_EXPERIMENT_PROJECT || undefined)
+      ),
+    });
+  } finally {
+    model.close();
+  }
   console.log(outcome.report);
   return outcome.ok ? 0 : 1;
 }

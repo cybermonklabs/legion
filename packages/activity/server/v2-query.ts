@@ -83,8 +83,8 @@ export function exactWindow(
     const raw = single(given, key);
     if (raw === undefined)
       throw invalid(`${key} is required: give ${fromKey} and ${toKey}, each an RFC 3339 time`);
-    // The page's routes read a time with this parser and so does Dispatch's own `/api/v2`; a
-    // reader of either server must be refused in the same words.
+    // Dispatch's own `/api/v2` reads a time with the same rules, so a reader of either server is
+    // refused in the same words.
     const nanos = utcNanos(raw);
     if (typeof nanos === "string") throw invalid(nanos, key);
     return nanos;

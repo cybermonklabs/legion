@@ -829,8 +829,8 @@ export function readItemFromExperimentReader(
   const { experiment, label } = selection;
   // A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
   // those of the ID itself; a launch of one ID and a project's label of it are different members
-  // of the same experiment. The page's own route splits them the same way (`experimentScopeOf`),
-  // so the two servers' readings of one selection hold the same sessions.
+  // of the same experiment. The page's selection splits them the same way (`experimentScopeOf`),
+  // so the page's reader and this item hold the same sessions.
   const scope: Selection["scope"] =
     selection.project !== null && label !== null
       ? { kind: "label", project: selection.project, label }

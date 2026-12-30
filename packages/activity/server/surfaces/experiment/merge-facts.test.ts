@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { routeRunner } from "../../http";
 import { migrate, openModel, surfacePreparation, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import {
@@ -10,10 +9,9 @@ import {
   type StoreReader,
   StoreResponseError,
 } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
 import { readGraded } from "./graded";
-import { migrations, routes } from "./index";
+import { migrations } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
 import {
   answering,
@@ -39,7 +37,8 @@ import {
   unknownCounts,
 } from "./merge-facts.fixture";
 import { mergeFactsSurface, readMerges } from "./merges";
-import { withSettings } from "./settings.fixture";
+import { readExperiment } from "./read";
+import { withExperimentSelection } from "./window";
 
 describe("the merge facts step, through a recording store", () => {
   test("asks the scoped read once for each piece of at most 168 whole hours of each experiment whose ID it takes, by project and experiment ID alone", async () => {
@@ -1486,7 +1485,7 @@ describe("the merge facts step, through a recording store", () => {
     });
   });
 
-  test("a commit with no time, in an answer outside the window whose rows name no positive repository ID, is not listed, and the route answers", async () => {
+  test("a commit with no time, in an answer outside the window whose rows name no positive repository ID, is not listed, and the item reader answers", async () => {
     const split = "2026-12-26 06:00:00.000";
     const answer = (repositoryId: number | null) => (params: Params) =>
       params.since === split
@@ -1495,7 +1494,7 @@ describe("the merge facts step, through a recording store", () => {
             coverage({ repositoryId, coveredUntil: split }),
             undatedFilenameOnlyPush("d1", { repositoryId }),
           ];
-    const route = async (repositoryId: number | null) => {
+    const itemOf = async (repositoryId: number | null) => {
       const opened = openModel(":memory:", migrations);
       opened.db.run(
         `UPDATE generation SET id = 'g1', start_at = ?1, end_at = ?2, observed_at = ?2,
@@ -1507,30 +1506,26 @@ describe("the merge facts step, through a recording store", () => {
         over: longCut,
       });
       try {
-        const result = await withSettings({ ACTIVITY_EXPERIMENT_PROJECT: project }, () => {
-          const dependencies: Pick<SurfaceDependencies, "model"> = { model: opened };
-          return routeRunner(routes(dependencies as SurfaceDependencies)).run(
-            new Request(
-              `http://activity/api/experiment?experiment=${experiment}&from=2026-12-26T12:00:00.000Z&to=2026-12-27T00:00:00.000Z`
-            ),
-            "test",
-            new AbortController().signal
-          );
-        });
-        const body = result.status === 200 ? (JSON.parse(String(result.body)) as Experiment) : null;
+        const body = withExperimentSelection(
+          opened,
+          {
+            scope: { kind: "experiments", ids: [experiment] },
+            window: { from: "2026-12-26T12:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
+          },
+          (read) => readExperiment(opened.db, read, { project })
+        );
         return [
-          result.status,
-          body?.delivered.merges,
-          body?.delivered.commits.map((change) => [change.sha, change.repositoryId]),
+          body.delivered.merges,
+          body.delivered.commits.map((change) => [change.sha, change.repositoryId]),
         ];
       } finally {
         opened.close();
       }
     };
-    expect({ none: await route(null), zero: await route(0), named: await route(4001) }).toEqual({
-      none: [200, 0, []],
-      zero: [200, 0, []],
-      named: [200, 0, [["d1", 4001]]],
+    expect({ none: await itemOf(null), zero: await itemOf(0), named: await itemOf(4001) }).toEqual({
+      none: [0, []],
+      zero: [0, []],
+      named: [0, [["d1", 4001]]],
     });
   });
 

@@ -1,11 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
-import { routes } from "./index";
+import { readExperiment } from "./read";
 import {
   at,
   experimentModel,
@@ -15,8 +13,8 @@ import {
   proofMerged,
   workHour,
 } from "./read.fixture";
-import { withSettings } from "./settings.fixture";
 import { refresh, toolHoursSql } from "./storage";
+import { withExperimentSelection } from "./window";
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
 const database = `activity_calls_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -58,18 +56,12 @@ async function publish(model: Model, observedAt = experimentWindow.observedAt) {
   )();
 }
 
-async function item(model: Model, bounds: { from: string; to: string }): Promise<Experiment> {
-  const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-    routeRunner(routes({ model } as unknown as SurfaceDependencies))
+function item(model: Model, bounds: { from: string; to: string }): Experiment {
+  return withExperimentSelection(
+    model,
+    { scope: { kind: "experiments", ids: ["forest-exp-a"] }, window: bounds },
+    (read) => readExperiment(model.db, read, { project: fixtureProject })
   );
-  const params = new URLSearchParams({ experiment: "forest-exp-a", ...bounds });
-  const reply = await runner.run(
-    new Request(`http://activity.test/api/experiment?${params}`),
-    "tester",
-    AbortSignal.timeout(5_000)
-  );
-  expect(reply.status).toBe(200);
-  return JSON.parse(reply.body);
 }
 
 describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () => {

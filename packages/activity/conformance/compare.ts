@@ -110,12 +110,12 @@ function sharedReasons(parentPointer: string, name: string): string[] {
  * reason (R8), and these are the forms the item's answer writes it in ("The item's answer").
  */
 function reasonBeside(answer: Json, pointer: string): string | null {
-  const unescape = (token: string) => token.replaceAll("~1", "/").replaceAll("~0", "~");
+  const decodeToken = (token: string) => token.replaceAll("~1", "/").replaceAll("~0", "~");
   const cut = pointer.lastIndexOf("/");
   const parentPointer = pointer.slice(0, cut);
   const parent = readPointer(answer, parentPointer);
   if (!parent.found || !isObject(parent.value)) return null;
-  const name = unescape(pointer.slice(cut + 1));
+  const name = decodeToken(pointer.slice(cut + 1));
   for (const beside of [
     `${name}_unknown`,
     `${name}_reason`,
@@ -129,7 +129,7 @@ function reasonBeside(answer: Json, pointer: string): string | null {
   if (up === -1) return null;
   const owner = readPointer(answer, parentPointer.slice(0, up));
   if (!owner.found || !isObject(owner.value)) return null;
-  const list = owner.value[`${unescape(parentPointer.slice(up + 1))}_unknown`];
+  const list = owner.value[`${decodeToken(parentPointer.slice(up + 1))}_unknown`];
   if (!Array.isArray(list)) return null;
   for (const entry of list)
     if (isObject(entry) && entry.part === name && typeof entry.reason === "string")

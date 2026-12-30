@@ -1,7 +1,7 @@
 /*
  * Every member of the version 2 item answer, and the number on the Experiment page that it must
  * equal. Check `c-api` of verification v38 reads "every number on the screen and the same number
- * from the API"; the page's numbers are the answer of `/api/experiment`, the read the page renders.
+ * from the API"; the page's numbers are the experiment reader's answer (`readExperiment`).
  *
  * The table is the driver's own reading of the API design ("The item's answer" and "Parity"), not
  * the server's mapper: a driver that computed the expected answer with the mapper under test could

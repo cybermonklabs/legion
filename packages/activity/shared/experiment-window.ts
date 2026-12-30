@@ -1,14 +1,14 @@
 import { z } from "zod";
-import { SelectionError, type Window } from "./contract";
+import type { Window } from "./contract";
 
 export const nanosPerMs = 1_000_000n;
 
 const timestampSyntax = "Use an RFC 3339 timestamp with seconds and an offset.";
 
 /**
- * The instant `value` names, in epoch nanoseconds, or the reason it names none. The page's routes
- * and `/api/v2` both read a time here, so each of them refuses a time with the same words as
- * Dispatch's own `/api/v2`, which a conformance driver compares them against.
+ * The instant `value` names, in epoch nanoseconds, or the reason it names none. `/api/v2` reads
+ * every time here, so it refuses a time with the same words as Dispatch's own `/api/v2`, which a
+ * conformance driver compares it against.
  */
 export function utcNanos(value: string): bigint | string {
   // RFC 3339's year is four digits, so an extended year (`+010000-01-01T00:00:00Z`) is not one of
@@ -31,9 +31,9 @@ export function utcNanos(value: string): bigint | string {
 
 function readBounds(from: string, to: string) {
   const lower = utcNanos(from);
-  if (typeof lower === "string") return { message: lower, field: "from" };
+  if (typeof lower === "string") return { message: lower };
   const upper = utcNanos(to);
-  if (typeof upper === "string") return { message: upper, field: "to" };
+  if (typeof upper === "string") return { message: upper };
   return lower < upper
     ? { from: lower, to: upper }
     : { message: "Use a start time before the end time." };
@@ -60,9 +60,3 @@ export function formatExperimentTime(ns: bigint): string {
 export const experimentWindowSchema = z
   .strictObject({ from: z.iso.datetime(), to: z.iso.datetime() })
   .refine((window) => experimentBounds(window) !== null);
-
-export function parseExperimentWindow(from: string, to: string): Window {
-  const bounds = readBounds(from, to);
-  if (bounds.message !== undefined) throw new SelectionError(bounds.message, bounds.field);
-  return { from: formatExperimentTime(bounds.from), to: formatExperimentTime(bounds.to) };
-}

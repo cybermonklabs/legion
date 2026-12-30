@@ -1,18 +1,20 @@
 /*
- * A stand-in server for the driver's tests: it answers the page's read, the version 2 routes and
- * the `/api/v2/openapi` document from fixed values, with the refusals the API design lists. The
- * tests drive the driver against this, never against the real service, so they run in the suite.
+ * A stand-in server for the driver's tests: it answers the version 2 routes and the
+ * `/api/v2/openapi` document from fixed values, with the refusals the API design lists, and gives
+ * the page's numbers as an oracle. The tests drive the driver against this, never against the real
+ * service, so they run in the suite.
  *
- * Every name here is made up: the project ACME, the experiment exp-a, the repository acme/exp-a.
+ * Every name here is made up: the project GROVE, the experiment grove-run, the repository grove/proofs.
  */
 
 import type { Experiment } from "../server/surfaces/experiment/contract";
+import type { Oracle } from "./experiment-api";
 import type { Json } from "./pointer";
 
 export const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
-export const project = "ACME";
-export const label = "experiment:exp-a";
-export const experiment = "exp-a";
+export const project = "GROVE";
+export const label = "experiment:grove-run";
+export const experiment = "grove-run";
 export const itemPath = `/api/v2/projects/${project}/activity/experiments/${label}`;
 export const collectionPath = `/api/v2/projects/${project}/activity/experiments`;
 
@@ -48,7 +50,7 @@ const pageSession = (sessionId: string, work: number, cost: number) => ({
   host: "rig-a",
   sessionId,
   role: "builder",
-  issueKey: "ACME-1",
+  issueKey: "GROVE-1",
   title: null,
   workMs: work,
   workMsReason: null,
@@ -58,7 +60,7 @@ const pageSession = (sessionId: string, work: number, cost: number) => ({
   tools: [{ class: "shell", ms: work === 4_200_000 ? 400_000 : 200_000 }],
 });
 
-/** The page's own read of the experiment, as `/api/experiment` answers it. */
+/** The page's own reading of the experiment, as the reader gives it. */
 export function pageAnswer(): Experiment {
   return {
     receipt: {
@@ -100,7 +102,7 @@ export function pageAnswer(): Experiment {
     },
     delivered: {
       rule: "a merged pull request of the experiment's repository that adds a proof",
-      repositories: [{ repo: "acme/exp-a", repositoryId: 7, runKey: "run-a" }],
+      repositories: [{ repo: "grove/proofs", repositoryId: 7, runKey: "run-a" }],
       merges: 2,
       proofs: 1,
       proofChanges: 1,
@@ -109,7 +111,7 @@ export function pageAnswer(): Experiment {
       days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1, proofChanges: 1 }],
       pulls: [
         {
-          repo: "acme/exp-a",
+          repo: "grove/proofs",
           repositoryId: 7,
           runKey: "run-a",
           number: 11,
@@ -119,7 +121,7 @@ export function pageAnswer(): Experiment {
           changedPaths: [{ path: "proofs/one.v", reason: null }],
         },
         {
-          repo: "acme/exp-a",
+          repo: "grove/proofs",
           repositoryId: 7,
           runKey: "run-a",
           number: 12,
@@ -183,7 +185,7 @@ const apiSession = (sessionId: string, work: number, cost: number): Json => ({
   host: "rig-a",
   session_id: sessionId,
   role: "builder",
-  issue_key: "ACME-1",
+  issue_key: "GROVE-1",
   started_at: "2026-12-26T01:00:00Z",
   ended_at: "2026-12-26T06:00:00Z",
   hours: 5,
@@ -304,7 +306,7 @@ export function itemAnswer(): Json {
       tools_work_unknown: noToolWork,
     },
     delivered: {
-      repositories: ["acme/exp-a"],
+      repositories: ["grove/proofs"],
       merges: 2,
       proofs: 1,
       proof_changes: 1,
@@ -313,7 +315,7 @@ export function itemAnswer(): Json {
       days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1, proof_changes: 1 }],
       pulls: [
         {
-          repo: "acme/exp-a",
+          repo: "grove/proofs",
           number: 11,
           sha: "a1a1a1",
           merged_at: "2026-12-26T09:00:00Z",
@@ -321,7 +323,7 @@ export function itemAnswer(): Json {
           changed_paths: [{ path: "proofs/one.v", reason: null }],
         },
         {
-          repo: "acme/exp-a",
+          repo: "grove/proofs",
           number: 12,
           sha: "b2b2b2",
           merged_at: "2026-12-26T12:00:00Z",
@@ -525,6 +527,8 @@ function refusal(url: URL, declared: readonly string[], accept: boolean): Respon
 export interface Fake {
   base: URL;
   stop(): void;
+  /** The page's numbers, with the change `page` asks for. */
+  oracle: Oracle;
   pageReads: number;
   /** The query string of each read of the item route, in order. */
   itemQueries: readonly string[];
@@ -540,13 +544,8 @@ export function startFake(options: FakeOptions = {}): Fake {
     hostname: "127.0.0.1",
     fetch(request) {
       const url = new URL(request.url);
-      // A router gives a path parameter decoded, so `experiment%3Aexp-a` reaches the item route.
+      // A router gives a path parameter decoded, so `experiment%3Agrove-run` reaches the item route.
       const path = decodeURIComponent(url.pathname);
-      if (path === "/api/experiment") {
-        state.pageReads += 1;
-        const answer = pageAnswer();
-        return Response.json(options.page?.(answer, state.pageReads) ?? answer);
-      }
       if (path === "/api/v2/openapi") return Response.json(document);
       if (path === itemPath) {
         state.itemQueries.push(url.search);
@@ -579,6 +578,14 @@ export function startFake(options: FakeOptions = {}): Fake {
   return {
     base: new URL(served.url.href),
     stop: () => served.stop(true),
+    oracle: {
+      name: "the fake's page",
+      read: async () => {
+        state.pageReads += 1;
+        const answer = pageAnswer();
+        return { experiment: options.page?.(answer, state.pageReads) ?? answer };
+      },
+    },
     get pageReads() {
       return state.pageReads;
     },

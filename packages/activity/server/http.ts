@@ -5,7 +5,6 @@ import {
   SelectionError,
   selectionFrom,
   selectionParameters,
-  type Window,
 } from "../shared/contract";
 import {
   asProblem,
@@ -81,7 +80,6 @@ type LegacyRoute<T = unknown> = {
    * has workers, so a slow store cannot hold every worker. */
   readsStore?: true;
   usesSelection?: false;
-  fixedWindow?: (from: string, to: string) => Window;
   /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
   failures?: Readonly<Record<number, string>>;
   query?: never;
@@ -438,8 +436,7 @@ function legacySelection(route: LegacyRoute, url: URL): Selection {
   }
   return selectionFrom(
     route.usesSelection === false ? new URLSearchParams() : url.searchParams,
-    route.parameters,
-    route.fixedWindow
+    route.parameters
   );
 }
 

@@ -2,9 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
 import { iso } from "../../selection";
 import { createReader, type StoreReader, StoreResponseError } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
-import type { Experiment } from "./contract";
-import { migrations, routes } from "./index";
+import { migrations } from "./index";
 import { mergeFactsSql } from "./merge-facts";
 import {
   at,
@@ -22,7 +20,9 @@ import {
   to,
   unknownCounts,
 } from "./merge-facts.fixture";
+import { readExperiment } from "./read";
 import { withSettings } from "./settings.fixture";
+import { withExperimentSelection } from "./window";
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
 if (!clickhouse)
@@ -468,15 +468,14 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       withSettings(
         { ACTIVITY_EXPERIMENT_PROJECT: project, ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme" },
         () => {
-          const dependencies: Pick<SurfaceDependencies, "model"> = { model: readModel };
-          const [route] = routes(dependencies as SurfaceDependencies);
-          if (!route) throw new Error("the Experiment surface has no route");
-          const page = route.handle({
-            selection: {
+          const page = withExperimentSelection(
+            readModel,
+            {
               scope: { kind: "experiments", ids: [id] },
               window: { from: iso(from), to: iso(to) },
             },
-          } as Parameters<typeof route.handle>[0]) as Experiment;
+            (read) => readExperiment(readModel.db, read, { project })
+          );
           return {
             pulls: numbers(page.delivered),
             grades: { functions: page.graded.functionsAdded, points: page.graded.pointsAdded },

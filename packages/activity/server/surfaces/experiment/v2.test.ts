@@ -1456,3 +1456,66 @@ test.each([
     );
   }
 );
+
+test("the Experiment surface serves only paths under /api/v2", () => {
+  using model = experimentModel();
+  const paths = routes({ model } as unknown as SurfaceDependencies).map(({ path }) => path);
+  expect(paths.filter((path) => !path.startsWith("/api/v2/"))).toEqual([]);
+  expect(paths.length).toBeGreaterThan(0);
+});
+
+const notTime = "Use an RFC 3339 timestamp with seconds and an offset.";
+const leap = "leap seconds are not supported";
+
+// The window cases the page's own routes were tested with that the probe route's cases in
+// `http-v2.test.ts` do not hold: a bound's calendar, syntax and leap second are each read before
+// what follows them, in `to` as in `from`.
+test.each([
+  ["to", "2026-04-31T00:00:00-08:00", "The date 2026-04-31 has an invalid day 31."],
+  ["to", "2026-02-30T23:59:60.1234567891Z", "The date 2026-02-30 has an invalid day 30."],
+  ["from", "2026-12-26T24:00:60Z", notTime],
+  ["to", "2026-12-26T23:60:60.1234567891Z", notTime],
+  ["from", "2026-12-26T23:59:60.1234567891+24:00", notTime],
+  ["to", "2026-12-26T23:59:60+00:60", notTime],
+  ["from", "2016-12-31T23:59:60Z", leap],
+  ["to", "2026-12-26t09:00:60.125+05:30", leap],
+  ["from", "2016-12-31T23:59:60.1234567890Z", leap],
+  ["to", "2026-12-26T09:00:00.00000000101Z", "fractional seconds must be exact to a nanosecond"],
+] as const)(
+  "each experiment route refuses %s=%s in the parser's words, naming the key",
+  async (key, time, detail) => {
+    using model = experimentModel();
+    withProject(model);
+    for (const path of [collectionPath, liveItem, idItem]) {
+      const refused = await get(model, path, { ...window, [key]: time });
+      expect([
+        path,
+        refused.status,
+        refused.body.code,
+        refused.body.detail,
+        refused.body.key,
+      ]).toEqual([path, 400, "INVALID_QUERY", detail, key]);
+    }
+  }
+);
+
+test.each([
+  ["a -00:00 offset", "2026-12-26T00:00:00.999750001-00:00", "2026-12-26T00:00:00.999750001Z"],
+  [
+    "a lower-case time with an offset",
+    "2026-12-26t05:30:00.999750001+05:30",
+    "2026-12-26T00:00:00.999750001Z",
+  ],
+  [
+    "fifteen fraction digits padded with zeros",
+    "2026-12-26t00:00:00.000000001000000z",
+    "2026-12-26T00:00:00.000000001Z",
+  ],
+] as const)("each experiment route reads %s as the instant it names", async (_, given, instant) => {
+  using model = experimentModel();
+  withProject(model);
+  for (const path of [collectionPath, liveItem, idItem]) {
+    const served = await get(model, path, { ...window, from: given });
+    expect([path, served.status, served.body.window?.from]).toEqual([path, 200, instant]);
+  }
+});
