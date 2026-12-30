@@ -3,6 +3,7 @@ package weeklyred
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,6 +26,50 @@ func verifiedFix() Proof {
 		Base: []Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: failingXML}},
 		Tree: []Execution{{Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML}},
 	}}}
+}
+
+func TestAdmissionRequiresThreeDistinctUncachedCandidateRuns(t *testing.T) {
+	const passing = `,"uncached":true,"executed":true,"status":"PASSED","test_xml":"<testsuite><testcase classname=\"service\" name=\"TestRed\"/></testsuite>"}`
+	const oldBase = `,"base_attempts":[{"uncached":true,"executed":true,"status":"FAILED","test_xml":"<testsuite><testcase classname=\"service\" name=\"TestRed\"><failure/></testcase></testsuite>"}]`
+	r1 := `{"run":1` + passing
+	r2 := `{"run":2` + passing
+	r3 := `{"run":3` + passing
+	for _, tc := range []struct {
+		name, runs, extra, runID string
+		allow                    bool
+	}{
+		{name: "weekly receipt and three passes", runs: strings.Join([]string{r1, r2, r3}, ","), allow: true},
+		{name: "old one pass proof", runs: r1, extra: oldBase},
+		{name: "two runs", runs: r1 + "," + r2, extra: oldBase},
+		{name: "duplicated run", runs: r1 + "," + r2 + "," + r2, extra: oldBase},
+		{name: "cached run", runs: r1 + "," + r2 + "," + strings.Replace(r3, `"uncached":true`, `"uncached":false`, 1), extra: oldBase},
+		{name: "failed run", runs: r1 + "," + r2 + "," + strings.Replace(r3, `"status":"PASSED"`, `"status":"FAILED"`, 1), extra: oldBase},
+		{name: "skipped case", runs: r1 + "," + r2 + "," + strings.Replace(r3, `name=\"TestRed\"/>`, `name=\"TestRed\"><skipped/></testcase>`, 1), extra: oldBase},
+		{name: "different weekly receipt", runs: r1 + "," + r2 + "," + r3, runID: "week-0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const fields = `"Target":"//service:service_test","Configuration":"linux-amd64","Shard":1,"Classname":"service","Name":"TestRed"`
+			runID := tc.runID
+			if runID == "" {
+				runID = "week-1"
+			}
+			wire := `{"Repo":"example/service","Base":"base","Tree":"tree","set_version":1,"complete":true,"fixes":[{"red":{"RunID":"` +
+				runID + `","Key":{` + fields + `}},"at":{` + fields + `},"tree_attempts":[` + tc.runs + `]` + tc.extra + `}]}`
+			proof, err := ReadProof(strings.NewReader(wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			permit, err := Admit(t.Context(), healthyState(), candidate, fixtureTime, 8*24*time.Hour,
+				func(context.Context, Candidate, int64) (Proof, error) { return proof, nil })
+			if tc.allow {
+				if err != nil || len(permit.Fixes) != 1 || permit.Fixes[0] != observedRed {
+					t.Fatalf("three candidate passes should select the original weekly red, got %+v, %v", permit, err)
+				}
+			} else if err == nil {
+				t.Fatal("admission accepted insufficient candidate runs")
+			}
+		})
+	}
 }
 
 func TestAdmissionHoldsWithoutVerifiedFix(t *testing.T) {
