@@ -850,6 +850,22 @@ func TestDoubtAProgramThatATestLeavesRunning(t *testing.T) {
 	}
 }
 
+// go test waits a tenth of the time limit for the output, and so for a program that holds it for a while.
+func TestAProgramThatHoldsTheOutputAsLongAsGoTestAllowsFailsNoTest(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestStarts(t *testing.T) {\n\tcmd := exec.Command(\"sleep\", \"8\")\n\tcmd.Stdout = os.Stdout\n\tif err := cmd.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", ".")
+	cmd.Dir, cmd.Env = h.root, h.environ()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test: %v\n%s", err, out)
+	}
+	if ended := h.settle()["TestStarts"]; ended != "done" {
+		t.Errorf("the test ended as %q", ended)
+	}
+}
+
 // anotherGo puts a go1.99.0 where the go command looks for the Go that a go.mod names. It is the installed one in a directory
 // of its own, which it gives, and with these flags.
 func anotherGo(h *host, flags string) (goroot string) {
