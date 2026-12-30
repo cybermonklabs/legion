@@ -57,3 +57,12 @@ func (p *Pool) WritersInMemoryForTest() int {
 func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
+
+// WatchEntriesForTest is how many open transactions the watch knows.
+func WatchEntriesForTest() (entries int) {
+	watchedTurns.Load().openers.Range(func(any, any) bool { entries++; return true })
+	return entries
+}
+
+// DropWatchEntriesForTest forgets every open transaction the watch knows.
+func DropWatchEntriesForTest() { watchedTurns.Load().openers.Clear() }
