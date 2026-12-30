@@ -65,6 +65,11 @@ const fillReserveMs = 20_000;
  * loads: a batch whose newest load is in the period has it in this read, and so does every later
  * load that moves the batch to the next period.
  *
+ * The grouping gives FINAL's answer only while `loaded_at` is the table's version column and the
+ * table has no `is_deleted` or sign column. FINAL keeps the greatest version, not the last insert,
+ * and that is the load `max(loaded_at)` reads; FINAL would drop a batch whose newest row is
+ * deleted, which the grouping still counts. A store schema change to either breaks the equality.
+ *
  * The loaded batches are a scalar so that the two reads after it share one answer and name only
  * those `(host, batch)` pairs, the prefix of both tables' keys.
  */

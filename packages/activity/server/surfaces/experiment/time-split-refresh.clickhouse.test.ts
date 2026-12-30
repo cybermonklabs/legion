@@ -132,8 +132,8 @@ const cases: Case[] = [
     counted: true,
   },
   {
-    session: "older-replay-after-cut",
-    why: "loaded after the cut, then written again with a load time in the period, which does not replace it",
+    session: "out-of-order-across-cut",
+    why: "loaded after the cut, then inserted later with an earlier load time in the period, so the version loaded_at, not the later insert, keeps the load after the cut",
     loads: [observedAt + 6 * minute, previous + 7 * minute],
     counted: false,
   },
@@ -233,6 +233,27 @@ describe.skipIf(!clickhouse)("the time split's change read on a store", () => {
       `SELECT count() FROM system.parts WHERE database = '${database}' AND table = 'loads' AND active FORMAT TSV`
     );
     expect(Number(parts.trim())).toBe(loadsWritten);
+  });
+
+  test("the loads table's version column is loaded_at, with no second parameter, so FINAL keeps the greatest loaded_at and not the last insert", async () => {
+    const engine = await statement(
+      `SELECT engine_full FROM system.tables WHERE database = '${database}' AND name = 'loads' FORMAT TSV`
+    );
+    expect(engine.match(/^ReplacingMergeTree\(([^)]*)\)/)?.[1]).toBe("loaded_at");
+  });
+
+  test("the loads table has exactly the store's six columns, so no is_deleted or sign column lets FINAL drop a batch", async () => {
+    const columns = await statement(
+      `SELECT name FROM system.columns WHERE database = '${database}' AND table = 'loads' ORDER BY position FORMAT TSV`
+    );
+    expect(columns.trim().split("\n")).toEqual([
+      "host",
+      "batch",
+      "loaded_at",
+      "parts",
+      "reset_sessions",
+      "content",
+    ]);
   });
 
   test("the change read names the sessions of the batches whose newest load is in the period, and of their resets other than usage resets", () => {
