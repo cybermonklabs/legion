@@ -10,9 +10,10 @@ body: |-
   After a socket gap, Dispatch rereads mounted GitHub cards once because live notices cannot be replayed.
 
   A visible card conditionally rereads its check lists every five minutes while the head's stored
-  CI record is incomplete, even if the card shows success. Dispatch verifies a complete record
-  against GitHub and stops those scheduled rereads. A later incomplete record notice resumes the
-  schedule, even if a check read is still in flight. Reads requested within 30 seconds of a
+  CI record is incomplete, even if the card shows success. The schedule follows the prior due
+  time. A delayed read skips missed slots and still observes the 30-second minimum. Dispatch
+  verifies a complete record against GitHub and stops scheduled rereads. A later incomplete
+  record notice resumes the schedule. Reads requested within 30 seconds of a
   recent read of the same pull resource merge into one refresh. The same Retry-After deadline
   applies to the whole pull request. Alternate addresses share each head's check data, and
   unfurls share a cache entry across repository name capitalization. A queued refresh for a

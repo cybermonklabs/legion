@@ -51,7 +51,9 @@ Each concern goes through one module (paths under `web/src/`):
   Each check refresh reads the check runs and workflow runs for the current head.
   If the head changes while a check refresh is queued, the scheduler drops that refresh.
   A `Retry-After` deadline applies across the pull request's resources.
-  A visible card conditionally rereads its check lists five minutes after the previous read completes while the head's stored CI record is incomplete.
+  A visible card conditionally rereads its check lists while the head's stored CI record is incomplete.
+  The five-minute schedule measures from when the previous refresh was due.
+  A late refresh still obeys the 30-second minimum and `Retry-After`, then resumes at the next future slot.
   A complete record ends that schedule, and verifying it uses the proxy's retained ETags to ask GitHub directly.
   When a notice arrives during a check read, the newer notice determines whether the record is complete.
 

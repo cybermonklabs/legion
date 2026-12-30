@@ -42,10 +42,10 @@ const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
 ] as const;
-const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch'] as const;
+const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'check-resumes-after-missed-slots'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
-type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
+type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string };
 
 class ProxyModel {
   readonly hits: Hit[] = [];
@@ -118,7 +118,10 @@ class ProxyModel {
     const head = path.match(/\/commits\/([abc]+)\/check-runs\?|head_sha=([abc]+)/);
     const stored = (path === PULL_PATH && this.storedPull) ||
       (head !== null && this.checks.get(head[1] ?? head[2])?.whole === true);
-    const seen = (proxy: Hit['proxy'], upstream?: Hit['upstream']) => this.hits.push({ path, proxy, upstream, cacheControl, source, at: now });
+    const seen = (proxy: Hit['proxy'], upstream?: Hit['upstream']) => this.hits.push({
+      path, proxy, upstream, cacheControl, source, at: now,
+      ...(upstream === 200 ? { chargedBody: body } : {}),
+    });
     const reply = (json: string, headers: HeadersInit) => Promise.resolve(new Response(json, { headers }));
     if (source !== 'github' && stored) {
       seen('stored');
@@ -308,6 +311,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     let unfurlMountCharges: number | undefined;
     let obsoleteReads: number | undefined;
     let newsWait: number | undefined;
+    let checksAfterShow: number[] | undefined;
     const checkPath = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
     const listReads = () => fake.hits.filter((hit) => hit.path === checkPath);
     const changeVisibility = (state: 'visible' | 'hidden') => {
@@ -457,6 +461,19 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           window.dispatchEvent(new Event('visibilitychange'));
         });
         break;
+      case 'check-resumes-after-missed-slots': {
+        const showAt = 13 * MINUTE;
+        await at(1_000);
+        changeVisibility('hidden');
+        await at(showAt);
+        fake.result(A, 'failure');
+        changeVisibility('visible');
+        await at(15 * MINUTE + 2_000);
+        checksAfterShow = listReads()
+          .filter((hit) => hit.at >= started + showAt)
+          .map((hit) => hit.at - started - showAt);
+        break;
+      }
       case 'two-cards':
         break;
       case 'burst-ci':
@@ -572,8 +589,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       case 'same-pull-alias':
         break;
       case 'case-unfurls':
-        expect(initial.unfurl).toContain('Unfurl Pull A');
-        expect(view.getByTestId('mixed-case-unfurl').textContent).toBe(initial.unfurl);
+        expect([initial.unfurl, view.getByTestId('mixed-case-unfurl').textContent])
+          .toEqual(['Unfurl Pull A v0 open', 'Unfurl Pull A v0 open']);
         unfurlMountCharges = tally(fake.hits.filter((hit) => hit.path.toLowerCase() === UNFURL_PATH)).charged200;
         break;
       case 'obsolete-check-in-ready-batch': {
@@ -713,6 +730,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     expect(sockets.latest()).toBe(socket);
     expect(socket.readyState).toBe(1);
     const ten = tally(fake.hits);
+    const chargedReads = shortestGaps === undefined
+      ? fake.hits.filter((hit) => hit.upstream === 200).map(({ path, at, source, chargedBody }) => ({
+        path, at: at - started, source, body: chargedBody,
+      }))
+      : undefined;
     if (name === 'rapid-ci') await at(VISIBLE_WINDOW + 10_500);
     const end = inspect();
     if (shortestGaps !== undefined) await at(60 * MINUTE + 2_000);
@@ -740,7 +762,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
     }
     expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, releasedCompleteness, adjacentReads: adjacentReads === undefined ? undefined : {
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, checksAfterShow, chargedReads, releasedCompleteness, adjacentReads: adjacentReads === undefined ? undefined : {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
     } }));
@@ -809,8 +831,15 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(end.checks).toBe('failure');
     }
     if (name === 'accepted-then-former-head') expect(end.observedHead).toBe('c');
+    if (!baseline && checksAfterShow !== undefined) {
+      expect(checksAfterShow).toHaveLength(2);
+      expect(checksAfterShow[0]).toBeLessThan(1_000);
+      expect(checksAfterShow[1]).toBeGreaterThanOrEqual(119_000);
+      expect(checksAfterShow[1]).toBeLessThanOrEqual(121_000);
+      expect(end.checks).toBe('failure');
+    }
     if (residualAppearance !== undefined) {
-      expect(recovery ?? Infinity).toBeLessThanOrEqual(baseline ? 45_000 : 5 * MINUTE);
+      expect(recovery ?? Infinity).toBeLessThanOrEqual(baseline ? 45_000 : 240_982);
     }
   } finally {
     window.clearInterval(heartbeat);

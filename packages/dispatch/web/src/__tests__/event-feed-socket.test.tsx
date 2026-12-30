@@ -166,7 +166,7 @@ test.each([
     const pullPath = "repos/Acme/Widgets/pulls/7";
     const checksPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
     const runsPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
-    const unfurlPath = "/repos/Acme/Widgets/issues/7";
+    const unfurlPath = "/repos/acme/widgets/issues/7";
     let unfurlTitle = "Pull request unfurl";
     const answers = {
       [pullPath]: { head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" },
@@ -232,6 +232,8 @@ test.each([
       await advance(1_200);
       expect(wholeCache.count()).toBe(reads - 1);
       expect(issueReads).toBe(reads);
+      expect(pathsRead()).toEqual(initialPaths);
+      await advance(30_000);
       const expectedPaths = [...initialPaths, ...initialPaths].sort();
       expect(pathsRead()).toEqual(expectedPaths);
       expect(cards.getByText(unfurlTitle)).toBeDefined();
@@ -242,6 +244,9 @@ test.each([
         const finalized = { ...pullRequestEvents[1], id: 8, seq: 8 };
         receive(again, eventFrame(sub, finalized));
         await advance(1_200);
+        expect(pathsRead()).toEqual(expectedPaths);
+        receive(again, { type: "heartbeat" });
+        await advance(30_000);
         expect(cards.getByText(unfurlTitle)).toBeDefined();
         expect(pathsRead()).toEqual([...expectedPaths, pullPath, unfurlPath].sort());
         expect(wholeCache.count()).toBe(0);
@@ -483,6 +488,8 @@ test("a durable check event discovers a new pull head and shares the current hea
     conclusion = "success";
     receive(socket, eventFrame(sub, checkChanged(4, "acme/widgets", NEXT_PULL_HEAD, 7)));
     await advance(1_200);
+    expect(githubRest).not.toHaveBeenCalled();
+    await advance(30_000);
     expect(githubRest.mock.calls.map(([path]) => path)).toEqual([
       "repos/Acme/Widgets/pulls/7",
       `repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`,
@@ -579,14 +586,17 @@ test("a failed first check read revalidates conditionally at the next recovery d
   const pullPath = "repos/Acme/Widgets/pulls/7";
   const checkPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
   const workflowPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
-  let checksReads = 0;
+  let firstCheckAt = 0;
   let firstRetryAt: number | undefined;
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (path === pullPath) {
       return Response.json({ head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" });
     }
     if (path === checkPath) {
-      if (++checksReads === 1) return heldChecks.promise;
+      if (firstCheckAt === 0) {
+        firstCheckAt = Date.now();
+        return heldChecks.promise;
+      }
       firstRetryAt ??= Date.now();
       return Response.json({
         check_runs: [{ id: 1, name: "build", status: "completed", conclusion: "success" }],
@@ -609,20 +619,18 @@ test("a failed first check read revalidates conditionally at the next recovery d
     expect(githubRest.mock.calls.map(([path]) => path)).toEqual([pullPath, checkPath]);
     const { socket, sub } = openFeed();
     receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", PULL_HEAD, 7)));
-    await advance(BATCH_WINDOW_MS);
+    await advance(10_000);
     expect(listReads().map(([path]) => path)).toEqual([checkPath]);
 
     await act(async () => {
       heldChecks.reject(new Error("The first check-runs request failed"));
     });
-    const failedAt = client.getQueryState([
-      "github-link-checks", "https://github.com/acme/widgets/pull/7", PULL_HEAD,
-    ])?.errorUpdatedAt;
-    expect(failedAt).toBeGreaterThan(0);
-    await advance(299_000);
+    expect(firstCheckAt).toBeGreaterThan(0);
+    await advance(firstCheckAt + 299_000 - Date.now());
     expect(listReads().map(([path]) => path)).toEqual([checkPath]);
     await advance(2_000);
-    expect(firstRetryAt).toBeGreaterThanOrEqual((failedAt ?? 0) + 299_999);
+    expect(firstRetryAt).toBeGreaterThanOrEqual(firstCheckAt + 299_000);
+    expect(firstRetryAt).toBeLessThanOrEqual(firstCheckAt + 301_000);
     const recoveryReads = listReads()
       .slice(1)
       .map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
@@ -687,6 +695,8 @@ test("a fork check event discovers new heads for the two named parent pulls only
     const event = { ...check, payload };
     receive(socket, eventFrame(sub, event));
     await advance(1_200);
+    expect(pullPaths.map(readsOf)).toEqual([0, 0, 0]);
+    await advance(30_000);
     expect(pullPaths.map(readsOf)).toEqual([1, 1, 0]);
     expect(readsOf(`repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(2);
     expect(readsOf(`repos/Fork/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(0);
@@ -700,7 +710,7 @@ test("a fork check event discovers new heads for the two named parent pulls only
 test("a lifecycle event rereads an unfurl after its earlier read settles", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
-  const path = "/repos/Acme/Widgets/issues/7";
+  const path = "/repos/acme/widgets/issues/7";
   const first = Promise.withResolvers<Response>();
   const githubRest = spyOn(api, "githubRest")
     .mockReturnValueOnce(first.promise)
@@ -721,6 +731,8 @@ test("a lifecycle event rereads an unfurl after its earlier read settles", async
     expect(githubRest).toHaveBeenCalledTimes(1);
     first.resolve(Response.json({ title: "Before finalization" }));
     await advance(1_200);
+    expect(githubRest).toHaveBeenCalledTimes(1);
+    await advance(30_000);
     expect(within(view.container).getByText("After finalization")).toBeDefined();
     expect(githubRest.mock.calls[1]?.[1]?.headers).toEqual({ "Cache-Control": "no-cache" });
   } finally {
@@ -781,7 +793,7 @@ for (const event of pullRequestEvents) {
     const attribution = event.type === "issue.pull_request_attribution_changed";
     const otherPull = "https://github.com/Other/Repo/pull/9";
     const pullPath = "repos/Acme/Widgets/pulls/7";
-    const unfurlPath = "/repos/Acme/Widgets/issues/7";
+    const unfurlPath = "/repos/acme/widgets/issues/7";
     const merged = event.type === "pull_request.finalized";
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
       if (path === pullPath) {
@@ -806,7 +818,7 @@ for (const event of pullRequestEvents) {
       if (path === "repos/Other/Repo/pulls/9") {
         return Response.json({ title: "Unrelated pull request link", state: "open" });
       }
-      if (path === "/repos/Other/Repo/issues/9") {
+      if (path === "/repos/other/repo/issues/9") {
         return Response.json({ title: "Unrelated pull request unfurl" });
       }
       throw new Error(`Unexpected GitHub read: ${path}`);
@@ -835,6 +847,8 @@ for (const event of pullRequestEvents) {
       updated = true;
       receive(socket, eventFrame(sub, event));
       await advance(1_200);
+      expect(githubRest).not.toHaveBeenCalled();
+      await advance(30_000);
       expect(githubRest.mock.calls.map(([path]) => path).sort()).toEqual([unfurlPath, pullPath]);
       expect(cards.getByText("Updated pull request link")).toBeDefined();
       if (!attribution) expect(cards.getByText(merged ? "merged" : "closed")).toBeDefined();

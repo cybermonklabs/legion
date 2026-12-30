@@ -73,7 +73,7 @@ for (const { value, address } of GITHUB_ADDRESSES) {
         expect(githubRest).not.toHaveBeenCalled();
         return;
       }
-      const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
+      const path = `/repos/${address.owner.toLowerCase()}/${address.name.toLowerCase()}/issues/${address.number}`;
       const card = within(view.container).getByRole("link");
       expect(card.getAttribute("href")).toBe(value.trim());
       await within(card).findByText(answer(path));

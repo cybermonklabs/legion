@@ -43,6 +43,7 @@ const pageNotices = new WeakMap<QueryClient, Map<string, PullNotice>>();
 const overdueCheckEvents = new WeakMap<Query, { previousHead: string; expires: number }>();
 const missedNotices = new WeakSet<Query>();
 const acceptedExpectations = new WeakMap<Query, { at: number | undefined; head?: string; state?: string }>();
+const nextCheckAt = new WeakMap<Query, number>();
 let ciNoticeGeneration = 0;
 
 function pullId(repo: string, number: number): string {
@@ -190,7 +191,7 @@ function retryNotBefore(query: Query): number {
 
 interface MountedRead {
   users: number;
-  requested: boolean;
+  requestedAt: number | undefined;
   attempts: number;
   isPull: boolean;
 }
@@ -198,6 +199,7 @@ interface MountedRead {
 interface DueRead {
   query: Query;
   read: MountedRead;
+  dueAt: number;
 }
 
 const readGroups = new WeakMap<QueryClient, Map<string, GitHubReads>>();
@@ -236,7 +238,7 @@ class GitHubReads {
         : pullAnswerNeedsRevalidation(this.client, query.queryKey) || query.isStaleByTime(maxAge);
       read = {
         users: 0,
-        requested: !isFinalGitHubProxyError(query.state.error) && needsRead,
+        requestedAt: !isFinalGitHubProxyError(query.state.error) && needsRead ? Date.now() : undefined,
         attempts: 0,
         isPull,
       };
@@ -260,7 +262,7 @@ class GitHubReads {
   request(query: Query): boolean {
     const read = this.members.get(query);
     if (read === undefined) return false;
-    read.requested = true;
+    read.requestedAt ??= Date.now();
     read.attempts = 0;
     this.schedule();
     return true;
@@ -270,7 +272,7 @@ class GitHubReads {
     if (document.visibilityState === "hidden") return;
     for (const [query, read] of this.members) {
       if (query.queryKey[0] !== "github-link-checks" && !isFinalGitHubProxyError(query.state.error)) {
-        read.requested = true;
+        read.requestedAt ??= Date.now();
         read.attempts = 0;
       }
     }
@@ -282,7 +284,7 @@ class GitHubReads {
       for (const [query, read] of this.members) {
         if (query.queryKey[0] !== "github-link-checks" &&
           Date.now() - query.state.dataUpdatedAt >= PULL_READ_INTERVAL_MS &&
-          !isFinalGitHubProxyError(query.state.error)) read.requested = true;
+          !isFinalGitHubProxyError(query.state.error)) read.requestedAt ??= Date.now();
       }
     }
     this.schedule();
@@ -314,15 +316,16 @@ class GitHubReads {
       if (!this.matchesCurrentHead(query.queryKey)) continue;
       const reason = recoveryReason(this.client, query);
       const last = Math.min(Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt), now);
-      let at: number;
-      if (read.requested) at = now;
-      else if (reason === "checks") at = last + CHECK_INTERVAL_MS;
-      else if (reason === "unsettled" && (read.attempts < MAX_REREADS || this.retryAt > last)) {
-        at = last + Math.min(PULL_READ_INTERVAL_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
-      } else continue;
-      const due = Math.max(at, this.readNotBefore(query, read), this.retryAt);
-      wake = Math.min(wake, due);
-      if (due <= now) ready.push({ query, read });
+      let dueAt = read.requestedAt ?? Number.POSITIVE_INFINITY;
+      if (reason === "checks" && last > 0) {
+        dueAt = Math.min(dueAt, nextCheckAt.get(query) ?? last + CHECK_INTERVAL_MS);
+      } else if (read.requestedAt === undefined && reason === "unsettled" &&
+        (read.attempts < MAX_REREADS || this.retryAt > last)) {
+        dueAt = last + Math.min(PULL_READ_INTERVAL_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
+      }
+      const readAt = Math.max(dueAt, this.readNotBefore(query, read), this.retryAt);
+      wake = Math.min(wake, readAt);
+      if (readAt <= now) ready.push({ query, read, dueAt });
     }
     if (wake === Number.POSITIVE_INFINITY) return;
     if (ready.length === 0) {
@@ -347,17 +350,21 @@ class GitHubReads {
   }
 
   private async read(ready: readonly DueRead[]): Promise<void> {
-    for (const { query, read } of ready) {
+    for (const { query, read, dueAt } of ready) {
       if (document.visibilityState === "hidden" || Date.now() < this.retryAt) return;
       if (this.members.get(query) !== read || !this.matchesCurrentHead(query.queryKey)) continue;
       if (Date.now() < this.readNotBefore(query, read)) continue;
-      if (!read.requested) {
+      if (read.requestedAt === undefined) {
         overdueCheckEvents.delete(query);
         read.attempts++;
       }
-      read.requested = false;
+      read.requestedAt = undefined;
       this.recordReadStart(query.queryKey);
       await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+      if (query.queryKey[0] === "github-link-checks") {
+        const skippedSlots = Math.floor(Math.max(0, Date.now() - dueAt) / CHECK_INTERVAL_MS);
+        nextCheckAt.set(query, dueAt + (skippedSlots + 1) * CHECK_INTERVAL_MS);
+      }
       this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
     }
   }
