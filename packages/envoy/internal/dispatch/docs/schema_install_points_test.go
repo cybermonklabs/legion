@@ -110,6 +110,39 @@ func TestAPlainTextReadOfADocumentOpenedAfterAnInstallAnswersTheInstalledSchema(
 	}
 }
 
+// An edit that fits only without its image links under the schema that an install replaces keeps
+// them where the installed schema spells the document shorter.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+
+func TestAnEditThatDroppedItsImageLinksKeepsThemWhereAnInstallMakesRoom(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	const link = "https://u.test"
+	const prefix, suffix = ":::callout{#c1}\nInside the callout.\n:::\n\n", "\n\n[![x](i.png)](" + link + ") The end.\n"
+	service, id := newResidentReadService(t, prefix+strings.Repeat("a", pmdoc.MaxDocumentBytes-len(prefix)-len(suffix)-1)+suffix)
+	installRespellingSchema(t)
+	installAtSchemaCheck(t, service, 1, func() {
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+			t.Errorf("install the schema that leaves a callout's kind out: %v", err)
+		}
+	})
+
+	answer, err := joinedApplyOps(service, id, []model.EditOp{{Op: "replace", Find: "The end.", With: "The end.."}}, reuseAgent, nil)
+	if err != nil {
+		t.Fatalf("the edit across the install = %.300v, want it taken", err)
+	}
+	stored, token, err := service.TextWithToken(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != pmdoc.MaxDocumentBytes || !strings.Contains(stored, link) || !strings.HasSuffix(stored, "The end..\n") {
+		t.Errorf("the edit stored %d bytes with link=%t, want %d with the link", len(stored), strings.Contains(stored, link), pmdoc.MaxDocumentBytes)
+	}
+	if answer.Token != token || !strings.Contains(answer.Written, link) {
+		t.Errorf("the edit answers the token %q with link=%t, want the stored document's %q with it", answer.Token, strings.Contains(answer.Written, link), token)
+	}
+}
+
 // After an install that changes which block types wait, a commit beside the blocks, made after a
 // resident read rebuilt the room's rendering under the installed schema, notes the asks the
 // installed schema reads: an ask block that no longer waits is no longer one.
