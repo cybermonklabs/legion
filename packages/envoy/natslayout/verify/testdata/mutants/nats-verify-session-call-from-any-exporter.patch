@@ -1,0 +1,15 @@
+# nats-verify-session-call-from-any-exporter: catchup-session-import takes a session's call into CLIENTS from any account, not from the sessions' account alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter
+# must fail: TestTheVerifierRefuses/roles-session-from-another-exporter
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -985,7 +985,7 @@
+ 		if x.Stream == nil || !reached(x.Stream.Subject, x.Subject) {
+ 			continue
+ 		}
+-		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject) {
++		if x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject) {
+ 			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a session's call, which crosses whole and under its own name from %s to %s alone", x.From, natslayout.SessionAccount, natslayout.ClientsAccount)
+ 		}
+ 	}

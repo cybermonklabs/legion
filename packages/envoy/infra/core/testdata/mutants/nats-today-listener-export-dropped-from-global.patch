@@ -1,0 +1,17 @@
+# nats-today-listener-export-dropped-from-global: $G exports no listener's prefix of its word to CLIENTS, so a listener that has changed over hears nothing of its durable or its key watches.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener/push/listener-durable
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener/push/watch-interests
+# package: ./natslayout/
+# must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -267,7 +267,7 @@
+ 	for _, root := range roots {
+ 		b.stream(GlobalAccount, ClientsAccount, root+"."+AccountWord(GlobalAccount)+".>")
+ 	}
+-	for _, account := range storeAccounts {
++	for _, account := range storeAccounts[1:] {
+ 		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+ 	}
+ 

@@ -1,14 +1,14 @@
 # nats-clickhouse-in-clients: the layout places ClickHouse's reader in CLIENTS.
 # package: ./infra/core/
-# must fail: TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut/declared
+# must fail: TestClickHouseReceivesOnlyItsOwnRepliesInItsAccount/declared
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -499,7 +499,7 @@
- 	}
- 	readers := ReaderAccount(JetStreamAccount)
- 	p := []Placement{
+@@ -549,7 +549,7 @@
+ 	p = append(p,
+ 		place(natsgrant.KindStepDown, natscred.StepDownUser, ReaderAccount(GlobalAccount)),
+ 		place(KindSession, "", SessionAccount),
 -		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClickHouseAccount),
 +		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClientsAccount),
- 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
- 	}
- 	for _, account := range storeAccounts {
+ 		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
+ 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+ 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),

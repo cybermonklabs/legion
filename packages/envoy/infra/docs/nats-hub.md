@@ -212,7 +212,7 @@ It refuses:
   durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
   `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
   `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
-  A hub with a layout step (`accountLayout`) refuses such a user ([The account layout](#the-account-layout)).
+  A hub with a layout step (`accountLayout`) takes such a user too, and it stays in the global account ([The account layout](#the-account-layout)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client. The hub renders these rules as they are
   given: it adds neither the protected-consumer denies nor the denies of the subject families that
@@ -1260,6 +1260,12 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that declares today's stores in the global account takes the words `legacy`,
+`roleclaims`, `cistate`, `presence` and `redelivery` out of those account replies, since the five
+accounts that they named are gone. It changes the rendered users of the same hubs and replaces such
+a hub's VM once, with the outage below. An upgrade that takes both releases at once replaces the VM
+once. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1370,7 +1376,8 @@ End such a rollback with a rollout restart of the hub's pods; the instruction is
 A hub rolled back past this release and forward again before that roll reached every pod keeps a pod that never left this release's revision, which Kubernetes reuses with its hash when the StatefulSet goes forward, so `barrier-read` passes that pod though its deny rests on reloads alone.
 That is accepted for the two barrier subjects only, also under a layout step, since a stored barrier message moves no floor; retirement and every other subject need a forced and observed restart, or a proof read from the live configuration.
 Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the hub's pin nor the auth service back below this release until that capture is removed: the deny is what keeps every identity but the held operator off the barriers.
-And never roll the auth service back below this release while any hub's render carries a layout step's tag (`accountLayout`): an earlier auth service reads no tag and places every client in the one account `BROKER_NATS_ACCOUNT` names, `$G` by default, which has lost JetStream under a layout step.
+And never roll the auth service back below this release while any hub's render carries a layout step's tag (`accountLayout`): an earlier auth service reads no tag and places every client in the one account `BROKER_NATS_ACCOUNT` names, `$G` by default, whichever kinds have changed over into accounts of their own.
+A release that reads the tag and does not know the step refuses every client of that server `layout_unknown`.
 
 ### Moving the hub's nats-server
 
@@ -1881,36 +1888,60 @@ digest and the pods as they were, and the reloader applies it. A
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
 Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only the hold census's user sits apart, in `$SYS`, and only while the writer hold is held.
-`containment`, the one step, renders its accounts block, in place of the users' block, from its declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
-nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls onto the step, each server's connections follow its own render (the broker's settings, "The Envoy hub's NATS auth service").
+`session`, the one step, writes an accounts block before the `authorization` block, from its declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, and after the ping lines the server tag `envoy-layout-session`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
+The static users and the `auth_callout` block stay in the `authorization` block, so every user that the file names sits in NATS's global account `$G`, as without a step, and the auth service answers from there.
+nats-server copies the tag into each authorization request, and the auth service places each client by that server's step and by its own setting `BROKER_NATS_OWN_ACCOUNT_KINDS`, so while a hub rolls onto the step, each server's connections follow its own render (the broker's settings, "The Envoy hub's NATS auth service").
 A step needs `authCallout`, since it places every client the callout admits.
-A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
-A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
+A `clickHouse` user stays in `$G` at the step.
+A step refuses, naming `accountLayout` and the user, a static user whose publish rules admit a session's calls, `envoy.catchup.v1.*.session.>` or `envoy.roles.v1.*.session.>`, which only a session may publish on.
 It refuses in the same way a static user whose publish rules admit a consumer create that names no consumer, `$JS.API.CONSUMER.CREATE.*`, or the older form, `$JS.API.CONSUMER.DURABLE.CREATE.>`.
-So before the step, a `permissions` user that publishes `>` needs a deny of each of these three beside the four denies every hub requires; a hub with no step asks for none of them.
+So before the step, a `permissions` user that publishes `>` needs a deny of each of these four subjects beside the four denies every hub requires; a hub with no step asks for none of them.
 
-The containment cut moves each store out of the global account into its store account: `envoy_merge_state` and `envoy_private_projects` into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
-From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, and the consumer create of each listing of it.
-The intake receiver sits in `INTAKE`, an account of its own with no JetStream: `STORE`, which holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
+No store moves.
+The step declares `$G` with the stores that a hub has today, and its entry says `jetstream: enabled`: a server that starts with other accounts beside `$G` and without that line serves none of `$G`'s stores, so the render refuses a text in which an account with stores lacks it.
+A store that no hub has yet gets an account without programs: `ENVOY_MAILBOXES` in `MAILBOXES`, the role leases in `ROLELEASES`, the role succession in `ROLESUCCESSION`, and the others in `STORE`, `ENVOY_CONTROL`, `envoy_session_consumers`, `envoy_consumer_repairs` and `envoy_refusals` among them.
+`natslayout/reviewed/stores.json` lists each store with its account.
+
+The auth service places a client in `$G` until its setting names the client's kind, and from then on in that kind's own account:
+
+- `SESSION` for the sessions, an account with no store.
+- `CLIENTS` for the listeners, Dispatch, the daemons and most services. It has no store and imports the calls on the stores that these programs make, from `$G` and from the other store accounts.
+- An account to itself for `clickhouse` (`CLICKHOUSE`), `intake-receiver` (`INTAKE`), `broker-wake` (`BROKER_WAKE`) and `topology` (`TOPOLOGY`), and `READER_NOTIFICATIONS` for the `jsread` and `stepdown` users that read `$G`.
+- The operator's users of a held hub and the reader users of the other store accounts have one place each from the first day ([Broker service identities](nats-permissions.md#broker-service-identities)).
+
+The intake receiver's two stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, are in `$G`, which exports the GitHub and Slack delivery publishes, the body store's chunks and metadata, and the receiver's JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `STORE`, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 
-The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
+The `broker-wake` kind, once named, sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `$G`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
 No stream import or JetStream API import is needed, and the broker's grant admits no stream read or subscription to its wake lane.
 
-At the containment cut a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, so a deployment's clients must use their per-account prefixes before the cut is applied.
-The listener names its inboxes under `_INBOX.` and an edge listener under `_INBOX_envoy_edge_<machine id>`, neither per account.
-The deliveries cross through the inbox prefixes that the account holding the consumer's stream exports to `CLIENTS`.
-Each inbox export carries the exporting account's word: `notifications` for `JETSTREAM`, and the account's name in lower case for every other.
-`JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
+A push consumer's deliveries reach `CLIENTS` only under an inbox prefix with the word of the account that holds the consumer's stream, so a program has to name its inboxes so before the setting names its kind.
+The word is `notifications` for `$G`, and the account's name in lower case for every other.
+`$G` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
 Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`, which a listener's, the webhook listener's and Dispatch's own user each subscribe for their own machine id alone ([Listener grant](nats-permissions.md#listener-grant)).
-Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
-`CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
-`LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
-So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
-A request's reply comes back through its service import's response under either prefix.
-`STORE`, which holds `ENVOY_CI_COPIES`, also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
+So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches a client in `CLIENTS`, and one that delivers to `_INBOX.<nuid>` reaches none there: the server keeps its messages pending.
+A client that still sits in `$G` receives under either prefix.
+A request's reply comes back through its service import's response under any prefix.
+`$G`, which holds `ENVOY_CI_COPIES`, also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
+
+A session's calls to the read service and the role service cross from `SESSION` to `CLIENTS` as streams, so their reply address stays the session's own.
+What `CLIENTS` sends a session under a live name, `envoy.live.session.<session>.<message>`, or under the two services' answer addresses crosses as a service.
+The messages between a session and a listener or Dispatch that no store keeps cross between `SESSION` and `CLIENTS` and, in the same form, between `SESSION` and `$G`, so a session that has changed over still hears a listener that has not.
+
+The way there, each step after the one before it has ended on every server or every copy:
+
+1. Move every server of the hub to the nats-server build that takes a file with an entry for `$G`. NATS's own v2.15.4 refuses such a file.
+2. Set `accountLayout: session` on the hub. Every client stays in `$G`.
+3. Name `session` in `BROKER_NATS_OWN_ACCOUNT_KINDS` on the auth service. A client takes its new place at its next sign-in.
+4. Name the listener kinds and Dispatch. The auth service does not start with one of them named and `session` missing: whoever hears a message that no store keeps changes over before whoever sends it.
+
+`daemon` can be named at any time after step 2. A daemon that is named before the listeners does not hear `notifications.github.repository_cache` until they are named too, and reads the repository again after its own time limits.
+The other kinds do not depend on each other. Name `topology` before the provisioning job creates a store that has an account of its own.
+
+The way back is the same in the other direction: take the listener kinds and Dispatch out of the setting, then `session`, and only then the step off the hub, since nothing in `$G` reaches the stores in the other accounts.
+A session on the path `native` signs in only while the setting names the sessions, every listener kind and Dispatch, so ask first how many there are: `envoy-broker native-sessions` prints the number, and the way back waits until it is 0.
 
 `accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.
 Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, its `edge-listener` entries, so each edge listener the auth service admits has its exports.
@@ -1918,7 +1949,7 @@ It is refused without `accountLayout`.
 With a step, an id that is empty or holds a wildcard, a space or a control character, an id the edge listener refuses (one holding `%`, or one that makes its durable longer than NATS's 255-byte limit), and an id named twice are refused, naming `accountLayoutEdgeMachines[<i>]`, the refused id's index, or for a repeat its second mention's.
 
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
-At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
+At the step `session` the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
