@@ -79,7 +79,7 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	t.Parallel()
 	m, command, env, dir, active := agentOrder(t)
 	var said lockedBuffer
-	m.log = &roleLog{stdout: &said, stderr: &said}
+	m.stderr = &said
 	command.Agent.Beside = [][]string{{"/bin/true"}}
 	socket := make(chan string, 1)
 	m.runAgent = func(_ context.Context, settings agentrun.Settings, _ agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {

@@ -8,10 +8,13 @@ import (
 	"time"
 )
 
-const subagentUpdate = "subagent_update"
+const (
+	optionsUpdate  = "config_option_update"
+	subagentUpdate = "subagent_update"
+)
 
 var stateKinds = []string{
-	"available_commands_update", "config_option_update", "current_mode_update",
+	"available_commands_update", optionsUpdate, "current_mode_update",
 	"plan", "plan_update", "session_info_update", subagentUpdate, "usage_update",
 }
 

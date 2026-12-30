@@ -351,6 +351,44 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 	}
 }
 
+func TestASessionHasTheSettingsOfTheAnswerThatOpenedIt(t *testing.T) {
+	t.Parallel()
+	for method, open := range map[string]func(*Conn) (*Session, error){
+		acp.AgentMethodSessionNew: func(c *Conn) (*Session, error) {
+			return c.New(t.Context(), acp.NewSessionRequest{Cwd: "/w/dir"})
+		},
+		acp.AgentMethodSessionResume: func(c *Conn) (*Session, error) {
+			return c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir"})
+		},
+		acp.AgentMethodSessionLoad: func(c *Conn) (*Session, error) {
+			return c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir"})
+		},
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			c, a := connect(t, resumeAndLoad, nil, newRecorder())
+			type answer struct {
+				session *Session
+				err     error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				session, err := open(c)
+				done <- answer{session, err}
+			}()
+			m := a.next(method)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-7","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"fast","options":[{"name":"Fast","value":"fast"}]}]}}`, string(*m.ID)))
+			got := <-done
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if options := got.session.ConfigOptions(); len(options) != 1 || options[0].Select == nil || options[0].Select.CurrentValue != "fast" {
+				t.Errorf("the session has the settings %+v, want the model fast", options)
+			}
+		})
+	}
+}
+
 // A list the caller gave reaches the agent as the caller's own, on both requests.
 func TestReopenSendsTheCallersServers(t *testing.T) {
 	t.Parallel()

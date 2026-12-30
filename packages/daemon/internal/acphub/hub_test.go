@@ -123,7 +123,7 @@ func newRig(t *testing.T) *rig {
 func opened(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
-	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}})
+	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
 	return r
 }
 
@@ -490,7 +490,7 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.update(session, `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"}]}`)
-		r.hub.Open(session, acp.InitializeResponse{})
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
 		r.update(session, `{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`)
 		r.update(session, `{"sessionUpdate":"session_info_update","updatedAt":"now"}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Look","state":{"state":"running"}}`)
@@ -526,7 +526,7 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 		began := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{})
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
 		r.says("new")
 		at := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
@@ -634,7 +634,7 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		r.hub.Open(session, acp.InitializeResponse{
 			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
-		})
+		}, nil)
 		var hello acp.InitializeResponse
 		if err := json.Unmarshal(c.answer(id).Result, &hello); err != nil {
 			t.Fatal(err)
@@ -653,6 +653,58 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 			t.Fatalf("the join answered the last line %d, want the one from the saved conversation", state.Meta.Last)
 		}
 	})
+}
+
+func TestTheSettingsOfAFreshSessionStandInTheState(t *testing.T) {
+	setting := func(model string) string {
+		return fmt.Sprintf(`[{"id":"model","name":"Model","type":"select","category":"model","currentValue":%q,"options":[{"name":"Fast","value":"fast"},{"name":"Deep","value":"deep"}]}]`, model)
+	}
+	var fast []acp.SessionConfigOption
+	if err := json.Unmarshal([]byte(setting("fast")), &fast); err != nil {
+		t.Fatal(err)
+	}
+	for name, given := range map[string]struct {
+		options []acp.SessionConfigOption
+		sent    string
+		want    []string
+	}{
+		"from the answer that opened it":       {options: fast, want: []string{"fast"}},
+		"the program sent them itself":         {options: fast, sent: "deep", want: []string{"deep"}},
+		"a program that has none says nothing": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				if given.sent != "" {
+					r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":%s}}`, session, setting(given.sent))))
+				}
+				r.hub.Open(session, acp.InitializeResponse{}, given.options)
+				_, state := r.join("watch")
+				var got []string
+				for _, held := range state.Meta.State {
+					var line struct {
+						Update struct {
+							Kind    string `json:"sessionUpdate"`
+							Options []struct {
+								Value   string           `json:"currentValue"`
+								Choices []map[string]any `json:"options"`
+							} `json:"configOptions"`
+						} `json:"update"`
+					}
+					if err := json.Unmarshal(held, &line); err != nil {
+						t.Fatal(err)
+					}
+					if line.Update.Kind != "config_option_update" || len(line.Update.Options) != 1 || len(line.Update.Options[0].Choices) != 2 {
+						t.Fatalf("the state has %s, want the setting with its two choices", held)
+					}
+					got = append(got, line.Update.Options[0].Value)
+				}
+				if !slices.Equal(got, given.want) || state.Meta.Last != int64(len(given.want)) {
+					t.Fatalf("the state shows the models %q after %d lines, want %q", got, state.Meta.Last, given.want)
+				}
+			})
+		})
+	}
 }
 
 func TestRequestsThatTheHubRefuses(t *testing.T) {

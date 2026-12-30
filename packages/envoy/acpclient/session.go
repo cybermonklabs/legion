@@ -31,9 +31,10 @@ type ReopenRequest struct {
 
 // Session is one conversation with the agent.
 type Session struct {
-	c    *Conn
-	id   acp.SessionId
-	meta map[string]any
+	c       *Conn
+	id      acp.SessionId
+	meta    map[string]any
+	options []acp.SessionConfigOption
 }
 
 // ID is the session's ID, as the agent gave it.
@@ -43,13 +44,17 @@ func (s *Session) ID() acp.SessionId { return s.id }
 // digit, as a json.Number.
 func (s *Session) Meta() map[string]any { return s.meta }
 
+// ConfigOptions are the settings in the answer that opened the session, with the value of each at that
+// time. A later change comes only as an update.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
+
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.NewSessionResponse, error) { return c.csc.NewSession(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
-	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta)}, nil
+	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, nil
 }
 
 // Resume sends session/resume and nothing else. It fails with ErrNotOffered where the agent does
@@ -79,7 +84,7 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, c.settle(ctx)
 }
 
 // Load sends session/load and nothing else, also where the agent offers session/resume. A caller
@@ -105,7 +110,7 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, c.settle(ctx)
 }
 
 // Prompt starts a turn and returns when that turn ends, well or with an error, after the handler

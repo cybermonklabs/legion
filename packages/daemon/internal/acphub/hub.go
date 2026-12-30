@@ -94,11 +94,16 @@ func (h *Hub) Serve(ctx context.Context, listener net.Listener) {
 }
 
 // Open says that the session is open in the program, whose answer to initialize is program. A client
-// gets no answer before.
-func (h *Hub) Open(session string, program acp.InitializeResponse) {
+// gets no answer before. options are the settings in the program's answer to the request that opened the
+// session: a program sends them as an update only after a change, so Open adds that update, unless the
+// program has sent one.
+func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp.SessionConfigOption) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session, h.program = session, program
+	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
+		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
+	}
 	h.notify()
 }
 
