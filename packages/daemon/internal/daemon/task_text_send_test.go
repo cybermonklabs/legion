@@ -237,7 +237,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 		place              record.TaskPlace
 		joined             bool
 	}{
-		{"first_implementation", "legion/LEGION-208", "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`",
+		{"first_implementation", "legion/LEGION-208", "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`",
 			claim.RoleImplementer, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, false},
 		{"later_review", "legion/LEGION-208.work", "Open this task's working copy: `",
 			claim.RoleReviewer, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, false},
