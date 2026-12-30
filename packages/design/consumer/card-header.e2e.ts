@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+import { placeInPage } from "./place-in-page";
+
 async function open(page: Page, width: number, surface = "") {
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`/${surface === "" ? "" : `?card=${surface}`}#card-header`);
@@ -468,13 +470,15 @@ for (const width of [1440, 1024, 390]) {
       card.getByRole("button", { name: "Snooze" }),
       card.getByTestId("card-question"),
     ];
-    const before = await Promise.all(locators.map(box));
+    const places = () =>
+      Promise.all(locators.map(async (each) => placeInPage(page, await box(each))));
+    const before = await places();
     expect((await box(card.locator("[data-card-byline]"))).height).toBe(width === 390 ? 36 : 28);
     for (const state of ["Saving…", "Saved", "Could not save", "Rewriting…", "Rewritten", ""]) {
       await page.getByRole("button", { name: "Next state" }).click();
       if (state !== "") await expect(room.getByText(state, { exact: true })).toBeVisible();
       await expect(place(card, "status")).toHaveText(width === 390 ? "" : "Answered");
-      const after = await Promise.all(locators.map(box));
+      const after = await places();
       for (const [index, rect] of after.entries()) {
         const original = before[index];
         if (original === undefined) throw new Error(`Missing original box at index ${index}`);
