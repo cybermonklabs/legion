@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  More generated Dispatch API types gain the display tree that a read answers beside a stored text
+  for a caller that sends `Dispatch-Trees: 1`: `text_tree` on `DecisionReading` and on
+  `CommentBodyBlockV2`, `selected_trees` on `DecisionEntry`, `body_tree` on `CommentBodyV2` and
+  `words_tree` on `GoingRunWithPlan`. Each is optional, since the route writes it only under that
+  header. `DecisionLink.to` is now the new `GraphNodeWithTrees`, and the reads of a run's report
+  answer the new `ReceiptWithTrees`.
+time: 2026-12-28T05:45:00Z
+custom:
+    Issue: INFRA-7366

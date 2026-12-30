@@ -880,6 +880,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
 		}},
+		{"a lowercase seed as the web search kind", "webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef(lower) }},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
 		}},
@@ -1808,7 +1809,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_MACHINE_ID"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS", "ENVOY_STREAMS_OPERATOR_MADE", "ENVOY_MACHINE_ID"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -1848,6 +1849,36 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	}
 }
 
+// streamsOperatorMade reaches both NATS clients, the app's envoy-dispatch and the listener's
+// envoy-listener: true renders ENVOY_STREAMS_OPERATOR_MADE=1 on each, so each start beside the auth
+// service reads its streams and makes none, and unset or false renders nothing on either.
+func TestDispatchStreamsOperatorMadeReachesBothNatsClients(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		set  *bool
+		want bool
+	}{
+		{"unset", nil, false},
+		{"false", pulumi.BoolRef(false), false},
+		{"true", pulumi.BoolRef(true), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.StreamsOperatorMade = row.set
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			for container, env := range dispatchNatsEnvs(t, m) {
+				if row.want {
+					require.Equal(t, "1", env["ENVOY_STREAMS_OPERATOR_MADE"], container)
+				} else {
+					require.NotContains(t, env, "ENVOY_STREAMS_OPERATOR_MADE", container)
+				}
+			}
+		})
+	}
+}
+
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -1879,6 +1910,7 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 			return args
 		}, 4},
 		{"through the auth service", dispatchServiceIdentityArgs, 5},
+		{"beside the auth service", dispatchArgsWith(setStreamsOperatorMade), 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
@@ -2084,6 +2116,49 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	got, err := json.MarshalIndent(deploymentPodTemplate(t, m, deployment), "", "  ")
 	require.NoError(t, err)
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
+}
+
+const (
+	dispatchStreamsOperatorMadeGolden         = "dispatch-pod-with-streams-operator-made.golden"
+	dispatchListenerStreamsOperatorMadeGolden = "dispatch-listener-pod-with-streams-operator-made.golden"
+)
+
+func setStreamsOperatorMade(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulumi.BoolRef(true) }
+
+// With streamsOperatorMade the app's pod and the listener's pod each match their golden, and those
+// goldens differ from the committed ones by the one ENVOY_STREAMS_OPERATOR_MADE line alone.
+func TestDispatchPodsWithStreamsOperatorMadeMatchGolden(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgsWith(setStreamsOperatorMade)(), true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", dispatchStreamsOperatorMadeGolden)
+	requirePodGolden(t, m, "example-dispatch-listener", dispatchListenerStreamsOperatorMadeGolden)
+	for golden, base := range map[string]string{
+		dispatchStreamsOperatorMadeGolden:         "dispatch-pod.golden",
+		dispatchListenerStreamsOperatorMadeGolden: "dispatch-listener-pod.golden",
+	} {
+		require.Equal(t, []string{`"name": "ENVOY_STREAMS_OPERATOR_MADE",`, `"value": "1"`},
+			addedLines(readGolden(t, base), readGolden(t, golden)), "%s against %s", golden, base)
+	}
+}
+
+func addedLines(a, b string) []string {
+	count := map[string]int{}
+	for _, line := range strings.Split(a, "\n") {
+		count[strings.TrimSpace(line)]++
+	}
+	var added []string
+	for _, line := range strings.Split(b, "\n") {
+		line = strings.TrimSpace(line)
+		if count[line] > 0 {
+			count[line]--
+			continue
+		}
+		if line != "{" && line != "}," && line != "}" {
+			added = append(added, line)
+		}
+	}
+	return added
 }
 
 func dispatchRegistrations(m *pulumitest.Mocks) string {

@@ -29,7 +29,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 			if l.Session == "session-unread" {
 				return sessionpath.Standing{}, errors.New("the table of the paths cannot be read")
 			}
-			return sessionpath.Standing{Path: "native", Problem: sessionpath.ProgramTooOld}, nil
+			return sessionpath.Standing{Path: "native", Place: new(int64(1)), Problem: sessionpath.ProgramTooOld}, nil
 		}}
 	}))
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)
@@ -68,6 +68,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
+	const authority = `,"authority":{"scope":"person","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0,"on_behalf_of":"person:ada@example.com"}`
 	for _, row := range []struct {
 		name, session, asks string
 		path                string
@@ -76,7 +77,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		{name: "without the question", session: "session-plain"},
 		{name: "with a question that this broker does not know", session: "session-later", asks: "example-later-question"},
 		{name: "with the question", session: "session-asked", asks: "stored", questions: 1,
-			path: `,"envoy_stored_path":"native","envoy_path_problem":"program_too_old","envoy_path_install":"` + install + `"`},
+			path: `,"envoy_stored_path":"native","envoy_stored_path_place":1,"envoy_path_problem":"program_too_old","envoy_path_install":"` + install + `"`},
 		{name: "with the question about a path that cannot be read", session: "session-unread", asks: "stored", questions: 1,
 			path: `,"envoy_stored_path":"unknown","envoy_path_problem":"try_again"`},
 	} {
@@ -86,7 +87,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		asked.Store(0)
 		status, body := post("/v1/oauth/introspect", "application/x-www-form-urlencoded", form.Encode())
-		if want := plain(row.session) + row.path + "}\n"; status != http.StatusOK || body != want {
+		if want := plain(row.session) + row.path + authority + "}\n"; status != http.StatusOK || body != want {
 			t.Errorf("the introspection %s = %d %s, want 200 %s", row.name, status, body, want)
 		}
 		if got := asked.Load(); got != row.questions {
@@ -97,7 +98,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	asked.Store(0)
 	token := mint("session-batch")
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q]}`, token)); status != http.StatusOK ||
-		body != `{"results":[{"answer":`+plain("session-batch")+"}}]}\n" || asked.Load() != 0 {
+		body != `{"results":[{"answer":`+plain("session-batch")+authority+"}}]}\n" || asked.Load() != 0 {
 		t.Errorf("the batch route = %d %s after %d questions, want the answer without a path and no question", status, body, asked.Load())
 	}
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q],"envoy_path":"stored"}`, token)); status != http.StatusBadRequest ||

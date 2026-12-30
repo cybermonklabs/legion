@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -92,7 +93,7 @@ func sameParents(got, want map[string]string) bool {
 	return true
 }
 
-func flattenedPass(t *testing.T, database *store.Store, artifactID string) (string, []model.ArtifactBlock) {
+func flattenedPass(t *testing.T, database *store.Store, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	ctx := context.Background()
 	var markdown string
@@ -108,14 +109,14 @@ func flattenedPass(t *testing.T, database *store.Store, artifactID string) (stri
 		t.Fatalf("read the blocks of %s: %v", artifactID, err)
 	}
 	defer rows.Close()
-	var blocks []model.ArtifactBlock
+	var blocks []pmdoc.BlockOffset
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			t.Fatalf("scan a block of %s: %v", artifactID, err)
 		}
 		at := len(blocks)
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: "paragraph", From: at, To: at + 1})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: "paragraph", From: at, To: at + 1})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the blocks of %s: %v", artifactID, err)
@@ -426,7 +427,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 			t.Fatalf("read version %d of %s: %v", version, document, err)
 		}
 		indexing, err := refs.PlanBlocks(ctx, pass, versions.HeadForm, index, v, now, refs.VersionBlocks{
-			ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blocks,
+			ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blockOffsetsOf(blocks),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -627,7 +628,7 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored.Markdown))
+			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil)
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}

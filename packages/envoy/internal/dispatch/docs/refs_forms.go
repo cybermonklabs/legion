@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,9 +28,16 @@ type RefsFormsTick struct {
 
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
+}
+
+// formsDutyIdleWait is the forms duty's wait after a pass that left no batch full, and after a
+// pass that could not run: BlockIndexReconcileInterval, unless a test set Service.formsDutyIdle.
+// Production leaves that field zero.
+func (s *Service) formsDutyIdleWait() time.Duration {
+	return cmp.Or(s.formsDutyIdle, BlockIndexReconcileInterval)
 }
 
 type formsDrain struct {
@@ -106,7 +114,7 @@ func newFormsDuty() *formsDuty {
 
 // refsFormsTick runs the forms drains followed by the one-source step.
 func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Duration {
-	wait := BlockIndexReconcileInterval
+	wait := s.formsDutyIdleWait()
 	for _, drain := range duties.drains {
 		if drain.done {
 			continue
@@ -115,7 +123,7 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 			wait = blockIndexStep
 		}
 		if ctx.Err() != nil {
-			return BlockIndexReconcileInterval
+			return s.formsDutyIdleWait()
 		}
 	}
 	if s.oneSourcePass(ctx, duties.one, oneSourceTickBudget, clock.Real()) {

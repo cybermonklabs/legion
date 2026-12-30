@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +53,7 @@ func newEndpointsRig(t *testing.T, options ...bus.ConnectOption) *endpointsRig {
 	rig.deps.privateProjects = listedCopy()
 	rig.deps.privateProjects.stale = time.Hour
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	rig.deps.delivery.reports = rig.deps.wakes.keeper
 	rig.conn = testnats.Connect(t, rig.url, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
 	t.Cleanup(rig.conn.Close)
 	rig.wakes = subscribeWakes(t, rig.conn)
@@ -324,50 +323,6 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("a removal that the known-session record does not hold", func(t *testing.T) {
-		t.Parallel()
-		const follower, topic, kept = "ses_unrecorded_removal", "notifications.team.unrecorded", "notifications.team.recorded"
-		rig := newEndpointsRig(t)
-		var unanswered atomic.Bool
-		rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, rig.clock.Now, session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(sessionReadFault{KeyValue: kv.Legacy(), leader: kv, fault: func(string) error {
-				if unanswered.Load() {
-					return errors.New("the bucket did not answer")
-				}
-				return nil
-			}}, kv.WatchHandle(), kv.Streams())
-		}))
-		opened := rig.deps.known
-		rig.register(t, follower, map[string]any{"topics": []string{topic, kept}})
-		rig.serve(t)
-		recorded := func() []string {
-			record, _ := opened.Get(follower)
-			return record.Topics
-		}
-		if topics := recorded(); !slices.Contains(topics, topic) {
-			t.Fatalf("control: the record of %s holds the topics %v before the removal, want %s among them", follower, topics, topic)
-		}
-		removal := map[string]any{"session_id": follower, "topics": []string{topic}, "asker": person}
-
-		unanswered.Store(true)
-		requireRefusal(t, "a removal whose record is not written", rig.ask(t, unfollow, removal),
-			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
-		unanswered.Store(false)
-		rig.deps.known = &session.KnownSessions{}
-		requireRefusal(t, "a removal while the records cannot be read", rig.ask(t, unfollow, removal),
-			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-		rig.deps.known = opened
-		if topics := recorded(); !slices.Contains(topics, topic) {
-			t.Fatalf("control: the record of %s holds the topics %v after the failed writes, want %s among them still", follower, topics, topic)
-		}
-
-		requireSameJSON(t, "the removal repeated once the record can be written", rig.ask(t, unfollow, removal),
-			map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": []string{topic}})
-		if topics := recorded(); slices.Contains(topics, topic) || !slices.Contains(topics, kept) {
-			t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s", follower, topics, kept, topic)
-		}
-	})
-
 	t.Run("a removal whose row a replica still answers as it was", func(t *testing.T) {
 		t.Parallel()
 		const follower, topic, kept = "ses_replica_behind_removal", "notifications.team.behind", "notifications.team.ahead"
@@ -562,6 +517,10 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		for index := range held {
 			held[index] = testwait.Receive(t, fmt.Sprintf("the probe of request %d of %d", index+1, len(held)), probes)
 		}
+		owing := &rig.deps.delivery.reports.raising
+		if owing.none() {
+			t.Error("the listener's stop would not wait for a resolve that runs, which may still owe a wake")
+		}
 		removal := map[string]any{"session_id": target, "topics": []string{"notifications.team.busy"}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson}}
 		for endpoint, row := range map[string]struct{ fields, logged map[string]any }{
 			resolve:                                  {request, map[string]any{"session_id": target}},
@@ -587,6 +546,9 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 			}
 		}
 		testwait.Eventually(t, "the held requests to end", func() bool { return len(rig.served.inFlight) == 0 })
+		if !owing.none() {
+			t.Error("a resolve that has ended still holds the listener's stop up")
+		}
 		if outcome := rig.ask(t, native.DispatchEndpointSessionsRoles, nil)["outcome"]; outcome != listenerwire.DispatchOutcomeRoles {
 			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
 		}

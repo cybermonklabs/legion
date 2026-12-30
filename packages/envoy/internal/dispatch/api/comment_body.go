@@ -14,9 +14,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -25,18 +30,28 @@ var (
 )
 
 type commentBodyV2 struct {
-	ID       string               `json:"id"`
-	Body     string               `json:"body"`
-	Indexed  bool                 `json:"indexed"`
-	Blocks   []commentBodyBlockV2 `json:"blocks"`
+	ID       string                   `json:"id"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Indexed  bool                     `json:"indexed"`
+	Blocks   []commentBodyBlockV2     `json:"blocks"`
 	revision int
 }
 
 type commentBodyBlockV2 struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	Text string `json:"text"`
+	ID       string                   `json:"id"`
+	From     int                      `json:"from"`
+	To       int                      `json:"to"`
+	Text     string                   `json:"text"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+}
+
+func (answer *commentBodyV2) shape(reader *texttrees.Reader) {
+	reader.Body(&answer.BodyTree, answer.Body)
+	for index := range answer.Blocks {
+		block := &answer.Blocks[index]
+		reader.Body(&block.TextTree, pmdoc.PieceMarkdown(block.Text))
+	}
 }
 
 func (answer commentBodyV2) etag() string {
@@ -78,8 +93,8 @@ func (match ifMatch) names(etag string) bool {
 	return slices.Contains(match, etag)
 }
 
-func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBodyV2, error) {
+	stored, err := scanItemBlockRows(ctx, q.QueryRow(ctx, itemBlockRowsQueries[refs.ItemComment], id), refs.ItemComment, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
@@ -96,7 +111,7 @@ func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, 
 
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -105,19 +120,23 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, answer.etag()) {
+	trees := texttrees.Wanted(r)
+	if !trees && core.AnswerNotModified(w, r, answer.etag()) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	reader := s.ReadDisplayTrees(r.Context(), trees)
+	answer.shape(reader)
+	reader.Resolve()
+	writeCommentBody(w, answer)
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -126,12 +145,12 @@ func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	}
 	match, named := ifMatchOf(r)
 	if !named {
-		writeError(w, r, apicode.PreconditionRequired,
+		core.WriteError(w, r, apicode.PreconditionRequired,
 			"If-Match is required: name the ETag GET /api/v2/comments/{id}/body answered for the body this edit was made over (* names no body)")
 		return
 	}
-	input := v2Body[commentBodyInput](r)
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	input := core.V2Body[commentBodyInput](r)
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -144,7 +163,7 @@ func commentBodyPrecondition(ctx context.Context, tx pgx.Tx, comment model.Comme
 		return commentBodyV2{}, err
 	}
 	if current := present.etag(); !match.names(current) {
-		return commentBodyV2{}, errorf(apicode.PreconditionFailed,
+		return commentBodyV2{}, core.Errorf(apicode.PreconditionFailed,
 			"If-Match names no ETag of this comment's body: another save or an index of its blocks changed it after it was read, and its ETag is %s now; read GET /api/v2/comments/%s/body again and edit what it says",
 			current, comment.ID)
 	}
@@ -163,5 +182,5 @@ func commentBodyUnchanged(actor model.Actor, comment model.Comment, input editCo
 			current.Blocks[index] = itemblocks.Carried{ID: block.ID, From: block.From}
 		}
 	}
-	return putChangesNothing(sent, current, setBy(actorIdentity(comment.Author)), actorIdentity(actor))
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(comment.Author)), apiform.IdentityOf(actor))
 }

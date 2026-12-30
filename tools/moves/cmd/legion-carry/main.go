@@ -116,7 +116,7 @@ the map's registry directory is kept, and the result is left as the merge of <on
 (parents: the move, then <onto>): this is how a move takes main forward.
 
 For a resolved whole-file carry, --kind-only applies only the map's kind transform, without its
-patches or bazel_format. The resolved file already holds the patch choices the author kept.`,
+patches, bazel_format or biome_format. The resolved file already holds the patch choices the author kept.`,
 		Args: usageArgs(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			onto := ""
@@ -129,6 +129,6 @@ patches or bazel_format. The resolved file already holds the patch choices the a
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&kindOnly, "kind-only", false, "split a resolved whole-file carry without applying patches or bazel_format")
+	cmd.Flags().BoolVar(&kindOnly, "kind-only", false, "split a resolved whole-file carry without applying patches, bazel_format or biome_format")
 	return cmd
 }

@@ -37,9 +37,18 @@ def plan(packages):
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
-    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and (infra_subpackage or plugins)
+    mixed_listener = PROGRAMS + '/listener' in packages and (
+        CLIENT in packages and (infra_subpackage or plugins) or infra_subpackage and '' not in packages)
     if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
+        if '' in packages and PROGRAMS + '/listener' in packages:
+            return ['tools', 'programs', 'other']
+        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+            return ['tools', 'other']
+        if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
+            return ['tools', 'other']
+        if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'api', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -57,9 +66,11 @@ def plan(packages):
     if plugins and ('tools' in parts or mixed_listener):
         parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
-    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
+    if (server or mixed_listener or (dispatch and {SCRIPTS, BUS} <= packages) or
+            ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
-    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
+    three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
+    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
@@ -142,6 +153,10 @@ def main():
         if parts:
             print(json.dumps(parts, separators=(',', ':')))
         return
+    if command == 'inventory':
+        first = (json.loads(os.environ.get('LEGION_PACKAGE_PARTS') or '[]') or [''])[0]
+        mode, part = os.environ.get('LEGION_PACKAGE_TESTS'), os.environ.get('LEGION_PACKAGE_PART', '')
+        sys.exit(mode != 'required' or part != first)
     selected = Path(os.environ['RUNNER_TEMP']) / 'affected-targets.txt'
     labels = selected.read_text().splitlines()
     planned = planned_parts(os.environ['LEGION_BASE_SHA'], os.environ['TESTED_SHA'])
@@ -158,7 +173,7 @@ def main():
     elif command == 'check':
         check(parts, selected.parent / 'package-results')
     else:
-        sys.exit('Expected plan, take or check.')
+        sys.exit('Expected plan, inventory, take or check.')
 
 
 if __name__ == '__main__':

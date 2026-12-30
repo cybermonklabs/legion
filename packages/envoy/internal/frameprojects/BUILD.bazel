@@ -22,5 +22,8 @@ go_test(
         "text_test.go",
     ],
     embed = [":frameprojects"],
-    deps = ["//packages/envoy/internal/roleframe"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleframe",
+    ],
 )

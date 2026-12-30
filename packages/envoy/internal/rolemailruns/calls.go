@@ -17,6 +17,8 @@ type call struct {
 	ifEpoch           *uint64
 	process, previous string
 	body              string
+	at                time.Time
+	period            int
 }
 
 func key(verb, l, copyOf string) string { return verb + " " + l + " " + copyOf }
