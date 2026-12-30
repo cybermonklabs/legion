@@ -129,8 +129,8 @@ func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run the direct upgrade: %v", err)
 	}
-	if got, wantApplied := versions(), len(all)-before-1; applied != wantApplied || len(got) != 2 {
-		t.Fatalf("the direct upgrade ran %d migration transactions and recorded %v for retirement and recovery, want %d transactions and both versions", applied, got, wantApplied)
+	if got, wantApplied := versions(), len(all)-before; applied != wantApplied || len(got) != 2 {
+		t.Fatalf("the direct upgrade recorded %d new versions and recorded %v for retirement and recovery, want %d new versions including both", applied, got, wantApplied)
 	}
 	if got := rowsAsText(t, store, `select count(distinct xmin::text)::text from schema_version where version in ($1, $2)`,
 		admissionTimerNoticesDroppedVersion, quietTreeNoticeRecoveryVersion); !reflect.DeepEqual(got, []string{"1"}) {
