@@ -14,6 +14,7 @@
 //! Where a program or a file can not be told, there is no identity: the step runs each time and says why.
 
 use super::Tools;
+use crate::digests::Digests;
 use crate::project::hex;
 use crate::toolchain::{Stamp, stamp_of};
 use incremental::profile;
@@ -129,12 +130,17 @@ static BEFORE: Mutex<Option<(Arc<Found>, JoinHandle<()>)>> = Mutex::new(None);
 pub(super) fn loaded(tools: &Tools, sysroot: &Path) {
     let anew = Arc::<Found>::default();
     let before = std::mem::replace(&mut *locked(&NOW), anew.clone());
-    if locked(&before.asked).is_empty() {
+    let asked = locked(&before.asked).clone();
+    if asked.is_empty() {
         return;
     }
-    let (then, tools, sysroot) = (before.clone(), tools.clone(), sysroot.to_path_buf());
+    let (tools, sysroot) = (tools.clone(), sysroot.to_path_buf());
     let find = move || {
-        again(&then, anew, &tools, &sysroot);
+        HERE.set(anew);
+        // The run can still be at the first answer to one of these, so nothing is compared here.
+        for (key, find) in asked {
+            let _ = memo(key, || find(&tools, &sysroot));
+        }
         profile::event_at("the C tools are found once more");
     };
     *locked(&BEFORE) = Some((before, std::thread::spawn(find)));
@@ -230,22 +236,14 @@ fn text(output: &Output) -> String {
     format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// The SHA-256 of a file's bytes, read once for each real path.
+/// The SHA-256 of each file, read once for as long as the file has the same stamp, however often all is found.
+static BYTES: LazyLock<Digests> = LazyLock::new(Digests::default);
+
+/// The SHA-256 of a file's bytes, by its real path.
 fn file_hash(file: &Path) -> Res<String> {
     let file = real(file);
     memo(format!("file {}", file.display()), || {
-        let mut from =
-            std::fs::File::open(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
-        let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 1 << 20]);
-        loop {
-            let read =
-                from.read(&mut chunk).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&chunk[..read]);
-        }
-        Ok(hex(&hash.finalize()))
+        BYTES.of(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))
     })
 }
 

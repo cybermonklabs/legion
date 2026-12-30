@@ -1067,8 +1067,8 @@ mod a_run_that_was_broken_off {
 }
 
 /// The guess and what Lake loads rest on the same sources, and a run reads each of them once for both. What else a run reads,
-/// such as the programs that stand in for a C compiler, is the same with a small source and with a large one. Those are read
-/// once more after the load where the run asked for them before, so Lake waits here until it has.
+/// such as the programs that stand in for a C compiler, is the same with a small source and with a large one. Lake waits here
+/// until the run has decided, so that each run does the same.
 #[test]
 fn a_run_that_begins_with_a_guess_reads_each_source_once() {
     let size: usize = 8 << 20;
@@ -1087,6 +1087,22 @@ fn a_run_that_begins_with_a_guess_reads_each_source_once() {
     let ([after, more], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
     println!("for a source of {size} bytes: {after} more are read right after the compile, and then {more}");
     assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
+}
+
+/// Such a run finds twice what the C compiler is, and reads the bytes of its files once for both.
+#[test]
+fn a_run_that_begins_with_a_guess_reads_the_c_compiler_once() {
+    let project = Project::new("reads-compiler", "-- one\n", 4);
+    project.run();
+    // The first run after a compile reads its outputs too.
+    let [_, read] = [0, 1].map(|_| {
+        let (came, said) = project.run_while(Some(DECIDED), &Vec::new(), false);
+        assert!(came.is_good && came.began && !came.started_over && came.ran.is_empty(), "{said}");
+        came.cost.read
+    });
+    let size = fs::metadata(env!("CARGO_BIN_EXE_stand-in")).unwrap().len();
+    println!("{read} bytes are read, and the C compiler has {size}");
+    assert!((size..size * 3 / 2).contains(&read), "{read} bytes are read, and the C compiler has {size}");
 }
 
 /// What else Lake makes is said once, whether the run begins with a guess, starts over, or fails.
