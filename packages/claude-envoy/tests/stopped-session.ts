@@ -566,9 +566,10 @@ function terminal(around: Around): Claude {
             }
             case "session.message": {
               const input = args as ModCallArguments["session.message"]
-              return await (input.eventId === undefined
+              const name = input.eventId ?? input.recordName
+              return await (name === undefined
                 ? writer.writeMessage(engine, input)
-                : writer.writeOnce(engine, input.eventId, input))
+                : writer.writeOnce(engine, name, input))
             }
             case "model.fork":
               return forkAnswer(args)
