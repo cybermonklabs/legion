@@ -697,6 +697,40 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if uid := rig.api.uid(child.sandbox); uid == "" || uid == "sandbox-uid-child" {
 			t.Fatalf("the re-entered child's Sandbox uid = %q, want one other than the Sandbox its park deleted", uid)
 		}
+		func() {
+			rows, err := rig.pool.Query(rig.ctx, `select id, kind, payload::text, coalesce(last_error, ''), attempts from outbox where issue = $1 order by id`, child.Key)
+			if err != nil {
+				t.Logf("diag outbox: %v", err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var kind, payload, lastError string
+				var attempts int
+				if err := rows.Scan(&id, &kind, &payload, &lastError, &attempts); err != nil {
+					t.Logf("diag scan: %v", err)
+					return
+				}
+				t.Logf("diag row %d %s attempts=%d payload=%s last_error=%q", id, kind, attempts, payload, lastError)
+			}
+		}()
+		func() {
+			rows, err := rig.pool.Query(rig.ctx, `select token, state from claims where issue = $1`, child.Key)
+			if err != nil {
+				t.Logf("diag claims: %v", err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var token, state string
+				if err := rows.Scan(&token, &state); err != nil {
+					return
+				}
+				t.Logf("diag claim %s %s", token, state)
+			}
+		}()
+		t.Logf("diag logs:\n%s", rig.logs.String())
 		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
 			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
 		}
