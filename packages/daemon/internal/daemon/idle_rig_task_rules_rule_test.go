@@ -159,10 +159,10 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 		return "/api/v2/issues/" + issue + "/tasks/" + task + "/release/" + operation
 	}
 
-	if got := call(http.MethodPut, launchPath("1"), report.Binding{BindingID: "b1"}); got.Code != http.StatusOK {
+	if got := call(http.MethodPut, launchPath("1"), report.Binding{BindingID: "b1", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusOK {
 		t.Fatalf("the bind of the first launch answered %d %s, want 200", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2"}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", TeamRun: "team-1", ReadinessRevision: 4}); got.Code != http.StatusConflict {
 		t.Fatalf("the bind of launch 2 while launch 1 is unretired answered %d %s, want 409", got.Code, got.Body)
 	}
 
@@ -197,8 +197,8 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || !rows[0].Retired {
 		t.Fatalf("the open left the launches %+v, want launch 1 retired", rows)
 	}
-	if given := w.givenTo(issue); len(given) != 1 || given[0].attempt != "" || given[0].revision != 5 || !slices.Equal(given[0].earlier, []string{attempt}) {
-		t.Fatalf("the open left the task %+v, want no attempt, the readiness revision 5 and %s an earlier attempt", given, attempt)
+	if given := w.givenTo(issue); len(given) != 1 || given[0].attempt != "" || given[0].revision != 6 || !slices.Equal(given[0].earlier, []string{attempt}) {
+		t.Fatalf("the open left the task %+v, want no attempt, the readiness revision 6 after the close's and the open's, and %s an earlier attempt", given, attempt)
 	}
 
 	if got := call(http.MethodDelete, launchPath("7"), nil); got.Code != http.StatusNotFound {
@@ -210,35 +210,35 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if got := call(http.MethodDelete, launchPath("1")+"?result=checkout_mismatch", nil, "b1"); got.Code != http.StatusConflict {
 		t.Errorf("a checkout mismatch of launch 1, retired with no result, answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2"}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2", TeamRun: "team-1", ReadinessRevision: 6}); got.Code != http.StatusConflict {
 		t.Fatalf("the bind of launch 2 of %s, which the open cleared, answered %d %s, want 409", attempt, got.Code, got.Body)
 	}
 
 	takePath := "/api/v2/issues/" + issue + "/tasks/" + task + "/take"
-	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-1", ReadinessRevision: 4}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-1", ReadinessRevision: 5}); got.Code != http.StatusConflict {
 		t.Errorf("a take at the readiness revision before the open answered %d %s, want 409", got.Code, got.Body)
 	}
 	var grant dispatch.TaskGrant
-	taking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 5})
+	taking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 6})
 	if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Task != task ||
 		grant.TeamRun != "team-1" || grant.Attempt == "" || grant.Attempt == attempt {
 		t.Fatalf("the take after the open answered %d %s (%v), want a new attempt of %s for team-1", taking.Code, taking.Body, err, task)
 	}
 	var again dispatch.TaskGrant
-	if retaking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 5}); json.Unmarshal(retaking.Body.Bytes(), &again) != nil ||
+	if retaking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 6}); json.Unmarshal(retaking.Body.Bytes(), &again) != nil ||
 		retaking.Code != http.StatusOK || again != grant {
 		t.Errorf("the same take again answered %d %s, want the grant %+v", retaking.Code, retaking.Body, grant)
 	}
-	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-3", ReadinessRevision: 5}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-3", ReadinessRevision: 6}); got.Code != http.StatusConflict {
 		t.Errorf("another take while the task holds %s answered %d %s, want 409", grant.Attempt, got.Code, got.Body)
 	}
 	taken := func(number string) string {
 		return "/api/v2/issues/" + issue + "/runs/" + grant.Attempt + "/launches/" + number
 	}
-	if got := call(http.MethodPut, taken("2"), report.Binding{BindingID: "c2"}); got.Code != http.StatusConflict {
+	if got := call(http.MethodPut, taken("2"), report.Binding{BindingID: "c2", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusConflict {
 		t.Errorf("a first launch of the new attempt numbered 2 answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, taken("1"), report.Binding{BindingID: "c1", Session: "ses_1"}); got.Code != http.StatusOK {
+	if got := call(http.MethodPut, taken("1"), report.Binding{BindingID: "c1", Session: "ses_1", TeamRun: "team-1", ReadinessRevision: 7}); got.Code != http.StatusOK {
 		t.Fatalf("the bind of launch 1 of the new attempt answered %d %s, want 200", got.Code, got.Body)
 	}
 	if got := call(http.MethodDelete, taken("1")+"?result=checkout_mismatch", nil, "c1"); got.Code != http.StatusConflict {

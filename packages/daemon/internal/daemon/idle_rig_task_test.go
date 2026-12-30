@@ -222,6 +222,7 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 			at := time.Now().UTC()
 			slot = idleRigTaskSlot{closed: true, releaseID: cmp.Or(asked.ReleaseID, uuid.NewString()), closedAt: &at}
 			w.slots[key+"/"+task] = slot
+			w.custodyChanged(key, task)
 			answer.ReleaseID = slot.releaseID
 		}
 		if slot.closed {
@@ -250,13 +251,22 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 				continue
 			}
 			given.earlier = append(slices.Clone(given.earlier), given.attempt)
-			given.attempt, given.revision = "", given.revision+1
+			given.attempt = ""
 			w.held[key][i] = given
 		}
 		slot.closed, slot.closedAt = false, nil
 		w.slots[key+"/"+task] = slot
+		w.custodyChanged(key, task)
 	}
 	w.answer(rw, req, dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []dispatch.TaskLaunchEnd{}})
+}
+
+func (w *idleRigTaskWork) custodyChanged(key, task string) {
+	for i := range w.held[key] {
+		if w.held[key][i].key == task {
+			w.held[key][i].revision++
+		}
+	}
 }
 
 func (w *idleRigTaskWork) takeOf(key, path string) string {
@@ -297,6 +307,7 @@ func (w *idleRigTaskWork) takeTask(key, task string, rw http.ResponseWriter, req
 	attempt := uuid.NewString()
 	given.attempt, given.team = attempt, take.TeamRun
 	w.held[key][at] = given
+	w.custodyChanged(key, task)
 	w.runs["/api/v2/issues/"+key+"/runs/"+attempt+"/launches/"] = key
 	w.attempts[key+"/"+attempt] = task
 	w.takes[key+"/"+take.RequestID] = idleRigTaskTake{attempt: attempt, team: take.TeamRun, revision: take.ReadinessRevision}
@@ -351,44 +362,49 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}
-	if refused := w.recordLaunch(issue, attempt, number, binding, placement); refused != "" {
+	placement, refused := w.recordLaunch(issue, attempt, number, binding)
+	if refused != "" {
 		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
 	w.answer(rw, req, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
 }
 
-func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, placement report.Placement) string {
+func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding) (report.Placement, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := issue + "/" + attempt
 	task := w.attempts[key]
-	if !slices.ContainsFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == task && given.attempt == attempt }) {
-		return fmt.Sprintf("the attempt %s is not the current attempt of its %s task", attempt, task)
+	given := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == task })
+	if given < 0 {
+		return report.Placement{}, fmt.Sprintf("the attempt %s is no attempt of a task the fake holds", attempt)
+	}
+	if refused := taskFakeBindStale(w.held[issue][given], attempt, binding); refused != "" {
+		return report.Placement{}, refused
 	}
 	rows := w.launches[key]
 	if refused := taskFakeBindRefusal(rows, number); refused != "" {
-		return refused
+		return report.Placement{}, refused
 	}
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
 	if at < 0 {
+		placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: binding.Revision}
 		rows = append(rows, dispatch.WorkflowLaunch{Number: number, Session: binding.Session, Agent: binding.AgentKey,
 			BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
 		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
 		w.launches[key] = rows
-		return ""
+		return placement, ""
 	}
 	row := rows[at]
 	if row.BindingID != binding.BindingID || row.Session != "" && binding.Session != "" && row.Session != binding.Session ||
 		row.Agent != "" && binding.AgentKey != "" && row.Agent != binding.AgentKey {
-		return fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
+		return report.Placement{}, fmt.Sprintf("launch %d is bound as %s for the session %q, not as %s for %q", number, row.BindingID, row.Session, binding.BindingID, binding.Session)
 	}
 	if row.Session == "" && binding.Session != "" {
 		row.Session, row.Agent = binding.Session, binding.AgentKey
 	}
 	rows[at] = row
-	return ""
+	return *row.Placement, ""
 }
 
 func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
@@ -420,8 +436,8 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 		w.answer(rw, req, report.Retirement{Result: row.EndResult})
 		return
 	}
-	if result != "" && row.Session != "" {
-		w.refuse(rw, req, http.StatusConflict, fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", number, row.Session))
+	if refused := taskFakeCheckoutMismatchRefusal(row, result); refused != "" {
+		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
 	row.Retired, row.EndResult = true, result
@@ -446,24 +462,29 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	w.foldTasks(key, &snapshot)
+	folded := w.foldTasks(key, &snapshot)
 	w.answer(rw, req, snapshot)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, attempt := range folded {
+		w.folds[key+"/"+attempt]++
+	}
 }
 
-func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) {
-	given := w.givenTo(key)
+func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	given := w.held[key]
 	if len(given) == 0 || !snapshot.Open || !slices.Contains(liveInFlight, snapshot.Status) {
-		return
+		return nil
 	}
 	plan := dispatch.WorkflowPlan{ID: idleRigTaskPlanID(key), Generation: 1, Source: "owner"}
 	for _, task := range given {
 		plan.Tasks = append(plan.Tasks, task.definition)
 	}
-	w.mu.Lock()
-	slots := maps.Clone(w.slots)
-	w.mu.Unlock()
+	var folded []string
 	for _, task := range given {
-		slot := slots[key+"/"+task.key]
+		slot := w.slots[key+"/"+task.key]
 		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
 			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt}
 		if task.attempt != "" {
@@ -475,24 +496,18 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		for _, earlier := range task.earlier {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: earlier, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Launches: w.launchesOf(key, earlier)})
+				PlanID: plan.ID, Launches: slices.Clone(w.launches[key+"/"+earlier])})
 		}
+		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: w.launchesOf(key, task.attempt)})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+			folded = append(folded, task.attempt)
 		}
 	}
-	w.mu.Lock()
-	for _, task := range given {
-		for _, attempt := range append(slices.Clone(task.earlier), task.attempt) {
-			if attempt != "" {
-				w.folds[key+"/"+attempt]++
-			}
-		}
-	}
-	w.mu.Unlock()
 	snapshot.Plan = &plan
+	return folded
 }
 
 func idleRigTaskPlanID(key string) string { return "idle-rig-plan-" + key }

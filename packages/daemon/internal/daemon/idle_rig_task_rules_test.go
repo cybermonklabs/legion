@@ -5,6 +5,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -37,6 +40,29 @@ func taskFakeBindRefusal(rows []dispatch.WorkflowLaunch, number uint64) string {
 		return fmt.Sprintf("launch %d is older than the attempt's launch %d", number, latest.Number)
 	case latest.Retired:
 		return fmt.Sprintf("launch %d is retired", number)
+	}
+	return ""
+}
+
+func taskFakeBindStale(given idleRigTaskGiven, attempt string, binding report.Binding) string {
+	switch {
+	case given.attempt != attempt:
+		return fmt.Sprintf("the attempt %s is not the current attempt of its %s task", attempt, given.key)
+	case binding.TeamRun != given.team:
+		return fmt.Sprintf("the bind names the team run %q, and the attempt %s is the team run %q's", binding.TeamRun, attempt, given.team)
+	case binding.ReadinessRevision != given.revision:
+		return fmt.Sprintf("the bind names the readiness revision %d, and the %s task's is %d", binding.ReadinessRevision, given.key, given.revision)
+	}
+	return ""
+}
+
+func taskFakeCheckoutMismatchRefusal(row dispatch.WorkflowLaunch, result string) string {
+	switch {
+	case result == "":
+	case row.Session != "":
+		return fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", row.Number, row.Session)
+	case row.Placement == nil || !commitid.Valid(row.Placement.Revision):
+		return fmt.Sprintf("launch %d is placed at no revision, so it is no checkout mismatch", row.Number)
 	}
 	return ""
 }
