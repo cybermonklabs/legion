@@ -64,7 +64,7 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 					cfg  listenerDeliveryHandlerConfig
 					want decision
 				}{{"that reads session consumers", reads, tc.reads}, {"that may not read them", refused, tc.refused}} {
-					if verdict, skipped := durableNeedsDelivery(listener.cfg, subject, 1, false); (decision{verdict, skipped}) != listener.want {
+					if verdict, skipped := durableNeedsDelivery(listener.cfg, subject, 1, listener.cfg.now(), false); (decision{verdict, skipped}) != listener.want {
 						t.Errorf("a listener %s: durableNeedsDelivery(%s) = %v, %d; want %+v", listener.name, subject, verdict, skipped, listener.want)
 					}
 				}

@@ -93,7 +93,7 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	}
 	requireUnsentWakes(t, harness, nil)
 
-	rig.list.recordRead(nil, "")
+	rig.list.recordRead(nil, "", rig.list.now())
 	reports := subscribeWakes(t, harness.client.Conn)
 	handFollowedMessage(t, harness.client, handler, storeOnSubject(t, harness, privEvent, event(privEvent, "public-1")))
 	heard := heardFollowedWakes(t, harness.client.Conn, reports)

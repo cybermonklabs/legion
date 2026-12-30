@@ -177,7 +177,7 @@ const (
 	durableUndecided
 )
 
-func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, stored time.Time, heldForConsumer bool) (durableVerdict, int) {
 	if strings.HasPrefix(subject, contracts.PrivatePrefix) || bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
 		return durableAcknowledge, 0
 	}
@@ -196,15 +196,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if cfg.undecided.unread(cfg) != nil && !bus.IsLegionWakeSubject(subject) {
 		return durableUndecided, 0
 	}
-	return followedTopicNeedsDelivery(cfg, subject, storedSeq)
+	return followedTopicNeedsDelivery(cfg, subject, storedSeq, stored)
 }
 
-func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (durableVerdict, int) {
+func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, stored time.Time) (durableVerdict, int) {
 	var interval int64
 	var overlapsPrivate bool
 	wakeOwed := func(sessionID string) bool {
 		if interval == 0 {
-			interval = followedInterval(cfg.now())
+			interval = followedInterval(stored)
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
 		}
 		key := followedWakeKey{session: sessionID, subject: subject}

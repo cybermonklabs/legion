@@ -4322,6 +4322,7 @@ An agent wake reuses the entry the send route's hand-off or the durable's offer 
 Where neither read the entry, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
 The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
+It keeps the answers for 10,000 sessions in an interval (`followedWakesKept`), and reads the entry of each further session again for each wake.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
@@ -4375,14 +4376,16 @@ It also sends none for a session whose records it cannot read while some project
 It holds such a wake and sends it by itself after the read answers again, with no further message:
 
 - A wake that a stored message raises waits with that message.
-  The durable sends the message back after 2 s, then after twice the last wait up to 5 minutes, within the message's 20 deliveries, so for about 64 minutes at most, and up to 5 minutes longer where the listener has just taken the durable over.
+  The durable sends the message back after 2 s, then after twice the last wait up to 5 minutes, and the listener gives the wake up at the message's 20th delivery (`consumerMaxDeliver`).
+  The deliveries count, not the time: the waits between them add up to about 64 minutes, and time in which no listener runs uses up none of them.
+  In the first 5 minutes after the listener takes the durable over, it holds the wake past the 20th delivery too.
   At most 128 messages of a machine wait so (`undecidedWaitingMax`), those that wait for the listener's first reads included.
 
-- A wake that a request to the HTTP API raises waits with the kept reports ("Kept reports" above), for one hour at most (`heldWakeMax`).
+- A wake that a request to the HTTP API raises waits with the kept reports ("Kept reports" above), for one hour after its first try (`heldWakeMax`).
 
 - The sweep's role wake waits for the next pass, which raises it again while the role's kept copy is there.
 
-A wake that reaches the end of its hold, or for which there is no room, is given up with one WARN line, `listener gave up wakes that it held`.
+A wake that reaches its 20th delivery or the end of its hour, or for which there is no room, is given up with one WARN line, `listener gave up wakes that it held`.
 The message itself stays stored for its session in every case.
 
 `envoy_listener_private_wakes_unsent_total{reason}` counts the wakes that did not go out when they were due, at most once for a wake, a reason and a five-minute interval.
@@ -4399,9 +4402,10 @@ The reasons are:
 
 - `host_listener`: the wake is a private project's and this is a host's listener, whose grant refuses it the private wake subject.
 
-- `given_up`: a wake that the listener held reached the end of its hold.
+- `given_up`: a wake that the listener held reached its 20th delivery or the end of its hour, or there was no room to hold it.
 
 The WARN line of a wake that did not go out names the reason and the project, at most once for both in five minutes.
+After 256 such lines in one interval (`unsentLinesKept`), one more line says that the listener names no further projects until the next interval, and the counter goes on.
 The lines about a private project's wake name no role, no topic and no dedupe key; `event_id` identifies the report.
 A listener whose NATS user is a static one reads no list and takes no project as private.
 An edge listener reports no wake, so it counts none.
@@ -4420,6 +4424,7 @@ JetStream stores at most one report per session and subject on each wake subject
 A message that reaches the listener without the stream's metadata takes the interval of the listener's clock.
 The stream keeps a message no longer than it recognises a repeated wake (`contracts.DeliveryDuplicateWindow`), so no message is left to repeat a wake after that.
 Each listener remembers the keys that JetStream confirms, for 15 intervals (`followedWakeIntervals`) and 10,000 keys in each, so neither a burst on one subject nor a late message needs a repeat publish.
+Before it settles a message without a delivery, it looks for the key of the interval that the stream stored that message in, so a wake that it holds stays due after a later interval's wake on the same subject.
 A wake that the rule of private projects refuses for one message is not remembered, so it stands for no later message on the subject.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.

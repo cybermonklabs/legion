@@ -264,10 +264,10 @@ func BenchmarkDurableNeedsDeliveryCIAndPR(b *testing.B) {
 	}
 	ci := "notifications.github.acme.widgets.ci.workflow_job.completed"
 	pr := "notifications.github.acme.widgets.pr.7"
-	if verdict, _ := durableNeedsDelivery(cfg, ci, 1, false); verdict != durableAcknowledge {
+	if verdict, _ := durableNeedsDelivery(cfg, ci, 1, now, false); verdict != durableAcknowledge {
 		b.Fatalf("CI copy verdict = %v, want acknowledge", verdict)
 	}
-	if verdict, _ := durableNeedsDelivery(cfg, pr, 1, false); verdict != durableDeliver {
+	if verdict, _ := durableNeedsDelivery(cfg, pr, 1, now, false); verdict != durableDeliver {
 		b.Fatalf("PR verdict = %v, want delivery", verdict)
 	}
 	runtime.GC()
@@ -275,7 +275,7 @@ func BenchmarkDurableNeedsDeliveryCIAndPR(b *testing.B) {
 		b.Run(row.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				durableNeedsDelivery(cfg, row.subject, 1, false)
+				durableNeedsDelivery(cfg, row.subject, 1, now, false)
 			}
 		})
 	}

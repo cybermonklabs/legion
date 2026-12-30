@@ -99,7 +99,7 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 
 	for _, lane := range lanes {
 		subject := lane + sessionID
-		if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, false); verdict != durableAcknowledge || skipped != 0 {
+		if verdict, skipped := durableNeedsDelivery(harness.config, subject, 1, time.Now(), false); verdict != durableAcknowledge || skipped != 0 {
 			t.Errorf("durableNeedsDelivery(%s) = %v, %d; want it acknowledged (%v), counting no skipped delivery", subject, verdict, skipped, durableAcknowledge)
 		}
 		harness.handler(&natsgo.Msg{Subject: subject, Data: undecodable})

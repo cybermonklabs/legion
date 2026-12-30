@@ -418,7 +418,9 @@ func TestAPrivateEventWakesEachStoppedFollowerOnceAndShowsNothingInPublic(t *tes
 	requireUnsentWakes(t, rig.harness, nil)
 }
 
-func handStoredAt(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, seq uint64, at time.Time) {
+const storedAtConsumer = "listener-stored-at"
+
+func handStoredAt(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, seq, delivered uint64, at time.Time) {
 	t.Helper()
 	stored, err := client.JS().GetMsg(bus.Stream, seq)
 	if err != nil {
@@ -431,7 +433,7 @@ func handStoredAt(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, s
 	defer func() { _ = sub.Unsubscribe() }()
 	handler(&natsgo.Msg{
 		Sub: sub, Subject: stored.Subject, Data: stored.Data,
-		Reply: fmt.Sprintf("$JS.ACK.%s.listener-stored-at.1.%d.1.%d.0", bus.Stream, seq, at.UnixNano()),
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.%d.%d.%d.0", bus.Stream, storedAtConsumer, delivered, seq, delivered, at.UnixNano()),
 	})
 }
 
@@ -459,7 +461,7 @@ func TestAnEventHandledInALaterIntervalWakesItsFollowerOnce(t *testing.T) {
 				if row.restarted {
 					cfg.followedWakes = &followedWakeMemo{}
 				}
-				handStoredAt(t, rig.harness.client, durableTestHandler(t, cfg), seq, storedAt)
+				handStoredAt(t, rig.harness.client, durableTestHandler(t, cfg), seq, 1, storedAt)
 			}
 			copies := everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower)
 			requireWakesOn(t, "an event handled in three intervals", copies, bus.LegionWakeTopic)
@@ -473,6 +475,45 @@ func TestAnEventHandledInALaterIntervalWakesItsFollowerOnce(t *testing.T) {
 				t.Errorf("the listener published the wake again %d times, want %d", repeated, row.repeats)
 			}
 		})
+	}
+}
+
+func TestAHeldWakeIsStillOwedAfterALaterIntervalsWakeOnItsTopic(t *testing.T) {
+	t.Parallel()
+	const follower = "ses_twice_owed_follower"
+	rig := newUnlistedWakeRig(t)
+	putWakeFollower(t, rig.harness, follower, openEvent, true)
+	boundary := time.Now().Truncate(followedWakeInterval)
+	earlier, later := boundary.Add(-time.Second), boundary.Add(time.Second)
+	now := earlier
+	cfg := rig.cfg()
+	cfg.now = func() time.Time { return now }
+	handler := durableTestHandler(t, cfg)
+
+	held := rig.store(t, listenerTestEnvelope(openEvent, "event-before-the-boundary"))
+	handStoredAt(t, rig.harness.client, handler, held, 1, earlier)
+	requireWakesOn(t, "while the list is unread", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower))
+
+	rig.list.recordRead(nil, "", rig.list.now())
+	now = later
+	next := rig.store(t, listenerTestEnvelope(openEvent, "event-after-the-boundary"))
+	handStoredAt(t, rig.harness.client, handler, next, 1, later)
+	handStoredAt(t, rig.harness.client, handler, held, 2, earlier)
+
+	var got []string
+	for subject, wakes := range everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower) {
+		for _, wake := range wakes {
+			got = append(got, subject+" "+wake.msgID)
+		}
+	}
+	want := []string{
+		bus.LegionWakeTopic + " " + followedWakeID(follower, openEvent, earlier),
+		bus.LegionWakeTopic + " " + followedWakeID(follower, openEvent, later),
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the stream holds the wakes %q, want one of each event's interval: %q", got, want)
 	}
 }
 
@@ -502,24 +543,63 @@ func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
 	if held := len(memo.intervals[followedWakeIntervals]); held != followedWakesKept {
 		t.Errorf("the memo holds %d wakes of one interval, want %d", held, followedWakesKept)
 	}
+
+	reads := 0
+	project := func(session string) {
+		t.Helper()
+		if got := memo.project(followedWakeIntervals, session, func() wakeProject {
+			reads++
+			return wakeProject{token: session}
+		}); got.token != session {
+			t.Errorf("the memo answers the project %q for session %s, want its own", got.token, session)
+		}
+	}
+	for i := range followedWakesKept + 1 {
+		project(strconv.Itoa(i))
+	}
+	if held := len(memo.projects); held != followedWakesKept || reads != followedWakesKept+1 {
+		t.Errorf("after %d reads the memo holds %d sessions' projects, want %d of %d", reads, held, followedWakesKept, followedWakesKept+1)
+	}
+	reads = 0
+	project("0")
+	if reads != 0 {
+		t.Errorf("the memo read a project that it holds %d times more, want none", reads)
+	}
+	project(strconv.Itoa(followedWakesKept))
+	if reads != 1 {
+		t.Errorf("the memo made %d reads for the session past its bound, want one", reads)
+	}
 }
 
 func TestAWakeIsHeldWhereTheListWasReadMoreThanTenSecondsAgo(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateWakeRig(t, vaultedKey)
+	acks := watchAcks(t, rig.url)
 	const follower = "ses_outside_agent"
 	rig.agentOf(t, follower, wakeRowProject)
 	putWakeFollower(t, rig.harness, follower, openEvent, true)
+	seq, storedAt := rig.store(t, listenerTestEnvelope(openEvent, "event-with-an-old-list")), time.Now()
+	hand := func(delivered uint64) ackRecord {
+		handStoredAt(t, rig.harness.client, durableTestHandler(t, rig.cfg()), seq, delivered, storedAt)
+		return acks.answer(t, storedAtConsumer, seq, delivered)
+	}
+
 	rig.listAged(10*time.Second + time.Nanosecond)
-	rig.handStored(t, openEvent)
+	if answer := hand(1); !answer.waited(heldWakeDelay(1)) {
+		t.Errorf("with a list older than 10 seconds the listener answered %s, want the message sent back for %s", answer, heldWakeDelay(1))
+	}
 	requireWakesOn(t, "with a list older than 10 seconds", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower))
-	requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1, unsentGivenUp: 1})
+	requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1})
 	if projects, readable := rig.list.current(); !readable || !slices.Equal(projects, []string{vaultedKey}) {
 		t.Errorf("the list that frames are judged by reads %v, %t; want it still read", projects, readable)
 	}
+
 	rig.listAged(10 * time.Second)
-	rig.handStored(t, openEvent)
+	if answer := hand(2); !answer.acknowledged() {
+		t.Errorf("with a list 10 seconds old the listener answered %s, want the message acknowledged", answer)
+	}
 	requireWakesOn(t, "with a list 10 seconds old", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), bus.LegionWakeTopic, wakeRowProjectSubject)
+	requireUnsentWakes(t, rig.harness, map[string]int64{unsentListUnread: 1})
 }
 
 func TestTheCountOfUnsentWakesIsBoundedInWhatItKeeps(t *testing.T) {
@@ -539,9 +619,13 @@ func TestTheCountOfUnsentWakesIsBoundedInWhatItKeeps(t *testing.T) {
 	if kept := len(unsent.counted); kept != unsentWakesKept {
 		t.Errorf("the count keeps %d wakes of one interval, want %d", kept, unsentWakesKept)
 	}
-	recorder := httptest.NewRecorder()
-	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if got := counterValue(t, recorder.Body.String(), privateWakesUnsentMetric+`{reason="`+unsentListUnread+`"}`); got != unsentWakesKept+2*past {
+	counted := func() int64 {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return counterValue(t, recorder.Body.String(), privateWakesUnsentMetric+`{reason="`+unsentListUnread+`"}`)
+	}
+	if got := counted(); got != unsentWakesKept+2*past {
 		t.Errorf("the metric counts %d wakes, want each of the first %d once and each past them at both tries", got, unsentWakesKept)
 	}
 	if lines := strings.Count(logs.String(), privateWakesUnsentLine); lines != 1 {
@@ -550,6 +634,46 @@ func TestTheCountOfUnsentWakesIsBoundedInWhatItKeeps(t *testing.T) {
 	unsent.withheld(logger, wake, "wake-0", at.Add(followedWakeInterval))
 	if kept := len(unsent.counted); kept != 1 {
 		t.Errorf("the count keeps %d wakes at the first of the next interval, want one", kept)
+	}
+
+	const unnamed = 3
+	projectLogs := &lockedBuffer{}
+	projectLogger := logging.NewWithWriter("test", projectLogs)
+	withheld := func(i int, at time.Time) {
+		project := &unsentWake{reason: unsentListUnread, projects: []string{fmt.Sprintf("PROJECT%dX", i)}, waits: true}
+		unsent.withheld(projectLogger, project, "project-wake-"+strconv.Itoa(i), at)
+	}
+	requireLines := func(what string, named, bound int) {
+		t.Helper()
+		logged := projectLogs.String()
+		if got := strings.Count(logged, privateWakesUnsentLine); got != named {
+			t.Errorf("%s: the listener named projects on %d lines, want %d", what, got, named)
+		}
+		if got := strings.Count(logged, unsentUnnamedLine); got != bound {
+			t.Errorf("%s: the listener said on %d lines that it names no further projects, want %d", what, got, bound)
+		}
+	}
+	before, crowded := counted(), at.Add(2*followedWakeInterval)
+	for i := range unsentLinesKept + unnamed {
+		for range 2 {
+			withheld(i, crowded)
+		}
+	}
+	requireLines("in an interval of many projects", unsentLinesKept, 1)
+	if kept := len(unsent.logged); kept != unsentLinesKept {
+		t.Errorf("the listener keeps %d lines of one interval, want %d", kept, unsentLinesKept)
+	}
+	if got := counted() - before; got != unsentLinesKept+unnamed {
+		t.Errorf("the metric counts %d wakes of the many projects, want each of the %d once", got, unsentLinesKept+unnamed)
+	}
+	last := fmt.Sprintf("PROJECT%dX", unsentLinesKept)
+	if strings.Contains(projectLogs.String(), last) {
+		t.Errorf("the listener named %s, the first project past its bound", last)
+	}
+	withheld(unsentLinesKept, crowded.Add(followedWakeInterval))
+	requireLines("in the next interval", unsentLinesKept+1, 1)
+	if !strings.Contains(projectLogs.String(), last) {
+		t.Errorf("the listener does not name %s in the next interval", last)
 	}
 }
 
@@ -605,7 +729,7 @@ func TestAWakeHeldForTheUnreadListGoesOnceByItself(t *testing.T) {
 				requireWakesOn(t, sessionID+" while the list is unread", everyWakeOf(t, rig.harness.client, row.kind, sessionID))
 			}
 
-			rig.list.recordRead([]string{vaultedKey}, "")
+			rig.list.recordRead([]string{vaultedKey}, "", rig.list.now())
 			awaitDurableState(t, rig.harness.client, durable, 0, ack.Sequence)
 			for sessionID, subjects := range row.want {
 				requireWakesOn(t, sessionID+" once the list reads", everyWakeOf(t, rig.harness.client, row.kind, sessionID), subjects...)
@@ -659,7 +783,7 @@ func TestARoleWakeHeldForTheUnreadListGoesOnceOrIsGivenUpAtItsBound(t *testing.T
 				t.Errorf("the line of the held wake names its role: %s", kept)
 			}
 			if row.reads {
-				rig.list.recordRead([]string{vaultedKey}, "")
+				rig.list.recordRead([]string{vaultedKey}, "", rig.list.now())
 				reportClock.Set(start.Add(reportRetry))
 				awaitNoWakeInFlight(t, reporter)
 				requireWakesOn(t, "once the list reads", everyWakeOf(t, rig.harness.client, wakeKindRole, role), vaultedWake)
@@ -726,7 +850,7 @@ func TestAProjectsSwitchMovesTheNextWakeOfTheSameSession(t *testing.T) {
 		{"notifications.team.after-the-switch", []string{vaultedKey}, []string{vaultedWake}},
 		{"notifications.team.public-again", nil, public},
 	} {
-		rig.list.recordRead(step.private, "")
+		rig.list.recordRead(step.private, "", rig.list.now())
 		rig.handStored(t, step.topic)
 		copies := everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower)
 		for subject, held := range copies {

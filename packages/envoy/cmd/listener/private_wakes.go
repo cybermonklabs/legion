@@ -26,6 +26,7 @@ import (
 const (
 	privateWakesUnsentMetric = "envoy_listener_private_wakes_unsent_total"
 	privateWakesUnsentLine   = "listener sends no wake now: the rule of private projects gives it no subject"
+	unsentUnnamedLine        = "listener names no further projects of unsent wakes until the next five-minute interval"
 	heldWakesGivenUpLine     = "listener gave up wakes that it held"
 
 	unsentListUnread     = "list_unread"
@@ -40,11 +41,14 @@ const heldWakeMax = time.Hour
 
 const wakeListAge = 10 * time.Second
 
-const unsentWakesKept = 10_000
+const (
+	unsentWakesKept = 10_000
+	unsentLinesKept = 256
+)
 
 func newPrivateWakesUnsentCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter(privateWakesUnsentMetric,
-		fmt.Sprintf("Wakes this listener did not send when they were due, by reason: list_unread, it had no list of the private projects that it read in the last %d seconds, and holds the wake; session_unread, a project is private and it could not read whose session the wake names, and holds the wake; event_unread, a project is private, the event does not say readably which project it is of, and the session's two records do not name every private project; projects_differ, the event is a private project's, and the session's Legion agent entry or its last registration does not name that project; host_listener, the wake is a private project's and a host's listener may not publish it; given_up, a wake it held reached the bound of its hold. It counts a wake at most once for each reason and five-minute interval, for the first %d of them in the interval, and past that number again at each try", int(wakeListAge.Seconds()), unsentWakesKept),
+		fmt.Sprintf("Wakes this listener did not send when they were due, by reason: list_unread, it had no list of the private projects that it read in the last %d seconds, and holds the wake; session_unread, a project is private and it could not read whose session the wake names, and holds the wake; event_unread, a project is private, the event does not say readably which project it is of, and the session's two records do not name every private project; projects_differ, the event is a private project's, and the session's Legion agent entry or its last registration does not name that project; host_listener, the wake is a private project's and a host's listener may not publish it; given_up, it gave up a wake it held: at the twentieth delivery of the stored message that raised it, one hour after the first try of a report raised over HTTP, or where it had no room to hold it. It counts a wake at most once for each reason and five-minute interval, for the first %d of them in the interval, and past that number again at each try", int(wakeListAge.Seconds()), unsentWakesKept),
 		metrics.Label{Name: "reason", Values: []string{unsentListUnread, unsentSessionUnread, unsentEventUnread, unsentProjectsDiffer, unsentHostListener, unsentGivenUp}})
 }
 
@@ -271,6 +275,7 @@ type unsentWakes struct {
 	interval time.Time
 	counted  map[[sha256.Size]byte]struct{}
 	logged   map[string]struct{}
+	unnamed  bool
 }
 
 func newUnsentWakes(met *metrics.Registry) *unsentWakes {
@@ -282,16 +287,19 @@ func (u *unsentWakes) withheld(logger *logging.Logger, wake *unsentWake, key str
 		return
 	}
 	projects := strings.Join(wake.projects, ",")
-	count, log := u.first(at.Truncate(followedWakeInterval), wake.reason, key, projects)
+	count, named, unnamed := u.first(at.Truncate(followedWakeInterval), wake.reason, key, projects)
 	if count {
 		u.counter.Inc(wake.reason)
 	}
-	if log {
+	if named {
 		logger.Warn(privateWakesUnsentLine, slog.String("reason", wake.reason), slog.String("project", projects), slog.Bool("held", wake.waits))
+	}
+	if unnamed {
+		logger.Warn(unsentUnnamedLine, slog.Int("lines", unsentLinesKept))
 	}
 }
 
-func (u *unsentWakes) first(interval time.Time, reason, key, projects string) (count, log bool) {
+func (u *unsentWakes) first(interval time.Time, reason, key, projects string) (count, named, unnamed bool) {
 	digest, line := sha256.Sum256([]byte(reason+"\x00"+key)), reason+" "+projects
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -299,14 +307,21 @@ func (u *unsentWakes) first(interval time.Time, reason, key, projects string) (c
 		u.interval = interval
 		u.counted = make(map[[sha256.Size]byte]struct{})
 		u.logged = make(map[string]struct{})
+		u.unnamed = false
 	}
 	_, counted := u.counted[digest]
 	if !counted && len(u.counted) < unsentWakesKept {
 		u.counted[digest] = struct{}{}
 	}
-	_, logged := u.logged[line]
-	u.logged[line] = struct{}{}
-	return !counted, !logged
+	if _, logged := u.logged[line]; !logged {
+		named = len(u.logged) < unsentLinesKept
+		unnamed = !named && !u.unnamed
+	}
+	if named {
+		u.logged[line] = struct{}{}
+	}
+	u.unnamed = u.unnamed || unnamed
+	return !counted, named, unnamed
 }
 
 func (u *unsentWakes) givenUp(logger *logging.Logger, wakes int, reason error) {

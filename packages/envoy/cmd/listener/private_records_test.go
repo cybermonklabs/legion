@@ -407,7 +407,7 @@ func TestSessionRecordFilterKeepsItsPrivateFormsOnEveryRebuild(t *testing.T) {
 
 func TestAggregatePrivateRecordsAreAcknowledgedWithoutFanout(t *testing.T) {
 	t.Parallel()
-	if verdict, _ := durableNeedsDelivery(listenerDeliveryHandlerConfig{}, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", 1, false); verdict != durableAcknowledge {
+	if verdict, _ := durableNeedsDelivery(listenerDeliveryHandlerConfig{}, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", 1, time.Now(), false); verdict != durableAcknowledge {
 		t.Fatalf("aggregate record disposition = %v, want no-work acknowledgement", verdict)
 	}
 }

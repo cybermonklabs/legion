@@ -329,12 +329,13 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
+		stored := message.storedAt(cfg.now())
+		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), stored, message.heldForConsumer)
 		if verdict == durableUndecided {
 			if cfg.undecided.sendBack(cfg, message) {
 				return
 			}
-			verdict, skipped = followedTopicNeedsDelivery(cfg, msg.Subject, message.storedSeq())
+			verdict, skipped = followedTopicNeedsDelivery(cfg, msg.Subject, message.storedSeq(), stored)
 		}
 		switch verdict {
 		case durableAcknowledge:

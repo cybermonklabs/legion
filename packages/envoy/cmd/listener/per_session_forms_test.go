@@ -84,7 +84,7 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		}
 	}
 
-	if verdict, _ := durableNeedsDelivery(cfg, formSubject(t, "INFRA", recorded), 1, false); verdict != durableHoldForConsumer {
+	if verdict, _ := durableNeedsDelivery(cfg, formSubject(t, "INFRA", recorded), 1, time.Now(), false); verdict != durableHoldForConsumer {
 		t.Errorf("a copy on Dispatch's form for %s, whose consumer holds it, is %v, want held for that consumer", recorded, verdict)
 	}
 
@@ -103,7 +103,7 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		{native.DispatchAgentPrefix + malformed, malformed},
 		{formSubject(t, "INFRA", malformed) + ".extra", malformed},
 	} {
-		if verdict, skipped := durableNeedsDelivery(cfg, tc.subject, 1, false); verdict != durableAcknowledge || skipped != 0 {
+		if verdict, skipped := durableNeedsDelivery(cfg, tc.subject, 1, time.Now(), false); verdict != durableAcknowledge || skipped != 0 {
 			t.Errorf("durableNeedsDelivery(%s) = %v, %d; want acknowledged with no skip counted: it names no session", tc.subject, verdict, skipped)
 		}
 		deliver(tc.subject, envelopeFor(contracts.LegacyAgentSubject(tc.named), "form-malformed-"+id.New(), "dispatch"))

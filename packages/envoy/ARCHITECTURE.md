@@ -881,7 +881,8 @@ The three share one module, which pins their dependency versions, and one image;
   A message is an event of each project that its subject, its topic, its role or its Dispatch event names.
   One function names the subjects of every wake (`wakeSubjects`), and one asks for the list of private projects (`wakeStore.privateList`).
   While the listener has no list that it read in the last 10 seconds (`wakeListAge`), no wake goes out, not for a public project either, because a wake that it sent on the shared subject could name a private one.
-  Such a wake is held, for a bounded time and in a bounded number, goes out by itself once the list reads again, and is counted on `envoy_listener_private_wakes_unsent_total`, also when it reaches the bound.
+  Such a wake is held in a bounded number, for one hour where a report over HTTP raised it and for 20 deliveries where a stored message raised it, also where these take longer than an hour.
+  It goes out by itself once the list reads again, and is counted on `envoy_listener_private_wakes_unsent_total`, also when it is given up.
 
 - ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
   A shared listener logs the durable's filters at its start as the server holds them, and warns where one takes a private subject.

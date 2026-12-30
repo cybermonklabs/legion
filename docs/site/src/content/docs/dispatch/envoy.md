@@ -1444,16 +1444,17 @@ that project's subject too. Any other event wakes a private project's session on
 session's own project.
 While the listener has no list of the private projects that it read in the last 10 seconds, it sends
 no wake, not for a public project either. It holds the wake and sends it by itself once it can read
-the list again. A wake that a stored message raises waits for about 64 minutes at most, and one that
-a send through the HTTP API raises for one hour.
+the list again. A wake that a stored message raises waits until the message's 20th delivery: about
+64 minutes of tries, and longer where the listener was down in between. One that a send through the
+HTTP API raises waits for one hour.
 The listener counts the wakes that did not go out when they were due on
 `envoy_listener_private_wakes_unsent_total`, by `reason`: `list_unread` and `session_unread` for a
 wake it holds because it could not read the list or whose session the wake names,
 `event_unread` where a project is private and the project of a Dispatch message cannot be read,
 `projects_differ` where one of the session's two records does not name the event's private project,
 `host_listener` on a host's listener, which may not publish on that subject, and `given_up` for a
-held wake that reached the end of its time. The message itself stays stored for the session in every
-case.
+held wake that reached its 20th delivery or the end of its hour, or that the listener had no room to
+hold. The message itself stays stored for the session in every case.
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 It also refuses each topic that does not begin with `notifications.`, so a private wake subject too.
