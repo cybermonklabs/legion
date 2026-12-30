@@ -1478,6 +1478,7 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 		"^refs/heads/legion/LEGION-424*", "^refs/heads/legion/LEGION-425*",
 		"^refs/heads/legion/LEGION-426*", "^refs/heads/legion/LEGION-427*",
 		"^refs/heads/legion/LEGION-428*", "^refs/heads/legion/LEGION-429*",
+		"^refs/heads/legion/LEGION-42-kept-*",
 	}
 	if got, want := strings.Split(v.git(t, gitDir, "config", "--get-all", "remote.origin.fetch"), "\n"), wantFetch; !slices.Equal(got, want) {
 		t.Fatalf("remote.origin.fetch = %q, want %q", got, want)
