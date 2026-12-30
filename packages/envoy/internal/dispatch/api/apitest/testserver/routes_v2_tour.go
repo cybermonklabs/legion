@@ -45,6 +45,9 @@ type TourStep struct {
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	Unowned           bool
+	File              string
+	Compared          bool
 }
 
 type TourRequest struct {

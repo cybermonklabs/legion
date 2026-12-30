@@ -166,7 +166,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}
@@ -288,6 +288,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -480,6 +481,27 @@ func callerPathSession(target string) string {
 	}
 	session, _, _ := strings.Cut(rest, "/")
 	return session
+}
+
+// tieReadSession proves the path's session for the person it was last proved for when the table was
+// recorded. The callers of every other read of the part prove it too, so without this the answers to
+// a personal token follow the reads that share its part.
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	var before string
+	_ = w.database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(login || ' ' || first_at::text, ', ' order by first_at desc), 'none') from session_owners where session_id = $1`, session).Scan(&before)
+	t.Logf("TIE %s %s before: %s", mount.Name(), session, before)
+	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
 }
 
 func callerGET(drive apitest.RowDrive) callerRequest {
