@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `renderInbound` shows a person's `node.changed` as plain text, one block of at most four lines per requirement or check: what the person did to it, its address and parent, its words, for a rejection the read that shows the reason under the node, and the command that answers.
+  `dispatch read` of an issue's log names each changed node of a `node.changed`.
+time: 2026-12-29T02:12:47Z
+custom:
+  Issue: INFRA-1253
