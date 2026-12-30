@@ -98,6 +98,7 @@ type followWorld struct {
 	foreign  map[string]bool
 	told     map[string]int
 	gone     int
+	isGone   bool
 	mayWhole bool
 	unknown  bool
 	behind   bool
@@ -169,7 +170,7 @@ func (w *followWorld) starts() {
 			w.wants[t] = slices.Contains(saved.topics, t)
 		}
 	}
-	w.firstOwn, w.stands = listNumber{}, false
+	w.firstOwn, w.stands, w.isGone = listNumber{}, false, false
 	w.core.connect(true, w.now)
 	w.pump()
 }
@@ -193,7 +194,7 @@ func (w *followWorld) pump() {
 			}
 		}
 		if n := due.news; !w.saveEvery && n != nil && n.list != nil && len(n.answered) == 0 && len(n.changes) == 0 && n.gap == nil && !n.listWasAsked && !n.listAskIsOver && len(n.takenOn) == 0 && len(n.takenOff) == 0 && maps.EqualFunc(n.list.leaves, w.disk.saved.leaves, slices.Equal) && slices.Equal(n.list.topics, w.disk.saved.topics) && n.list.leftOut == w.disk.saved.leftOut {
-			w.disk.saved = *n.list
+			w.disk.saved, w.isGone = *n.list, false
 			w.disk.saved.wasAsked = w.core.listWasAsked
 			w.core.isSaved(n.number, w.now)
 			due.news = nil
@@ -299,7 +300,7 @@ func (w *followWorld) hears(n followNews) {
 }
 
 func (w *followWorld) derives(n followNews) {
-	isCompared := n.list.cameBy == w.disk.saved.cameBy && !w.core.noBaseline && (w.disk.saved.at != nil || w.disk.saved.topics != nil)
+	isCompared := w.isGone || n.list.cameBy == w.disk.saved.cameBy && (w.disk.saved.at != nil || w.disk.saved.topics != nil)
 	isRestored := func(t string) bool {
 		c, waits := w.disk.pending[t]
 		return waits && !slices.Contains(n.list.topics, t) && (c.provesFollow() || isCompared && slices.Contains(w.disk.saved.topics, t))
@@ -469,6 +470,7 @@ func (w *followWorld) serves(r native.SessionListRequest) native.SessionCallAnsw
 	}
 	result.Status = native.SessionListStatusStored
 	for _, t := range r.Add {
+		delete(w.takenOff, t)
 		switch {
 		case w.closed[t]:
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: t, Reason: closedWord, Instead: w.instead})
@@ -602,7 +604,8 @@ func (w *followWorld) saves() {
 	}
 	if n.gone {
 		w.gone++
-		w.disk.saved.topics = nil
+		w.isGone = true
+		w.disk.saved.topics, w.disk.saved.leaves = nil, nil
 		for t := range w.wants {
 			if _, pending := w.disk.pending[t]; !pending {
 				delete(w.wants, t)
@@ -621,7 +624,7 @@ func (w *followWorld) saves() {
 			}
 		}
 		marked := w.disk.saved.wasAsked
-		w.disk.saved = *n.list
+		w.disk.saved, w.isGone = *n.list, false
 		w.disk.saved.wasAsked = marked
 	}
 	if n.gone {

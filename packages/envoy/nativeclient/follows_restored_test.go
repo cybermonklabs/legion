@@ -93,7 +93,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 						}
 					}
 					d := f.hears(native.SessionListStatusChanged, &answer)
-					if d.asksHost != (base.at != nil || !isWhole) {
+					if isRemembered := base.at != nil && base.stay == answer.CameBy; d.asksHost != (isRemembered || !isWhole) {
 						t.Fatalf("the host is asked for its topics %t", d.asksHost)
 					}
 					if d.asksHost {

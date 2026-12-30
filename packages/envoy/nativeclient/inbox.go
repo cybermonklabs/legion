@@ -677,14 +677,7 @@ type boxBeat struct {
 	confirms bool
 }
 
-func (b *inbox) beats(h boxBeat, now time.Time) {
-	if !h.at.After(b.beatAt) {
-		return
-	}
-	b.beatAt = h.at
-	if !b.online || h.unknown {
-		return
-	}
+func (b *inbox) freed(now time.Time) {
 	release := func(c *boxCall) {
 		if c.beat {
 			c.beat, c.at = false, now
@@ -695,6 +688,17 @@ func (b *inbox) beats(h boxBeat, now time.Time) {
 	for _, r := range b.refusals {
 		release(&r.boxCall)
 	}
+}
+
+func (b *inbox) beats(h boxBeat, now time.Time) {
+	if !h.at.After(b.beatAt) {
+		return
+	}
+	b.beatAt = h.at
+	if !b.online || h.unknown {
+		return
+	}
+	b.freed(now)
 	if h.store != b.store {
 		if b.store == "" {
 			b.store = h.store

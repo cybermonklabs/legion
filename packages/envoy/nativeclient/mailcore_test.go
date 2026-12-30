@@ -527,3 +527,104 @@ func TestMailCore_EN3_AFailedSaveDoesNotComeAfterTheEnd(t *testing.T) {
 		t.Fatalf("after the end the host is to save %+v and the call is %+v, want the end alone", w.save, w.list)
 	}
 }
+
+func (w *coreCase) refuses(code string) {
+	w.t.Helper()
+	if w.read == nil {
+		w.t.Fatal("no read waits for an answer")
+	}
+	number := w.read.number
+	w.read = nil
+	if err := w.c.paged(number, &native.SessionCallAnswer[native.SessionMailPage]{Refusal: &native.SessionCallRefusal{Code: code}}, w.now); err != nil {
+		w.t.Fatal(err)
+	}
+	w.pump()
+}
+
+func TestMailCore_FO23_AnotherConnectionIsNoNewToken(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.follows(topicB)
+	r := coreList(native.SessionListStatusChanged, 120)
+	r.ContextID = "theirs"
+	w.answer(r)
+	w.persist()
+	if w.tokens != 1 || w.list != nil {
+		t.Fatalf("%d tokens are asked for and the list %+v goes, want one token first", w.tokens, w.list)
+	}
+	w.reconnects("ours")
+	if w.tokens != 1 || w.list != nil {
+		t.Fatalf("on the next connection %d tokens are asked for and the list %+v goes, want it to wait for the token still", w.tokens, w.list)
+	}
+	w.c.list.renewed("ours", w.now)
+	w.pump()
+	if w.list == nil || len(w.list.Add) != 0 || *w.list.Base != listAt(120) {
+		t.Fatalf("with the new token %+v goes, want the rights alone on list 120", w.list)
+	}
+	w.answer(coreList(native.SessionListStatusStored, 130))
+	if w.list == nil || !slices.Equal(w.list.Add, []string{topicB}) {
+		t.Fatalf("after the rights %+v goes, want the follow of B", w.list)
+	}
+}
+
+func TestMailCore_RD8_ARefusedCallGoesWithTheNextHeartbeatWhateverItSaysOfTheMail(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{"mail", "list"} {
+		t.Run(call, func(t *testing.T) {
+			w := signedCore(t)
+			lists, reads := len(w.lists), len(w.reads)
+			if call == "mail" {
+				w.hears(1)
+				w.refuses(native.SessionCallRefusalBadRequest)
+				reads++
+			} else {
+				w.follows(topicB)
+				w.c.listed(w.c.list.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalBadRequest}}, w.now)
+				lists++
+			}
+			w.passes(80 * time.Second)
+			if len(w.lists) != lists || len(w.reads) != reads {
+				t.Fatalf("before the heartbeat %d lists and %d reads have gone, want %d and %d", len(w.lists), len(w.reads), lists, reads)
+			}
+			w.c.beatGoes(w.now)
+			w.c.beats(followBeat{answers: w.c.list.answers}, boxBeat{at: w.now, unknown: true}, w.now)
+			w.pump()
+			if got := len(w.lists) + len(w.reads); got != lists+reads+1 {
+				t.Fatalf("after the heartbeat %d lists and %d reads have gone, want one %s more than %d and %d", len(w.lists), len(w.reads), call, lists, reads)
+			}
+		})
+	}
+}
+
+func TestMailCore_LO13_AHeartbeatThatNamesTheListOnItsWayStartsNoOther(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name   string
+		named  uint64
+		answer native.SessionListResult
+		more   bool
+	}{
+		{"the own list is stored", 100, coreList(native.SessionListStatusStored, 100), false},
+		{"a newer one is stored meanwhile", 110, coreList(native.SessionListStatusStored, 100), true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			w := newCoreCase(t, coreSaved(90))
+			w.beat(listAt(run.named), w.now, true, false)
+			w.answer(run.answer)
+			w.persist()
+			if more := w.list != nil; more != run.more {
+				t.Fatalf("after the answer %+v goes, want another list %t", w.list, run.more)
+			}
+		})
+	}
+	t.Run("another program's list is taken in", func(t *testing.T) {
+		w := signedCore(t)
+		w.follows(topicB)
+		w.beat(listAt(120), w.now, true, false)
+		w.answer(coreList(native.SessionListStatusChanged, 120))
+		w.answer(coreList(native.SessionListStatusStored, 121))
+		if w.list != nil {
+			t.Fatalf("after the own change is stored %+v goes, want no list more", w.list)
+		}
+	})
+}

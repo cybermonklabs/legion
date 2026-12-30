@@ -37,7 +37,7 @@ func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 func (c *mailCore) connect(context string, projects []string, now time.Time) {
 	changed := context != c.context
 	c.context, c.projects = context, slices.Clone(projects)
-	if changed || c.list.tokenAsked {
+	if changed {
 		c.list.renewed(context, now)
 	}
 	c.list.connect(changed, now)
@@ -49,6 +49,11 @@ func (c *mailCore) disconnect() {
 	c.list.disconnect()
 	c.box.disconnect()
 	c.settles()
+}
+
+func (c *mailCore) beatGoes(now time.Time) {
+	c.list.freed(now)
+	c.box.freed(now)
 }
 
 func (c *mailCore) settles() {

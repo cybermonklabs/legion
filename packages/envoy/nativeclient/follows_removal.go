@@ -13,22 +13,26 @@ type followRemoval struct {
 }
 
 func (r *followRemoval) isOlderThan(list listNumber) bool {
-	return list.logID != r.list.logID || list.seq > r.list.seq
+	return list.logID == r.list.logID && list.seq > r.list.seq
 }
 
-func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64) {
+func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored []string) {
 	has := n.list
 	for t, r := range f.removals {
 		holds := slices.Contains(has.topics, t)
 		switch {
+		case slices.Contains(stored, t):
+			delete(f.removals, t)
 		case has.takenOff[t] != "":
 		case r.isTold && saves >= r.saves, holds && r.isOlderThan(list):
 			delete(f.removals, t)
 		case holds:
-			has.topics = slices.DeleteFunc(has.topics, func(have string) bool { return have == t })
 			has.takenOff[t] = r.reason
 		}
 	}
+	has.topics = slices.DeleteFunc(slices.Clone(has.topics), func(t string) bool { return has.takenOff[t] != "" })
+	has.leaves = maps.Clone(has.leaves)
+	maps.DeleteFunc(has.leaves, func(t string, _ []string) bool { return has.takenOff[t] != "" })
 	for _, t := range slices.Sorted(maps.Keys(has.takenOff)) {
 		if r := f.removals[t]; r == nil || r.reason != has.takenOff[t] {
 			f.removals[t] = &followRemoval{topic: t, reason: has.takenOff[t], list: list}

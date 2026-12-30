@@ -181,6 +181,105 @@ func saveText(n *followNews) string {
 	return "save " + strings.Join(words, ", ")
 }
 
+func noListIn(cameBy uint64) native.SessionListResult {
+	return native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: cameBy}
+}
+
+func changedIn(cameBy, seq uint64, topics ...string) native.SessionListResult {
+	return native.SessionListResult{Status: native.SessionListStatusChanged, List: listIn("l2", seq, cameBy, topics...)}
+}
+
+func followsNone(t *testing.T, stay uint64, topics ...string) *followRun {
+	t.Helper()
+	r := runsWith(t, followed{})
+	if len(topics) != 0 {
+		r = signedInWith(t, topics...)
+		r.beats("l2", 0)
+	}
+	r.brings("list start")
+	r.hears(noListIn(stay))
+	r.brings("save marked")
+	r.saves()
+	r.brings("asks the host")
+	r.f.hostList(nil, false, r.now)
+	r.brings("save gone")
+	r.saves()
+	return r
+}
+
+func TestFollows_FO4_GoneEmptiesTheSavedList(t *testing.T) {
+	t.Parallel()
+	const isBack = "on b changed_elsewhere, on c changed_elsewhere"
+	for name, run := range map[string]struct {
+		saved []string
+		stay  uint64
+	}{"with a saved list": {[]string{topicC, topicB}, 0}, "without a saved list": {nil, 0}, "with a saved list of another stay": {[]string{topicC, topicB}, 7}} {
+		t.Run("the service has a list after all, "+name, func(t *testing.T) {
+			t.Parallel()
+			r := followsNone(t, run.stay, run.saved...)
+			r.brings("list start, whole []")
+			r.hears(changedIn(run.stay, 5, topicC, topicB))
+			r.brings("save l2:5 [c b], "+isBack, "list start, on l2:5")
+			r.saves()
+			r.hears(changedIn(9, 6, topicA))
+			r.brings("asks the host")
+			r.f.hostList(nil, false, r.now)
+			r.brings("save l2:6 [a]", "list start, on l2:6")
+		})
+	}
+	restarts := func(t *testing.T) *followRun {
+		t.Helper()
+		saved := followsNone(t, 0, topicC, topicB).f.known
+		saved.wasAsked = true
+		r := runsWith(t, saved)
+		r.brings("list start, on l1:11")
+		return r
+	}
+	t.Run("the program stops, and the service has a list after all", func(t *testing.T) {
+		t.Parallel()
+		r := restarts(t)
+		r.hears(changedList("l1", 12, topicC, topicB))
+		r.brings("save l1:12 [c b], "+isBack, "list start, on l1:12")
+	})
+	t.Run("the program stops, and nobody has a list", func(t *testing.T) {
+		t.Parallel()
+		r := restarts(t)
+		r.hears(noList())
+		r.brings("list start, whole [], on l1:11")
+	})
+}
+
+func TestFollows_MV3_AWordFromBeforeAMoveCountsNoMore(t *testing.T) {
+	t.Parallel()
+	for name, saved := range map[string][]string{"with a saved list": {topicC}, "without a saved list": nil} {
+		followsD := func(r *followRun) {
+			r.brings("asks the host")
+			r.f.hostList([]followChange{hostChange(topicD, false, 40)}, true, r.now)
+		}
+		t.Run("nobody has a list, "+name, func(t *testing.T) {
+			t.Parallel()
+			r := followsNone(t, 7, saved...)
+			r.brings("list start, whole []")
+			r.hears(noListIn(9))
+			followsD(r)
+			r.brings("list start, whole [d]")
+			r.hears(noListIn(9))
+			r.brings("list start, whole [d]")
+			r.hears(noListIn(11))
+			followsD(r)
+			r.brings("list start, whole [d]")
+		})
+		t.Run("the service has a list, "+name, func(t *testing.T) {
+			t.Parallel()
+			r := followsNone(t, 7, saved...)
+			r.brings("list start, whole []")
+			r.hears(changedIn(9, 5, topicD))
+			followsD(r)
+			r.brings("save l2:5 [d]", "list start, on l2:5")
+		})
+	}
+}
+
 func TestFollows_FO4_AfterGoneTheOldListIsNoneToCompareWith(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
@@ -1155,6 +1254,15 @@ func TestFollows_FO18_WithoutAnAnswerTheEndNamesTheNewestList(t *testing.T) {
 	}
 }
 
+func TestFollows_FO18_WithoutAnyListOnlyThePresenceEnds(t *testing.T) {
+	t.Parallel()
+	for _, saved := range []followed{{}, savedList(10, topicC)} {
+		r := runsWith(t, saved)
+		r.ends()
+		r.isOver()
+	}
+}
+
 func TestFollows_FO18_TheEndWaitsForTheLastTryThatIsOut(t *testing.T) {
 	t.Parallel()
 	for name, happens := range map[string]func(r *followRun, older, newer uint64) (last uint64){
@@ -1211,6 +1319,11 @@ func TestFollows_FO18_TheEndWaitsForNothingElse(t *testing.T) {
 			r.brings("asks the host")
 			return r
 		}, "list end another list"},
+		"a pause of its own": {func(t *testing.T) *followRun {
+			r := signedInWith(t, topicC)
+			r.f.mailHasNoList(r.now)
+			return r
+		}, "list end l1:11"},
 		"a save": {func(t *testing.T) *followRun {
 			r := signedInWith(t, topicC)
 			r.wishes(topicA, false)

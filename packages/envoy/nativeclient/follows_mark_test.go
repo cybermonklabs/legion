@@ -97,8 +97,10 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		r.brings("asks the host")
 		r.f.hostList([]followChange{hostChange(topicA, false, 40)}, true, r.now)
 		r.brings("list start, whole [a], on l1:10")
-		again(r, 8)
+		again(r, 7)
 		r.brings("list start, whole [a], on l1:10")
+		again(r, 8)
+		r.brings("asks the host")
 	})
 	t.Run("topics that nobody knows are asked for once", func(t *testing.T) {
 		t.Parallel()
@@ -109,8 +111,10 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		r.brings("save gone")
 		r.saves()
 		r.brings("list start, whole [], on l1:10")
-		again(r, 8)
+		again(r, 7)
 		r.brings("list start, whole [], on l1:10")
+		again(r, 8)
+		r.brings("asks the host")
 	})
 	t.Run("a wait of the service stands", func(t *testing.T) {
 		t.Parallel()
@@ -124,6 +128,62 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		r.brings()
 		r.now = r.now.Add(time.Millisecond)
 		r.brings(whole)
+	})
+}
+
+func TestFollows_FO22_AWholeListNamesTheLastEntry(t *testing.T) {
+	t.Parallel()
+	noListAfter := func(write string) native.SessionListResult {
+		a := noList()
+		a.LastWrite = write
+		return a
+	}
+	whole := func(r *followRun, lastWrite string) uint64 {
+		t.Helper()
+		due := r.f.next(r.now)
+		if due.list == nil || !due.list.Whole || due.list.LastWrite != lastWrite || due.news != nil || due.asksHost {
+			t.Fatalf("%+v goes, want the whole list after the entry %q alone", due.list, lastWrite)
+		}
+		return r.f.call.number
+	}
+	for _, first := range []string{callID(70), ""} {
+		t.Run("after the entry "+first, func(t *testing.T) {
+			t.Parallel()
+			r := runsWith(t, savedList(10, topicC))
+			r.brings("list start, on l1:10")
+			r.hears(noListAfter(first))
+			r.brings("save marked")
+			r.saves()
+			older := whole(r, first)
+			r.now = r.now.Add(5 * time.Second)
+			whole(r, first)
+			r.hearsOf(older, noListAfter(callID(71)))
+			newer := r.f.call.number
+			whole(r, callID(71))
+			r.hearsOf(newer, noListAfter(callID(99)))
+			r.now = r.now.Add(5 * time.Second)
+			whole(r, callID(71))
+			r.hears(noListAfter(""))
+			r.now = r.now.Add(5 * time.Second)
+			whole(r, "")
+			r.hears(storedList("l1", 20, topicC))
+			r.brings("save l1:20 [c]")
+			r.saves()
+			r.wishes(topicA, false)
+			if due := r.f.next(r.now); due.list == nil || due.list.LastWrite != "" {
+				t.Fatalf("%+v goes, want a change without the last entry", due.list)
+			}
+		})
+	}
+	t.Run("a restart hears it anew", func(t *testing.T) {
+		t.Parallel()
+		r := sendsWhole(t, topicC)
+		again := savedList(10, topicC)
+		again.wasAsked = true
+		r = runsWith(t, again)
+		r.brings("list start, on l1:10")
+		r.hears(noListAfter(callID(72)))
+		whole(r, callID(72))
 	})
 }
 

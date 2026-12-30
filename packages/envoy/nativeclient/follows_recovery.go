@@ -46,21 +46,28 @@ func (f *follows) answerNews(r *native.SessionListResult, now time.Time) followN
 	return n
 }
 
+func (f *follows) reconciled(number uint64, list native.SessionListBase) {
+	f.reconcile.paidBy(number)
+	f.reconcile.is = f.reconcile.is && list != f.differs
+}
+
 func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time.Time) {
 	n := f.answerNews(r, now)
-	f.reconcile.paidBy(number)
+	f.reconciled(number, r.List.SessionListBase)
 	b := f.sent.base
 	lower := b != nil && b.LogID == r.List.LogID && r.List.ListSeq < b.ListSeq
 	otherLog := b != nil && b.LogID != r.List.LogID
 	otherStay := f.known.cameBy != r.List.CameBy
 	restores := f.sent.isWhole || f.sent.start && f.listWasAsked && isSameBase(b, f.known.at)
-	if lower || restores && (otherLog || otherStay && f.hasSavedList() || b == nil && !f.sent.isWhole) {
+	addsBack := lower || restores && (b == nil || otherLog || otherStay && f.hasSavedList())
+	isGiven := f.sent.isWhole && f.remembered == nil && f.stay == r.List.CameBy
+	if addsBack && !isGiven {
 		f.hasWhole, f.whole = false, nil
 		f.adoption = &followAdoption{r, n}
 		f.asksHost, f.asked = true, false
 		return
 	}
-	if restores && b == nil {
+	if addsBack {
 		n.restored = f.restored(r.List)
 	}
 	if f.sent.isWhole {
@@ -84,7 +91,7 @@ func isSameBase(a, b *native.SessionListBase) bool { return a == b || a != nil &
 func (f *follows) hasSavedList() bool { return f.known.at != nil || f.known.topics != nil }
 
 func (f *follows) compares(cameBy uint64) bool {
-	return !f.noBaseline && f.known.cameBy == cameBy && f.hasSavedList()
+	return f.followsNone && f.stay == cameBy || f.known.cameBy == cameBy && f.hasSavedList()
 }
 
 func (f *follows) restored(l *native.SessionList) []string {
@@ -113,7 +120,11 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, now time.Time
 	}
 	f.takes(r.List)
 	n.list = &has
-	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, f.sent.saves)
+	var stored []string
+	if r.Status == native.SessionListStatusStored {
+		stored = f.sent.request.Add
+	}
+	f.hearsRemovals(&n, listNumber{r.List.LogID, r.List.ListSeq}, f.sent.saves, stored)
 	f.latest = has
 	f.savedTopics()
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
@@ -128,9 +139,12 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, now time.Time
 
 func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 	f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
+	f.lastWrite = r.LastWrite
+	moved := f.stay != r.CameBy
+	f.stay = r.CameBy
 	if f.sent.isWhole {
-		if f.remembered != nil && f.remembered.cameBy != r.CameBy {
-			f.hasWhole, f.whole, f.remembered = false, nil, nil
+		if moved {
+			f.hasWhole, f.whole, f.remembered, f.followsNone = false, nil, nil, false
 			f.asksHost, f.asked = true, false
 			return
 		}
