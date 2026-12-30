@@ -103,6 +103,7 @@ type overrides struct {
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	workflowRecords         func(record.Store)
 	bootSupervisor          func(*supervisor)
 	keepOverMachines        bool
 	streamWaitBegan         func(claim.Token)
