@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 var ErrUnknownProject = errors.New("no project holds the key")
@@ -109,6 +111,11 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		return counts, err
 	}
 	counts.Issues = len(issues)
+	if !visible.every() {
+		if visible.resultSources, err = readResultSources(ctx, tx, issues); err != nil {
+			return counts, err
+		}
+	}
 
 	posts, err := eventPosts(ctx, tx, issues)
 	if err != nil {
@@ -149,14 +156,14 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Payload) {
 				continue
 			}
-			if line.Payload, err = visible.redact(line.Type, line.Payload); err != nil {
+			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
 			}
 			if line.Actor, err = visible.redactAgents(line.Actor); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d's actor: %w", line.ID, err)
 			}
 		}
-		if line.Payload, err = withoutServerFields(line.Payload); err != nil {
+		if line.Payload, err = contracts.WithoutReferenceProjects(line.Payload); err != nil {
 			return counts, fmt.Errorf("leave the servers' fields out of event %d: %w", line.ID, err)
 		}
 		if err := encoder.Encode(line); err != nil {
@@ -248,6 +255,7 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 type visibleProjects struct {
 	keys, hidden   []string
 	hiddenSessions map[string]bool
+	resultSources  map[string]contracts.DispatchCheckResultSource
 }
 
 func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (visibleProjects, error) {
@@ -300,7 +308,7 @@ func (v visibleProjects) seesChild(payload json.RawMessage) bool {
 	return named && v.sees(project)
 }
 
-func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json.RawMessage, error) {
+func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
 	if !bytes.HasPrefix(payload, []byte("{")) {
 		return payload, nil
 	}
@@ -312,6 +320,7 @@ func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json
 	if err != nil {
 		return nil, err
 	}
+	changed := false
 	switch {
 	case contracts.IsDispatchResultEvent(eventType):
 		withoutIssue, err := contracts.ProjectableDispatchRelationships(eventType).Apply(payload, fields, "", v.sees, nil)
@@ -322,20 +331,96 @@ func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json
 			redacted = withoutIssue
 		}
 	case eventType == model.CheckStateChangedEventType:
-		resultsHidden, err := contracts.HideDispatchCheckResults(fields, v.sees, true)
-		if err != nil {
+		changed, err = v.hideResults(project, fields)
+	default:
+		changed, err = hideDeliveries(eventType, fields)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if redacted, err = contracts.EncodeInStoredOrder(payload, fields); err != nil {
 			return nil, err
-		}
-		if resultsHidden {
-			if redacted, err = contracts.EncodeInStoredOrder(payload, fields); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if redacted == nil {
 		redacted = payload
 	}
 	return v.redactAgents(redacted)
+}
+
+const (
+	derivedResultPrefix = "ci-run:"
+	derivedResultRole   = "ci"
+)
+
+func (v visibleProjects) hideResults(project string, state map[string]json.RawMessage) (bool, error) {
+	if _, told := state[contracts.CheckResultSourcesField]; !told && len(state["results"]) > 0 {
+		var results []string
+		err := json.Unmarshal(state["results"], &results)
+		if err != nil {
+			return false, err
+		}
+		sources := make([]contracts.DispatchCheckResultSource, len(results))
+		for index, result := range results {
+			if strings.HasPrefix(result, derivedResultPrefix) {
+				sources[index] = contracts.DispatchCheckResultSource{Project: project, Role: derivedResultRole}
+			} else {
+				sources[index] = v.resultSources[result]
+			}
+		}
+		if state[contracts.CheckResultSourcesField], err = json.Marshal(sources); err != nil {
+			return false, err
+		}
+	}
+	return contracts.HideDispatchCheckResults(state, v.sees, false)
+}
+
+func hideDeliveries(eventType string, fields map[string]json.RawMessage) (bool, error) {
+	switch {
+	case eventType == "message.delivery", eventType == "comment.delivery":
+		return hideDelivery(fields), nil
+	case !strings.HasPrefix(eventType, "comment.") && !strings.HasPrefix(eventType, "suggestion.") && !strings.HasPrefix(eventType, "message."),
+		len(fields["deliveries"]) == 0:
+		return false, nil
+	}
+	var deliveries []json.RawMessage
+	if err := json.Unmarshal(fields["deliveries"], &deliveries); err != nil {
+		return false, err
+	}
+	changed := false
+	for index, stored := range deliveries {
+		var delivery map[string]json.RawMessage
+		err := json.Unmarshal(stored, &delivery)
+		if err != nil {
+			return false, err
+		}
+		if !hideDelivery(delivery) {
+			continue
+		}
+		if deliveries[index], err = contracts.EncodeInStoredOrder(stored, delivery); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	var err error
+	fields["deliveries"], err = json.Marshal(deliveries)
+	return err == nil, err
+}
+
+func hideDelivery(delivery map[string]json.RawMessage) bool {
+	const failed = `"the delivery failed"`
+	changed := false
+	for member, shown := range map[string]string{"title": `""`, "error": failed, "resolve_error": failed} {
+		var text string
+		if json.Unmarshal(delivery[member], &text) == nil && text != "" {
+			delivery[member], changed = json.RawMessage(shown), true
+		}
+	}
+	return changed
 }
 
 func (v visibleProjects) hides(agent contracts.DispatchWorkflowActor) bool {
@@ -359,28 +444,10 @@ func (v visibleProjects) session(id string) string {
 }
 
 func (v visibleProjects) role(name string) string {
-	if slices.Contains(v.hidden, contracts.RoleProject(name)) {
+	if slices.ContainsFunc(legionclaim.RoleProjects(name), func(project string) bool { return slices.Contains(v.hidden, project) }) {
 		return contracts.DispatchHiddenWorkflowActorID
 	}
 	return name
-}
-
-const threadLogins = "thread_logins"
-
-func withoutServerFields(payload json.RawMessage) (json.RawMessage, error) {
-	payload, err := contracts.WithoutReferenceProjects(payload)
-	if err != nil || !bytes.HasPrefix(payload, []byte("{")) || !bytes.Contains(payload, []byte(threadLogins)) {
-		return payload, err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &fields); err != nil {
-		return nil, err
-	}
-	if _, held := fields[threadLogins]; !held {
-		return payload, nil
-	}
-	delete(fields, threadLogins)
-	return contracts.EncodeInStoredOrder(payload, fields)
 }
 
 func readIssues(ctx context.Context, q store.Queryer, projects []string, since *time.Time) ([]string, error) {
@@ -398,6 +465,29 @@ func readIssues(ctx context.Context, q store.Queryer, projects []string, since *
 		return nil, fmt.Errorf("read the issues: %w", err)
 	}
 	return issues, nil
+}
+
+func readResultSources(ctx context.Context, q store.Queryer, issues []string) (map[string]contracts.DispatchCheckResultSource, error) {
+	rows, err := q.Query(ctx, `
+		select r.id::text, i.project_key, r.role
+		from check_results r join issues i on i.key = r.issue_key
+		where r.id::text in (
+			select jsonb_array_elements_text(e.payload->'results') from events e
+			where e.issue_key = any($1) and e.type = $2 and jsonb_typeof(e.payload->'results') = 'array')`,
+		issues, model.CheckStateChangedEventType)
+	if err != nil {
+		return nil, fmt.Errorf("read where the results of the issues' checks were recorded: %w", err)
+	}
+	sources := map[string]contracts.DispatchCheckResultSource{}
+	var id string
+	var source contracts.DispatchCheckResultSource
+	if _, err := pgx.ForEachRow(rows, []any{&id, &source.Project, &source.Role}, func() error {
+		sources[id] = source
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read where the results of the issues' checks were recorded: %w", err)
+	}
+	return sources, nil
 }
 
 func eventPosts(ctx context.Context, q store.Queryer, issues []string) (map[refs.ItemKind][]string, error) {

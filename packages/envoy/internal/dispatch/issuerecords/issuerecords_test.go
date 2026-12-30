@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -81,6 +80,11 @@ const (
 	deletedMessage  = "7e6d5c4b-3a29-4180-9f8e-7d6c5b4a3928"
 	editedComment   = "2b3c4d5e-6f70-4a81-9b2c-3d4e5f607182"
 	editedMessage   = "3c4d5e6f-7081-4b92-8c3d-4e5f60718293"
+	verification    = "4d5e6f70-8192-4ca3-8d4e-5f60718293a4"
+	openResult      = "5e6f7081-92a3-4db4-9e5f-60718293a4b5"
+	shutResult      = "6f708192-a3b4-4ec5-8f60-718293a4b5c6"
+	goneResult      = "708192a3-b4c5-4fd6-9071-8293a4b5c6d7"
+	testedCommit    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
 func seed(t *testing.T, database *store.Store, statements ...string) {
@@ -330,69 +334,187 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	t.Parallel()
 	database := newPrivateFixture(t)
-	stored := map[int]string{
-		3:  `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
-		4:  `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
-		5:  `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
-		6:  `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
-		7:  `{"child_key":"MORE-1","from":"todo","to":"done"}`,
-		8:  `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
-		9:  `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
-		10: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
-		11: `{"artifact":{"slug":"plan-md","created_by":{"kind":"session","id":"planner","project":"SHUT"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
-		12: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"comment","id":"5e55104e-0000-4000-8000-000000000001"},{"kind":"issue","id":"MORE-1"}]}`,
-		13: `{"by":"SHUT-1","cause":"backlog","by_seq":14}`,
-		14: `{"by":"MORE-1","cause":"backlog","by_seq":15}`,
-		15: `{"question":"Which one?","author":{"kind":"session","id":"asker","project":"SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
-		16: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"session","id":"legion-daemon:SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
-		17: `{"task":"b-build"}`,
-		18: `{"task":"b-build"}`,
-		19: `{"key":"OPEN-2","status":"todo"}`,
-		20: `{"key":"OPEN-2","status":"todo"}`,
-		21: `{"key":"OPEN-2","status":"todo"}`,
-		22: `{"key":"OPEN-2","status":"todo"}`,
-		23: `{"key":"OPEN-2","claim":{"actor":{"kind":"session","id":"shut-session"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
-		24: `{"roles":["tester","reviewer"],"results":["r1","r2"],"result_sources":[{"project":"MORE","role":"tester"},{"project":"SHUT","role":"reviewer"}],"serial":4}`,
-		25: `{"event_id":7,"event_type":"issue.updated","role":"reviewer","event_projects":["MORE","SHUT"]}`,
-		26: `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1","project":"MORE"}]}`,
+	seed(t, database,
+		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
+			('`+verification+`', 'OPEN-2', 'OPEN', 'verification', 'verification.md', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor) values
+			('`+openResult+`', 'OPEN-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'tester', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-1"}'),
+			('`+shutResult+`', 'SHUT-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'reviewer', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-9"}')`)
+	stateAsWritten := func(roles []string, results ...string) string {
+		payload, err := json.Marshal(model.CheckStateChangedEventPayload{
+			Issue: "OPEN-2", CheckArtifactID: new(verification), Repo: "acme/widgets", Head: testedCommit, PullRequests: []int{42},
+			Checks: []string{"b-unit"}, Check: new("b-unit"), CheckVersion: new(3), State: new(model.PassStandsYes),
+			Roles: roles, Results: results, CICase: "success", Serial: 21,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(payload)
 	}
-	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created", 9: "artifact.version", 10: "result.recorded",
-		11: "artifact.created", 12: "issue.updated", 13: "issue.stopped", 14: "issue.stopped", 15: "ask.opened", 16: "message.created", 17: "workflow.task.changed", 18: "workflow.task.changed",
-		19: "issue.updated", 20: "issue.updated", 21: "issue.updated", 22: "issue.updated", 23: "issue.claimed", 24: "check.state_changed", 25: "role.undelivered", 26: "issue.updated"}
-	actors := map[int]string{
-		17: `{"kind":"session","id":"legion-daemon:SHUT"}`,
-		18: `{"kind":"session","id":"legion-daemon:MORE"}`,
-		19: `{"kind":"session","id":"shut-session"}`,
-		20: `{"kind":"session","id":"more-session"}`,
-		21: `{"kind":"session","id":"unplaced-session"}`,
-		22: `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
+	const (
+		alice    = `{"kind":"user","id":"alice"}`
+		dispatch = `{"kind":"system","id":"dispatch"}`
+	)
+	cases := []struct {
+		name, eventType, stored string
+		whole, hidden           string
+		leftOut                 bool
+		actor, hiddenActor      string
+	}{
+		{
+			name: "an issue that a hidden issue closed", eventType: "issue.closed",
+			stored: `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
+			hidden: `{"key":"OPEN-2","status":"done"}`,
+		},
+		{
+			name: "an issue that a visible issue moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
+		},
+		{
+			name: "an issue with a hidden parent and a hidden need", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
+			hidden: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`,
+		},
+		{
+			name: "a hidden child", eventType: "child.status",
+			stored:  `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
+			leftOut: true,
+		},
+		{
+			name: "a visible child", eventType: "child.status",
+			stored: `{"child_key":"MORE-1","from":"todo","to":"done"}`,
+		},
+		{
+			name: "a comment that quotes a post", eventType: "comment.created",
+			stored: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
+			hidden: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`,
+		},
+		{
+			name: "a version by a person and the daemon of a hidden project", eventType: "artifact.version",
+			stored: `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
+			hidden: `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`,
+		},
+		{
+			name: "a result that a hidden issue recorded", eventType: "result.recorded",
+			stored: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
+			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`,
+		},
+		{
+			name: "a document by agents of a hidden and a visible project", eventType: "artifact.created",
+			stored: `{"artifact":{"slug":"plan-md","created_by":{"kind":"session","id":"planner","project":"SHUT"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
+			hidden: `{"artifact":{"slug":"plan-md","created_by":{"kind":"system","id":"dispatch"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
+		},
+		{
+			name: "an issue with references", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"comment","id":"5e55104e-0000-4000-8000-000000000001"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "an issue that a hidden issue stopped", eventType: "issue.stopped",
+			stored: `{"by":"SHUT-1","cause":"backlog","by_seq":14}`,
+			hidden: `{"cause":"backlog"}`,
+		},
+		{
+			name: "an issue that a visible issue stopped", eventType: "issue.stopped",
+			stored: `{"by":"MORE-1","cause":"backlog","by_seq":15}`,
+		},
+		{
+			name: "a question with references", eventType: "ask.opened",
+			stored: `{"question":"Which one?","author":{"kind":"session","id":"asker","project":"SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"question":"Which one?","author":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a message with references", eventType: "message.created",
+			stored: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"session","id":"legion-daemon:SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a task that the daemon of a hidden project changed", eventType: "workflow.task.changed",
+			stored: `{"task":"b-build"}`,
+			actor:  `{"kind":"session","id":"legion-daemon:SHUT"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "a task that the daemon of a visible project changed", eventType: "workflow.task.changed",
+			stored: `{"task":"b-build"}`,
+			actor:  `{"kind":"session","id":"legion-daemon:MORE"}`,
+		},
+		{
+			name: "an issue that a session of a hidden project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"shut-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session of a visible project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"more-session"}`,
+		},
+		{
+			name: "an issue that a session of no project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"unplaced-session"}`,
+		},
+		{
+			name: "an issue that a person moved through a session of a hidden project", eventType: "issue.updated",
+			stored:      `{"key":"OPEN-2","status":"todo"}`,
+			actor:       `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
+			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`,
+		},
+		{
+			name: "an issue that a session of a hidden project claimed", eventType: "issue.claimed",
+			stored: `{"key":"OPEN-2","claim":{"actor":{"kind":"session","id":"shut-session"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
+			hidden: `{"key":"OPEN-2","claim":{"actor":{"kind":"system","id":"dispatch"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
+		},
+		{
+			name: "a check's state that says where its results were recorded", eventType: "check.state_changed",
+			stored: `{"roles":["tester","reviewer"],"results":["r1","r2"],"result_sources":[{"project":"MORE","role":"tester"},{"project":"SHUT","role":"reviewer"}],"serial":4}`,
+			whole:  `{"roles":["tester","reviewer"],"results":["r1","r2"],"serial":4}`,
+			hidden: `{"roles":["tester"],"results":["r1"],"serial":4}`,
+		},
+		{
+			name: "an event that reached no session", eventType: "role.undelivered",
+			stored: `{"event_id":7,"event_type":"issue.updated","role":"reviewer","event_projects":["MORE","SHUT"]}`,
+			whole:  `{"event_id":7,"event_type":"issue.updated","role":"reviewer"}`,
+		},
+		{
+			name: "a thread's people and the project of a reference", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1","project":"MORE"}]}`,
+			whole:  `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a check's state as its writer writes it", eventType: "check.state_changed",
+			stored: stateAsWritten([]string{"tester", "reviewer", "ci"}, openResult, shutResult, "ci-run:801"),
+			hidden: stateAsWritten([]string{"tester", "ci"}, openResult, "ci-run:801"),
+		},
+		{
+			name: "a check's state with a result that is gone", eventType: "check.state_changed",
+			stored: stateAsWritten([]string{"tester", "designer"}, openResult, goneResult),
+			hidden: stateAsWritten([]string{"tester"}, openResult),
+		},
+		{
+			name: "a message's delivery", eventType: "message.delivery",
+			stored: `{"message_id":"` + editedMessage + `","attempt":2,"delivery":"btw","session_id":"more-session","target":"session:more-session","title":"Legion tester · SHUT-1","state":"failed","error":"SHUT-1 has no tester"}`,
+			hidden: `{"message_id":"` + editedMessage + `","attempt":2,"delivery":"btw","session_id":"more-session","target":"session:more-session","title":"","state":"failed","error":"the delivery failed"}`,
+		},
+		{
+			name: "a mention's delivery", eventType: "comment.delivery",
+			stored: `{"comment_id":"` + standingComment + `","target":"role:night-watch","attempt":1,"session_id":null,"state":"failed","error":"SHUT-1 has no tester","reply_id":null}`,
+			hidden: `{"comment_id":"` + standingComment + `","target":"role:night-watch","attempt":1,"session_id":null,"state":"failed","error":"the delivery failed","reply_id":null}`,
+		},
+		{
+			name: "a comment with its deliveries", eventType: "comment.edited",
+			stored: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"SHUT-1 has no tester","resolve_error":"SHUT-1 has ended"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
+			hidden: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"the delivery failed","resolve_error":"the delivery failed"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
+		},
 	}
-	whole := maps.Clone(stored)
-	whole[24] = `{"roles":["tester","reviewer"],"results":["r1","r2"],"serial":4}`
-	whole[25] = `{"event_id":7,"event_type":"issue.updated","role":"reviewer"}`
-	whole[26] = `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`
-	hidden := maps.Clone(whole)
-	hidden[3] = `{"key":"OPEN-2","status":"done"}`
-	hidden[5] = `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`
-	delete(hidden, 6)
-	hidden[8] = `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`
-	hidden[9] = `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`
-	hidden[10] = `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`
-	hidden[11] = `{"artifact":{"slug":"plan-md","created_by":{"kind":"system","id":"dispatch"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`
-	hidden[12] = `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`
-	hidden[13] = `{"cause":"backlog"}`
-	hidden[15] = `{"question":"Which one?","author":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`
-	hidden[16] = `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`
-	hidden[23] = `{"key":"OPEN-2","claim":{"actor":{"kind":"system","id":"dispatch"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`
-	hidden[24] = `{"roles":["tester"],"results":["r1"],"serial":4}`
-	hiddenActors := maps.Clone(actors)
-	hiddenActors[17] = `{"kind":"system","id":"dispatch"}`
-	hiddenActors[19] = `{"kind":"system","id":"dispatch"}`
-	hiddenActors[22] = `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`
-	const alice = `{"kind":"user","id":"alice"}`
-	for seq, payload := range stored {
+	const firstSeq = 3
+	wholeEvents, hiddenEvents := 7, 6
+	for index, test := range cases {
 		seed(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			values ('OPEN-2', `+strconv.Itoa(seq)+`, '`+types[seq]+`', '`+cmp.Or(actors[seq], alice)+`', '`+payload+`', false, '2026-12-17T14:00:00Z')`)
+			values ('OPEN-2', `+strconv.Itoa(firstSeq+index)+`, '`+test.eventType+`', '`+cmp.Or(test.actor, alice)+`', '`+test.stored+`', false, '2026-12-17T14:00:00Z')`)
+		wholeEvents++
+		if !test.leftOut {
+			hiddenEvents++
+		}
 	}
 	decoded := func(t *testing.T, text string) any {
 		t.Helper()
@@ -405,13 +527,12 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	for _, read := range []struct {
 		name     string
 		projects []string
-		want     map[int]string
-		actors   map[int]string
+		whole    bool
 		counts   Counts
 	}{
-		{"with no project named", nil, hidden, hiddenActors, Counts{Projects: 2, Issues: 3, Events: 29, Handoffs: 1, Steps: 1}},
-		{"with the public project named", []string{"OPEN"}, hidden, hiddenActors, Counts{Projects: 1, Issues: 3, Events: 29, Handoffs: 1, Steps: 1}},
-		{"with both projects named", []string{"OPEN", "SHUT"}, whole, actors, Counts{Projects: 2, Issues: 4, Events: 31, Handoffs: 2, Steps: 1}},
+		{"with no project named", nil, false, Counts{Projects: 2, Issues: 3, Events: hiddenEvents, Handoffs: 1, Steps: 1}},
+		{"with the public project named", []string{"OPEN"}, false, Counts{Projects: 1, Issues: 3, Events: hiddenEvents, Handoffs: 1, Steps: 1}},
+		{"with both projects named", []string{"OPEN", "SHUT"}, true, Counts{Projects: 2, Issues: 4, Events: wholeEvents, Handoffs: 2, Steps: 1}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			out, _, counts := write(t, database, Options{Projects: read.projects})
@@ -425,11 +546,14 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 					lines[event.Seq] = text
 				}
 			}
-			for _, seq := range slices.Sorted(maps.Keys(stored)) {
-				text, written := lines[seq]
-				payload, wanted := read.want[seq]
+			for index, test := range cases {
+				payload, actor, wanted := cmp.Or(test.whole, test.stored), cmp.Or(test.actor, alice), true
+				if !read.whole {
+					payload, actor, wanted = cmp.Or(test.hidden, payload), cmp.Or(test.hiddenActor, actor), !test.leftOut
+				}
+				text, written := lines[firstSeq+index]
 				if written != wanted {
-					t.Errorf("OPEN-2's event %d (%s) is written: %v, want %v", seq, types[seq], written, wanted)
+					t.Errorf("%s (%s) is written: %v, want %v", test.name, test.eventType, written, wanted)
 				}
 				if !written || !wanted {
 					continue
@@ -442,10 +566,10 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !reflect.DeepEqual(event.Payload, decoded(t, payload)) {
-					t.Errorf("OPEN-2's event %d (%s) is written as\n%swant the payload\n%s", seq, types[seq], text, payload)
+					t.Errorf("%s (%s) is written as\n%swant the payload\n%s", test.name, test.eventType, text, payload)
 				}
-				if actor := cmp.Or(read.actors[seq], alice); !reflect.DeepEqual(event.Actor, decoded(t, actor)) {
-					t.Errorf("OPEN-2's event %d (%s) is written as\n%swant the actor\n%s", seq, types[seq], text, actor)
+				if !reflect.DeepEqual(event.Actor, decoded(t, actor)) {
+					t.Errorf("%s (%s) is written as\n%swant the actor\n%s", test.name, test.eventType, text, actor)
 				}
 			}
 			if counts != read.counts {
@@ -499,12 +623,15 @@ func TestAStepNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	for minute, step := range [][2]string{
 		{"legion-shut-planner", "more-session"}, {"legion-more-planner", "shut-session"},
 		{"planner", "legion-daemon:SHUT"}, {"legion-worker-planner", "unplaced-session"},
+		{"legion-open-shut-1-planner", "more-session"},
 	} {
 		started := time.Date(2026, 12, 17, 12, minute, 0, 0, time.UTC)
 		putStep(t, database, "OPEN-2", step[0], step[1], started, started)
 	}
-	hidden := []string{"dispatch in more-session", "legion-more-planner in dispatch", "planner in dispatch", "legion-worker-planner in unplaced-session"}
-	whole := []string{"legion-shut-planner in more-session", "legion-more-planner in shut-session", "planner in legion-daemon:SHUT", "legion-worker-planner in unplaced-session"}
+	hidden := []string{"dispatch in more-session", "legion-more-planner in dispatch", "planner in dispatch", "legion-worker-planner in unplaced-session",
+		"dispatch in more-session"}
+	whole := []string{"legion-shut-planner in more-session", "legion-more-planner in shut-session", "planner in legion-daemon:SHUT", "legion-worker-planner in unplaced-session",
+		"legion-open-shut-1-planner in more-session"}
 	for _, read := range []struct {
 		projects []string
 		want     []string
