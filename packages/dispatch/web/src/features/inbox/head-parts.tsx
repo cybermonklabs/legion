@@ -20,7 +20,12 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DismissControl,
+  RowDismissContext,
+  useMutedInDone,
+  useMuteOffered,
+} from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -302,6 +307,13 @@ const ASSIGN_ROOM = {
     inMenu:
       "not-any-pointer-coarse:@min-[19.75rem]/acts:hidden any-pointer-coarse:@min-[21.25rem]/acts:hidden",
   },
+  besideMute: {
+    group: ASSIGN_GROUP,
+    inHead:
+      "not-any-pointer-coarse:not-empty:@min-[25.75rem]/acts:flex any-pointer-coarse:not-empty:@min-[26.5rem]/acts:flex",
+    inMenu:
+      "not-any-pointer-coarse:@min-[25.75rem]/acts:hidden any-pointer-coarse:@min-[26.5rem]/acts:hidden",
+  },
   snoozed: {
     group: "md:@min-[27rem]/askhead:@container/acts md:@min-[27rem]/askhead:flex-1",
     inHead: "not-empty:@min-[35.25rem]/acts:flex",
@@ -443,13 +455,16 @@ export function HeadControlsPlace({
   const actsInMenu = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const actsOf = actions.dismiss?.thread_id;
   const pin = actsOf === undefined || actsInMenu ? null : headActs(actsOf);
+  const muted = useMutedInDone(dismiss);
+  const snoozed = isSnoozed(snooze);
+  const muteInMenu = snoozed || (inReadingView && actsInMenu);
+  const besideMute = useMuteOffered(dismiss) && !muteInMenu;
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
   const ofThread =
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
-  const snoozed = isSnoozed(snooze);
   const room =
     ASSIGN_ROOM[
       snoozed
@@ -458,9 +473,11 @@ export function HeadControlsPlace({
           ? pin === null
             ? "alone"
             : "besidePin"
-          : pin === null
-            ? "besideDismiss"
-            : "besideDismissAndPin"
+          : besideMute
+            ? "besideMute"
+            : pin === null
+              ? "besideDismiss"
+              : "besideDismissAndPin"
     ];
   const place = `${besideKind ? "" : "ds-press-below"} ${inIssue ? "col-span-2 row-start-2" : ""}`;
   return (
@@ -489,18 +506,19 @@ export function HeadControlsPlace({
         </span>
       )}
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
-      {status === undefined ? null : (
+      {status === undefined && !muted ? null : (
         <span
           className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1"
           data-ask-head-status=""
         >
-          {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
-          {status.record === undefined ? null : (
+          {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
+          {status?.record === undefined ? null : (
             <span data-ask-state={status.record.state}>
               {status.record.word}
               {status.record.version === undefined ? null : ` v${status.record.version}`}
             </span>
           )}
+          {muted ? <span data-inbox-muted="">Muted</span> : null}
         </span>
       )}
       {replied === undefined ? null : (
@@ -523,12 +541,17 @@ export function HeadControlsPlace({
           <Assign className={room.inHead} facts={assign} refusalHost={refusalHost} />
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
-        {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
+        {dismiss === undefined ? null : (
+          <RefusalHost.Provider value={refusalHost}>
+            <DismissControl mute={!muteInMenu} place="head" shown thread={dismiss} />
+          </RefusalHost.Provider>
+        )}
         {pin}
         <AskMoreMenu
           {...more}
           actsOf={actsInMenu ? actsOf : undefined}
           assign={assign === undefined ? undefined : { className: room.inMenu, facts: assign }}
+          mute={muteInMenu ? dismiss : undefined}
           refusalIn={refusalHost}
         />
       </span>
