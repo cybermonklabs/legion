@@ -565,7 +565,7 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, nil
 			}
 		}
-		if held.state == "merged" {
+		if held.state == "merged" || held.readVia != "" || held.ids.heldToHead {
 			_, due := read.legacyRecovery(held, false)
 			moved := held.head != read.at.sha || held.base != read.at.base
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {

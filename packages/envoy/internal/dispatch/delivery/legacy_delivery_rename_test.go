@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const renamedGadgetsRepo = "acme-corp/gadgets"
@@ -53,7 +56,9 @@ func serveRenamedPull(t *testing.T, number int) *renamedDelivery {
 		r.pulls.Add(1)
 		answer := firstSourcePullJSON(number, *r.pull)
 		answer["html_url"] = "https://github.com/" + r.pull.baseRepository() + "/pull/" + strconv.Itoa(number)
-		answer["head"].(map[string]any)["repo"].(map[string]any)["id"] = testRepositoryID(gadgetsRepo)
+		if repository, named := answer["head"].(map[string]any)["repo"].(map[string]any); named {
+			repository["id"] = testRepositoryID(gadgetsRepo)
+		}
 		maps.Copy(answer, r.facts)
 		mustEncode(t, w, answer)
 	})
@@ -597,6 +602,154 @@ func TestADeliveryWaitsWhileItsUnmergedHeadIsNewerThanTheAnswer(t *testing.T) {
 				pass()
 				r.wantHead("the current answer", "merged", true)
 				r.wantSettled(mergeCommit)
+			})
+		}
+	}
+}
+
+func (r *renamedDelivery) wantSettledWithNobody(step, mergeCommit string) {
+	r.t.Helper()
+	want := renamedRow{inputsRead: true, mergeCommit: mergeCommit, commitKeys: []string{r.issues.own}, commitTrailers: []string{r.issues.own}, sessions: []string{"ses-renamed"}}
+	if got := r.row(); !reflect.DeepEqual(got, want) {
+		r.t.Errorf("after %s #%d's delivery row is %+v, want %+v", step, r.number, got, want)
+	}
+	if proved := count(r.t, r.ctx, r.pool, `select count(*) from delivery_pull_requests
+		where repo = $1 and number = $2 and attribution_keys_head = $3 and attribution_keys_version = $4`,
+		gadgetsRepo, r.number, firstSourceHead(r.number), wholeHistoryKeysVersion); proved != 1 {
+		r.t.Errorf("after %s #%d's delivery row has no proof of its whole history", step, r.number)
+	}
+	if r.headed {
+		r.wantHead(step, "merged", true)
+		if head := readHead(r.t, r.ctx, r.pool, gadgetsRepo, r.number); head.IssueKey != nil {
+			r.t.Errorf("after %s #%d's head is credited to %s, want nobody", step, r.number, *head.IssueKey)
+		}
+	}
+	if got := r.moves(); !sameCounts(got, map[string]int{}) {
+		r.t.Errorf("after %s the issues carry %v attribution events, want none", step, got)
+	}
+}
+
+func TestADeliveryWhoseHeadRepositoryWasDeletedIsSettled(t *testing.T) {
+	t.Parallel()
+	const number = 2403
+	settled := func(r *renamedDelivery, step, mergeCommit string) {
+		r.t.Helper()
+		r.wantSettledWithNobody(step, mergeCommit)
+		if got := r.readsOf(r.complete, r.backfill, r.stored); got != (renamedReads{}) {
+			r.t.Errorf("the pass after %s made %+v reads of #%d, want none", step, got, r.number)
+		}
+		r.wantSettledWithNobody("the pass after "+step, mergeCommit)
+	}
+	for _, state := range []string{"no", "an open", "a closed", "a merged"} {
+		for _, partial := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s head, partial %t", state, partial), func(t *testing.T) {
+				t.Parallel()
+				r := serveRenamedPull(t, number)
+				r.pull.forkDeleted = true
+				switch state {
+				case "an open":
+					r.storeUnmergedHead("open", false)
+				case "a closed":
+					r.storeUnmergedHead("closed", false)
+				case "a merged":
+					r.refresh(number)
+					r.setHead("credit_origin = null")
+					r.headed = true
+					r.wantHead("the setup", "merged", true)
+				}
+				r.storeDelivery(partial, "")
+				pass, mergeCommit := r.backfill, ""
+				if partial {
+					pass, mergeCommit = r.complete, firstSourceMerge(number)
+				}
+				pass()
+				settled(r, "the first pass", mergeCommit)
+			})
+		}
+	}
+	t.Run("the merge event", func(t *testing.T) {
+		t.Parallel()
+		r := serveRenamedPull(t, number)
+		noRuns(t, r.fake)
+		r.pull.forkDeleted, r.headed = true, true
+		settings := seedDeliverySettings(t, r.ctx, r.pool)
+		intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), r.fake.newTestClient(), r.broker, nil, NewAttributor())
+		if wrote, err := intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &settings, firstSourceEnvelope(t, number, "closed", *r.pull)); err != nil || !wrote {
+			t.Fatalf("handle the merge of #%d: stored a delivery row %t, %v; want true, nil", number, wrote, err)
+		}
+		settled(r, "the merge", firstSourceMerge(number))
+	})
+}
+
+func TestADeliveryLeavesAHeadReadThroughAForkToItsOwnRefresh(t *testing.T) {
+	t.Parallel()
+	const number = 2405
+	head, path := fmt.Sprintf("%040x", number), fmt.Sprintf("/repos/%s/pulls/%d", parentRepo, number)
+	for _, state := range []string{"open", "closed"} {
+		for _, partial := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s head, partial %t", state, partial), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				issue := seedHeadIssue(t, ctx, pool, 7)
+				pull := parentPullJSON(number, "the work", "topic", head, state)
+				pull["user"], pull["created_at"], pull["commits"] = map[string]any{"login": "octocat"}, "2026-12-10T05:13:17Z", 1
+				client := func(installed bool) *githubapp.Client {
+					fake := newFakeGitHub(t)
+					if !installed {
+						fake.answerInstallation(parentRepo, http.StatusNotFound)
+					}
+					serveForkOf(t, fake, forkRepo, parentRepo)
+					fake.handle("GET /repos/"+forkRepo+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+						mustEncode(t, w, []any{pull})
+					})
+					fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+					fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+						mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "Do the work\n\nDispatch: " + issue}}})
+					})
+					return fake.newTestClient()
+				}
+				uninstalled, installed := client(false), client(true)
+				wantHead := func(step, state string, read bool) {
+					t.Helper()
+					row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+					if row.readViaText() != forkRepo || row.state != state || creditedTo(row.issueKey) != issue || !row.complete || (row.checkedAt != nil) != read {
+						t.Errorf("after %s the head is %+v, want it %s, credited to %s, complete, read through %s, read %t", step, row, state, issue, forkRepo, read)
+					}
+					if held := count(t, ctx, pool, `select count(*) from pull_request_heads where repo = $1 and number = $2 and held_repository_id = $3`,
+						parentRepo, number, testRepositoryID(forkRepo)); held != 1 {
+						t.Errorf("after %s the head is no longer held by %s's id", step, forkRepo)
+					}
+				}
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, uninstalled, events.NewBroker(), forkRepo, head, time.Now()); err != nil {
+					t.Fatalf("read #%d through the fork: %v", number, err)
+				}
+				wantHead("the read-through", state, true)
+
+				pull["state"], pull["merged"], pull["merged_at"], pull["updated_at"] = "closed", true, "2026-12-11T09:00:00Z", "2026-12-11T09:00:00Z"
+				pull["merge_commit_sha"] = fmt.Sprintf("%040x", number+1)
+				created, merged := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC), time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: parentRepo, Number: number, Title: "the work", URL: parentURL(number), Author: "octocat",
+					CreatedAt: &created, MergedAt: &merged, Partial: partial,
+				}); err != nil {
+					t.Fatalf("store the parent's delivery of #%d: %v", number, err)
+				}
+				reconcile := NewReconcile(pool, installed, events.NewBroker(), NewAttributor())
+				pass := reconcile.reconcileAttributionInputs
+				if partial {
+					pass = reconcile.reconcilePartialPullRequests
+				}
+				if err := pass(ctx); err != nil {
+					t.Fatalf("the delivery pass: %v", err)
+				}
+				wantHead("the delivery pass", state, state == "closed")
+				if state == "closed" {
+					return
+				}
+				if err := NewReconcile(pool, uninstalled, events.NewBroker(), NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+					t.Fatalf("refresh the head through the fork: %v", err)
+				}
+				wantHead("its own refresh", "merged", true)
 			})
 		}
 	}

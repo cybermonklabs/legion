@@ -212,6 +212,7 @@ type attributionFacts struct {
 	Title          string
 	Body           string
 	HeadRef        string
+	headDeleted    bool
 	CommitMessages []string
 	body           *attributiontext.BodyInputs
 	commits        *commitKeys

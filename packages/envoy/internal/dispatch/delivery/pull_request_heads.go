@@ -286,10 +286,10 @@ func markHeadNotStored(err error) error {
 // the whole truth about the row. So is a cut envelope of a fork's head: such a head attributes
 // nobody whatever its body says (headAttribution), so the cut hides no source from it; and so is
 // an envelope whose head repository GitHub named null (`head_repo_deleted`), a deleted fork's head,
-// cut or not, which a read of GitHub holds complete and crediting nobody too (attributePayload);
-// both writers store such a pull request's merge-bot claim as no claim, of a head outside the
-// repository. An envelope that carries the inputs of its whole body is attributed as one that
-// carries the body, from those inputs (attributionFacts.body).
+// cut or not, which a read of GitHub holds complete and crediting nobody too
+// (attributionFacts.headDeleted); both writers store such a pull request's merge-bot claim as no
+// claim, of a head outside the repository. An envelope that carries the inputs of its whole body is
+// attributed as one that carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
 // them at (storeCommitKeys) and the version of its pull request's state (commitKeysVersion):
@@ -388,18 +388,20 @@ func markHeadNotStored(err error) error {
 // guarded statements returned. With no head it computes the qualified delivery verdict itself.
 // An existing merged head supplies its entire identity tuple, including missing ids. An existing
 // open or closed head becomes merged in that transaction; an answer that contradicts one of its
-// ids is refused before (identifiedPullRequest). Unknown legacy credit is recovered only from
-// matching current payload metadata and immutable history, not from an older envelope's text. A
-// body-cut event leaves its head incomplete while delivery stores the history's keys. A complete
-// write of a merged head from a list that may be cut (a results write, the read-through of a
-// recorded result: PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read
-// stored at its head and base after its own read name, where there are such keys, so it does not
-// replace the issue a whole read gave the row. It takes them only after the check of its own read
-// against Dispatch (below) finds the issue that read chose
-// unchanged: a link change since the read leaves the row unread, whatever the keys name. A
-// parent's pull request read under the fork's row is not judged so: keys stored under the fork
-// are the fork's own pull request's of the number. Nor is a pull request GitHub answers under
-// another repository name than the row's, as after a rename: its list can replace that issue.
+// ids is refused before (identifiedPullRequest). A head read through a fork is judged against the
+// fork, so in any state the transaction leaves its credit, and marks an open or merged one due for
+// its own refresh (leaveHeadUnread). Unknown legacy credit is recovered only from matching current
+// payload metadata and immutable history, not from an older envelope's text. A body-cut event
+// leaves its head incomplete while delivery stores the history's keys. A complete write of a
+// merged head from a list that may be cut (a results write, the read-through of a recorded result:
+// PullRequestHead.cutList) takes, under the lock, the issue the keys a whole read stored at its
+// head and base after its own read name, where there are such keys, so it does not replace the
+// issue a whole read gave the row. It takes them only after the check of its own read against
+// Dispatch (below) finds the issue that read chose unchanged: a link change since the read leaves
+// the row unread, whatever the keys name. A parent's pull request read under the fork's row is not
+// judged so: keys stored under the fork are the fork's own pull request's of the number. Nor is a
+// pull request GitHub answers under another repository name than the row's, as after a rename: its
+// list can replace that issue.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -3082,7 +3084,7 @@ func commitReadRefusedForGood(err error) bool {
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db store.Queryer, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
-		complete: headRepo != "",
+		complete: headRepo != "" || facts.headDeleted,
 	}
 	inputs := attributionInputsFrom(facts)
 	attributed.inputsDigest = readInputsDigest(inputs)
@@ -3528,21 +3530,17 @@ func mergeCommitOf(payload pullRequestPayload) string {
 
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, whole bool, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
 	headRepo := heldHeadRepository(payload, heldTo, pullRepo)
-	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func(context.Context) (string, error) { return token, nil },
+	return a.attributeHead(ctx, waits, slog.Default(), pool, client, func(context.Context) (string, error) { return token, nil },
 		messages, headCommitRead{at: payloadCommitHead(payload), keysRepo: pullRepo, whole: whole, payload: &payload}, heldFacts(heldTo, pullRepo, payload), headRepo, commitsRepo, payload.Number)
-	if err == nil && headRepo == "" {
-		attributed.complete = true
-	}
-	return attributed, err
 }
 
 func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts {
 	return attributionFacts{
 		Repo: repoFull, URL: payload.HTMLURL, Title: payload.Title, Body: payload.Body,
-		HeadRef: payload.Head.Ref,
-		pull:    PullRequestKey{Repo: payload.Base.Repo.FullName, Number: payload.Number},
-		row:     PullRequestKey{Repo: repoFull, Number: payload.Number},
-		ids:     pullIdentity{repositoryID: payload.Base.Repo.ID, pullID: payload.ID},
+		HeadRef: payload.Head.Ref, headDeleted: headRepositoryOf(payload, repoFull) == "",
+		pull: PullRequestKey{Repo: payload.Base.Repo.FullName, Number: payload.Number},
+		row:  PullRequestKey{Repo: repoFull, Number: payload.Number},
+		ids:  pullIdentity{repositoryID: payload.Base.Repo.ID, pullID: payload.ID},
 	}
 }
 
@@ -4132,7 +4130,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		ids:     envelopePullIdentity(payload),
 	}
 	headRepo := payload["head_repo"]
-	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
+	facts.headDeleted = headRepo == "" && payload["head_repo_deleted"] == "true"
 	read := payload["body_truncated"] != "true"
 	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
 		facts.body, read = &inputs, true
@@ -4142,11 +4140,10 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	head, base := payload["head_sha"], payload["base_ref"]
 	at := commitHead{sha: head, base: base, merged: payload["merged"] == "true", baseEvent: true}
 	switch {
-	case deleted:
+	case facts.headDeleted:
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
 			return nil, markHeadNotStored(err)
 		}
-		attributed.complete = true
 	case !read:
 		if headRepo != "" && !headInOwnRepository(repoFull, headRepo) {
 			attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo)
@@ -4213,8 +4210,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
-	claimRead := state == "open" && w.attributor.readsMergeBotClaims(repoFull) && (deleted || read && headRepo != "")
-	if claimRead && !deleted {
+	claimRead := state == "open" && w.attributor.readsMergeBotClaims(repoFull) && (facts.headDeleted || read && headRepo != "")
+	if claimRead && !facts.headDeleted {
 		claim = dispatchClaimKeyOf(slices.Values(facts.bodyTrailerLines()))
 	}
 	ids := facts.ids
