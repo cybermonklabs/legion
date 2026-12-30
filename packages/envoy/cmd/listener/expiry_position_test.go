@@ -153,7 +153,16 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
-	standIn := rig.attach(t, answerReceived)
+	standIn := rig.attach(t, func(frame relayedFrame) []string {
+		for range 2000 {
+			record, held := rig.deps.known.Get(rig.sessionID)
+			if held && record.Expiry != nil && len(record.Expiry.Reports) > 0 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return answerReceived(frame)
+	})
 	frames := standIn.receive(t, 2)
 	rig.awaitStartJudged(t)
 	told := rig.comeBack(t, expiryReturn{confirms: true})
