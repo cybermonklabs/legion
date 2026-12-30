@@ -2514,11 +2514,15 @@ at the next message because the database keeps no position for it, or at a store
 than the stream's first message, of which the daemon warns — the daemon reads every issue of
 its project the same way, in one listing; at boot, the boot's own listing is that read. Neither
 read writes anything to Dispatch of its own: a write either queues through the outbox, as that
-event's own write would, or does not happen. Each field it repairs is logged at `WARN` as
-`workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch`, naming the
-issue, the field, both values and `repairs_total`, the count since the daemon started. A read that
-fails, and an issue the read left out of the daemon's decision, are read again on the daemon's own
-backoff; where Dispatch answers nothing at all, the reads after it wait for that backoff too.
+event's own write would, or does not happen. Each stop a read takes is logged at `INFO` as
+`workflow: took a stop from Dispatch's current facts, which no delivered event applied`, naming the
+issue, the `revision`, the `status`, whether the issue is `labeled` and the `actor` the stop keeps.
+A status the read could not take is logged at `WARN`, naming the issue, its `sequence`, the
+`status` and the `error`, as
+`workflow: could not take a status the listing shows and no delivered event applied; the issue is read again`.
+A read that fails, and an issue the read left out of the daemon's decision, are read again on the
+daemon's own backoff; where Dispatch answers nothing at all, the reads after it wait for that
+backoff too.
 
 An operator acts on the records with `legion intake replay` and `legion intake discard`
 ([Running Legion](/legion/legion/running-legion/#replay-or-discard-a-message-the-intake-gave-up)),
