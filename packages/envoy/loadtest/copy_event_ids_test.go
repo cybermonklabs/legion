@@ -172,7 +172,8 @@ func int8ColumnFailure(table, col, serial, refs string, rule copyTableRule) stri
 
 // TestAnOrderBoundaryIsAClassOfItsOwn holds int8ColumnFailure to one class for each column: an order
 // boundary (EventBoundaryCols) is classified, and one that a rule or the schema also calls an
-// event's id, or a number that is none, is named.
+// event's id, or a number that is none, is named. It then holds to that each boundary of copyRules,
+// whether or not this branch's schema has its column.
 func TestAnOrderBoundaryIsAClassOfItsOwn(t *testing.T) {
 	t.Parallel()
 	bound := []string{"bound"}
@@ -195,6 +196,13 @@ func TestAnOrderBoundaryIsAClassOfItsOwn(t *testing.T) {
 				t.Errorf("the column's failure is %q, want one that says %q", got, c.want)
 			}
 		})
+	}
+	for table, rule := range copyRules {
+		for _, col := range rule.EventBoundaryCols {
+			if failure := int8ColumnFailure(table, col, "", "", rule); failure != "" {
+				t.Error(failure)
+			}
+		}
 	}
 }
 
