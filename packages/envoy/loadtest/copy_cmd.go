@@ -253,14 +253,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	if rec == nil {
-		amiss, err := keyTriggersAmiss(ctx, database.Pool)
-		if err != nil {
-			return nil, err
-		}
-		if amiss != "" {
-			return nil, fmt.Errorf("the source has the key triggers %s off or in another mode than the normal one: the copy turns those triggers off and ends with each on in the normal mode, "+
-				"so it copies nothing until each is in that mode (alter table ... enable trigger ...)", amiss)
-		}
 		keyed, err := keyTriggerTables(ctx, database.Pool)
 		if err != nil {
 			return nil, err
