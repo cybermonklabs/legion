@@ -71,6 +71,9 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 	if sides.Len() != 0 {
 		err := s.sendStage(ctx, tx, &sides).Close()
 		if unprepared, refused := errors.AsType[pgx.ErrPreprocessingBatch](err); refused && unprepared.SQL() == routeRosterQuery {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: routes read unknown", "error", err)
+			}
 			return nil, &asking.RoutesRefused{Err: err}
 		}
 		switch {

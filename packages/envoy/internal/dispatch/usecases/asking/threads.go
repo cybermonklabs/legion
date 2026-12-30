@@ -3,7 +3,6 @@ package asking
 import (
 	"context"
 	"errors"
-	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -165,12 +164,11 @@ func (e *RoutesRefused) Error() string { return e.Err.Error() }
 
 func (e *RoutesRefused) Unwrap() error { return e.Err }
 
-func againWithoutRefusedRoutes(ctx context.Context, read func(withoutRoutes bool) error) error {
+func againWithoutRefusedRoutes(read func(withoutRoutes bool) error) error {
 	err := read(false)
 	if _, refused := errors.AsType[*RoutesRefused](err); !refused {
 		return err
 	}
-	slog.WarnContext(ctx, "dispatch: asks read again without their routes", "error", err)
 	return read(true)
 }
 
@@ -179,7 +177,7 @@ func againWithoutRefusedRoutes(ctx context.Context, read func(withoutRoutes bool
 // that all it answers is of one time.
 func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, withoutRoutes bool) (Shown, error)) (Shown, error) {
 	var shown Shown
-	err := againWithoutRefusedRoutes(ctx, func(withoutRoutes bool) error {
+	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
 		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
 			var err error
 			shown, err = read(tx, withoutRoutes)
@@ -236,7 +234,7 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Comp
 	if tx != nil {
 		return complete(show.WithoutRoutes)
 	}
-	return againWithoutRefusedRoutes(ctx, complete)
+	return againWithoutRefusedRoutes(complete)
 }
 
 // PositionOf is docs.PositionOf for the anchor of an ask.
