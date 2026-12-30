@@ -236,7 +236,12 @@ func TestADurableHoldTakesNoForgedStoredFrame(t *testing.T) {
 func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	t.Parallel()
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
-	unsynced := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, logging.New("test"))}
+	list := newPrivateProjects(nil, logging.New("test"))
+	list.recordAbsent(errPrivateProjectsUnsynced)
+	if _, readable := list.current(); !readable || list.present() {
+		t.Fatal("UNKNOWN: the list is not one that was read and is not synced")
+	}
+	unsynced := &sessionRelays{sessions: rules.sessions, private: list}
 	if verdict := unsynced.expiryVerdict(rules.sessionID, session.ExpiryAccessFacts{}); verdict.action != frameGiveBack {
 		t.Fatalf("pre-upgrade record with no synced list: action %d, reason %q; want held", verdict.action, verdict.reason)
 	}
