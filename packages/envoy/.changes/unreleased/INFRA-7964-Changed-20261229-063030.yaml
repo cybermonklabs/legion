@@ -4,7 +4,7 @@ body: |-
   `DISPATCH_BROKER_SERVICE_ACCOUNT`, and Legion names no default account. A merge window
   that writes with the GitHub App's key refuses to start while `DISPATCH_BROKER_URL` is set
   and `DISPATCH_BROKER_SERVICE_ACCOUNT` is unset or blank, naming the setting; the read-only
-  merge window, `config check` and `migrate` never open the broker and accept it unset. Set it to the account the
+  merge window, `config check` and `migrate` open no writer session at the broker and accept it unset. Set it to the account the
   broker already serves as `dispatch-writer` (the `gcp:Dispatch` component's
   `brokerServiceAccount` renders it on the serving pods) before deploying this image.
 time: 2026-12-29T06:30:30Z

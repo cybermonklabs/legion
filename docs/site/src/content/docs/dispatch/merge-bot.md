@@ -70,7 +70,7 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `dispatch-writer`: Dispatch trades that account's identity token for a session, and Legion names
   no default account. While the three are set, a merge window that writes with the App's key
   refuses to start without it, in any mode, naming the setting; the read-only merge window,
-  `dispatch config check` and `dispatch migrate` never open the broker and accept it unset. Dispatch takes each write's token from a profile of App 5341240: a staging push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  `dispatch config check` and `dispatch migrate` open no writer session at the broker and accept it unset. Dispatch takes each write's token from a profile of App 5341240: a staging push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose

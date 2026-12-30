@@ -352,20 +352,6 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	}
 }
 
-func TestMergeBotBrokerNeedsItsServiceAccount(t *testing.T) {
-	t.Parallel()
-	rig := accountsessiontest.NewProcessRig(t, accountsessiontest.WriterAccount)
-	boot := brokerBoot(rig, mergebot.ModeLand)
-	if brokerOf(t, boot) == nil {
-		t.Fatal("control: the broker with its service account did not open")
-	}
-	boot.MergeBotBroker.Account = ""
-	broker, err := openBroker(boot, slog.New(slog.DiscardHandler))
-	if broker != nil || err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
-		t.Fatalf("the broker with no service account opened %v, %v; want a refusal naming DISPATCH_BROKER_SERVICE_ACCOUNT", broker, err)
-	}
-}
-
 func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testing.T) {
 	t.Parallel()
 	rig := accountsessiontest.NewProcessRig(t, accountsessiontest.WriterAccount)

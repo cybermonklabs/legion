@@ -1,6 +1,6 @@
 {
   "cluster": "theorem-multikueue",
-  "project": "theorem-agent-infra",
+  "project": "example-project",
   "namespace": "builds",
   "entries": [
     {

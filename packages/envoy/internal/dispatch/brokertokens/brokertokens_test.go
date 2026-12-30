@@ -46,6 +46,7 @@ func newClientAs(t *testing.T, rig *ciphertest.AccountSessionRig, account string
 	return client
 }
 
+//nolint:paralleltest // ciphertest.NewAccountSessionRig sets GCE_METADATA_HOST with t.Setenv, and the trade reads the identity token there
 func TestBrokerTokensTradeTheConfiguredAccount(t *testing.T) {
 	const other = "example-other@example-project.iam.gserviceaccount.com"
 	rig := ciphertest.NewAccountSessionRig(t, other)
@@ -57,7 +58,8 @@ func TestBrokerTokensTradeTheConfiguredAccount(t *testing.T) {
 }
 
 func TestBrokerTokensRefuseAConfigurationWithNoAccount(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	t.Parallel()
+	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	for _, account := range []string{"", " \t"} {
 		_, err := brokertokens.New(brokertokens.Config{
 			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: account, IAMCredentialsURL: rig.IAMURL,
