@@ -20,7 +20,7 @@ import {
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
-import { WORK_ROWS_MAX, WorkHold } from "./agent-work"
+import { WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { ChildFollowers } from "./child-followers"
@@ -32,7 +32,7 @@ import {
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
-import { type ClaudeToolRecord, claudeToolDescriber, claudeToolRecord } from "./claude-tool-kinds"
+import { claudeToolDescriber, claudeToolRecord, claudeToolRecords } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
@@ -161,9 +161,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     interrupt: answerInterrupt,
   })
   let statedSources: TranscriptSources | undefined
-  const toolRecords = new Map<string, ClaudeToolRecord>()
+  const toolRecords = claudeToolRecords()
   const publisher = new AgentStreamPublisher({
-    describeTools: claudeToolDescriber((toolCallId) => toolRecords.get(toolCallId)),
+    describeTools: claudeToolDescriber(toolRecords.read),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
@@ -432,9 +432,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!current()) return
         work.row(row)
         const record = claudeToolRecord(row)
-        if (record !== undefined) {
-          rememberBoundedEntry(toolRecords, record.toolCallId, record, WORK_ROWS_MAX)
-        }
+        if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },
       sessionId: runtimeSession,
