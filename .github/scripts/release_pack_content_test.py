@@ -2,6 +2,7 @@ import atexit
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -50,6 +51,72 @@ _FRONTED_PREPACK_FAMILIES = frozenset({
 _PACK_SKILLS_FAMILIES = frozenset({
     "claude_envoy", "codex_envoy",
 })
+
+# Families whose prebuild runs codexSkill (packages/claude-envoy/scripts/build.ts).
+# The conversion strips ``disable-model-invocation`` from SKILL.md front matter
+# and, when the value is ``true``, generates ``agents/openai.yaml``.
+_CODEX_FAMILIES = frozenset({"codex_envoy"})
+
+# Mirror of CODEX_EXPLICIT_SKILLS from build.ts.  Skills that set
+# ``disable-model-invocation: true`` must have an entry here so the test
+# can independently compute the expected ``agents/openai.yaml`` content.
+_CODEX_EXPLICIT_SKILLS = {
+    "thermonuclear-code-quality": {
+        "displayName": "Thermonuclear Code Quality",
+        "shortDescription": "Deep maintainability audit of a branch or PR diff",
+    },
+    "thermonuclear-deep-review": {
+        "displayName": "Thermonuclear Deep Review",
+        "shortDescription": "Deep correctness and security review of a diff",
+    },
+}
+
+_FRONT_MATTER_PAT = re.compile(r'^---\n([\s\S]*?)\n---\n')
+_DISABLE_MODEL_PAT = re.compile(r'^disable-model-invocation\s*:')
+
+
+def _codex_skill_convert(name, source):
+    """Replicate the ``codexSkill`` transformation from build.ts.
+
+    Returns ``(converted_skill_text, openai_yaml_text_or_None)``.
+    The transformation strips the ``disable-model-invocation`` line from
+    the front matter.  When the stripped value is ``"true"``, an
+    ``openai.yaml`` payload is returned as well.
+    """
+    match = _FRONT_MATTER_PAT.match(source)
+    if match is None:
+        raise ValueError(f"skill {name} has no frontmatter")
+    fm_body = match.group(1)
+    lines = fm_body.split("\n")
+    field_line = None
+    for line in lines:
+        if _DISABLE_MODEL_PAT.match(line):
+            field_line = line
+            break
+    if field_line is None:
+        return source, None
+    value = field_line[field_line.index(":") + 1:].strip()
+    if value not in ("true", "false"):
+        raise ValueError(
+            f"skill {name} sets disable-model-invocation to "
+            f"{value}, not true or false")
+    kept = [l for l in lines if l != field_line]
+    skill = f"---\n" + "\n".join(kept) + f"\n---\n{source[len(match.group(0)):]}"
+    if value == "false":
+        return skill, None
+    shown = _CODEX_EXPLICIT_SKILLS.get(name)
+    if shown is None:
+        raise ValueError(
+            f"skill {name} sets disable-model-invocation: true "
+            f"but _CODEX_EXPLICIT_SKILLS has no entry for it")
+    openai_yaml = (
+        "interface:\n"
+        f'  display_name: {json.dumps(shown["displayName"])}\n'
+        f'  short_description: {json.dumps(shown["shortDescription"])}\n'
+        "policy:\n"
+        "  allow_implicit_invocation: false\n"
+    )
+    return skill, openai_yaml
 
 # ---- Hook fixture: a controlled archive for complete verification ----
 # Every byte below is fixed, so the test can compute expected SHA-256
@@ -403,16 +470,24 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
 
     For each skill found in the tarball, the test verifies:
       1. Every regular file's SHA-256 matches the corresponding source
-         in ``work/skills/<name>/`` (content identity).
+         in ``work/skills/<name>/`` (content identity), accounting for
+         the Codex conversion when ``family`` is a Codex family.
       2. Every regular file's mode is ``0o644`` (the value
          ``chmod -R go-w,a+rX`` produces on regular files).
       3. No extra files exist in the tarball's skill directory beyond
-         what the working copy contains.
+         what the working copy (and any generated files) contains.
+
+    For Codex families the ``codexSkill`` transformation from
+    ``packages/claude-envoy/scripts/build.ts`` is replicated
+    independently: the ``disable-model-invocation`` line is stripped
+    from SKILL.md front matter, and when its value is ``true`` the
+    expected ``agents/openai.yaml`` content is verified.
 
     The test does not predict which skills should be present; that is
     covered by the fixture test (shared hook) and the determinism test
     (family-specific consistency).  At least one skill must be present.
     """
+    is_codex = family in _CODEX_FAMILIES
     manifest = _tarball_manifest(tgz_path)
 
     # Collect the skill names present in the tarball (from regular files).
@@ -440,6 +515,20 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
 
         tarball_prefix_skill = f"{prefix}{skill_name}/"
 
+        # Compute the expected bytes for SKILL.md and any generated
+        # files for Codex families.
+        generated_files = {}  # tarball_path -> expected_bytes
+        if is_codex:
+            skill_md_source = (source_dir / "SKILL.md").read_text()
+            converted, openai_yaml = _codex_skill_convert(
+                skill_name, skill_md_source)
+            generated_files[f"{tarball_prefix_skill}SKILL.md"] = \
+                converted.encode()
+            if openai_yaml is not None:
+                generated_files[
+                    f"{tarball_prefix_skill}agents/openai.yaml"
+                ] = openai_yaml.encode()
+
         # Walk the source directory and verify each regular file.
         for src_file in sorted(source_dir.rglob("*")):
             if not src_file.is_file():
@@ -447,8 +536,13 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
             rel = src_file.relative_to(source_dir)
             tarball_path = f"{tarball_prefix_skill}{rel}"
 
-            expected_hash = hashlib.sha256(
-                src_file.read_bytes()).hexdigest()
+            if tarball_path in generated_files:
+                # Codex conversion replaces this file's content.
+                expected_bytes = generated_files[tarball_path]
+            else:
+                expected_bytes = src_file.read_bytes()
+            expected_hash = hashlib.sha256(expected_bytes).hexdigest()
+
             test_case.assertIn(
                 tarball_path, manifest,
                 f"{family}: skill file {tarball_path} missing "
@@ -457,10 +551,31 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
             test_case.assertEqual(
                 actual_hash, expected_hash,
                 f"{family}: {tarball_path} content differs from "
-                f"working copy {src_file}")
+                f"expected (working copy"
+                f"{' + codex conversion' if tarball_path in generated_files else ''})")
             test_case.assertEqual(
                 actual_mode, "0o644",
                 f"{family}: {tarball_path} mode {actual_mode} "
+                f"is not 0o644")
+
+        # Verify generated-only files (e.g. agents/openai.yaml) that
+        # have no source counterpart in the working copy.
+        for gen_path, expected_bytes in sorted(generated_files.items()):
+            if gen_path.endswith("/SKILL.md"):
+                continue  # Already checked above via source walk.
+            expected_hash = hashlib.sha256(expected_bytes).hexdigest()
+            test_case.assertIn(
+                gen_path, manifest,
+                f"{family}: generated file {gen_path} missing "
+                f"from tarball (codex conversion should produce it)")
+            actual_hash, actual_mode = manifest[gen_path]
+            test_case.assertEqual(
+                actual_hash, expected_hash,
+                f"{family}: {gen_path} content differs from "
+                f"independently computed codex conversion")
+            test_case.assertEqual(
+                actual_mode, "0o644",
+                f"{family}: {gen_path} mode {actual_mode} "
                 f"is not 0o644")
 
         # Verify no extra regular files under this skill in the tarball.
@@ -471,6 +586,8 @@ def _verify_skills_in_tarball(test_case, work, family, tgz_path,
             if src_file.is_file():
                 rel = src_file.relative_to(source_dir)
                 source_files.add(f"{tarball_prefix_skill}{rel}")
+        # Include generated files in the expected set.
+        source_files.update(generated_files)
         extra = tarball_files - source_files
         test_case.assertEqual(
             extra, set(),
