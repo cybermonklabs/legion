@@ -4,6 +4,7 @@ go_library(
     name = "acphub",
     srcs = [
         "client.go",
+        "copies.go",
         "hub.go",
         "lines.go",
         "state.go",
@@ -21,6 +22,7 @@ go_library(
 go_test(
     name = "acphub_test",
     srcs = [
+        "copies_test.go",
         "export_test.go",
         "hub_test.go",
         "messages_test.go",

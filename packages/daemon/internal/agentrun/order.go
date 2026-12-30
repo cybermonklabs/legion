@@ -313,6 +313,9 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn = nil
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t

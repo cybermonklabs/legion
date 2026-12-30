@@ -117,7 +117,7 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 	if servers == nil {
 		servers = []acp.McpServer{}
 	}
-	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
+	role := c.role()
 	if id == "" {
 		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
 	}
@@ -138,10 +138,42 @@ func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Sess
 	return err
 }
 
+func (c *Codex) role() *acp.SystemPrompt {
+	return &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
+}
+
+const (
+	modeOption   = "mode"
+	modeReadOnly = "read-only"
+)
+
+// Fork gives a copy in Codex's mode for reading alone. A command in it cannot write, and each command
+// that asks for more rights, and each call of a tool server of Codex's own settings, asks the client
+// first. The runner answers no. The adapter only logs a first setting that failed, so Fork reads the
+// mode in the answer.
+func (c *Codex) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	copied, answer, err := session.Fork(ctx, acp.UnstableForkSessionRequest{
+		Cwd: c.settings.Directory, McpServers: []acp.McpServer{}, SystemPrompt: c.role(),
+		ConfigOptions: []acp.InitialSessionConfigOption{{ValueId: &acp.InitialSessionConfigOptionValueId{ConfigId: modeOption, Value: modeReadOnly}}},
+	})
+	if err != nil {
+		return copied, answer, err
+	}
+	for _, option := range answer.ConfigOptions {
+		if option.Select != nil && option.Select.Id == modeOption && option.Select.CurrentValue == modeReadOnly {
+			return copied, answer, nil
+		}
+	}
+	return nil, answer, errors.Join(errors.New("Codex gave a copy that can do more than read"), copied.Delete(ctx))
+}
+
 // Withholds names /plan, which turns Codex's plan mode on.
 func (c *Codex) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
+
+// PlanSetting names Codex's setting for how it works together with a person.
+func (c *Codex) PlanSetting() acp.SessionConfigId { return "collaboration_mode" }
 
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
 // a picture, which the adapter would write into the message in base64.

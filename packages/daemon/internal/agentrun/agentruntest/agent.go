@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,10 @@ const Model = "claude-scripted-1"
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error. Steering offers
 // _session/steering, which puts a message into the turn of a prompt that runs, as codex-acp 2.18.0 does.
+// Settings are the values of the settings at the start, by their IDs. A setting then takes each value,
+// and is said again as Claude Code says it: a change of effort comes in the answer only, and one of the
+// mode with session/set_mode says nothing of the current mode. Copies offers session/fork, and is called
+// for each prompt to a copy and with an empty Prompt before the answer to session/fork.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -39,6 +44,8 @@ type Agent struct {
 	Steering  bool
 	Unshown   bool
 	Commands  []string
+	Settings  map[string]string
+	Copies    func(*Copy)
 
 	mu       sync.Mutex
 	requests []Request
@@ -59,6 +66,17 @@ func (r Request) Text() string {
 	}
 	return textOf(prompt.Prompt)
 }
+
+// Copy is a copy of the conversation that session/fork made, or a subagent's session of one.
+type Copy struct {
+	ID     string
+	Prompt string
+
+	live *live
+}
+
+// Send sends this session/update of the copy.
+func (c *Copy) Send(update map[string]any) { c.live.of(c.ID, update) }
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
@@ -174,6 +192,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	set         map[string]string
 	turn        *Turn
 	idle        chan struct{}
 }
@@ -197,10 +216,10 @@ func (l *live) refuse(id json.RawMessage, refusal *acp.RequestError) {
 	l.send(map[string]any{"id": id, "error": refusal})
 }
 
-func (l *live) update(update map[string]any) {
-	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{
-		"sessionId": l.store.conversation, "update": update,
-	}})
+func (l *live) update(update map[string]any) { l.of(l.store.conversation, update) }
+
+func (l *live) of(session string, update map[string]any) {
+	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{"sessionId": session, "update": update}})
 }
 
 func (l *live) raw(message map[string]any) {
@@ -211,6 +230,9 @@ func (l *live) raw(message map[string]any) {
 }
 
 func (l *live) options() []any {
+	if l.agent.Settings != nil {
+		return l.settings()
+	}
 	if l.agent.Model == "" {
 		return nil
 	}
@@ -218,6 +240,60 @@ func (l *live) options() []any {
 		"id": "model", "name": "Model", "type": "select", "currentValue": l.agent.Model,
 		"options": []any{map[string]any{"name": l.agent.Model, "value": l.agent.Model}},
 	}}
+}
+
+func (l *live) settings() []any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.set == nil {
+		l.set = maps.Clone(l.agent.Settings)
+	}
+	options := make([]any, 0, len(l.set))
+	for _, id := range slices.Sorted(maps.Keys(l.set)) {
+		options = append(options, map[string]any{
+			"id": id, "name": id, "category": id, "type": "select", "currentValue": l.set[id],
+			"options": []any{map[string]any{"name": "Now", "value": l.set[id]}, map[string]any{"name": "Plan", "value": "plan"}},
+		})
+	}
+	return options
+}
+
+func (l *live) change(id json.RawMessage, method string, params json.RawMessage) {
+	var asked struct {
+		Option string `json:"configId"`
+		Value  string `json:"value"`
+		Mode   string `json:"modeId"`
+	}
+	if err := json.Unmarshal(params, &asked); err != nil {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
+		return
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		asked.Option, asked.Value = "mode", asked.Mode
+	}
+	l.settings()
+	l.mu.Lock()
+	_, known := l.set[asked.Option]
+	if known {
+		l.set[asked.Option] = asked.Value
+	}
+	l.mu.Unlock()
+	if !known {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: " + asked.Option})
+		return
+	}
+	options := l.settings()
+	if method == acp.AgentMethodSessionSetConfigOption && asked.Option == "mode" {
+		l.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": asked.Value})
+	}
+	if asked.Option != "effort" {
+		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		l.reply(id, map[string]any{})
+		return
+	}
+	l.reply(id, map[string]any{"configOptions": options})
 }
 
 func (l *live) offer() {
@@ -263,6 +339,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
 			"authMethods": []any{},
 		}
+		if l.agent.Copies != nil {
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
+		}
 		if l.agent.Steering {
 			initialized["_meta"] = map[string]any{legionacp.SteeringKey: legionacp.SteeringSupported{Supported: true}}
 		}
@@ -301,11 +381,30 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.reply(id, map[string]any{"sessions": []any{}})
 			return
 		}
+		if l.agent.Settings != nil {
+			l.change(id, method, params)
+			return
+		}
 		if options := l.options(); options != nil {
 			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
 		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
+	case acp.AgentMethodSessionSetMode:
+		l.change(id, method, params)
+	case acp.AgentMethodSessionFork:
+		copied := &Copy{ID: uuid.NewString(), live: l}
+		l.agent.Copies(copied)
+		l.reply(id, map[string]any{"sessionId": copied.ID, "configOptions": l.options()})
+	case acp.AgentMethodSessionDelete:
+		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
+		if l.store.conversation != asked.Session {
+			l.turns.Go(func() {
+				l.agent.Copies(&Copy{ID: asked.Session, Prompt: textOf(asked.Prompt), live: l})
+				l.reply(id, map[string]any{"stopReason": acp.StopReasonEndTurn})
+			})
+			return
+		}
 		if refuse := l.agent.Refuse; refuse != nil {
 			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
 				l.refuse(id, refusal)

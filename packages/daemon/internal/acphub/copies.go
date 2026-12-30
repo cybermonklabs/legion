@@ -1,0 +1,91 @@
+package acphub
+
+import (
+	"context"
+	"encoding/json"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+func (h *Hub) sort(params json.RawMessage) (public bool) {
+	line := about(params)
+	owner, private := h.private[line.Session]
+	switch {
+	case private:
+		if owner != nil {
+			owner.queue(answer{after: h.lines.last(), text: func() ([]byte, error) {
+				return append(append([]byte(head), params...), tail...), nil
+			}})
+		}
+	case h.session != "" && line.Session != "" && !h.public[line.Session]:
+		h.unknown[line.Session] = append(h.unknown[line.Session], params)
+		return false
+	default:
+		h.add(params)
+		h.public[line.Session] = true
+	}
+	if child := line.Update.Subagent; line.Update.Kind == subagentUpdate && child != "" && child != line.Session {
+		if private {
+			h.private[child] = owner
+		} else {
+			h.public[child] = true
+		}
+		h.release(child)
+	}
+	return !private
+}
+
+func (h *Hub) release(session string) {
+	waited := h.unknown[session]
+	delete(h.unknown, session)
+	for _, params := range waited {
+		h.sort(params)
+	}
+}
+
+func (c *client) fork(ctx context.Context, asked request) *acp.RequestError {
+	var params acp.UnstableForkSessionRequest
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return invalid(err)
+	}
+	if _, refusal := c.may(string(params.SessionId), params.Meta); refusal != nil {
+		return refusal
+	}
+	if c.hub.hello().AgentCapabilities.SessionCapabilities.Fork == nil {
+		return acp.NewMethodNotFound(asked.Method)
+	}
+	result, refusal := c.hub.agent.Fork(ctx)
+	if refusal != nil {
+		return refusal
+	}
+	copied := string(result.SessionId)
+	h := c.hub
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c.copies = append(c.copies, copied)
+	h.private[copied] = c
+	c.reply(asked, result, nil)
+	h.release(copied)
+	return nil
+}
+
+func (c *client) owns(session string) bool {
+	c.hub.mu.Lock()
+	defer c.hub.mu.Unlock()
+	return session != "" && c.hub.private[session] == c
+}
+
+func (c *client) endCopies() {
+	h := c.hub
+	h.mu.Lock()
+	for session, owner := range h.private {
+		if owner == c {
+			h.private[session] = nil
+		}
+	}
+	copies := c.copies
+	h.mu.Unlock()
+	for _, copied := range copies {
+		h.agent.EndCopy(copied)
+	}
+}

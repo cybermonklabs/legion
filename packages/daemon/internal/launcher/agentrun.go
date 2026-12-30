@@ -225,12 +225,31 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 // so it leaves the program's home as it is. Its error carries what the command wrote.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
-	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: said, Stderr: said,
-	}); err != nil {
-		return fmt.Errorf("%w: %s", err, said.text())
+	var output io.Writer = said
+	if cmd.Output != nil {
+		output = io.MultiWriter(said, cmd.Output)
 	}
-	return nil
+	err := h.m.Run(ctx, roleCommand{
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: output, Stderr: output,
+	})
+	if err == nil {
+		return nil
+	}
+	exit, ended := commandEnded(err)
+	err = fmt.Errorf("%w: %s", err, said.text())
+	if ended {
+		return &agentrun.ExitError{Code: shellCode(exit), Err: err}
+	}
+	return err
+}
+
+func shellCode(exit shimwire.LauncherExit) int {
+	for signal := syscall.Signal(1); exit.Signal != "" && signal <= lastSignal; signal++ {
+		if signal.String() == exit.Signal {
+			return 128 + int(signal)
+		}
+	}
+	return exit.Code
 }
 
 type lastLines struct {
@@ -238,7 +257,10 @@ type lastLines struct {
 	said []byte
 }
 
-const lastLinesKept = 4 * 1024
+const (
+	lastLinesKept = 4 * 1024
+	lastSignal    = 64
+)
 
 func (l *lastLines) Write(p []byte) (int, error) {
 	l.mu.Lock()

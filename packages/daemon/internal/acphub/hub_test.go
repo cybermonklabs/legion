@@ -68,6 +68,9 @@ type stops struct {
 	mu       sync.Mutex
 	turns    []string
 	messages []acphub.Message
+	commands []acphub.Command
+	changes  []string
+	fork     func() string
 }
 
 func (s *stops) Stop(turn string) {
@@ -91,6 +94,54 @@ func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *
 	case <-ctx.Done():
 		return "", acp.NewInternalError(nil)
 	}
+}
+
+func (s *stops) Shell(_ context.Context, command acphub.Command) (legionacp.ShellResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commands = append(s.commands, command)
+	return legionacp.ShellResult{Output: "On branch main", ExitCode: new(0), Ended: legionacp.ShellExit}, nil
+}
+
+func (s *stops) SetOption(_ context.Context, option acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, fmt.Sprint(option.ValueId.ConfigId, "=", option.ValueId.Value))
+	return []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+		Id: option.ValueId.ConfigId, Name: "Model", Type: "select", CurrentValue: option.ValueId.Value,
+		Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{}},
+	}}}, nil
+}
+
+func (s *stops) SetMode(_ context.Context, mode acp.SessionModeId) *acp.RequestError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, "mode "+string(mode))
+	return nil
+}
+
+func (s *stops) Fork(context.Context) (acp.UnstableForkSessionResponse, *acp.RequestError) {
+	s.mu.Lock()
+	fork := s.fork
+	s.mu.Unlock()
+	return acp.UnstableForkSessionResponse{SessionId: acp.SessionId(fork())}, nil
+}
+
+func (s *stops) PromptCopy(_ context.Context, copied string, prompt []acp.ContentBlock) (acp.PromptResponse, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, copied+" is asked "+prompt[0].Text.Text)
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func (s *stops) StopCopy(copied string) { s.changed("stop " + copied) }
+
+func (s *stops) EndCopy(copied string) { s.changed("end " + copied) }
+
+func (s *stops) changed(change string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, change)
 }
 
 func (s *stops) stopped() []string {
@@ -1276,6 +1327,8 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
 		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82"}}}`)
 		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
+		asks(`{"jsonrpc":"2.0","id":4,"method":"_session/shell","params":{"sessionId":"ses-1","command":"git status","_meta":{"L/deliveryId":"m-83"}}}`)
+		gets(`{"jsonrpc":"2.0","id":4,"result":{"output":"On branch main","exitCode":0,"ended":"exit"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
 		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
@@ -1333,10 +1386,11 @@ func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		r.says("one")
+		r.names(session, "child-1")
 		r.update("child-1", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from the child"}}`)
 		r.says("two")
 		c, state := r.join("watch")
-		for id, want := range map[string]string{session: "one two", "child-1": "from the child", "child-0": ""} {
+		for id, want := range map[string]string{session: "one  two", "child-1": "from the child", "child-0": ""} {
 			page := call[struct {
 				From    int64             `json:"from"`
 				Updates []json.RawMessage `json:"updates"`
@@ -1361,7 +1415,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}{
 		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
 		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
-		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "turn_complete ", "_session_ended "}},
+		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"subagent_update ", "compaction_update in_progress", "turn_complete ", "_session_ended "}},
 		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1373,6 +1427,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 					r.update(session, update)
 				}
 				if tc.updates == nil {
+					r.names(session, "child-1")
 					r.update("child-1", began)
 				}
 				r.hub.TurnEnded("turn-1", "m-1", tc.reason)

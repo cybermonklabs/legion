@@ -1,0 +1,181 @@
+package agentrun_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+func settingsIn(raw json.RawMessage) string {
+	var held struct {
+		Options []struct {
+			ID      string `json:"id"`
+			Value   string `json:"currentValue"`
+			Options []struct {
+				Value string `json:"value"`
+			} `json:"options"`
+		} `json:"configOptions"`
+	}
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return err.Error()
+	}
+	var texts []string
+	for _, option := range held.Options {
+		text := option.ID + "=" + option.Value
+		for _, value := range option.Options {
+			if value.Value == "plan" {
+				text += " or plan"
+			}
+		}
+		texts = append(texts, text)
+	}
+	return strings.Join(texts, ", ")
+}
+
+func settingOf(params json.RawMessage) string {
+	var line struct {
+		Update json.RawMessage `json:"update"`
+	}
+	var update struct {
+		Kind string `json:"sessionUpdate"`
+		Mode string `json:"currentModeId"`
+	}
+	if json.Unmarshal(params, &line) != nil || json.Unmarshal(line.Update, &update) != nil {
+		return ""
+	}
+	switch update.Kind {
+	case "config_option_update":
+		return settingsIn(line.Update)
+	case "current_mode_update":
+		return "mode " + update.Mode
+	default:
+		return ""
+	}
+}
+
+func (r *rig) stateAt(v *viewer) json.RawMessage {
+	var answer struct {
+		Meta struct {
+			Held []struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"dev.theorem.legion/state"`
+		} `json:"_meta"`
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := json.Unmarshal(v.answers["1"], &answer); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, line := range answer.Meta.Held {
+		if strings.Contains(string(line.Update), `"configOptions"`) {
+			return line.Update
+		}
+	}
+	return nil
+}
+
+func (v *viewer) sets(method, name, value string) string {
+	v.r.t.Helper()
+	params := map[string]any{"sessionId": v.r.opened, "configId": name, "value": value}
+	if method == acp.AgentMethodSessionSetMode {
+		params = map[string]any{"sessionId": v.r.opened, "modeId": value}
+	}
+	v.asked++
+	v.send(map[string]any{"id": v.asked, "method": method, "params": params})
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if refusal := v.refused[fmt.Sprint(v.asked)]; refusal != nil {
+		return fmt.Sprintf("%d %s", refusal.Code, refusal.Data)
+	}
+	return settingsIn(v.answers[fmt.Sprint(v.asked)])
+}
+
+func (v *viewer) settings() []string {
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.set)
+}
+
+func settingsAre(effort, mode, model string) string {
+	return fmt.Sprintf("effort=%s or plan, mode=%s, model=%s or plan", effort, mode, model)
+}
+
+func settable(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t)
+	r.agent.Settings = map[string]string{"model": "haiku", "effort": "low", "mode": "auto"}
+	r.launch()
+	return r
+}
+
+func TestASettingChangesAlsoDuringATurnAndAllClientsSeeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := settable(t)
+		r.agent.Play = (*agentruntest.Turn).Hold
+		r.turn("m-1", "Do it.")
+		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		for _, step := range []struct{ name, value, want string }{
+			{"model", "opus", settingsAre("low", "bypassPermissions", "opus")},
+			{"effort", "max", settingsAre("max", "bypassPermissions", "opus")},
+			{"mode", "default", settingsAre("max", "default", "opus")},
+		} {
+			if got := writer.sets(acp.AgentMethodSessionSetConfigOption, step.name, step.value); got != step.want {
+				t.Fatalf("the answer to %s=%s has the settings %q, want %q", step.name, step.value, got, step.want)
+			}
+		}
+		want := []string{
+			settingsAre("low", "bypassPermissions", "opus"), settingsAre("max", "bypassPermissions", "opus"),
+			"mode default", settingsAre("max", "default", "opus"),
+		}
+		if got := watcher.settings(); !slices.Equal(got, want) {
+			t.Fatalf("another client saw\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if got := writer.sets(acp.AgentMethodSessionSetMode, "", "acceptEdits"); got != "" {
+			t.Fatalf("session/set_mode answered %q", got)
+		}
+		want = append(want, settingsAre("max", "acceptEdits", "opus"), "mode acceptEdits")
+		if got := watcher.settings(); !slices.Equal(got, want) {
+			t.Fatalf("after session/set_mode another client saw\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		pass(5 * time.Minute)
+		if got := watcher.settings(); !slices.Equal(got, want) {
+			t.Fatalf("the launcher's own question changed a setting: %q", got[len(want):])
+		}
+		if got := writer.sets(acp.AgentMethodSessionSetConfigOption, "colour", "red"); !strings.HasPrefix(got, "-32602") {
+			t.Fatalf("an unknown setting got %q, want the program's own error", got)
+		}
+	})
+}
+
+func TestNoClientChoosesThePlanMode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := settable(t)
+		writer := r.viewAs(ana, "write")
+		if got := settingsIn(writer.joined); got != settingsAre("low", "bypassPermissions", "haiku") {
+			t.Errorf("the state at the join has the settings %q", got)
+		}
+		for method, want := range map[string]string{
+			acp.AgentMethodSessionSetConfigOption: legionacp.ReasonPlanMode, acp.AgentMethodSessionSetMode: legionacp.ReasonPlanMode,
+		} {
+			before := len(r.agent.Requests())
+			if got := writer.sets(method, "mode", "plan"); !strings.HasPrefix(got, "-32600") || !strings.Contains(got, want) {
+				t.Errorf("%s to plan got %q, want -32600 with %s", method, got, want)
+			}
+			if got := r.agent.Requests()[before:]; len(got) != 0 {
+				t.Errorf("%s to plan reached the program: %+v", method, got)
+			}
+		}
+		if got := writer.sets(acp.AgentMethodSessionSetConfigOption, "effort", "plan"); got != settingsAre("plan or plan", "bypassPermissions", "haiku") {
+			t.Errorf("another setting with a value of that name got %q", got)
+		}
+	})
+}

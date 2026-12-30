@@ -449,6 +449,7 @@ type host struct {
 
 	mu       sync.Mutex
 	commands []agentrun.Command
+	shell    func(ctx context.Context, line string, output io.Writer) error
 	program  agentrun.Command
 	process  *process
 	fail     error
@@ -528,9 +529,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 		}
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	return h.fail
+	fail, shell := h.fail, h.shell
+	h.mu.Unlock()
+	if command.Output != nil {
+		return shell(ctx, command.Argv[len(command.Argv)-1], command.Output)
+	}
+	return fail
 }
 
 func (h *host) writes(lines string) {
