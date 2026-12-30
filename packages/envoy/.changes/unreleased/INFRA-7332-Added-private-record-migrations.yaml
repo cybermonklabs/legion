@@ -1,0 +1,7 @@
+kind: Added
+custom:
+  Issue: INFRA-7332
+body: |-
+  Forward-only typed-view migrations let the event store accept a validated private
+  record without exposing its project in the public views. The store's durable takes
+  no private record yet: a later change adds its filter.

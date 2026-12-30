@@ -155,6 +155,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_claims",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
         },
         data = [],
@@ -210,6 +211,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_private_records": struct(
+        label = "//bazel/clickhouse:server_before_private_records",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261228110100",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_private_records.http}",
         },
         data = [],
     ),

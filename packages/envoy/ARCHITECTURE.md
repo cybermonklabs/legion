@@ -583,10 +583,22 @@ The three share one module, which pins their dependency versions, and one image;
   A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
+  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots, exact public-release proofs for stored private records and the change marks of their issues.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
+  Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
+  Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
+  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
+  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
+  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays, and mark each row that has them (`public_ready`).
+  A row from before that split keeps its public history: the public reads its authorized arrays, but only while the store holds no private record of its issue, which each read asks again.
+  The worker marks the affected issue changed before it stores the proof, because a stored proof is never captured again.
+  The proof's view marks the issue once more, so a refresh that ran between the two does not leave it out.
+  Current public-project, repository and check-result gates remain read-time restrictions.
+  A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
+  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  The notification reader durable takes no private record yet: the views and the proofs come first, and a later change adds the filter.
 
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
