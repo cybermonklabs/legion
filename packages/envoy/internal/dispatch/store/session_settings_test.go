@@ -503,6 +503,7 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
 	separate("document rooms", s.Pool.Rooms)
+	separate("document checks", s.Pool.DocumentChecks)
 	separate("document room appends", s.Pool.RoomAppends)
 	separate("document compaction", s.Pool.Compaction)
 	separate("event horizon", s.Pool.Horizon)
