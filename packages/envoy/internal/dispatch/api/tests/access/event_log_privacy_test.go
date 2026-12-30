@@ -233,6 +233,7 @@ func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	endSessionFill(t, rig.Database)
 	const recipient = "event-party-recipient"
 	const words = "An unplaced conversation's party-owned words."
 	apitest.SeedExec(t, rig.Database, "an unplaced shared recipient", `insert into agent_sessions (id, person) values ($1, null)`, recipient)
@@ -279,6 +280,7 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	endSessionFill(t, rig.Database)
 	const othersAgent = "agent-of-another-person"
 	apitest.SeedExec(t, rig.Database, "the other person's agent", `insert into agent_sessions (id, person) values ($1, 'erin')`, othersAgent)
 	apitest.SeedExec(t, rig.Database, "for whom the other agent acts", `insert into session_owners (session_id, login) values ($1, 'erin')`, othersAgent)
@@ -298,7 +300,7 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 				limitMember(t, rig.Database, reader.person, apitest.BrokerTestProject)
 			}
 			testserver.SettleServed(t, rig.Served)
-			grant := map[string]any{"name": "their agent"}
+			grant := map[string]any{"name": "their agent", "scopes": []string{}}
 			if reader.access == "restricted" {
 				grant["projects"] = []string{apitest.BrokerTestProject}
 			}
@@ -348,11 +350,13 @@ func TestEventRoutesRefuseAHiddenOwnerBeforeTheyReadTheLog(t *testing.T) {
 		{"/api/v2/events/pages?issue=", "/api/v2/events/pages?issue=" + issue, "/api/v2/events/pages?issue=" + apitest.MissingIssue, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {
-			read := func(path, login string) (answer string, statements []string, reads int) {
+			read := func(path, login string) (string, []string, int) {
 				t.Helper()
 				sent.Take()
 				response := testserver.ListRead(t, rig.Handler, path, apitest.ListReadOptions{Login: login, Counted: true})
-				statements = sent.Take()
+				statements, batched := sent.TakeBatched()
+				statements = append(statements, batched...)
+				reads := 0
 				for _, statement := range statements {
 					if strings.Contains(statement, "from events") {
 						reads++

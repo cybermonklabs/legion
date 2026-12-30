@@ -284,6 +284,7 @@ func (queries *eventReferenceQueries) take() int {
 func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	endSessionFill(t, rig.Database)
 	issue := rig.Issue(t, apitest.BrokerTestProject, "Historical reference owner", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "full", "")

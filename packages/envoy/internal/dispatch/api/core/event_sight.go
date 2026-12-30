@@ -448,7 +448,7 @@ func (sight EventSight) projectFields(event model.Event, payload json.RawMessage
 	}
 	changed := false
 	for _, hide := range [...]func(model.Event, json.RawMessage, map[string]json.RawMessage) (bool, error){
-		sight.hideFollowers, sight.hideDeliveries, sight.hideReplyQuote, sight.hideRecordedIssue, sight.hideHolders, sight.hidePullRequests,
+		sight.hideFollowers, sight.hideDeliveries, sight.hideReplyQuote, sight.hideHolders, sight.hidePullRequests,
 		sight.hideCheckResults, sight.hidePriorities,
 	} {
 		hidden, err := hide(event, payload, fields)
@@ -519,26 +519,6 @@ func (sight EventSight) hideReplyQuote(_ model.Event, _ json.RawMessage, fields 
 		return false, nil
 	}
 	delete(fields, "reply_body")
-	return true, nil
-}
-
-func (sight EventSight) hideRecordedIssue(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
-	if !slices.Contains(model.RecordEventTypes, event.Type) {
-		return false, nil
-	}
-	var issue string
-	if json.Unmarshal(fields["issue"], &issue) != nil {
-		return false, nil
-	}
-	if project, valid := contracts.IssueProject(issue); !valid || sight.sees(project) {
-		return false, nil
-	}
-	delete(fields, "issue")
-	for field, none := range map[string]string{"artifact_id": `null`, "session": `""`} {
-		if _, present := fields[field]; present {
-			fields[field] = json.RawMessage(none)
-		}
-	}
 	return true, nil
 }
 

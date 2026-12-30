@@ -40,6 +40,7 @@ go_test(
         "document_socket_heartbeat_test.go",
         "event_answers_beside_listener_test.go",
         "event_log_privacy_test.go",
+        "event_names_test.go",
         "event_quote_privacy_test.go",
         "event_references_test.go",
         "handler_errors_test.go",

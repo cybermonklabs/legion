@@ -305,6 +305,7 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "the placed sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, apitest.PrivateTestProject, visible, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the unplaced session", `insert into agent_sessions (id, person) values ($1, 'carol')`, unplaced)
+	endSessionFill(t, rig.Database)
 	rig.MakePrivate(t)
 	sessions := []string{hidden, missing, unplaced, visible}
 	for _, person := range []string{"alice", "bob", "carol"} {
