@@ -147,6 +147,27 @@ func TestTheGoingCatalogueLeavesOutWhatAPersonsSignInCannotCall(t *testing.T) {
 	}
 }
 
+func TestTheGoingCatalogueOffersTheJSONFormOfAnUpload(t *testing.T) {
+	t.Parallel()
+	catalogue, err := buildGoingAPI(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, name := range []string{"POST /api/v2/issues/{key}/artifacts", "POST /api/v2/projects/{key}/artifacts"} {
+		operation, offered := catalogue.Named(name)
+		if !offered {
+			t.Errorf("the catalogue does not offer %s, whose JSON body stores a markdown document", name)
+			continue
+		}
+		var body map[string]any
+		err := json.Unmarshal(operation.Body, &body)
+		properties, _ := catalogue.Schema(body)["properties"].(map[string]any)
+		if err != nil || properties["name"] == nil || properties["content"] == nil {
+			t.Errorf("%s offers the body %s, want the JSON form with its name and content (%v)", name, operation.Body, err)
+		}
+	}
+}
+
 func TestTheGoingCatalogueSaysWhichOperationsReplayUnderAKey(t *testing.T) {
 	t.Parallel()
 	served := servedV2Routes()
