@@ -113,12 +113,18 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
+                self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
+                stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
+                self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))
+                for job in stamped:
+                    self.assertIn(("checkout", job, "0", "blob:none"), run.ledger("checkout"))
                 notices = [("notices", workflow, selected)]
                 if not missing:
                     notices.append(("notices", workflow, selected))
                     [dist] = run.ledger("dist-input")
                     self.assertEqual(dist[1:3], (selected, selected))
                     self.assertIn(f"LEGION_REVISION={selected}", dist)
+                    self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
                     self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
                     self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
                 else:

@@ -200,6 +200,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
+	cancels := &poolCancels{}
+	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(row.Name, onPgError, options.idleSessionEnded)
@@ -222,6 +224,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		baseAppName:      baseAppName,
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
+		cancels:          cancels,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
@@ -429,6 +432,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
+		beforeStep:                     s.beforeStep,
 		inBaseline:                     s.inBaseline,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,

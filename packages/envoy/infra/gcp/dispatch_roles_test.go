@@ -708,6 +708,45 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 	}
 }
 
+func TestDispatchReaderVerdictAppOnlyChangesServingDeployments(t *testing.T) {
+	t.Parallel()
+	const verdictEnv = "DISPATCH_VERDICT_APP_ID"
+	args := dispatchRoleArgs()
+	args.MigrateStep = true
+	args.AgentSecretsUrl = dispatchBrokerURL
+	args.AgentSecretsAudience = "example-broker-audience"
+	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
+	args.GitHubReadRepository = "example/widgets"
+	args.GitHubReadBrokerService = "example-dispatch-reader"
+	base := renderDispatchRoles(t, args)
+	base.One(t, dispatchMigrateJobType)
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.NotContains(t, dispatchRoleEnv(t, base, name), verdictEnv)
+	}
+
+	args.VerdictAppId = pulumi.StringRef("4242")
+	configured := renderDispatchRoles(t, args)
+	migration := renderedPodTemplate(configured.One(t, dispatchMigrateJobType))
+	require.NotContains(t, containerEnv(t, podContainer(t, migration, "envoy-dispatch")), verdictEnv)
+	require.Equal(t, dispatchRegistrations(base), dispatchRegistrations(configured))
+	for _, registration := range configured.Registrations() {
+		before := base.Named(t, registration.Type, registration.Name)
+		if registration.Type != deploymentType || (registration.Name != roleDispatchName && registration.Name != roleDispatchWorker) {
+			require.Equal(t, before.Inputs, registration.Inputs, "%s %s", registration.Type, registration.Name)
+			continue
+		}
+		inputs := registration.Inputs.Mappable()
+		template := inputs["spec"].(map[string]any)["template"].(map[string]any)
+		container := podContainer(t, template, "envoy-dispatch")
+		require.Equal(t, "4242", containerEnv(t, container)[verdictEnv], registration.Name)
+		env := container["env"].([]any)
+		kept := slices.DeleteFunc(env, func(entry any) bool { return entry.(map[string]any)["name"] == verdictEnv })
+		require.Len(t, kept, len(env)-1, registration.Name)
+		container["env"] = kept
+		require.Equal(t, before.Inputs.Mappable(), inputs, registration.Name)
+	}
+}
+
 func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	t.Parallel()
 	args := dispatchRoleArgs()

@@ -162,6 +162,11 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
+	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
+	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
+
 	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
 	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
 	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
@@ -220,6 +225,7 @@ type DispatchArgs struct {
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
@@ -281,6 +287,15 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.GitHubReadBrokerProfile,
+		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
+			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
+			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
+			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
+	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
+	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
 			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
@@ -414,6 +429,10 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile},
+		{"githubReadRepository", args.GitHubReadRepository},
+		{"githubReadBrokerService", args.GitHubReadBrokerService},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile},
 		{"brokerUrl", args.BrokerUrl},
 		{"brokerProxyUrl", args.BrokerProxyUrl},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap},
@@ -712,6 +731,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
@@ -729,6 +749,7 @@ type dispatchSettings struct {
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
+	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
 	replaceUnderHold                            bool
@@ -1048,6 +1069,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
+		{"githubReadRepository", args.GitHubReadRepository != ""},
+		{"githubReadBrokerService", args.GitHubReadBrokerService != ""},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
@@ -1088,6 +1113,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
+		{"streamsOperatorMade", args.StreamsOperatorMade != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
@@ -1805,6 +1831,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
 		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
+	githubRead, err := resolveDispatchGitHubRead(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1879,6 +1909,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if urlCarriesExtras(agentSecretsURL, parsed) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
+		if githubRead.profile != "" {
+			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL, parsed); err != nil {
+				return dispatchSettings{}, err
+			}
+		}
 	}
 	broker, err := resolveDispatchBroker(args)
 	if err != nil {
@@ -1944,13 +1979,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if args.VerdictAppId != nil {
-		switch {
-		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
-		case strings.TrimSpace(*args.VerdictAppId) == "":
+		if len(appSet) == 0 && githubRead.profile == "" {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId requires the primary GitHub App or a broker-backed GitHub reader")
+		}
+		id := *args.VerdictAppId
+		if strings.TrimSpace(id) == "" {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
+		}
+		if _, err := strconv.ParseInt(id, 10, 64); err != nil || !contracts.IsGithubAppID(id) {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId must be a GitHub App id from 1 through 9223372036854775807 with no leading zero")
 		}
 	}
 	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
@@ -2031,6 +2068,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.githubRead = githubRead
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
@@ -2122,6 +2160,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
 	}
+	s.streamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2304,7 +2343,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 		preStop = *args.PreStopSeconds
 		switch {
 		case preStop < 1:
-			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there finds the server gone; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there gets 503 NOT_READY, or no answer once the server has exited; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
 		case preStop > math.MaxInt-dispatchStopGraceSeconds:
 			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d overflows a count of seconds once the %d seconds envoy-dispatch's shutdown takes are added to it, so no grace period could hold it; leave it unset for %d", preStop, dispatchStopGraceSeconds, defaultDispatchPreStopSeconds)
 		}

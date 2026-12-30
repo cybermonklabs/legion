@@ -102,7 +102,7 @@ client speaks TLS to every endpoint, so a seed is never sent in plain text.
    another writer's race.
 4. Put the public key into the NATS server's authorization as that user's `nkey`: on a
    `gcp:NatsHub` user (see [The hub's users](nats-hub.md#the-hubs-users)), or with `hasSeed`
-   set in an authorization (see [NATS authorization](nats-authorization.md)). It is public, so it may
+   set in an authorization (see NATS authorization). It is public, so it may
    sit in the stack's configuration in plain text.
 5. Verify that the secret serves the seed of that key:
 
