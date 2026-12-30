@@ -195,6 +195,18 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	}
 }
 
+var (
+	taskLaunchFrame    = frameOf((*workflowRuntime).runSelectedTask)
+	machineHandleFrame = strings.Replace(frameOf((*supervise.Machine).Handle), ".Handle(", ".handle(", 1)
+)
+
+func taskLaunchWaitsOn(m *supervise.Machine) bool {
+	deciding := fmt.Sprintf("%s%p", machineHandleFrame, m)
+	return slices.ContainsFunc(goroutineStacks(), func(g string) bool {
+		return strings.Contains(g, " [sync.Mutex.Lock") && strings.Contains(g, taskLaunchFrame) && strings.Contains(g, deciding)
+	})
+}
+
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -242,6 +254,9 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	if cancelled := stopsEnded(string(store.PauseStopCancelled)); cancelled != 1 {
 		t.Fatalf("the second resume cancelled %d stops of the implementer, want the second pause's one open stop", cancelled)
 	}
+	testwait.Eventually(t, "the task launch of the second resume's read to wait for the stop still running", func() bool {
+		return taskLaunchWaitsOn(r.machine(worker))
+	})
 	releaseStop()
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's attempt after the second resume, the implementer not ready yet", func() bool {
 		n := attempts()
