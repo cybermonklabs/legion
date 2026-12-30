@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -162,6 +163,7 @@ func TestADocumentCopiedOnItsIssueShowsItsSourcesAsksAndOpensNone(t *testing.T) 
 func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
+	facts.LetRowsDiffer(t, service.store.Pool)
 	service.settle = time.Hour
 	ctx := context.Background()
 	source := copiedAskSource(t, service, original)["copy-open"]
@@ -835,7 +837,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: agent,
-			Payload: map[string]any{"artifact_id": copied, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: copied, Version: written.Version},
 		}, func(model.Event) {}); err != nil {
 			return err
 		}

@@ -167,15 +167,12 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 	}
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "history-after-delete")
 	if _, err := database.Pool.Exec(context.Background(), `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}

@@ -18,6 +18,7 @@ E2E_READS = {
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
     "e2e/github-events.ts": ["e2e/testdata/github-provider/events/**"],
+    "e2e/hand-written-rows.ts": ["//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql"],
     "e2e/harness-reaper.ts": ["e2e/reaper.ts"],
     "e2e/issue-page-dashboard.e2e.ts": [
         "web/src/features/issue-page/FocusedNodeFacts.tsx",

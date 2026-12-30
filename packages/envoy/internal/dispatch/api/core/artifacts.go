@@ -49,7 +49,8 @@ import (
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
-	MaxNewArtifactKeyBytes   = 2692
+	MaxNewArtifactKeyBytes   = 512
+	MaxNewArtifactNameBytes  = 2692
 )
 
 func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
@@ -780,12 +781,13 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
-		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
+	} else {
+		written = model.ArtifactVersion.New(written, actor,
+			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
 	blockCause := graphstore.NoEvent
@@ -794,7 +796,7 @@ func (s *Server) storeArtifact(
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.QueueStampedEvent(ledger, OwnerForArtifact(artifact).Event(eventType, actor, payload), stampKind, artifact.ID)
+		event, err := s.QueueStampedEvent(ledger, written, stampKind, artifact.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1796,9 +1798,8 @@ func (s *Server) CommitArtifactVersionEvent(
 	written docs.VersionResult,
 	diff *string,
 ) (*model.Event, error) {
-	event, err := s.QueueStampedEvent(ledger, eventOwner.Event(
-		"artifact.version",
-		actor,
+	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -3098,12 +3099,12 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= MaxNewArtifactNameBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), MaxNewArtifactNameBytes)
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -183,6 +184,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	requireIndexSetOfTheFirstMigration(t)
 	database := storetest.Open(t)
 	pool := database.Pool
+	facts.LetRowsDiffer(t, pool)
 	requireIndexSetInTheCatalog(t, ctx, pool)
 	seedTupleLog(t, ctx, pool)
 	writeSupertagIntoTheCrowdedNode(t, ctx, pool)

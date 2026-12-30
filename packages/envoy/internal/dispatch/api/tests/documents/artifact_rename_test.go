@@ -14,22 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type renamedEvent struct {
-	Artifact     model.Artifact `json:"artifact"`
-	PreviousName string         `json:"previous_name"`
-}
-
-func renameEvents(t *testing.T, handler http.Handler, issueKey string) []renamedEvent {
+func renameEvents(t *testing.T, handler http.Handler, issueKey string) []model.ArtifactRenamedEventPayload {
 	t.Helper()
-	renamed := []renamedEvent{}
+	renamed := []model.ArtifactRenamedEventPayload{}
 	for _, event := range apitest.IssueEvents(t, handler, issueKey) {
 		if event.Type != "artifact.renamed" {
 			continue
 		}
-		var payload renamedEvent
+		var payload model.ArtifactRenamedEventPayload
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			t.Fatalf("decode the artifact.renamed payload %s: %v", event.Payload, err)
 		}
@@ -75,7 +71,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if bySlug.Code != http.StatusOK {
 			t.Fatalf("read %s by its first title's slug: status=%d body=%s", document.ID, bySlug.Code, bySlug.Body.String())
 		}
-		if read := apitest.DecodeBody[model.Artifact](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
+		if read := apitest.DecodeBody[core.ArtifactRead](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
 			t.Fatalf("the read by slug = %#v, want the corrected document %s", read, document.ID)
 		}
 
@@ -84,7 +80,8 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the anchored comment after the correction = %#v, want its anchor in %s", anchored.Anchor, document.ID)
 		}
 		comments := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/comments", nil, "alice")
-		if comments.Code != http.StatusOK || !strings.Contains(comments.Body.String(), comment.ID) {
+		if comments.Code != http.StatusOK || !slices.ContainsFunc(apitest.DecodeBody[[]displaymodel.ShapedComment](t, comments),
+			func(listed displaymodel.ShapedComment) bool { return listed.ID == comment.ID }) {
 			t.Fatalf("the issue's comments after the correction: status=%d body=%s", comments.Code, comments.Body.String())
 		}
 
@@ -96,6 +93,19 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			renamed[0].Artifact.ID != document.ID || renamed[0].Artifact.Slug != document.Slug {
 			t.Fatalf("the artifact.renamed event = %#v with previous name %q, want both titles of %s",
 				renamed[0].Artifact, renamed[0].PreviousName, document.ID)
+		}
+		want, err := json.Marshal(map[string]any{"artifact": corrected, "previous_name": "Lauch notes"})
+		if err != nil {
+			t.Fatalf("encode the corrected document: %v", err)
+		}
+		var stored []byte
+		if err := database.Pool.QueryRow(t.Context(), `
+			select payload from events where issue_key = $1 and type = 'artifact.renamed'
+		`, issue.Key).Scan(&stored); err != nil {
+			t.Fatalf("read the stored artifact.renamed payload: %v", err)
+		}
+		if !apitest.SameJSON(t, stored, want) {
+			t.Fatalf("the stored artifact.renamed payload = %s, want %s", stored, want)
 		}
 	})
 
@@ -143,7 +153,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		notes := apitest.UploadDocument(t, handler, owner, "Launch notes", "# Notes\n").Artifact
 		design := apitest.UploadDocument(t, handler, owner, "Design notes", "# Design\n").Artifact
 		picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
-		longName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest+1)
+		longName := strings.Repeat("a", core.MaxNewArtifactNameBytesForTest+1)
 
 		for _, refused := range []struct {
 			what, artifactID, name, code string
@@ -188,12 +198,12 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				what: "a name past what a name may hold", artifactID: notes.ID, name: longName,
 				code: "INVALID_ARTIFACT", status: http.StatusBadRequest,
 				sentence: fmt.Sprintf("artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-					len(longName), core.MaxNewArtifactKeyBytesForTest),
+					len(longName), core.MaxNewArtifactNameBytesForTest),
 			},
 		} {
 			before := apitest.ReadDocument(t, handler, refused.artifactID)
 			response := apitest.CorrectTitle(t, handler, refused.artifactID, refused.name)
-			refusal := apitest.DecodeBody[apitest.RefusedWrite](t, response)
+			refusal := apitest.DecodeBody[core.ErrorBody](t, response)
 			if response.Code != refused.status || refusal.Code != refused.code || refusal.Error != refused.sentence {
 				t.Fatalf("the correction to %s: status=%d body=%s, want %d %s %q",
 					refused.what, response.Code, response.Body.String(), refused.status, refused.code, refused.sentence)
@@ -231,7 +241,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		session := apitest.SessionActor()["id"].(string)
 
 		unnamed := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
-		if refusal := apitest.DecodeBody[apitest.RefusedWrite](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
+		if refusal := apitest.DecodeBody[core.ErrorBody](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
 			t.Fatalf("the shared token's correction naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 		}
 		if stored := apitest.ReadDocument(t, handler, document.ID); stored.Name != "Launch notes" {
@@ -243,6 +253,9 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				map[string]any{"name": name, "actor": apitest.SessionActor()})
 			if shared.Code != http.StatusOK {
 				t.Fatalf("the shared token's correction on /api/%s naming %s: status=%d body=%s", version, session, shared.Code, shared.Body.String())
+			}
+			if version == "v2" {
+				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PATCH /api/v2/artifacts/{id}"), shared)
 			}
 			if stored := apitest.ReadDocument(t, handler, document.ID); stored.Name != name || stored.Slug != document.Slug {
 				t.Fatalf("the document after the session's correction on /api/%s = %#v, want %q under the slug %s",
@@ -295,7 +308,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				accepted++
 			case http.StatusConflict:
 				refused++
-				if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; code != "ARTIFACT_NAME_TAKEN" {
+				if code := apitest.DecodeBody[core.ErrorBody](t, response).Code; code != "ARTIFACT_NAME_TAKEN" {
 					t.Fatalf("the refused correction answered %q, want ARTIFACT_NAME_TAKEN", code)
 				}
 			default:

@@ -74,7 +74,7 @@ func writeAskAnswer(t *testing.T, tx pgx.Tx, ask *model.Ask, user string, select
 		t.Fatalf("encode the ask's answer: %v", err)
 	}
 	if _, err := tx.Exec(context.Background(), `
-		update asks set answer = $2, state = 'answered' where id = $1::uuid
+		select by_hand.settle($1::uuid, 'answered', $2)
 	`, ask.ID, encoded); err != nil {
 		t.Fatalf("write the ask's answer: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 		t.Fatalf("index the ask's question and its parts: %v", err)
 	}
 
-	if got := tx.reads("select (" + askScope + ")::text"); got != 1 {
+	if got := tx.reads("left join artifacts s on s.id = " + askScope); got != 1 {
 		t.Errorf("the write read the document its text belongs to %d times; want once", got)
 	}
 	if got := tx.reads(`k.block_artifact_id = d.id and k.block_id is not null`); got != 1 {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,6 +27,7 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
+	facts.LetRowsDiffer(t, rig.database.Pool)
 	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
@@ -703,11 +705,15 @@ func (r *docsWriterRig) awaitDurable(t *testing.T, document string) {
 }
 
 func (r *docsWriterRig) settle(ctx context.Context, document string) error {
-	state := r.service.room(document)
+	return settleAtOnce(ctx, r.service, document).err
+}
+
+func settleAtOnce(ctx context.Context, service *Service, document string) settleOutcome {
+	state := service.room(document)
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	return r.service.settleRoomWithin(ctx, document, generation, false).err
+	return service.settleRoomWithin(ctx, document, generation, false)
 }
 
 func (r *docsWriterRig) recordEvent(t *testing.T, ctx context.Context, kind string, payload map[string]any) int64 {

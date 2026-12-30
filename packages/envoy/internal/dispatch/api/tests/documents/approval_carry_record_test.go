@@ -19,6 +19,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func approvalMembers(t *testing.T, handler http.Handler, target string) map[string]json.RawMessage {
@@ -312,6 +313,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		delete(approval["approved"].(map[string]any), "carries_version")
 		return approval
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	insert := func(t *testing.T, id string, approval []byte) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `

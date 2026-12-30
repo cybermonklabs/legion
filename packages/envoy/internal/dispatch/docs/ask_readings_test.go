@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func shipAsk(blockID string) string {
@@ -1177,6 +1178,7 @@ func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock s
 func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	ctx := context.Background()
 	if tag, err := service.store.Pool.Exec(ctx, `
 		update asks set node_kind = null, node_address = null where block_artifact_id = $1 and block_id = 'ship'
@@ -1430,7 +1432,7 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
 		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
-		appended, err := service.events.Append(ctx, tx, documentOwnerEvent(owner, artifactID, "ask.resolved", SettlementActor,
+		appended, err := service.events.Append(ctx, tx, documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
 			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID)))
 		if err != nil {
 			return err

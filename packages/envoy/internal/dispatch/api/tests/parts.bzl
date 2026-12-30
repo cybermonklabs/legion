@@ -248,6 +248,10 @@ _PARTS = {
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
     ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
+        check = _SKIPS_CHECK,
+    ),
     "references_access_test": _part(
         ["references_access"],
         check = _SKIPS_CHECK,

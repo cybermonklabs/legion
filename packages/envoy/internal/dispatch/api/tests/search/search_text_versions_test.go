@@ -106,14 +106,11 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
 	if _, err := database.Pool.Exec(ctx, `
-		update asks
-		   set state = 'resolved', answer = null,
-		       resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		         'kind', 'retracted',
 		         'reason', 'removed from the document in version 9',
 		         'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
-		         'at', now())
-		 where id = $1`, askID); err != nil {
+		         'at', now()))`, askID); err != nil {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -620,14 +617,10 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-var (
-	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
-)
+var keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 
 func keywordMasked(body string) string {
-	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
+	masked := apitest.KeywordTime.ReplaceAllString(apitest.KeywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 

@@ -142,6 +142,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'dana')`); err != nil {
 				t.Fatalf("seed project CORE: %v", err)
 			}
+			facts.LetRowsDiffer(t, database.Pool)
 			if err := database.Pool.QueryRow(ctx, `
 				with issue as (
 					insert into issues (key, project_key, number, title, created_by, rank)

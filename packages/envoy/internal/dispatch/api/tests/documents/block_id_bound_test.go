@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -250,6 +251,7 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long document name", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2680) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 
 	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": "A paragraph of the long-named document.\n",
@@ -277,9 +279,10 @@ func TestADocumentWhoseReferenceKeyLeavesNoRoomForABlockIDIsStillWritten(t *test
 
 func TestTextCitingABlockOfALongNamedDocumentIsStillWritten(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a long-named document", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2680) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),
 	}, "alice")
@@ -334,9 +337,11 @@ func TestACommentCitingATargetPastTheBoundPosts(t *testing.T) {
 
 func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reads long targets", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, 2600-len(issue.Key+"/-md")) + ".md"
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
 	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": boundCallout("x"),
 	}, "alice")

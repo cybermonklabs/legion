@@ -164,10 +164,13 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
+	// (whileCallerResolves), each closing at the first check that refuses the caller, and how long
+	// after its caller last resolved a write's body asks again as more of it comes (lateBodyAsk),
+	// the write refused where the caller no longer resolves. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection. How soon a revoked credential's sockets close at
+	// and no introspection, but for the read of its session's move (session_moves) that a late
+	// body on a person's pod's token makes each time (callerResolvesAgain). How soon a revoked credential's sockets close at
 	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
 	// sign-in and a personal token.
 	CredentialCheck time.Duration
@@ -225,8 +228,9 @@ type Deps struct {
 	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
-	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
-	// another, a clocktest fake it moves to each poll a stream has armed. It is not Clock, so a
+	// (streamGoingAnswer), and what a command run's stream measures its checks and its keepalive
+	// on (streamGoingRunEvents). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// another, a clocktest fake it moves past the waits a stream has armed. It is not Clock, so a
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock
@@ -425,9 +429,10 @@ type Queryer interface {
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
+// reads add nothing to that request's time.
 func DetachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -639,7 +644,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
-	presented, token := s.CredentialOf(r)
+	presented, token := PresentedCredential(&s.Deps, r)
 	timed.Name(presented, s.Deps.Identity, r)
 	switch presented {
 	case CredentialBrokerToken:
@@ -679,7 +684,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as credentialOf names it.
+// credentialKind is the credential a request presents, as presentedCredential names it.
 type credentialKind int
 
 const (
@@ -701,14 +706,16 @@ const (
 	credentialPersonalToken
 )
 
-// credentialOf names the credential r presents, with the bearer token it carries where
-// optionalActor reads one, in the order optionalActor resolves them. It is the one place that
-// order is written: optionalActor resolves a request by it, and the read-only gate resolves a
-// personal token before the route does by it too (resolvePersonalToken), so the two cannot
-// disagree about which request presents one. It reads r's Authorization header and compares its
-// bearer with the shared token's values (auth.MatchesSharedAgentToken, which logs a value on its
-// way out), and asks no store, no sign-in and no verifier.
-func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
+// presentedCredential names the credential r presents to a server of deps, with the bearer token it
+// carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
+// is the one place that order is written: optionalActor resolves a request by it, the read-only gate
+// resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
+// credential's kind is observed by it (NameCredential), so none of them can disagree about which
+// credential a request presents. It reads r's Authorization header and compares its bearer with the
+// shared token's values (auth.MatchesSharedAgentToken, which logs a value on its way out), and asks
+// no store, no sign-in and no verifier.
+func PresentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
+	defer AuthTimeOf(r.Context()).Span()()
 	if _, presented := ciphertoken.Presented(r); presented {
 		return CredentialBrokerToken, ""
 	}
@@ -718,12 +725,16 @@ func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
 		return CredentialSignIn, ""
 	case token == "":
 		return credentialNoBearer, ""
-	case auth.MatchesSharedAgentToken(r, token, s.Deps.AgentTokens):
+	case auth.MatchesSharedAgentToken(r, token, deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.Deps.OIDC != nil && oidc.LooksLikeJWT(token):
+	case deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return CredentialServiceToken, token
 	}
 	return credentialPersonalToken, token
+}
+
+func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
+	return PresentedCredential(&s.Deps, r)
 }
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment
@@ -827,14 +838,14 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, present, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
 
-func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	if noted == "" {
 		return
 	}
@@ -844,7 +855,7 @@ func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
 	}
 }
 
-func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+func (s *Server) resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
 	if present {
 		return caller.Recorded(), "", nil
 	}
@@ -888,18 +899,22 @@ func actScopes(credential *model.Credential) []string {
 
 // BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
 // database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls NoteActorSession
+// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls noteActorSession
 // on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	resolve := SessionActorOf
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		resolve = sessionActorOfAnyLength
+	}
+	actor, err := resolve(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -907,10 +922,20 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
 	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
-	return actor, actor.ID, nil
+	return actor, strings.TrimSpace(actor.ID), nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil && !graphstore.AddressFits(actor.ID) {
+		return model.Actor{}, Errorf(apicode.ActorKind,
+			"actor.id is %d bytes, past the %d bytes the id of a session that writes may hold",
+			len(actor.ID), graphstore.MaxAddressBytes)
+	}
+	return actor, err
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)
@@ -959,6 +984,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if login == "" || named == "" {
 		return nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
 	if err != nil {
 		return err
@@ -1093,9 +1119,9 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := AuthTimeOf(r.Context())
 		timed.Start()
-		r = s.ResolvePersonalToken(r)
+		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
-		w = NameTokenExpiry(w, r)
+		w = nameTokenExpiry(w, r)
 		var err error
 		if actor, decided := resolvedActor(r.Context()); decided {
 			asked := facts
@@ -1242,7 +1268,7 @@ func CutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (credentialOf); any other r is answered as it is. optionalActor answers a later call with what
+// (presentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
@@ -1253,11 +1279,11 @@ func CutText(cut time.Time) string {
 // resolve their caller. A sign-in is read from the store, and some sign-ins record their person
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
-func (s *Server) ResolvePersonalToken(r *http.Request) *http.Request {
+func (s *Server) resolvePersonalToken(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.Store == nil {
 		return r
 	}
-	if presented, _ := s.CredentialOf(r); presented != credentialPersonalToken {
+	if presented, _ := PresentedCredential(&s.Deps, r); presented != credentialPersonalToken {
 		return r
 	}
 	return s.WithResolvedCaller(r)
@@ -1328,6 +1354,11 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 	return personActor(actor, session), nil
 }
 
+func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
+	WriteError(w, r, apicode.ActorSessionMismatch,
+		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+}
+
 func (s *Server) personOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -1368,24 +1399,27 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+	if session != "" {
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return acting, true
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	acting, _, err := apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+	return acting, err
 }
 
-// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
-func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
-	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+// RefuseUnchangedActSession is the refusal of apiform.UnchangedActingSession for a check, which reads
+// through q.
+func RefuseUnchangedActSession(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) error {
+	_, err := apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+	return err
 }
 
 func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {
@@ -1685,10 +1719,14 @@ func (s *Server) PollClock() clock.Clock {
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
+	return s.beginWith(ctx, pgx.TxOptions{})
+}
+
+func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.Begin(ctx)
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}

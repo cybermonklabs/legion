@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -761,14 +762,14 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
-		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+		facts.ExecItems(t, database.Pool, `update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
 	}
 	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
 	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	exec(`update asks set created_at = created_at - interval '3 hours',
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
 		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
 
 	cut := takeCut()
@@ -784,7 +785,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
-	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
 	listed := func(doc any) []string {
@@ -870,6 +871,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	facts.LetRowsDiffer(t, database.Pool)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -1480,6 +1482,23 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	eventsAt, absentAt := world.ReadAt(t, issue+"/events", cut)
+	apitest.SeedExec(t, api.ServerDepsForTest(world.Served).Store, "the events of the answered ask do not decode",
+		`update events set payload = jsonb_set(payload, '{urgency}', '7') where type like 'ask.%' and payload->>'id' = $1`, answered)
+	undecoded, absent := world.ReadAt(t, issue+"/events", cut)
+	if !slices.Equal(absent, absentAt) {
+		t.Errorf("with events that do not decode the issue's events at the cut name %v absent, want %v as before", absent, absentAt)
+	}
+	if before, after := apitest.AskObjects(eventsAt)[answered], apitest.AskObjects(undecoded)[answered]; len(before) == 0 || len(after) != len(before) {
+		t.Fatalf("the answered ask stands %d times in the events at the cut and %d times once they do not decode", len(before), len(after))
+	}
+	for _, ask := range apitest.AskObjects(undecoded)[answered] {
+		requireParts(t, ask.Path, ask.Object, absent)
+		if count, given := ask.Object["referenced_by_count"]; given {
+			t.Errorf("%s/referenced_by_count at the cut is %v, want it left out", ask.Path, count)
+		}
 	}
 
 	for _, read := range []struct{ name, target string }{

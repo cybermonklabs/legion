@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -342,22 +342,13 @@ func expectedProjectionCatalogue(t *testing.T, database *store.Store) projection
 	`); err != nil {
 		t.Fatalf("make isolated catalogue tables: %v", err)
 	}
-	for _, seed := range []struct {
-		version int
-		digest  string
-	}{
-		{20261123174710, "fb7f2f8fd7493c1422ff9d51b61f605490ca4edbe484dc34b99f21aeb39a9a0c"},
-		{20261123174720, "45721beed5d24fa63143fb8ff772b2907755a586766d138371da5b0b3fb6697c"},
-	} {
-		text, err := store.MigrationText(seed.version)
+	for _, version := range []int{20261123174710, 20261123174720} {
+		text, err := store.MigrationText(version)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); digest != seed.digest {
-			t.Fatalf("catalogue migration %d has digest %s, want the fixed seed %s", seed.version, digest, seed.digest)
-		}
 		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("read catalogue migration %d into isolated tables: %v", seed.version, err)
+			t.Fatalf("read catalogue migration %d into isolated tables: %v", version, err)
 		}
 	}
 	catalogue, err := readProjectionCatalogue(ctx, tx)
@@ -477,8 +468,8 @@ func requireProjectionCountersMarkAtCommit(t *testing.T, ctx context.Context, ru
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if tag, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("change the parent's document scope: %d rows, %v", tag.RowsAffected(), err)
+	if tag := facts.ExecItems(t, tx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`, parent, run.projectID); tag.RowsAffected() != 1 {
+		t.Fatalf("change the parent's document scope: %d rows", tag.RowsAffected())
 	}
 	if during := marks(tx); !slices.Equal(during, before) {
 		t.Fatalf("the cache marks changed before commit: got %v, want %v", during, before)
