@@ -100,6 +100,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
 	}
+	if len(answer.OmittedProjects) > 0 {
+		caller.OmittedProjects = slices.Clone(answer.OmittedProjects)
+	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
 	} else if answer.Person != "" {

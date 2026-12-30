@@ -145,15 +145,15 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[patchProjectV2Input](r)
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && len(body.DefaultRepository) > 0 {
+	if covers.Tied() && len(body.DefaultRepository) > 0 {
 		core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-			"this request's credential names project %s, and a project's default_repository belongs to the deployment rather than to a project",
-			covers))
+			"this request's credential names %s, and a project's default_repository belongs to the deployment rather than to a project",
+			covers.Named()))
 		return
 	}
 	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
