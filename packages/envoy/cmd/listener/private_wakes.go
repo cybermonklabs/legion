@@ -131,9 +131,12 @@ func wakeSubjects(project wakeProject, list privateAnswer, host bool) ([]string,
 	if !list.readable {
 		return nil, &unsentWake{reason: unsentListUnread, waits: true}
 	}
-	owners := project.event.projects
-	if !project.event.lane {
-		owners = privateAmong(owners, list.projects)
+	owners, _ := project.session.owners(list.projects)
+	if len(owners) == 0 && project.session.owner == "" {
+		owners = project.event.projects
+		if !project.event.lane {
+			owners = privateAmong(owners, list.projects)
+		}
 	}
 	if len(owners) > 0 {
 		if slices.ContainsFunc(owners, project.session.differs) {
