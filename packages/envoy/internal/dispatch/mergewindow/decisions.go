@@ -132,7 +132,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 		if !known {
 			since = now
 		}
-		if at, ok := owed[fact]; ok && at.Before(since) {
+		if at, ok := owed[fact]; false && ok && at.Before(since) {
 			since = at
 		}
 		missing[fact] = since
