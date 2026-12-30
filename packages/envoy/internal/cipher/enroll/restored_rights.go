@@ -3,7 +3,6 @@ package enroll
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 // RestoredActor is the actor of each end that EndRestoredRights makes.
@@ -35,6 +35,9 @@ type RestoredRights struct {
 	// UnknownKeys is how many of the revoked keys the database did not know.
 	UnknownKeys     int
 	BrowserSessions int
+	// Ends are the ends that the database did not have, or had with a time that does not count: a pod's later one
+	// or an account's earlier one.
+	Ends []serviceends.End
 }
 
 // ServingCopy is a broker whose last beat on the database still counts.
@@ -44,7 +47,7 @@ type ServingCopy struct {
 	Counts time.Duration
 }
 
-// StillServingError is EndRestoredRights' refusal while brokers count as serving on the database.
+// StillServingError is RefuseBesideServing's refusal.
 type StillServingError struct {
 	Copies []ServingCopy
 }
@@ -57,41 +60,32 @@ func (e *StillServingError) Error() string {
 	return "enroll: brokers count as serving on the database: " + strings.Join(copies, ", ")
 }
 
-// rightTables are the tables of the rights, in the order in which EndRestoredRights locks them.
-var rightTables = []string{
-	"browser_sessions", "person_signins", "launcher_credentials", "oauth_device_codes",
-	"oauth_actor_bindings", "oauth_refresh_tokens", "oauth_access_tokens", "oauth_narrowed_access_tokens",
-	"enrollments", "grants", "requests", "oauth_pod_sessions", "oauth_pane_sessions", "result_grants",
-}
-
-func lockRestoredRights(ctx context.Context, tx pgx.Tx, absent []string) error {
-	tables := slices.DeleteFunc(slices.Clone(rightTables), func(table string) bool { return slices.Contains(absent, table) })
-	_, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in exclusive mode")
-	return err
-}
+const lockRestoredRights = `lock table browser_sessions, person_signins, launcher_credentials, oauth_device_codes,
+	oauth_actor_bindings, oauth_refresh_tokens, oauth_access_tokens, oauth_narrowed_access_tokens,
+	enrollments, grants, requests, oauth_pod_sessions, oauth_pane_sessions, result_grants in exclusive mode`
 
 // EndRestoredRights ends every right that the database holds, for a database that was restored from a backup: a
-// right that was revoked since the backup is live in it again, and no record says which. It stores each key of
-// revoked that the database does not know as a revoked sign-in, so that its machine cannot sign in with it by
-// itself. It leaves the commit to its caller. tx is read committed and begins with it: it waits for each writer of
-// a right, and then has to see what that writer wrote. The locks stand in an order in which each end of the
-// running broker takes them, so that the two cannot wait for each other. While a broker serves on the database it
-// changes nothing and returns a StillServingError.
+// right that was revoked since the backup is live in it again, and no record says which. It stores what the log
+// alone knows since then: since, the ends of pods and accounts, and each key of revoked that the database does
+// not know, as a revoked sign-in, so that its machine cannot sign in with it by itself. It leaves the commit to
+// its caller. tx is read committed and begins with it: it waits for each writer of a right, and then has to see
+// what that writer wrote. The locks stand in an order in which each end of the running broker takes them, so
+// that the two cannot wait for each other. While a broker serves on the database it changes nothing and returns
+// a StillServingError.
 //
-// No copy may start before it, so no migration has run on the backup: it reads nothing that is younger than
-// migration 0065, but for the tables that AbsentRights looks for.
-func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey) (RestoredRights, error) {
-	if err := refuseBesideServing(ctx, tx); err != nil {
+// An end of since takes no right by itself, since every right of the backup ends beside it.
+func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey, since []serviceends.End) (RestoredRights, error) {
+	if err := RefuseBesideServing(ctx, tx); err != nil {
 		return RestoredRights{}, err
-	}
-	absent, err := oauthstore.AbsentRights(ctx, tx)
-	if err != nil {
-		return RestoredRights{}, err
-	}
-	if err := lockRestoredRights(ctx, tx, absent); err != nil {
-		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
 	}
 	var ended RestoredRights
+	var err error
+	if ended.Ends, err = serviceends.StoreEnds(ctx, tx, since); err != nil {
+		return RestoredRights{}, fmt.Errorf("enroll: store the ends since the backup: %w", err)
+	}
+	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {
+		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
+	}
 	for _, key := range revoked {
 		unknown, err := store.StoreRevokedSignInTx(ctx, tx, key.Person, key.Thumbprint)
 		if err != nil {
@@ -101,7 +95,7 @@ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []Re
 			ended.UnknownKeys++
 		}
 	}
-	if ended.RestoredEnds, err = oauthstore.New(s.Store.Pool).EndRestored(oauthstore.WithTx(ctx, tx), absent); err != nil {
+	if ended.RestoredEnds, err = oauthstore.New(s.Store.Pool).EndRestored(oauthstore.WithTx(ctx, tx)); err != nil {
 		return RestoredRights{}, err
 	}
 	if err := s.endRestoredEnrollments(ctx, tx, &ended); err != nil {
@@ -119,17 +113,23 @@ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []Re
 	return ended, nil
 }
 
-func refuseBesideServing(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select process, not_serving_after - (clock_timestamp() - last_serving_at) from broker_serving
+// RefuseBesideServing returns a StillServingError while a broker counts as serving on the database of db, by its
+// beats there.
+func RefuseBesideServing(ctx context.Context, db interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}) error {
+	rows, err := db.Query(ctx, `select process, not_serving_after - (clock_timestamp() - last_serving_at) from broker_serving
 		where clock_timestamp() - last_serving_at <= not_serving_after order by process`)
-	if err != nil {
-		return fmt.Errorf("enroll: read which brokers serve: %w", err)
+	var copies []ServingCopy
+	if err == nil {
+		copies, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ServingCopy])
 	}
-	copies, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ServingCopy])
-	if err != nil {
+	switch {
+	case store.IsUndefinedTable(err):
+		return fmt.Errorf("enroll: a backup from before migration 0019 is not supported, since it has no record of the brokers that serve on it: %w", err)
+	case err != nil:
 		return fmt.Errorf("enroll: read which brokers serve: %w", err)
-	}
-	if len(copies) != 0 {
+	case len(copies) != 0:
 		return &StillServingError{Copies: copies}
 	}
 	return nil

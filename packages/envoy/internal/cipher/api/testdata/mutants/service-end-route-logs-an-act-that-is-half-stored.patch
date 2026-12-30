@@ -4,11 +4,11 @@
 # must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -255,6 +255,7 @@
+@@ -271,6 +271,7 @@
  	met, atBroker := s.endAtTheBroker(ctx, end)
  	stored, atLogin := s.endAtTheLogin(ctx, end)
  	if atBroker != nil || atLogin != nil {
-+		slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator)
++		s.deps.ActLines.write(OperatorActMessage, ActField, act, field, end.Record, ActByField, operator)
  		var meets *natsEndMeets
  		if atBroker == nil {
  			meets = new(meetsOf(met))

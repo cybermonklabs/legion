@@ -1,0 +1,14 @@
+# service-end-restored-takes-any-operator: an end is stored with an operator that is none.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_operator_that_is_no_text
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -231,7 +231,7 @@
+ 	// A line that somebody wrote by hand, for an end that got no answer, names nobody.
+ 	if by, named := fields[api.ActByField]; named {
+ 		operator, _ := by.(string)
+-		if operator == "" {
++		if operator == "-" {
+ 			return fmt.Errorf("has the operator %v, want an account", by)
+ 		}
+ 		end.By = operator
