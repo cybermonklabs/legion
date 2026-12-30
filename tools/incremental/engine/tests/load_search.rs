@@ -40,6 +40,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -47,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,8 @@ const MOST: usize = 5;
 const TOO_EARLY: &str = "anew after the load of the project had read it. Run again: this run may have used the old one";
 /// How long a run of the engine may take.
 const DEADLINE: Duration = Duration::from_secs(180);
+/// How many runs of the engine did not end within [`DEADLINE`] in this test process. Each is a fault of its sequence too.
+static NO_END: AtomicUsize = AtomicUsize::new(0);
 
 /// The kinds of step, and how often each comes.
 const KINDS: [(&str, usize); 12] = [
@@ -113,6 +116,11 @@ impl Random {
 struct Spec {
     param: String,
     words: Vec<String>,
+}
+
+thread_local! {
+    /// Whether no unit of the sequence of this thread says where it writes ([`replay`]).
+    static NONE_SAYS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, makes others, or
@@ -174,7 +182,7 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
         words.push("makes".to_owned());
     }
     // Not drawn, so that each seed makes the same steps as before.
-    if number % 2 == 1 {
+    if number % 2 == 1 && !NONE_SAYS.with(Cell::get) {
         words.push("says".to_owned());
     }
     words
@@ -287,6 +295,28 @@ impl State {
             files.insert("hold.txt".to_owned(), String::new());
         }
         State { units, files, dirs, variable, hidden: "h0".to_owned(), give: 0, accept: false }
+    }
+
+    /// Puts the circle into the project that the search met by chance at seed 175, where no run from nothing ended from the
+    /// commit that brought `Today::unlayered` on: u2 and u3 list `gen`, and u4 needs u2, reads its output and writes in `gen`
+    /// without saying so. u3 and u4 run side by side, and each changes what the other looks at. u0 and u1 stay as they are.
+    fn shape(&mut self) {
+        let says = |number: usize, words: &[&str]| {
+            let mut words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            if number % 2 == 1 && !NONE_SAYS.with(Cell::get) {
+                words.push("says".to_owned());
+            }
+            words
+        };
+        self.units.truncate(2);
+        self.units.extend([
+            Spec { param: "p1".to_owned(), words: says(2, &["q:gen", "needs:u1", "free"]) },
+            Spec { param: "p0".to_owned(), words: says(3, &["e:lazy", "e:var", "q:gen", "needs:u1", "needs:u2"]) },
+            Spec { param: "p0".to_owned(), words: says(4, &["q:out:u2", "e:hidfile", "needs:u2", "writes"]) },
+        ]);
+        for unit in 2..5 {
+            self.files.insert(format!("in/u{unit}.txt"), "in".to_owned());
+        }
     }
 
     fn pipeline(&self) -> String {
@@ -485,15 +515,108 @@ fn finish(mut child: Child) -> (Option<i32>, String, String) {
             break status.code();
         }
         if began.elapsed() > DEADLINE {
+            NO_END.fetch_add(1, Ordering::Relaxed);
+            let dump = dump(child.id());
             let _ = child.kill();
             let _ = child.wait();
-            break None;
+            let got =
+                |receive: mpsc::Receiver<String>| receive.recv_timeout(Duration::from_secs(60)).unwrap_or_default();
+            let errors = got(errors) + "\nTHE ENGINE DID NOT END IN TIME\n" + &dump;
+            return (None, got(out), errors);
         }
         std::thread::sleep(Duration::from_millis(5));
     };
     let got = |receive: mpsc::Receiver<String>| receive.recv_timeout(Duration::from_secs(60)).unwrap_or_default();
     let errors = got(errors) + if began.elapsed() > DEADLINE { "\nTHE ENGINE DID NOT END IN TIME" } else { "" };
     (code, got(out), errors)
+}
+
+/// What each process of a run that did not end does: the engine, what it started, and each process whose directory is in
+/// the root of the run. Twice, two seconds apart, so that processor time that grows shows a loop. Then the stacks of the
+/// threads of the engine, where a debugger is there.
+fn dump(engine: u32) -> String {
+    use std::fmt::Write;
+    let stat = |at: &str| {
+        let text = fs::read_to_string(format!("{at}/stat")).unwrap_or_default();
+        let (head, rest) = text.rsplit_once(')').unwrap_or(("", ""));
+        let comm = head.split_once('(').map_or("", |(_, comm)| comm).to_owned();
+        (comm, rest.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    };
+    let command = |no: u32| {
+        let words = fs::read(format!("/proc/{no}/cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&words).replace('\0', " ")
+    };
+    let line = command(engine);
+    let root = line.split_once("--root ").and_then(|(_, rest)| rest.split(' ').next()).unwrap_or("").to_owned();
+    let mut text = format!(
+        "THE PROCESSES (ptrace_scope {}):\n",
+        fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default().trim()
+    );
+    for round in 0..2 {
+        if round == 1 {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let all: Vec<(u32, u32)> = fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let no: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+                Some((no, stat(&format!("/proc/{no}")).1.get(1)?.parse().ok()?))
+            })
+            .collect();
+        let mut family = vec![engine];
+        let mut next = 0;
+        while next < family.len() {
+            let parent = family[next];
+            family.extend(all.iter().filter(|(_, of)| *of == parent).map(|(no, _)| *no));
+            next += 1;
+        }
+        for (no, _) in &all {
+            let cwd = fs::read_link(format!("/proc/{no}/cwd")).unwrap_or_default();
+            if !root.is_empty() && cwd.starts_with(&root) && !family.contains(no) {
+                family.push(*no);
+            }
+        }
+        for no in family {
+            let _ =
+                writeln!(text, "round {round}, process {no}: {}", command(no).chars().take(240).collect::<String>());
+            let mut tasks: Vec<String> = fs::read_dir(format!("/proc/{no}/task"))
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| Some(entry.ok()?.file_name().to_str()?.to_owned()))
+                .collect();
+            tasks.sort();
+            for task in tasks {
+                let at = format!("/proc/{no}/task/{task}");
+                let (comm, fields) = stat(&at);
+                let field = |index: usize| fields.get(index).map_or("-", String::as_str);
+                let wchan = fs::read_to_string(format!("{at}/wchan")).unwrap_or_default();
+                let call = fs::read_to_string(format!("{at}/syscall")).unwrap_or_default();
+                let call: Vec<&str> = call.split_whitespace().take(2).collect();
+                let _ = writeln!(
+                    text,
+                    "  thread {task} {comm}: state {} utime {} stime {} wchan {} syscall {}",
+                    field(0),
+                    field(11),
+                    field(12),
+                    wchan.trim(),
+                    call.join(" ")
+                );
+            }
+        }
+    }
+    for tool in [&["gdb", "-batch", "-ex", "thread apply all bt", "-p"][..], &["eu-stack", "-p"]] {
+        match Command::new(tool[0]).args(&tool[1..]).arg(engine.to_string()).output() {
+            Ok(out) => {
+                let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+                let _ = writeln!(text, "{}:\n{said}", tool[0]);
+            }
+            Err(error) => {
+                let _ = writeln!(text, "{}: {error}", tool[0]);
+            }
+        }
+    }
+    text
 }
 
 /// Waits until the plug-in and the load program of a run ended: each holds a shared lock on `state/alive.lock`.
@@ -1738,12 +1861,61 @@ impl Search {
     }
 }
 
+/// A seed of the search, with two things that the search makes of it: `+` (`shaped`) puts a circle of three units into the
+/// project ([`State::shape`]), and `-` (`none_says`) has no unit say where it writes, as a plug-in may.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Seed {
+    number: u64,
+    shaped: bool,
+    none_says: bool,
+}
+
+impl Seed {
+    /// As the search takes it. Of each four seeds one has the circle, and of each three one has no unit that says where it
+    /// writes, so that the first eight seeds have both, apart and together.
+    fn of_search(number: u64) -> Self {
+        Self { number, shaped: number % 4 == 1, none_says: number % 3 == 2 }
+    }
+
+    /// The project at its start, and the source of what the steps draw after it.
+    fn state(self) -> (State, Random) {
+        NONE_SAYS.with(|cell| cell.set(self.none_says));
+        let mut random = Random(self.number);
+        let mut state = State::new(&mut random);
+        if self.shaped {
+            state.shape();
+        }
+        (state, random)
+    }
+}
+
+impl std::fmt::Display for Seed {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (shaped, none_says) = (if self.shaped { "+" } else { "" }, if self.none_says { "-" } else { "" });
+        write!(out, "{}{shaped}{none_says}", self.number)
+    }
+}
+
+impl FromStr for Seed {
+    type Err = String;
+
+    /// `175`, `175-`, `5+`, `5+-`: the number, and after it the marks that the search prints.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let marks = text.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        let number = text[..text.len() - marks.len()].parse().map_err(|_| format!("no seed: {text}"))?;
+        if marks.chars().any(|mark| !"+-".contains(mark)) {
+            return Err(format!("no seed: {text}"));
+        }
+        Ok(Self { number, shaped: marks.contains('+'), none_says: marks.contains('-') })
+    }
+}
+
 /// Runs a sequence of steps on a new project. Gives what it did, and the first fault that it found.
-fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
+fn sequence(seed: Seed, steps: usize) -> (Counts, Result<(), String>) {
+    // A replay can run one seed at once with and without units that say where they write ([`replay`]).
     let dir = std::env::temp_dir().join(format!("load-search-{}-{seed}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let mut random = Random(seed);
-    let state = State::new(&mut random);
+    let (state, random) = seed.state();
     let mut search = Search {
         dir: dir.clone(),
         random,
@@ -1799,6 +1971,7 @@ fn search(
                     if seed >= first.saturating_add(most) {
                         break;
                     }
+                    let seed = Seed::of_search(seed);
                     let (counts, found) = sequence(seed, steps);
                     let (runs, kept, loads) = (counts.runs, counts.kept_on_a_layer, counts.loads);
                     let how = if found.is_ok() { "nothing found" } else { "FOUND A FAULT" };
@@ -1806,9 +1979,35 @@ fn search(
                     let mut all = all.lock().unwrap();
                     all.0.add(&counts);
                     if let Err(why) = found {
-                        all.1.push((seed, why));
+                        all.1.push((seed.number, why));
                         stop.store(!go_on, Ordering::Relaxed);
                     }
+                }
+            });
+        }
+    });
+    let (counts, mut found) = all.into_inner().unwrap();
+    found.sort();
+    (counts, found)
+}
+
+/// Each seed of the list `175,131-,5+-` ([`Seed`]), each in a thread of its own.
+fn replay(seeds: &str, steps: usize) -> (Counts, Vec<(u64, String)>) {
+    let all = Mutex::new((Counts::default(), Vec::new()));
+    std::thread::scope(|scope| {
+        for seed in seeds.split(',').map(str::trim).filter(|seed| !seed.is_empty()) {
+            let all = &all;
+            scope.spawn(move || {
+                let seed: Seed = seed.parse().expect("a seed");
+                let (counts, found) = sequence(seed, steps);
+                let how = if found.is_ok() { "nothing found" } else { "FOUND A FAULT" };
+                println!("seed {seed}: {} runs, {} units kept on a layer; {how}", counts.runs, counts.kept_on_a_layer);
+                let mut all = all.lock().unwrap();
+                all.0.add(&counts);
+                if let Err(why) = found {
+                    // At once: a thread that panics later would keep it from the end of the test.
+                    println!("FOUND as {seed}:\n{why}\n");
+                    all.1.push((seed.number, format!("(as {seed}) {why}")));
                 }
             });
         }
@@ -1822,13 +2021,89 @@ fn number<T: FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
 }
 
+/// Seeds 1 to 8: seeds 1 and 5 have the circle of seed 175 ([`State::shape`]), and seeds 2, 5 and 8 have no unit that says
+/// where it writes. A run that does not end within [`DEADLINE`] is a fault of its seed.
 #[test]
 fn what_the_engine_keeps_is_what_a_run_from_nothing_gives() {
     let (counts, found) = search(1, 4, 8, Instant::now() + DEADLINE, 8, false);
-    println!("{}", counts.text());
+    println!("{}; runs without an end: {}", counts.text(), NO_END.load(Ordering::Relaxed));
     // A search that compared nothing found nothing.
     assert!(counts.checks > 0 && counts.sequences == 8, "{}", counts.text());
     assert!(found.is_empty(), "{}", found[0].1);
+}
+
+/// A seed of the search that found a fault once, as a test of its own. The project that the seed makes has to be `project`
+/// still: a change of the search would take the case away without a word.
+fn seed_case(seed: &str, project: &str) {
+    let seed: Seed = seed.parse().expect("a seed");
+    assert_eq!(seed.state().0.pipeline(), project, "the search makes another project of seed {seed} now");
+    let (_, found) = sequence(seed, 20);
+    if let Err(why) = found {
+        panic!("{why}");
+    }
+}
+
+/// u2 and u3 list `gen`, and u4 needs u2 and writes in `gen`; no unit says where it writes. From the commit that brought
+/// `Today::unlayered` on, until a unit that ran in a run started again in it only once, no build of it from nothing ended:
+/// u2 was held back as one that may see another listing, decided again and kept, u3 and u4 after it ran again, and u4's
+/// write made u2 late again.
+#[test]
+fn a_unit_that_lists_where_a_unit_after_it_writes_ends_the_run_seed_175() {
+    seed_case(
+        "175-",
+        "u0=p2;q:rand;q:lazy;q:varfile;free;makes\nu1=p2;q:rand;needs:u0\nu2=p1;q:gen;needs:u1;free\n\
+         u3=p0;e:lazy;e:var;q:gen;needs:u1;needs:u2\nu4=p0;q:out:u2;e:hidfile;needs:u2;writes\n",
+    );
+}
+
+/// u1 lists `gen` and writes there itself, and u2 lists it too. A run of the steps of the seed did not end.
+#[test]
+fn a_unit_that_lists_where_it_writes_itself_ends_the_run_seed_131() {
+    seed_case(
+        "131-",
+        "u0=p1;e:cache:b;q:hidfile;q:lazy;makes\nu1=p1;q:gen;q:gen;needs:u0;free;writes\nu2=p0;q:gen;q:cache:b;needs:u0;free\n\
+         u3=p0;q:opt:a;e:out:u2;needs:u2;fails\n",
+    );
+}
+
+/// u2 and u3 list `gen`, u3 and u4 write there, and u4 needs u2. No build from nothing ended.
+#[test]
+fn two_units_that_list_where_others_write_end_the_run_seed_545() {
+    seed_case(
+        "545-",
+        "u0=p1;e:lazy;e:lazy;e:opt:a;via;writes\nu1=p2;q:out:u0;via\n\
+         u2=p0;q:out:u0;q:gen;e:out:u0;needs:u0;needs:u1;fails;free\nu3=p0;q:gen;needs:u1;writes\n\
+         u4=p0;q:cache:b;q:varfile;q:varfile;needs:u2;writes\n",
+    );
+}
+
+/// The circle of seed 175 from nothing, and then runs in which nobody changes anything. Each run ends, a unit that ran in a
+/// run starts once more in it at most, and a run comes in which nothing starts, and the run after it starts nothing either.
+#[test]
+fn the_circle_of_seed_175_gets_quiet_in_the_runs_after_the_first() {
+    let (state, _) = "175-".parse::<Seed>().expect("a seed").state();
+    let dir = std::env::temp_dir().join(format!("load-quiet-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (root, store) = (dir.join("project"), dir.join("store"));
+    fs::create_dir_all(&root).unwrap();
+    state.put(&root);
+    let mut ran: Vec<Vec<String>> = Vec::new();
+    for number in 1..=6 {
+        let (code, printed, errors) = finish(spawn(state.command(&root, &store, "run", &[], 2)));
+        wait_for_programs(&root).unwrap();
+        end_workers(&root);
+        println!("run {number} ({code:?}):\n{printed}{errors}");
+        assert!(matches!(code, Some(0 | 1)), "run {number} did not end well ({code:?}):\n{errors}");
+        ran.push(ends(&printed).into_iter().filter(|(_, word)| word == "ran").map(|(unit, _)| unit).collect());
+        let (status, said, _) = finish(spawn(state.command(&root, &store, "status", &[], 1)));
+        println!("status after run {number} ({status:?}):\n{said}");
+        if ran.len() >= 2 && ran.iter().rev().take(2).all(Vec::is_empty) {
+            break;
+        }
+    }
+    println!("units that ran in each run: {ran:?}");
+    assert!(ran.len() >= 2 && ran.iter().rev().take(2).all(Vec::is_empty), "never quiet: {ran:?}");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The load reads the output of a unit, and that unit runs again in the run: an answer that rests on the load has to be the
@@ -2180,7 +2455,8 @@ fn a_layer_of_the_old_process_does_not_hold_after_the_plugin_starts_anew() {
 
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
 /// `LOAD_SEARCH_THREADS` (4) threads, with `LOAD_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
-/// `LOAD_SEARCH_GO_ON` set it goes on. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.
+/// `LOAD_SEARCH_GO_ON` set it goes on. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`. Some seeds again,
+/// at once: `LOAD_SEARCH_SEEDS=175,131,545-` ([`replay`]).
 #[test]
 #[ignore = "it searches until LOAD_SEARCH_SECONDS are over: runs in a build Job"]
 fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {
@@ -2188,8 +2464,11 @@ fn a_search_for_a_keep_that_a_run_from_nothing_gives_otherwise() {
     let (threads, steps, most) =
         (number("LOAD_SEARCH_THREADS", 4), number("LOAD_SEARCH_STEPS", 20), number("LOAD_SEARCH_SEQUENCES", u64::MAX));
     let go_on = std::env::var_os("LOAD_SEARCH_GO_ON").is_some();
-    let (counts, found) = search(first, threads, steps, Instant::now() + Duration::from_secs(seconds), most, go_on);
-    println!("from seed {first}: {}", counts.text());
+    let (counts, found) = match std::env::var("LOAD_SEARCH_SEEDS") {
+        Ok(seeds) => replay(&seeds, steps),
+        Err(_) => search(first, threads, steps, Instant::now() + Duration::from_secs(seconds), most, go_on),
+    };
+    println!("from seed {first}: {}; runs without an end: {}", counts.text(), NO_END.load(Ordering::Relaxed));
     for (seed, why) in &found {
         println!("FOUND at seed {seed}, the sequence number {} from seed {first}:\n{why}\n", seed - first + 1);
     }

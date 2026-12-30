@@ -2438,11 +2438,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The place of the first record that holds, or what is wrong with the newest.
-    fn find_record(
-        &self,
-        candidate: &Candidate,
-        looks: &Map<*const NoteNo, Look>,
-    ) -> std::result::Result<usize, Why> {
+    fn find_record(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> std::result::Result<usize, Why> {
         let Candidate { asker, records, .. } = candidate;
         let changed = |record: &Record| {
             let same = candidate.sees_the_same(record);

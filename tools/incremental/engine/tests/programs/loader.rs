@@ -241,8 +241,7 @@ fn main() {
             if Path::new("apart.txt").exists() {
                 asked = json!([{"file": input}]);
             }
-            let complete =
-                if name.starts_with("loose_") { json!("it left a process running") } else { json!(true) };
+            let complete = if name.starts_with("loose_") { json!("it left a process running") } else { json!(true) };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs, "asked": asked,
                 "complete": complete, "observed_by": "plug-in"});
             if name.starts_with("fails_") {
