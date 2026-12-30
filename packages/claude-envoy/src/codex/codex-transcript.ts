@@ -698,7 +698,7 @@ function contextEvents(
         const origin = "Codex instructions"
         return [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
       }
-      const delivered = deliveries.context(words)
+      const delivered = kind === "unknown" ? undefined : deliveries.context(words)
       if (delivered !== undefined) return hookEvents(delivered, itemId, at)
       const origin = unclassified ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
       return [{ at, content: words, id: itemId, kind: "event", origin }]

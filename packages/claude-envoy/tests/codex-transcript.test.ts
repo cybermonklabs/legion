@@ -709,14 +709,12 @@ function userMessageLine(id: string, words: string, clientId?: string): string {
 describe("the sender of a row this plugin delivered", () => {
   const inboxes = temporaryDirectories("codex-transcript-inbox")
   const at = Date.parse("2026-11-14T00:00:00.000Z")
-  const hookLine = (words: string): string =>
+  const hookLine = (words: string, kind = "hooks.additional_context"): string =>
     JSON.stringify({
       payload: {
         content: [{ text: words, type: "input_text" }],
         id: "hook",
-        internal_chat_message_metadata_passthrough: {
-          content_item_kinds: ["hooks.additional_context"],
-        },
+        internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
         role: "developer",
         type: "message",
       },
@@ -740,6 +738,26 @@ describe("the sender of a row this plugin delivered", () => {
         id: "hook",
         kind: "event",
         origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+      },
+    ])
+  })
+
+  test("a developer item that Codex marks unknown and that repeats a delivered hook's words keeps its own words and takes no Dispatch tag", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ content: "Ship it.", dispatchMessageId: "send-1" }])
+    const read = transcriptReader(inboxDeliveries(inbox))
+
+    expect(read(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+    expect(read(hookLine(context, "unknown"))).toEqual([
+      {
+        at,
+        content: context,
+        id: "hook",
+        kind: "event",
+        origin:
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
       },
     ])
   })
