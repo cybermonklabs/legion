@@ -3538,6 +3538,11 @@ and the command it said the release starts, with each secret the broker can name
 of a stored JSON value, and every credential of a well-known shape; any other secret a session
 typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
 answers this row to the accounts that read the grant log),
+`grant.withdrawn` (a release of a Pod on the legacy owner-label route whose `grant.used` row
+committed only after that route had closed for the Pod, at its cutoff plus seven days, as when the
+database's disk or a synchronous standby held the commit up: it names the grant, its request and
+its enrollment, under `names` the secrets that `grant.used` row names, and under `reason` why the
+release was withdrawn; its actor is `broker:release-recheck`, and the release handed over nothing),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the
@@ -3581,7 +3586,11 @@ A revoke, an end of the session, a lapsed lease, an adoption or the grant's own 
 while the release reads or mints its values releases nothing and writes no `grant.used` row: the
 session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
 given back, as for any release that fails. An end of the session that comes during that last
-check waits for it.
+check waits for it. A release for a Pod on the legacy owner-label route reads that route's end
+again once the transaction has committed, since a commit can wait for the disk or a synchronous
+standby: a release whose commit ends after the route has closed keeps its `grant.used` row, writes
+a `grant.withdrawn` row beside it, gives back a token it minted and hands over nothing, and the
+session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
