@@ -2215,3 +2215,144 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
     await context.close();
   }
 });
+
+const ISSUE_HEADINGS = [
+  "priority",
+  "key",
+  "title",
+  "queue",
+  "status",
+  "epic",
+  "assignee",
+  "author",
+  "labels",
+  "claim",
+  "asks",
+  "created",
+];
+const HEADING_WIDTHS = [1280, 1279, 1024, 768, 767, 700, 390];
+const HEADING_PHONE_WIDTH = 390;
+const SORTED_NAME_LACKS: Readonly<Record<string, number>> = { backlog: 8 };
+const TABLES_WITH_HEADINGS = [
+  {
+    columns: ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"],
+    funnels: ["order", "title", "owner", "newest"],
+    path: "/priorities",
+    phone: { columns: ["order", "title"], funnels: ["title"] },
+    row: "Heading row",
+    sort: "p.sort",
+  },
+  {
+    columns: ISSUE_HEADINGS,
+    funnels: ISSUE_HEADINGS,
+    path: "/projects/CORE/issues",
+    phone: { columns: ["title"], funnels: ["title"] },
+    row: "Heading issue",
+    sort: "sort",
+  },
+];
+
+function headingFaults(
+  page: Page,
+  asked: {
+    readonly columns: readonly string[];
+    readonly funnels: readonly string[];
+    readonly lacks: Readonly<Record<string, number>>;
+    readonly touch: boolean;
+  }
+): Promise<string[]> {
+  return page.evaluate(({ columns, funnels, lacks, touch }) => {
+    const faults: string[] = [];
+    const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
+    const show = (control: Element) => {
+      const heading = control.closest("th");
+      const box = control.closest('[data-testid$="table-scroll"]');
+      if (heading === null || box === null) throw new Error("a heading outside a table's box");
+      const free = { left: box.getBoundingClientRect().left, right: 0 };
+      free.right = free.left + box.clientWidth;
+      for (const other of heading.parentElement?.children ?? []) {
+        const { left, right } = getComputedStyle(other);
+        if (left !== "auto") free.left = Math.max(free.left, other.getBoundingClientRect().right);
+        if (right !== "auto") free.right = Math.min(free.right, other.getBoundingClientRect().left);
+      }
+      if (getComputedStyle(heading).left === "auto")
+        box.scrollLeft += middle(control.getBoundingClientRect()) - middle(free);
+    };
+    for (const column of columns) {
+      const heading = document.querySelector(`th[data-column="${column}"]`);
+      const sort = heading?.querySelector('button[title^="Sort"]');
+      const words = [...(sort?.children ?? [])].find((part) => !/^[▲▼]?$/.test(part.textContent));
+      if (!sort || !words) {
+        faults.push(`${column}: no name to sort by`);
+        continue;
+      }
+      const short = words.scrollWidth - words.clientWidth;
+      if (short > (lacks[column] ?? 0)) faults.push(`${column}: its name lacks ${short} px`);
+      const reach = (control: Element, points: readonly (readonly [number, number])[]) =>
+        points.every(([x, y]) => control.contains(document.elementFromPoint(x, y)));
+      const finger = (control: Element) => {
+        const { height, left, right, top, width } = control.getBoundingClientRect();
+        const [x, y] = [left + width / 2, top + height / 2];
+        return reach(control, [
+          [left + 1, y],
+          [right - 1, y],
+          [x - 21, y],
+          [x + 21, y],
+          [x, y - 21],
+          [x, y + 21],
+        ]);
+      };
+      show(sort);
+      if (touch && !finger(sort)) faults.push(`${column}: a finger misses its sort button`);
+      if (!funnels.includes(column)) continue;
+      const funnel = heading?.querySelector('[aria-label^="Filter "]');
+      const icon = funnel?.querySelector("svg");
+      if (!funnel || !icon) {
+        faults.push(`${column}: no funnel`);
+        continue;
+      }
+      show(funnel);
+      const { bottom, left, right, top } = icon.getBoundingClientRect();
+      const corners = [left + 1, right - 1].flatMap((x) =>
+        [top + 1, bottom - 1].map((y) => [x, y] as const)
+      );
+      if (!reach(funnel, corners)) faults.push(`${column}: its funnel is not whole`);
+      if (touch && !finger(funnel)) faults.push(`${column}: a finger misses its funnel`);
+    }
+    return faults;
+  }, asked);
+}
+
+for (const touch of [true, false]) {
+  // SLOW(>=2s): four page loads, each read in seven widths.
+  test(`${touch ? "by touch" : "with a mouse"}, from 390 to 1280 px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
+    browser,
+  }) => {
+    await createPriority({ owner: "alice", title: "Heading row" });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Heading issue" });
+    const context = await asUser(browser, "alice", { hasTouch: touch });
+    try {
+      const page = await context.newPage();
+      for (const { columns, funnels, path, phone, row, sort } of TABLES_WITH_HEADINGS)
+        for (const by of [[], columns]) {
+          await page.setViewportSize({ height: 844, width: 1280 });
+          await page.goto(`${path}?${sort}=${by.join(",")}`);
+          await expect(page.getByRole("link", { name: row }).first()).toBeVisible();
+          await expect(page.locator("th[aria-sort]")).toHaveCount(by.length);
+          for (const width of HEADING_WIDTHS) {
+            await page.setViewportSize({ height: 844, width });
+            await nextFrames(page);
+            const faults = await headingFaults(page, {
+              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels }),
+              lacks: by.length === 0 ? {} : SORTED_NAME_LACKS,
+              touch,
+            });
+            expect.soft(faults, `${path} at ${width} px, sorted by [${by.join(", ")}]`).toEqual([]);
+          }
+        }
+    } finally {
+      await context.close();
+    }
+  });
+}
