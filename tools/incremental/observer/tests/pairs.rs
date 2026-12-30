@@ -627,6 +627,19 @@ fn a_unit_is_not_kept_where_a_removal_that_had_found_nothing_took_its_file() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A unit read a file and writes to it by its other name. Where it read it, there is another unit's own file by then, which that write
+/// leaves as it is. So the other unit raced with nobody, and it is kept.
+#[test]
+fn a_unit_is_kept_where_another_one_wrote_only_to_the_file_that_was_at_its_place_before() {
+    let mut cases = Cases::new("pairs-was-there");
+    let orders = "a read r/d1/y; b remove r/d1/y; b write r/d1/y 1; a write r/d1/x n";
+    let [reads, makes] = cases.case(&lines(orders), true);
+    assert_eq!(makes.gaps, Vec::<String>::new(), "{}", makes.text());
+    assert!(makes.is_kept(0) && !makes.is_wrong(), "{}", makes.text());
+    // What it read was taken away while it ran.
+    assert!(reads.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", reads.gaps);
+}
+
 /// Its record holds two answers about one right, so it would run again anyway. It says beside whom it ran too, so that it runs
 /// without that one then.
 #[test]
