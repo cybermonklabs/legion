@@ -200,7 +200,7 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 			Title: "a new title", Rank: "A", HandedOver: true, TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 3}}}, 0, intake.DispatchConsumerPosition{Idle: true})
 		return err
 	}
-	question := &record.RootAsk{Issue: queued, Ask: "ask-old", Kind: record.AskQuestion, Open: true, WaitingOn: "human", ByTree: true}
+	question := &record.RootAsk{Issue: queued, Ask: "ask-old", Kind: record.AskQuestion, Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 10, ByTree: true}
 	pending := record.DesignGate{Issue: queued, Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
 		ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}}
 	retitle := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {

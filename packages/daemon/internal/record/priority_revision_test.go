@@ -22,19 +22,25 @@ func TestARowKeepsTheNewestPriorityThatDispatchShowed(t *testing.T) {
 		name      string
 		confirm   bool
 		shown     Issue
+		takes     bool
 		confirmed bool
 		want      Issue
 	}{
-		{name: "the same priority at a newer revision is confirmed", confirm: true, shown: shows(P1, "LEGION-9", 7), confirmed: true, want: shows(P1, "LEGION-9", 7)},
+		{name: "the same priority at a newer revision is confirmed", confirm: true, shown: shows(P1, "LEGION-9", 7), takes: true, confirmed: true, want: shows(P1, "LEGION-9", 7)},
 		{name: "an older revision confirms nothing", confirm: true, shown: shows(P1, "LEGION-9", 6), want: shows(P1, "LEGION-9", 7)},
-		{name: "another priority is not confirmed", confirm: true, shown: shows(P0, "LEGION-9", 9), want: shows(P1, "LEGION-9", 7)},
-		{name: "the same priority from another issue is not confirmed", confirm: true, shown: shows(P1, "LEGION-8", 9), want: shows(P1, "LEGION-9", 7)},
+		{name: "another priority is not confirmed", confirm: true, shown: shows(P0, "LEGION-9", 9), takes: true, want: shows(P1, "LEGION-9", 7)},
+		{name: "the same priority from another issue is not confirmed", confirm: true, shown: shows(P1, "LEGION-8", 9), takes: true, want: shows(P1, "LEGION-9", 7)},
 		{name: "a writer with an older copy keeps the row's priority", shown: shows(P0, "LEGION-9", 6), want: shows(P1, "LEGION-9", 7)},
-		{name: "a writer at the same revision records what an issue above changed", shown: shows(P2, "LEGION-9", 7), want: shows(P2, "LEGION-9", 7)},
-		{name: "a writer at a newer revision records its own", shown: shows(P0, "", 8), want: shows(P0, "", 8)},
+		{name: "a writer at the same revision records what an issue above changed", shown: shows(P2, "LEGION-9", 7), takes: true, want: shows(P2, "LEGION-9", 7)},
+		{name: "a writer at a newer revision records its own", shown: shows(P0, "", 8), takes: true, want: shows(P0, "", 8)},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
 			ctx := context.Background()
+			row, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			if takes := row.ShowPriority(step.shown.Priority, step.shown.Resolved, step.shown.PrioritySeq); takes != step.takes {
+				t.Errorf("%s: the row takes what this revision shows %t, want %t", step.name, takes, step.takes)
+			}
 			if step.confirm {
 				confirmed, err := records.ConfirmPriority(ctx, tx, step.shown)
 				must(t, err)

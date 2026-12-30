@@ -52,9 +52,10 @@ func liveProofRoot() record.Issue {
 // it as an orphan of its lingering tree once newly handed over, its record holding the move at 2 of
 // an earlier todo period, changes the child's tree or generation, so the listing queues it for the
 // retained pass under the exclusive tree barrier and leaves the child as it stood; that pass makes
-// the one transition at 5. A child whose log shows no move past its record, newly handed over in its
-// lingering tree, waits for that pass too: the move at 2 that its record holds makes it an orphan. A
-// title-only listing changes neither and applies on the admission path at once.
+// the one transition at 5. A listing at the revision that the record holds proves no move of its own.
+// Where it shows the child handed over, the move at 2 that the record holds makes the child an orphan,
+// so that listing waits for the same pass. A title-only listing changes neither and applies on the
+// admission path at once.
 func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testing.T) {
 	t.Parallel()
 	parent := writeRoot
@@ -85,9 +86,9 @@ func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testin
 				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 			handed: true, tree: writeChild, log: movedAgain(true), move: 5},
-		{name: "a newly handed child of a lingering tree is re-admitted as an orphan on the move its record holds", root: lingeringProofRoot(),
+		{name: "a child that a listing at the recorded revision shows handed over is re-admitted as an orphan on the move its record holds", root: lingeringProofRoot(),
 			child: record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
-				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
+				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 7,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 			handed: true, tree: writeChild, move: 2,
 			log: []json.RawMessage{listedProofMove(2, listedProofPerson, "todo", false), listedProofMove(7, listedProofPerson, "todo", true, "labels")}},
