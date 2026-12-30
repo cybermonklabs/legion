@@ -1,0 +1,2 @@
+codex-losses|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|9a42dc12ad4aa5164cd1a24765f5e537867ab419
+claude-losses|claude||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|9a42dc12ad4aa5164cd1a24765f5e537867ab419

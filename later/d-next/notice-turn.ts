@@ -7,7 +7,10 @@ import { record, until } from "./host-records-runtime";
 import { BEGAN, damaged, ENDED } from "./host-records-unanswered-records";
 
 const TOLD_WITHIN_MS = 150_000;
-const STAYS_IDLE_MS = 10_000;
+const STAYS_IDLE_MS = 20_000;
+/** From here on the second notice was there in time for the turn of the message that waited. */
+const CLEARLY_EARLIER_MS = 2_000;
+const SETTLES_MS = 5_000;
 
 const times = (text: string, words: string): number => text.split(words).length - 1;
 
@@ -16,6 +19,13 @@ function toolCalls(host: CodexHost): number {
     .rollouts()
     .flatMap(({ rows }) => rows)
     .filter(({ row }) => String(row.payload?.type ?? "").endsWith("_call")).length;
+}
+
+function turnsBegun(host: CodexHost): number {
+  return host
+    .rollouts()
+    .flatMap(({ rows }) => rows)
+    .filter(({ row }) => row.type === "event_msg" && row.payload?.type === "task_started").length;
 }
 
 /**
@@ -43,10 +53,14 @@ export async function noticeWithoutATool(
     const words = session.tag(label);
     const from = asked().length;
     const calls = toolCalls(host);
+    const turns = turnsBegun(host);
     await host.prompt(words);
+    await Bun.sleep(SETTLES_MS);
+    await host.idle();
+    assert.equal(turnsBegun(host), turns + 1, `Another turn began with or after the turn ${label}`);
     const read = asked()
       .slice(from)
-      .filter(({ whole }) => whole.includes(words));
+      .filter(({ latest }) => latest.includes(words));
     assert(read.length > 0, `The model got no request for the turn ${label}`);
     assert.equal(toolCalls(host), calls, `The turn ${label} called a tool, so it proves nothing`);
     const last = read.at(-1)!.whole;
@@ -70,9 +84,10 @@ export async function noticeWithoutATool(
     );
 
   /** A turn that runs, and calls a tool once it is let go. */
-  const heldBeforeATool = async (): Promise<() => Promise<void>> => {
+  const heldBeforeATool = async (): Promise<() => Promise<string>> => {
     const words = session.tag("held-before-a-tool");
     const calls = toolCalls(host);
+    const turns = turnsBegun(host);
     model.hold(words);
     await host.type(`${words} HOST-RECORDS-TOOL:${randomUUID()}:1`);
     await until("the held turn to reach the model", () =>
@@ -84,10 +99,17 @@ export async function noticeWithoutATool(
         toolCalls(host) > calls ? true : undefined
       );
       await host.idle();
+      await Bun.sleep(STAYS_IDLE_MS);
+      await host.idle();
+      assert.equal(turnsBegun(host), turns + 1, "The notice started a turn after the tool call");
+      const last = asked().findLast(({ latest }) => latest.includes(words));
+      assert(last, "The model got no request for the held turn");
+      return last.whole;
     };
   };
 
   const outage = async (label: string) => {
+    assert.equal(times(host.waitingItems(), BEGAN), 0, "An earlier notice still waits");
     const withheld = damaged(session, old);
     const words = session.tag(label);
     await relay.publish(host.id, words);
@@ -108,10 +130,15 @@ export async function noticeWithoutATool(
   ) => {
     assert.equal(await cards(words), 0, "A message showed while the records gave no answer");
     const from = asked().length;
+    const turns = turnsBegun(host);
+    let endedAt: number | undefined;
     withheld.giveBack();
     await until(
       "the message that waited for the records to be settled",
-      () => relay.answered(host.id, words),
+      () => {
+        if (host.waitingItems().includes(ENDED)) endedAt ??= Date.now();
+        return relay.answered(host.id, words);
+      },
       180_000
     );
     await host.idle();
@@ -127,6 +154,20 @@ export async function noticeWithoutATool(
       [],
       "The notice that the records answer again started a turn"
     );
+    assert.equal(turnsBegun(host), turns + 1, "More than the waiting message started a turn");
+    const own = asked()
+      .slice(from)
+      .filter(({ latest }) => latest.includes(words));
+    assert(own.length > 0, "The model got no request for the message that waited");
+    const inItsTurn = times(own.at(-1)!.whole, ENDED);
+    const earlierMs = endedAt === undefined ? undefined : own[0]!.at - endedAt;
+    note("the message that waited", { ended, inItsTurn, earlierMs });
+    if (earlierMs !== undefined && earlierMs > CLEARLY_EARLIER_MS)
+      assert.equal(
+        inItsTurn,
+        ended,
+        "The second notice waited before the message's turn began, and that turn did not show it"
+      );
   };
 
   const old = await session.handle("before");
@@ -163,10 +204,11 @@ export async function noticeWithoutATool(
   const letGo = await heldBeforeATool();
   const second = await outage("waits-for-the-records-again");
   assert.equal(await shows(BEGAN), 1, "The second notice showed before the running turn called a tool");
-  await letGo();
-  const afterTheTool = asked().length;
-  await Bun.sleep(STAYS_IDLE_MS);
-  assert.equal(asked().length, afterTheTool, "The notice started a turn after the tool call");
+  assert.equal(
+    times(await letGo(), BEGAN),
+    2,
+    "The model did not get the notice of the second outage after its tool call"
+  );
   assert.equal(await shows(BEGAN), 2, "A tool call did not show the notice of the second outage once");
   await turnWithoutATool("after-the-tool-call");
   assert.equal(await shows(BEGAN), 2, "A prompt showed again what a tool call had shown");
@@ -178,6 +220,17 @@ export async function noticeWithoutATool(
   );
   assert.equal(await shows(ENDED), 2, "The agent was not told once that the second outage has ended");
   await relay.done(await relay.redeliver(old.delivery));
+  await session.agentReads();
   assert.equal(await cards(old.words), 1, "The handled message showed again");
+  assert.deepEqual(
+    {
+      began: await shows(BEGAN),
+      ended: await shows(ENDED),
+      first: await cards(first.words),
+      second: await cards(second.words),
+    },
+    { began: 2, ended: 2, first: 1, second: 1 },
+    "After one more tool call, a notice or a message does not show exactly once for each outage"
+  );
   await host.capture("told-twice-in-two-outages");
 }
