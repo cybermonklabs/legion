@@ -1306,10 +1306,11 @@ type MarkFound struct {
 	Range Range
 	Quote string
 	Attrs MarkAttrs
+	block int
 	later []markedBlock
 }
 
-type markedBlock struct{ quoted, from, before int }
+type markedBlock struct{ block, quoted, from, before int }
 
 func (f MarkFound) BlocksContaining(quote string) []MarkFound {
 	if len(f.later) == 0 || quote == "" {
@@ -1418,7 +1419,7 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]Mar
 			if search.state == markOutside {
 				search.state = markOpen
 				search.last, search.block = -1, block
-				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
+				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs, block: block}
 				open = append(open, search)
 			}
 			search.add(node.Text, pos, end, block)
@@ -1485,7 +1486,7 @@ func (s *markSearch) add(text string, pos, end, block int) {
 	}
 	if s.block != block {
 		s.block = block
-		s.found.later = append(s.found.later, markedBlock{quoted: s.quote.Len() + 1, from: pos, before: before})
+		s.found.later = append(s.found.later, markedBlock{block: block, quoted: s.quote.Len() + 1, from: pos, before: before})
 	}
 	s.write(nulAsReplacement(text), pos, end)
 }
