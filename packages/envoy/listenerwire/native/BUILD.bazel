@@ -140,6 +140,33 @@ go_tagged_test(
     tag = "natslive",
 )
 
+# A control cannot run a go_tagged_test, so the fan-out vectors' controls run this test. It is
+# manual because native_natslive_test runs the same cases.
+# keep
+go_test(
+    name = "fanout_vectors_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "fanout_vectors_test.go",
+        "subjects_vectors_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/fanout.json",
+        "//packages/contracts:fixtures/envoy-native/fanout-numbers.json",
+        "//packages/contracts:fixtures/envoy-native/subjects.json",
+    ],
+    deadline = 60,
+    embed = [":native"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
 # keep
 _CONTROLS = [(
     "control_" + fault.replace("-", "_"),
@@ -147,7 +174,7 @@ _CONTROLS = [(
     filter,
     message,
 ) for fault, filter, message in [
-    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace: missing field began), want"),
+    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace began: not a JSON object), want"),
     ("reader-refuses-unknown", "TestFanoutFormVectors/a_gap_reason_that_fan-out_does_not_list", "(native: FanoutGap: reason \"future\" is none of"),
 ]]
 
@@ -163,7 +190,7 @@ _CONTROLS = [(
     patch = "faults/" + fault + ".patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":native_natslive_test",
+    test = ":fanout_vectors_control_test",
 ) for name, fault, filter, message in _CONTROLS]
 
 # keep
