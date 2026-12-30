@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A delivery-rank pass reads Dispatch's workflow answers before it judges the line, as the owed
+  pass does. Before this, a rank pass read none, so a started parent whose Dispatch plan is
+  positional lost its wait on its open children on each rank pass and took it back on the next owed
+  pass. Each change asked for the rank again, so admission passed without end and no child took a
+  slot.
+time: 2026-12-30T22:51:05Z
+custom:
+  Issue: INFRA-10405
