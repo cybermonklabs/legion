@@ -70,15 +70,17 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		t.Fatalf("the relaunched process (generation %d) registered on contract %d, want this daemon's %d: its agent command %q loads the older image's pi-legion, which declares %d",
 			relaunched.Generation, relaunched.Contract, api.DaemonAPIVersion(), relaunched.Agent, older)
 	}
-	// The task launch path brings the work back: the launch the retired process took is retired, and a later launch
-	// of the same attempt is bound and runs a turn on the relaunched process.
+	// The task launch path brings the work back: the launch the retired process took is retired, and the daemon binds
+	// a later launch of the same attempt and prompts it. That launch exists only after the retirement, so its prompt
+	// reaches the relaunched process. The role's plan takes no turn (that is how the turns fail), so the test reads
+	// the prompt, not a turn.
 	var launches []dispatch.WorkflowLaunch
 	defer func() {
 		if t.Failed() {
 			t.Logf("the renewed attempt %s of %s holds the launches %+v", renewed, issue.key, launches)
 		}
 	}()
-	idleRigEventually(t, "the renewed attempt "+renewed+" of "+issue.key+" to run a turn on a later launch than the one the retired process took", func() bool {
+	idleRigEventually(t, "the renewed attempt "+renewed+" of "+issue.key+" to prompt a later launch than the one the retired process took", func() bool {
 		launches = rig.tasks.launchesOf(issue.key, renewed)
 		if len(launches) < 2 || !launches[0].Retired {
 			return false
@@ -87,8 +89,8 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		if latest.Retired || latest.Session == "" {
 			return false
 		}
-		return slices.ContainsFunc(rig.agents.role(issue.key, string(issue.role)).Turns, func(turn idleRigMessage) bool {
-			return turn.Delivery == latest.BindingID && turn.Text == "turn_start"
+		return slices.ContainsFunc(rig.agents.role(issue.key, string(issue.role)).Prompts, func(prompt idleRigMessage) bool {
+			return prompt.Delivery == latest.BindingID
 		})
 	})
 	agent := relaunched.Agent

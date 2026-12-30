@@ -291,19 +291,24 @@ func checkerWaitIssue(r *idleWakeRig, key string) idleRigIssue {
 }
 
 // checkerWaitDelegate writes what a tree holds once it hands work to its children, as Dispatch and the daemon wrote
-// it: the tree's plan delegates each child's work by child_issue, which binds the child to that task of its parent,
-// and the tree's design gate is approved at its latest version. Admission gives a child's task work a slot of its own
-// only then (admit.ReadTaskAdmission's boundParent, and record.Waiting's open tree gate).
+// it: the tree's plan delegates each child's work by child_issue, which binds the child to that task of its parent;
+// the tree's design gate is approved at its latest version; and the tree's architect and every worker of the tree,
+// each started after that approval, have been told it (workflow.Engine.putGateTold's BaselineTold and a start's
+// baselineTold). Admission gives a child's task work a slot of its own only then (admit.ReadTaskAdmission's
+// boundParent, and record.Waiting's open tree gate).
 func checkerWaitDelegate(t *testing.T, r *idleWakeRig, parent idleRigIssue) {
 	t.Helper()
+	children := r.childrenOf(r.options.Parents, parent)
+	if len(children) == 0 {
+		t.Fatalf("the tree %s has no children to delegate to", parent.key)
+	}
 	var tasks []any
-	for _, child := range r.childrenOf(r.options.Parents, parent) {
+	members := []string{parent.key}
+	for _, child := range children {
 		tasks = append(tasks, map[string]any{
 			"id": child.key, "role": string(claim.RoleImplementer), "type": "implementation", "child_issue": child.key, "merges": false,
 		})
-	}
-	if len(tasks) == 0 {
-		t.Fatalf("the tree %s has no children to delegate to", parent.key)
+		members = append(members, child.key)
 	}
 	r.board.mu.Lock()
 	setOnce(r.board.plans, parent.key, "checker-wait-plan-"+parent.key, map[string]any{"generation": 1, "source": "owner", "tasks": tasks})
@@ -316,9 +321,21 @@ func checkerWaitDelegate(t *testing.T, r *idleWakeRig, parent idleRigIssue) {
 	}
 	defer st.Close()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent.key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved})
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent.key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := r.records.BaselineTold(ctx, tx, parent.key, parent.key, now); err != nil {
+			return err
+		}
+		for _, key := range members {
+			if err := r.records.BaselineAgentTold(ctx, tx, key, record.ToldAgent{}, parent.key, now); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("record the approved design gate of %s: %v", parent.key, err)
+		t.Fatalf("record the approved design gate of %s and its told workers: %v", parent.key, err)
 	}
 	r.board.approve(artifact, approved, 1)
 }
