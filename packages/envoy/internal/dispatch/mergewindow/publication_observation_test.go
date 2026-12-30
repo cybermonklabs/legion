@@ -125,8 +125,8 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 // The trigger is an observable write counter, not an assertion about a private flag. Its first
 // count proves it sees the same pass invalidation/completion writes that a hot wake would make.
 func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
-	for _, draft := range []bool{false, true} {
-		t.Run(fmt.Sprintf("draft %t", draft), func(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changes requested in the snapshot %t", refused), func(t *testing.T) {
 			x := newPair(t)
 			h := x.h
 			h.Approve(2, x.q)
@@ -140,14 +140,16 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 				begin insert into publication_pass_events values (1); return new; end $$;
 				create trigger count_publication_pass after insert or update on merge_window_passes
 				for each row execute function count_publication_pass()`)
-			isDraft := draft
-			if draft {
+			isRefused := refused
+			if refused {
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 					s, err := load(ctx, repo, now)
 					for i := range s.PullRequests {
-						if s.PullRequests[i].Number == 1 {
-							s.PullRequests[i].Draft = isDraft
+						if p := &s.PullRequests[i]; p.Number == 1 && isRefused && p.GitHubReadiness != nil {
+							o := *p.GitHubReadiness
+							o.Review = "CHANGES_REQUESTED"
+							p.GitHubReadiness = &o
 						}
 					}
 					return s, err
@@ -180,8 +182,8 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha=$1 and unresolved`, x.p).Scan(&retained); err != nil || retained != 1 {
 				t.Fatalf("exact-head uncertainty was discarded instead of deferred: count=%d err=%v", retained, err)
 			}
-			isDraft = false
-			if !draft {
+			isRefused = false
+			if !refused {
 				h.Approve(1, x.p)
 			}
 			h.Settle(2, x.q)
@@ -709,13 +711,15 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
 			x := newPair(t)
 			h, w := x.h, x.w
-			draft := false
+			refused := false
 			load := h.Evaluator.Load
 			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				s, err := load(ctx, repo, now)
 				for i := range s.PullRequests {
-					if s.PullRequests[i].Number == 1 {
-						s.PullRequests[i].Draft = draft
+					if p := &s.PullRequests[i]; p.Number == 1 && refused && p.GitHubReadiness != nil {
+						o := *p.GitHubReadiness
+						o.Review = "CHANGES_REQUESTED"
+						p.GitHubReadiness = &o
 					}
 				}
 				return s, err
@@ -729,9 +733,9 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 			w.require(t, "P's success answered 502, GitHub holding no run of it", patch(x.q))
 			h.Clock.Advance(2 * time.Second)
 			if absent {
-				draft = true
+				refused = true
 				h.Pass()
-				draft = false
+				refused = false
 			} else {
 				h.Settle(2, x.q)
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
@@ -785,13 +789,15 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	x := newPair(t)
 	h, w := x.h, x.w
-	draft := false
+	refused := false
 	load := h.Evaluator.Load
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := load(ctx, repo, now)
 		for i := range s.PullRequests {
-			if s.PullRequests[i].Number == 1 {
-				s.PullRequests[i].Draft = draft
+			if p := &s.PullRequests[i]; p.Number == 1 && refused && p.GitHubReadiness != nil {
+				o := *p.GitHubReadiness
+				o.Review = "CHANGES_REQUESTED"
+				p.GitHubReadiness = &o
 			}
 		}
 		return s, err
@@ -807,10 +813,10 @@ func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	h.Pass()
 	w.require(t, "Q holds P again, P's failure taken and answered 502", create(x.p, "failure", "Held by #2"), patch(x.q))
 	h.Clock.Advance(2 * time.Second)
-	draft = true
+	refused = true
 	h.Pass()
-	draft = false
-	w.require(t, "P a draft")
+	refused = false
+	w.require(t, "P with changes requested")
 	h.Settle(2, x.q, "ci-ok")
 	h.Clock.Advance(3 * time.Second)
 

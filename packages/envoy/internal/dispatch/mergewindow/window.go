@@ -490,7 +490,7 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
 	if w.s.Bot != nil {
-		return !p.Draft
+		return true
 	}
 	if !w.mayLandOnDefault(i) {
 		return false
@@ -498,18 +498,25 @@ func (w *window) subject(i int) bool {
 	if p.Queued {
 		return true
 	}
-	if p.Draft {
-		return false
-	}
 	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
 	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
 		return false
 	}
-	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
+	r := w.readiness[i]
+	if p.Draft {
+		p.Draft = false
+		r = WindowReadiness(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission)
+	}
+	if r.Ready || r.Unread != "" {
 		return true
 	}
 	return o != nil && (o.Review == "APPROVED" ||
 		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
+}
+
+func (w *window) draft(i int) bool {
+	p := w.prs[i]
+	return p.Draft && !p.Queued && !QueuePlaceUnread(p)
 }
 
 func (w *window) mayLandOnDefault(i int) bool {
@@ -564,7 +571,7 @@ func (w *window) botUnread(i int) string {
 }
 
 func (w *window) inFlight(i int) bool {
-	return w.flying[i] && w.mayLandOnDefault(i)
+	return w.flying[i] && w.mayLandOnDefault(i) && !w.draft(i)
 }
 
 func (w *window) sharesHead(i int) bool {
@@ -1227,13 +1234,15 @@ func score(k VerdictKind) int {
 // effective rank: its own, and that of each ready upper layer of its stack that lands it. A
 // head several subjects share is judged once, at the highest effective rank of its ready
 // subjects: every subject at it shows the verdict of its top subjects, those of that rank, and
-// where several share it the head is held only when every top is. A subject keeps its own
-// verdict there, whatever its top subjects', where it is queued or a fact of its own is not read:
-// its rank, its readiness, its stack, an answer to a conflict question of its run, its stack not
-// up to date at the head, or, under strict head checks, its queue place at the head, on which it
-// is then Not judged. With no ready subject at it, each keeps its own verdict, and the head fails
-// when one is Held or Not judged. If a subject is already queued, the shared check stays
-// successful for that stay.
+// where several share it the head is held only when every top is. A subject other than a draft
+// keeps its own verdict there, whatever its top subjects', where it is queued or a fact of its own
+// is not read: its rank, its readiness, its stack, an answer to a conflict question of its run,
+// its stack not up to date at the head, or, under strict head checks, its queue place at the head,
+// on which it is then Not judged. With no ready subject at it, each keeps its own verdict, and the
+// head fails when one is Held or Not judged. If a subject is already queued, the shared check
+// stays successful for that stay. A draft the queue does not hold is judged as any other pull
+// request and holds nobody: no conflict with it holds a pull request, whatever its rank or a merge
+// group in flight, and the queue cap gives it no place.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
 // verdicts, Evaluate answers that order, the admission list.
@@ -1399,12 +1408,13 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		keeps := false
 		for k, i := range members {
 			// A member whose own run holds a fact that was not read keeps its own verdict, and no
-			// list offers it (admit), whatever else of it is unread.
-			if own[k].runUnread && len(members) > 1 {
+			// list offers it (admit), whatever else of it is unread. A draft never lands, so it
+			// shows its top subjects' verdict and fails no check of theirs.
+			if own[k].runUnread && len(members) > 1 && !w.draft(i) {
 				ownRun[k], keeps = true, true
 			}
 			switch {
-			case w.queued(i), own[k].subjectUnread, own[k].unanswered:
+			case w.queued(i), !w.draft(i) && (own[k].subjectUnread || own[k].unanswered):
 				if best == 2 || best == 1 && unread.kinds != unreadConflict {
 					judged[k].conflictReadOnly = false
 				}
