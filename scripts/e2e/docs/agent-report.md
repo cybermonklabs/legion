@@ -1,0 +1,24 @@
+# agent-report.sh
+
+The script shows on staging that a report of a real agent arrives once when Dispatch does not answer the agent.
+It judges what Dispatch, the pod and the agents' own records say, and never what an agent answers in words.
+
+Call it as `scripts/e2e/agent-report.sh --program NAME --case CASE --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+`NAME` is the agent program that the staging daemon runs the implementer with.
+
+- `away`: Dispatch does not answer the pod for `AGENT_REPORT_HOLD` seconds (900 by default).
+  Dispatch must then take the report of the first launch once, and no agent may start again for the same work.
+
+- `refused`: the same, and `FILE` asks for a report whose content Dispatch refuses.
+  The architect and the worker must each hear the refusal once, with the code and the text that Dispatch gave.
+
+- `replaced`: the same, and a planned replacement of the pod is due in that time.
+  The daemon must hold the replacement because of the report, and replace the pod after the report has its answer.
+
+`AGENT_REPORT_FAULT` is an absolute executable of the staging environment.
+It starts and ends the fault, and it reads the reports on the pod's disk and what each agent was told; the head of the script has its calls.
+
+The script exits 0 when the case holds and 1 when it does not.
+It exits 2 when the run did not show the case or an observation is missing, for example because no report was saved during the fault or no replacement was due.
+`scripts/e2e/agent-report.sh --self-test` gives the judge a good run and one run for each fault that it must name.
+Each run of a case starts with the same check.
