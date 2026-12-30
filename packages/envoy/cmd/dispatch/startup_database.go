@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -222,12 +223,8 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
-		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			pause.Stop()
+		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
-		case <-pause.C:
 		}
 	}
 }

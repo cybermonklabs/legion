@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // The protocols a Request names.
@@ -172,12 +174,8 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 		Model: wire.Model, Text: strings.Join(texts, "\n"), Stream: wire.Stream, Body: body,
 	}
 	reply, scripted := m.answer(request)
-	if reply.Delay > 0 {
-		select {
-		case <-time.After(reply.Delay):
-		case <-r.Context().Done():
-			return
-		}
+	if reply.Delay > 0 && clock.Real().Sleep(r.Context(), reply.Delay) != nil {
+		return
 	}
 	if reply.Hold != nil {
 		select {
@@ -356,12 +354,7 @@ func (e events) send(name string, v any) {
 // stream goes on.
 func (e events) pause(ctx context.Context, every time.Duration) bool {
 	_ = http.NewResponseController(e.w).Flush()
-	select {
-	case <-time.After(every):
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return clock.Real().Sleep(ctx, every) == nil
 }
 
 // done ends a Chat Completions stream.

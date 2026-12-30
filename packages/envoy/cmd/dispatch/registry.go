@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -64,10 +65,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		default:
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(readinessPollPeriod):
+		if err := clock.Real().Sleep(ctx, readinessPollPeriod); err != nil {
+			return nil, err
 		}
 	}
 }
