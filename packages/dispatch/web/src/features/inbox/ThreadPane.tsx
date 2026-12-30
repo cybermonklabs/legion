@@ -14,6 +14,7 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
   FramedThread,
+  HeadedThread,
   ThreadBody,
   ThreadFrameHead,
   type TurnActions,
@@ -51,15 +52,17 @@ function ThreadBodyContent({
       data-inbox-pane-body={body}
       data-inbox-pane-fallback={fallback ? "" : undefined}
     >
-      <ThreadBody
-        approvalLines={body !== "ask"}
-        askHead={askHead}
-        openAtFirstUnread
-        quote={quote}
-        textChanged={textChanged}
-        thread={thread}
-        turnActions={turnActions}
-      />
+      <HeadedThread value={thread}>
+        <ThreadBody
+          approvalLines={body !== "ask"}
+          askHead={askHead}
+          openAtFirstUnread
+          quote={quote}
+          textChanged={textChanged}
+          thread={thread}
+          turnActions={turnActions}
+        />
+      </HeadedThread>
     </div>
   );
 }

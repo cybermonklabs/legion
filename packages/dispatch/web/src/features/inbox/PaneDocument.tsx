@@ -1,5 +1,5 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
   type ReactNode,
@@ -27,6 +27,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -178,10 +179,6 @@ export interface DocumentAtBlock {
   readonly retrying: boolean;
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
-}
-
-function failedUnread(read: Pick<UseQueryResult, "data" | "isFetched">): boolean {
-  return read.isFetched && read.data === undefined;
 }
 
 function useDocumentAtBlock({
