@@ -53,8 +53,8 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 	stored := func(t *testing.T, login, words, ref string) string {
 		t.Helper()
 		run := uuid.NewString()
-		caller := core.GoingBarCaller(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true}, true, run)
-		viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), core.GoingVisibilityActorForTest(caller.Actor))
+		caller := core.GoingBarCallerForTest(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true}, true, run)
+		viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), core.GoingVisibilityActorForTest((*core.ResolvedCallerActorForTest(&caller))))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 			t.Fatal(err)
 		}
 		frames := []goingrun.Frame{{Name: core.GoingReplyFrameForTest, Data: data}}
-		if err := core.GoingKeepLinkWordsForTest(t.Context(), rig.Database.Pool, run, caller.Actor, viewer, frames); err != nil {
+		if err := core.GoingKeepLinkWordsForTest(t.Context(), rig.Database.Pool, run, (*core.ResolvedCallerActorForTest(&caller)), viewer, frames); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct{ Text string }
