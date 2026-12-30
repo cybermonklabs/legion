@@ -991,6 +991,11 @@ impl Spans {
         units(who) == asking
     }
 
+    /// Whether this is a unit, or a family of processes that counts for one.
+    pub fn is_of_a_unit(&self, target: usize) -> bool {
+        self.targets[target].is_unit || !self.targets[target].units.is_empty()
+    }
+
     /// Every process of the work that was ever seen.
     pub fn known(&self) -> Vec<i32> {
         self.known.iter().copied().collect()
