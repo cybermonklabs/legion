@@ -472,7 +472,15 @@ type windowSeries struct {
 	Outside    map[string]float64
 	Edges      []windowEdge
 	ScrapeEnds []scrapeEnd
-	Served     *servedSeries `json:",omitempty"`
+	ByScrape   []processByScrape `json:",omitempty"`
+	Served     *servedSeries     `json:",omitempty"`
+}
+
+type processByScrape struct {
+	Address string    `json:"address"`
+	Pod     string    `json:"pod,omitempty"`
+	Last    time.Time `json:"last_scrape"`
+	AfterS  float64   `json:"after_window_s"`
 }
 
 type servedSeries struct {
@@ -561,6 +569,8 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 	return out
 }
 
+const finalScrapeDrain = time.Minute
+
 func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
 	out := windowSeries{Delta: map[string]float64{}, Outside: map[string]float64{}, Served: servedSeriesOf(procs)}
 	if !windowStart.Before(windowEnd) {
@@ -620,6 +630,12 @@ func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, int
 		var last map[string]float64
 		if len(good) > 0 {
 			last = good[len(good)-1].Series
+		}
+		complete := p.Final != nil && p.Final.Complete
+		if (p.Ended || p.Final != nil) && !complete && len(good) > 0 && !good[len(good)-1].At.Before(windowEnd.Add(finalScrapeDrain)) {
+			at := good[len(good)-1].At
+			out.ByScrape = append(out.ByScrape, processByScrape{Address: p.Address, Pod: p.Pod, Last: at, AfterS: at.Sub(windowEnd).Seconds()})
+			p.Ended, p.Final = false, nil
 		}
 		switch {
 		case p.NoFinalSetting:
