@@ -14,6 +14,7 @@ go_test(
         "embedding_project_key_test.go",
         "embeddings_write_counts_sweep_test.go",
         "embeddings_write_counts_triggers_test.go",
+        "evict_relations_test.go",
         "excerpt_answers_test.go",
         "expert_press_answer_bytes_test.go",
         "expert_press_trace_test.go",
