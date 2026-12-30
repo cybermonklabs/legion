@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/projects", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Create a project, a bearer naming its session in "+
 			"actor. Every project names a default assignee, %s. default_assignee is the email of a person who has "+
 			"signed in, and a call that names none takes the person creating the project, else the person its "+
@@ -26,12 +27,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
-		Handler:  s.createProjectV2,
-		Resource: "projects", Kind: kindCollection, Key: "{key}",
-		Body:  requestBody{Kind: bodyJSON, Type: createProjectInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: projectV2{}},
-		Scope: scopeDeployment,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectInputRefusal, defaultAssigneeRefusal,
-			valuePastBoundRefusal, projectKeyHeldRefusal},
+		Handler:  (&server{Server: s}).createProjectV2,
+		Resource: "projects", Kind: core.KindCollectionForAPI, Key: "{key}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createProjectInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: projectV2{}},
+		Scope: core.ScopeDeploymentForAPI,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectInputRefusal, defaultAssigneeRefusal,
+			core.ValuePastBoundRefusal, projectKeyHeldRefusal},
 	}
 })
