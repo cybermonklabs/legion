@@ -1,0 +1,15 @@
+# nats-relay-from-global-both-ways: a delivery to a session also crosses back from the sessions' account into $G, so $G's own delivery comes back to it.
+# package: ./natslayout/
+# must fail: TestTheCrossingsBetweenGlobalClientsAndSessionAreTheTables
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -388,6 +388,7 @@
+ 			crossing{services, SessionAccount, contracts.AgentStreamControlSubject("*")},
+ 		)
+ 	}
++	crossings = append(crossings, crossing{SessionAccount, GlobalAccount, bus.DeliverSubject("*")})
+ 	for _, call := range SessionCallSubjects() {
+ 		crossings = append(crossings, crossing{SessionAccount, ClientsAccount, call})
+ 	}

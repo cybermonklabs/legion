@@ -267,7 +267,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 		"an account that is a prefixed nkey seed":      "acct_" + seed,
 		"an account that is an nkey seed split by '-'": seed[:29] + "-" + seed[29:],
 		"an account that is a URL":                     (&url.URL{Scheme: "nats", User: url.UserPassword("svc", password), Host: "hub-b:4222"}).String(),
-		"the account JetStream sits in":                natslayout.JetStreamAccount,
 	}
 	for name, raw := range accountRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -277,8 +276,55 @@ func TestNATSCalloutSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), NATSAccountVariable) {
 				t.Fatalf("want a refusal naming %s, got %v", NATSAccountVariable, err)
 			}
-			if raw != natslayout.JetStreamAccount && strings.Contains(err.Error(), raw) {
+			if strings.Contains(err.Error(), raw) {
 				t.Fatalf("the refusal prints the value it refused: %v", err)
+			}
+		})
+	}
+	t.Run("the kinds that have changed over", func(t *testing.T) {
+		e := full()
+		cfg, err := Load(env(e))
+		if err != nil || cfg.NATS.OwnAccountKinds.String() != "" {
+			t.Fatalf("a setting that is not set reads as %q, %v", cfg.NATS.OwnAccountKinds, err)
+		}
+		for value, want := range map[string]string{"": "", "  ": "", "session daemon": "session daemon", "  session   daemon ": "session daemon"} {
+			e["BROKER_NATS_OWN_ACCOUNT_KINDS"] = value
+			if cfg, err = Load(env(e)); err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.NATS.OwnAccountKinds
+			if got.String() != want || got.Has("session") != (want != "") || got.Has("daemon") != (want != "") || got.Has("listener") {
+				t.Fatalf("%q reads as %q", value, got)
+			}
+		}
+	})
+	senders := []string{"listener", "webhook-listener", "edge-listener", "dispatch"}
+	starts := []string{"daemon", "session daemon", "session " + strings.Join(senders, " "), "session daemon " + strings.Join(senders, " ")}
+	refused := map[string]struct{ value, names string }{
+		"a word that is no kind":    {"session sessions", `"sessions"`},
+		"a comma between two words": {"session,daemon", `"session,daemon"`},
+	}
+	for _, sender := range senders {
+		starts = append(starts, "session "+sender, sender+" daemon session")
+		refused[sender+" alone"] = struct{ value, names string }{sender, sender + " without session"}
+		refused[sender+" and the daemons"] = struct{ value, names string }{"daemon " + sender, sender + " without session"}
+	}
+	for _, value := range starts {
+		t.Run("changed kinds "+value, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_OWN_ACCOUNT_KINDS"] = value
+			cfg, err := Load(env(e))
+			if err != nil || cfg.NATS.OwnAccountKinds.String() != value {
+				t.Fatalf("%s reads as %q, %v", value, cfg.NATS.OwnAccountKinds, err)
+			}
+		})
+	}
+	for name, row := range refused {
+		t.Run("changed kinds with "+name, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_OWN_ACCOUNT_KINDS"] = row.value
+			if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_OWN_ACCOUNT_KINDS") || !strings.Contains(err.Error(), row.names) {
+				t.Fatalf("want a refusal of BROKER_NATS_OWN_ACCOUNT_KINDS that names %s, got %v", row.names, err)
 			}
 		})
 	}
@@ -657,12 +703,15 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, setting := range []string{"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", NATSAccountVariable, NATSClickHouseIssuerVariable} {
+	for _, setting := range []string{"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", NATSAccountVariable, NATSClickHouseIssuerVariable, natslayout.KindsVariable} {
 		t.Run("partial auth configuration "+setting, func(t *testing.T) {
 			e := validEnv()
 			e[setting] = full()[setting]
-			if setting == NATSAccountVariable {
+			switch setting {
+			case NATSAccountVariable:
 				e[setting] = "CLIENTS"
+			case natslayout.KindsVariable:
+				e[setting] = natslayout.KindSession
 			}
 			if setting == NATSClickHouseIssuerVariable {
 				pair, err := nkeys.CreateAccount()

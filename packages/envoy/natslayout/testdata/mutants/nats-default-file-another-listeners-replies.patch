@@ -1,0 +1,14 @@
+# nats-default-file-another-listeners-replies: a static listener's rights name the reply words of another listener.
+# package: ./infra/core/
+# must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1001,7 +1001,7 @@
+ func accountReplies(machineID string, storeWords []string) []string {
+ 	replies := make([]string, len(storeWords))
+ 	for i, word := range storeWords {
+-		replies[i] = ListenerAccountReplyPrefix(machineID, word) + ".>"
++		replies[i] = ListenerAccountReplyPrefix("other-"+machineID, word) + ".>"
+ 	}
+ 	return replies
+ }

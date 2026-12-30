@@ -1,14 +1,13 @@
-# nats-refusals-left-out: the store table leaves KV_envoy_refusals out of every step.
+# nats-refusals-left-out: the store table leaves KV_envoy_refusals out of the step.
 # package: ./natslayout/
-# must fail: TestEachStepDeclaresItsMoves
-# must fail: TestGlobalSourceStoresAreTheMovesOutOfG
+# must fail: TestOnlyStoreAccountsHoldJetStream
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -73,7 +73,6 @@
- 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
- 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
- 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
--	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
- 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
- 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
- 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+@@ -101,7 +101,6 @@
+ 		{native.PresenceBucket, GlobalAccount, flowReplies},
+ 		{bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies},
+ 		{bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies},
+-		{bus.RefusalsBucket, StoreAccount, readCalls},
+ 		{consumernames.SessionBucket, StoreAccount, readCalls},
+ 		{bus.ConsumerRepairsBucket, StoreAccount, readCalls},
+ 		{native.MarksBucket, StoreAccount, noCalls},

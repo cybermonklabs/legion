@@ -124,8 +124,9 @@ func TestHoldPhase(t *testing.T) {
 
 // calloutd reads each request's layout step from the server tags nats-server copies into it, as
 // Cipher does, and keeps -account for the account a request with no step tag is placed in: a
-// listed measure service is placed in CLIENTS by a server whose render names the containment cut,
-// in the configured account by an untagged one, and refused by a server whose tag names no step.
+// listed measure service is placed in CLIENTS by a server whose render names the step session once
+// -own-account-kinds names its kind and in the global account before that, in the configured account by
+// an untagged one, and refused by a server whose tag names no step.
 func TestStepFromServerTags(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "calloutd")
@@ -135,24 +136,26 @@ func TestStepFromServerTags(t *testing.T) {
 	tokens := writeTokens(t, map[string]string{measureAccount: measureToken})
 	for _, row := range []struct {
 		name, tag string
+		kinds     string
 		want      string
 	}{
-		{"containment", natslayout.StepTag(natslayout.StepContainment), natslayout.ClientsAccount},
-		{"no-tag", "", "$G"},
-		{"unknown-step", natslayout.StepTagPrefix + "serving", ""},
+		{"session", natslayout.StepTag(natslayout.StepSession), natsgrant.KindMeasure, natslayout.ClientsAccount},
+		{"session-with-no-kind-changed", natslayout.StepTag(natslayout.StepSession), "", "$G"},
+		{"no-tag", "", natsgrant.KindMeasure, "$G"},
+		{"unknown-step", natslayout.StepTagPrefix + "serving", natsgrant.KindMeasure, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
 			dir := t.TempDir()
 			require.NoError(t, keys.WriteSeeds(dir))
-			text := testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: natslayout.JetStreamAccount, Clients: natslayout.ClientsAccount})
+			text := testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: natslayout.StoreAccount, Clients: natslayout.ClientsAccount})
 			if row.tag != "" {
 				text += "server_tags: [\"" + row.tag + "\"]\n"
 			}
 			_, url := testnats.StartConfig(t, text, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
 			h := hub{url: url, keys: dir}
-			calloutd := h.startCalloutd(t, binary, "-services", services, "-service-tokens", tokens, "-account", "$G")
+			calloutd := h.startCalloutd(t, binary, "-services", services, "-service-tokens", tokens, "-account", "$G", "-own-account-kinds", row.kinds)
 			conn, err := connectService(h.url, listed[0], measureToken, natsgrant.MeasureInbox)
 			if row.want == "" {
 				if err == nil {
