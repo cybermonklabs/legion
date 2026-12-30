@@ -1,0 +1,14 @@
+# nats-session-path-login-working-connection-taken-for-silent: a migration that works for longer than 20 seconds loses its connection as a silent one, at each start again.
+# package: ./internal/cipher/store/
+# must fail: TestAMigrationThatWorksForLongKeepsItsConnection
+--- a/packages/envoy/internal/cipher/store/silence.go
++++ b/packages/envoy/internal/cipher/store/silence.go
+@@ -85,7 +85,7 @@
+ 		if err == nil {
+ 			err = apart.QueryRow(asking, `select case
+ 				when a.pid is null then true
+-				when a.state like 'idle%' and a.state_change < clock_timestamp() - $2::interval then pg_terminate_backend(a.pid)
++				when a.state_change < clock_timestamp() - $2::interval then pg_terminate_backend(a.pid)
+ 				else false end
+ 			from (select $1::int pid) b left join pg_stat_activity a using (pid)`, int32(backend), silenceLimit).Scan(&over)
+ 		}
