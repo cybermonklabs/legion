@@ -156,7 +156,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 	}
 	compared := func(of explaintest.Statement) (lists int) {
 		t.Helper()
-		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, of, searchMeaningScan, "analyze", "search at the cut", 1)) {
+		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, of, searchMeaningScan, "analyze")) {
 			if node.Relation == "embeddings" && node.Loops > 0 {
 				lists++
 			}
