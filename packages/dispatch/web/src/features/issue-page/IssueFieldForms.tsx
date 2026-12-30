@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { heldField } from "../../components/held-press";
+import { closedField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
@@ -158,13 +158,12 @@ function RouteForm({
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       <PageField
-        {...heldField(isClosed)}
+        {...closedField(isClosed)}
         describedBy="issue-route-help"
         label={PROPERTY_LABELS.route}
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
-        tabIndex={isClosed ? -1 : undefined}
         value={drafts.route}
       />
       <FormActions
@@ -213,13 +212,12 @@ function ParentForm({
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       <PageField
-        {...heldField(isClosed)}
+        {...closedField(isClosed)}
         describedBy="issue-parent-help"
         label={PROPERTY_LABELS.parent}
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
-        tabIndex={isClosed ? -1 : undefined}
         value={drafts.parent}
       />
       <FormActions

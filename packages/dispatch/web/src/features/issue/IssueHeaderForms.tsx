@@ -2,7 +2,7 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { heldField } from "../../components/held-press";
+import { closedField } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -103,7 +103,7 @@ export function IssueRouteForm({
       <div className={FIELD_WIDTH}>
         <Field describedBy={`${routeHintId} issue-route-help`} label="Message route" labelHidden>
           <Input
-            {...heldField(isClosed)}
+            {...closedField(isClosed)}
             onChange={(event) => drafts.writeRoute(event.target.value)}
             onKeyDown={(event) => {
               if (inputMethodKey(event)) return;
@@ -111,7 +111,6 @@ export function IssueRouteForm({
             }}
             placeholder="role:legion-controller-core"
             ref={input}
-            tabIndex={isClosed ? -1 : undefined}
             value={drafts.route}
           />
         </Field>
@@ -155,7 +154,7 @@ export function IssueParentForm({
       <div className={FIELD_WIDTH}>
         <Field describedBy="issue-parent-help" label="Parent" labelHidden>
           <Input
-            {...heldField(isClosed)}
+            {...closedField(isClosed)}
             onChange={(event) => drafts.writeParent(event.target.value)}
             onKeyDown={(event) => {
               if (inputMethodKey(event)) return;
@@ -163,7 +162,6 @@ export function IssueParentForm({
             }}
             placeholder={`${project}-12`}
             ref={input}
-            tabIndex={isClosed ? -1 : undefined}
             value={drafts.parent}
           />
         </Field>
