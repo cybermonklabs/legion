@@ -119,7 +119,7 @@ func TestABootRequeuesAnAlreadyRecordedFailedChildArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const root, child = "LEGION-1", "LEGION-2"
-	rootIssue := record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets",
+	rootIssue := record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Phase: phase.Admitted, Status: "in_progress", Generation: 1, Rank: "U"}
 	childIssue := rootIssue
 	childIssue.Key, childIssue.Parent, childIssue.Rank = child, new(root), "V"

@@ -114,7 +114,7 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			ctx := t.Context()
 			issue := func(key string, parent *string) record.Issue {
 				return record.Issue{Key: key, Tree: root, Parent: parent, Phase: phase.Admitted,
-					Generation: 1, Status: "in_progress", Project: "LEGION", Repo: "acme/widgets", Rank: "V"}
+					Generation: 1, Status: "in_progress", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "V"}
 			}
 			rig := newTodoMoveRig(t, issue(root, nil), issue(parent, new(root)), issue(otherParent, new(root)), issue(child, new(parent)))
 			architectClaimOn(t, rig.sup, root, supervise.StateReady, "ses_grandparent")

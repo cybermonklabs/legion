@@ -592,7 +592,7 @@ func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
-				Repo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
 			child := root
 			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
 			rig := newTodoMoveRig(t, root, child).onTheStore()
