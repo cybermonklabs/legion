@@ -46,7 +46,7 @@ type SequenceResult struct {
 
 // ErrNewerStreamLacksSequence is wrapped by the error of an unresolved SequenceResult whose final observation the
 // stream's leader answered at an epoch newer than the binding's, with complete, consistent state that places the target
-// below the stream's first sequence, among its listed deletions or above its last sequence.
+// below the stream's first sequence, among its listed deletions or above its last sequence, and does not report it lost.
 var ErrNewerStreamLacksSequence = errors.New("the stream's leader holds it at a newer epoch without the sequence")
 
 // ReadSequencePresence collects exact reads from stream before one final absence observation; no observation is reusable by another invocation.
@@ -202,6 +202,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		Created time.Time `json:"created"`
 		Config  *struct {
 			Name     string            `json:"name"`
+			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State *struct {
@@ -224,7 +225,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != stream {
 		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
 	}
-	if err := answeredByLeader(response.Cluster); err != nil {
+	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err
 	}
 	if binding.StreamID != "" {

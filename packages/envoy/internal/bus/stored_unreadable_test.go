@@ -612,23 +612,25 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
-			const leading = `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
+			const leading = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 			for _, authority := range []struct {
 				name     string
 				cluster  string
+				copies   int
 				replaced map[string]any
 				leader   bool
 			}{
 				{name: "missing cluster", cluster: `null`},
 				{name: "missing leader", cluster: `{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`},
 				{name: "preferred nonleader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
+				{name: "member with no Raft node", cluster: `{"name":"cluster","leader":"n1"}`, copies: 3},
 				{name: "malformed authority", cluster: `{"leader":17}`},
-				{name: "cluster leader", cluster: leading, leader: true},
-				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, leader: true},
-				{name: "another stream's leader", cluster: leading, replaced: map[string]any{"config": map[string]any{"name": "KV_envoy_sessions"}}},
-				{name: "a leader naming no stream", cluster: leading, replaced: map[string]any{"config": nil}},
-				{name: "a leader's answer of another API", cluster: leading, replaced: map[string]any{"type": "io.nats.jetstream.api.v1.consumer_info_response"}},
-				{name: "a leader's untyped answer", cluster: leading, replaced: map[string]any{"type": nil}},
+				{name: "cluster leader", cluster: leading, copies: 3, leader: true},
+				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, copies: 1, leader: true},
+				{name: "another stream's leader", cluster: leading, copies: 3, replaced: map[string]any{"config": map[string]any{"name": "KV_envoy_sessions"}}},
+				{name: "a leader naming no stream", cluster: leading, copies: 3, replaced: map[string]any{"config": nil}},
+				{name: "a leader's answer of another API", cluster: leading, copies: 3, replaced: map[string]any{"type": "io.nats.jetstream.api.v1.consumer_info_response"}},
+				{name: "a leader's untyped answer", cluster: leading, copies: 3, replaced: map[string]any{"type": nil}},
 			} {
 				for _, ending := range []struct {
 					name   string
@@ -641,7 +643,7 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						}
 						fields := map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
-							"config":  map[string]any{"name": bus.Stream},
+							"config":  map[string]any{"name": bus.Stream, "num_replicas": authority.copies},
 							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),

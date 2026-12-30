@@ -153,6 +153,8 @@ func TestExactSequenceAbsenceRequiresCompleteFinalMetadata(t *testing.T) {
 					t.Errorf("ci=%t final proof: %+v; want %v", ci, results, want)
 				} else if lacks := errors.Is(results[0].Err, bus.ErrNewerStreamLacksSequence); lacks != (ci && row.NewerStreamLacks) {
 					t.Errorf("ci=%t final proof answered %v, which proves a newer stream lacks the target=%t, want %t", ci, results[0].Err, lacks, ci && row.NewerStreamLacks)
+				} else if row.Cause != nil && !errors.Is(results[0].Err, row.Cause) {
+					t.Errorf("ci=%t final proof answered %v, want it to carry %v", ci, results[0].Err, row.Cause)
 				}
 			}
 			wantDetails := 2

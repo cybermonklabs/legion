@@ -241,7 +241,8 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, S
 type leaderStreamInfo struct {
 	Type   string `json:"type"`
 	Config *struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Replicas int    `json:"num_replicas"`
 	} `json:"config"`
 	Total *int `json:"total"`
 	State struct {
@@ -290,7 +291,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
 	}
-	if err := answeredByLeader(info.Cluster); err != nil {
+	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	return info, nil

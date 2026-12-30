@@ -92,12 +92,12 @@ func TestAnotherEpochProvesASequenceGoneOnlyWhereTheNewerStreamCannotHoldIt(t *t
 				t.Fatalf("UNKNOWN: sequence %d read as %+v after %d detailed snapshots; the row needs a not-found exact GET and one final proof",
 					row.target, result, detailed)
 			}
-			settled := result.Presence == bus.SequenceAbsent || errors.Is(result.Err, bus.ErrNewerStreamLacksSequence)
+			lacks := errors.Is(result.Err, bus.ErrNewerStreamLacksSequence)
 			switch {
-			case row.settles && !settled:
-				t.Errorf("sequence %d read as %+v, which keeps the reference for a retry; want the proof that the newer stream cannot hold it",
+			case row.settles && (result.Presence != bus.SequenceUnknown || !lacks):
+				t.Errorf("sequence %d read as %+v; want it unresolved with bus.ErrNewerStreamLacksSequence, the proof that the newer stream cannot hold it, and not absent, which Dispatch's interior recovery would take as a deletion",
 					row.target, result)
-			case !row.settles && (settled || result.Presence != bus.SequenceUnknown || result.Err == nil):
+			case !row.settles && (lacks || result.Presence != bus.SequenceUnknown || result.Err == nil):
 				t.Errorf("sequence %d read as %+v, which the session relay acknowledges as ci_copy_absent; want it unresolved without bus.ErrNewerStreamLacksSequence, since this answer cannot prove the copy gone",
 					row.target, result)
 			}
