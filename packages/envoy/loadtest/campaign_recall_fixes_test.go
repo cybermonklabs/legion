@@ -205,12 +205,12 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 		}
 		return dry, filepath.Join(dry.state, campaignDryRunCheckFile)
 	}
-	for _, outcome := range []string{"recall-input-fault", "recall-setup-stop"} {
+	for _, outcome := range []string{"recall-input-fault", "recall-setup-stop", "recall-graphs-stop"} {
 		dry, path := dryRun(outcome)
 		proof, proofErr := readRecallOnlyProof(path)
 		if proofErr != nil || !maps.Equal(proof.Version, v.Files) || !slices.Contains(proof.Inputs, "CB_RECALL_WINDOW_ROWS") ||
 			(outcome == "recall-input-fault" && (proof.Failure == "" || !strings.Contains(proof.InputFault, "CB_RECALL_DOCUMENT_CAP"))) ||
-			(outcome == "recall-setup-stop" && proof.SetupStop == "") {
+			(outcome == "recall-setup-stop" && proof.SetupStop == "") || (outcome == "recall-graphs-stop" && proof.SetupStop != "graphs") {
 			t.Fatalf("the recall-only producer for %s wrote %+v (%v), want the fix's proof with its refused input or setup stop; it printed:\n%s", outcome, proof, proofErr, &dry.out)
 		}
 		err := tc.run("-state", tc.state, "-resume", "-recall-version-dry-run", path)
@@ -222,6 +222,9 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 		}
 		if posted := cmp.Or(proof.SetupStop, proof.InputFault); !strings.Contains(tc.out.String(), posted) {
 			t.Errorf("the produced proof %+v did not post %q; it printed:\n%s", proof, posted, &tc.out)
+		}
+		if strings.Contains(tc.out.String(), "pass indexes") {
+			t.Errorf("the produced proof %+v sent its reader to a head with the pass indexes, whatever was not ready; it printed:\n%s", proof, &tc.out)
 		}
 	}
 	_, proof := dryRun("pass")
