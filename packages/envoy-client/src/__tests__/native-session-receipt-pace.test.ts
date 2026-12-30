@@ -32,12 +32,12 @@ const finish = (rig: Rig, ...numbers: readonly number[]): Rig => {
 const sent = (rig: Rig) => rig.calls("receipt").length;
 const placed = (rig: Rig): number => Number(currentReceipt(rig).places.get(session)?.seq ?? 0n);
 
-function expectAfter(rig: Rig, ms: number, place: number): void {
-  const [from, count] = [rig.now, sent(rig)];
+function expectAfter(rig: Rig, ms: number, nth: number, place: number): void {
+  const from = rig.now;
   rig.advance(from + ms - 1);
-  expect(sent(rig)).toBe(count);
+  expect(sent(rig)).toBe(nth - 1);
   rig.advance(from + ms);
-  expect([sent(rig), placed(rig)]).toEqual([count + 1, place]);
+  expect([sent(rig), placed(rig)]).toEqual([nth, place]);
 }
 
 describe("HB12: a place that no receipt has named yet goes at once, and one that goes again waits", () => {
@@ -50,23 +50,23 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
 
   test("it goes at once during the pause of a repeated place, and the pauses then begin anew", () => {
     const rig = say(finish(started(), 1), 0);
-    expectAfter(rig, 5_000, 1);
+    expectAfter(rig, 5_000, 2, 1);
     say(rig, 0);
     rig.advance(rig.now + 1_000);
     expect(sent(rig)).toBe(2);
     finish(rig, 2);
     expect([sent(rig), placed(rig)]).toEqual([3, 2]);
     say(rig, 0);
-    expectAfter(rig, 5_000, 2);
+    expectAfter(rig, 5_000, 4, 2);
     say(rig, 0);
-    expectAfter(rig, 10_000, 2);
+    expectAfter(rig, 10_000, 5, 2);
   });
 
   test("so it does when the host was faster than the low answer, and the pauses begin with that place", () => {
     const rig = say(finish(started(), 1, 2, 3), 0);
     expect([sent(rig), placed(rig)]).toEqual([2, 3]);
     say(rig, 0);
-    expectAfter(rig, 5_000, 3);
+    expectAfter(rig, 5_000, 3, 3);
   });
 
   test("a higher answered place brings no receipt", () => {
@@ -87,25 +87,25 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect(sent(rig)).toBe(3);
     expect(currentReceipt(rig)).toMatchObject({ handled: { message_id: "m3" }, gaps: [] });
     say(rig, 0);
-    expectAfter(rig, 20_000, 1);
+    expectAfter(rig, 20_000, 4, 1);
   });
 
   test("a receipt without an answer holds the newer place back, also after an answer that cannot be read", () => {
     const silent = finish(started(), 1);
     finish(silent, 2);
-    expectAfter(silent, 5_000, 2);
+    expectAfter(silent, 5_000, 2, 2);
 
     const rig = finish(started(), 1);
     rig.event({ kind: "malformed", call: rig.last("receipt").call }).run();
     finish(rig, 2);
-    expectAfter(rig, 5_000, 2);
+    expectAfter(rig, 5_000, 2, 2);
   });
 
   test("a wait that the service names holds each receipt back", () => {
     const rig = finish(started(), 1);
     refuse(rig, { code: "unavailable", retry_after_ms: 8_000 });
     finish(rig, 2);
-    expectAfter(rig, 8_000, 2);
+    expectAfter(rig, 8_000, 2, 2);
   });
 
   test("a place whose receipt was lost with the connection waits after an answer to a receipt that did not name it", () => {
@@ -116,6 +116,6 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expect(sent(rig)).toBe(3);
     expect(currentReceipt(rig)).toMatchObject({ places: at(0), handled: { message_id: "m2" } });
     say(rig, 0).word("x", "handled");
-    expectAfter(rig, 5_000, 2);
+    expectAfter(rig, 5_000, 4, 2);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  copy,
   idle,
   known,
   list,
@@ -22,13 +23,13 @@ const ends = (rig: Rig) =>
     );
 const lists = (rig: Rig) => rig.calls("list").length - ends(rig).length;
 const presences = (rig: Rig) => rig.acts.filter(({ kind }) => kind === "end-presence").length;
-const signingIn = (): Rig => {
-  const rig = idle();
+const signIn = (rig: Rig): Rig => {
   const mail = { ...known(), replaces_wanted: true };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
   return rig;
 };
+const signingIn = (): Rig => signIn(idle());
 const end = (rig: Rig): Rig => rig.event({ kind: "end", withinMs: BOUND }).run();
 const named = (list_id: string) => ({ ...STORED, list: { ...list, list_id, list_seq: 2n } });
 const later = (rig: Rig, call: number): Rig =>
@@ -41,7 +42,7 @@ const later = (rig: Rig, call: number): Rig =>
     .run();
 const nothingMore = (rig: Rig): void => {
   const count = lists(rig);
-  rig.advance(rig.now + BOUND);
+  for (const ms of [5_000, BOUND]) rig.advance(rig.now + ms);
   expect(lists(rig)).toBe(count);
 };
 
@@ -170,4 +171,9 @@ test("rule 14: from the host's word on no change, repeat or sign-in goes out, an
   open.event({ kind: "changes", changes: [{ id: "y", topic: "Y", kind: "follow" }] }).run();
   open.advance(BOUND);
   expect(lists(open)).toBe(count);
+
+  const unconfirmed = new Rig().start().answer("mail", page([copy(1)]));
+  signIn(unconfirmed.word("m1", "handled"));
+  end(unconfirmed);
+  nothingMore(unconfirmed);
 });
