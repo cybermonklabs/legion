@@ -451,9 +451,6 @@ func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request tes
 	return request
 }
 
-// refusalSessionOfAnotherPerson keeps the step's credential, a personal token, and names in
-// `session=` a session that a broker token proved for another person: the tie such a proof writes
-// (access.TieSession) is written here directly.
 func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	session := "session-tour-of-another-person-" + uuid.NewString()

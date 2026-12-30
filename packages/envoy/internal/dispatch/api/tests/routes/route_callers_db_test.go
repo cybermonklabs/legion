@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +38,7 @@ const (
 )
 
 func (mount callerMount) CodeName(code apicode.Code) string {
-	name, _, _ := core.CodePairForTest(cmp.Or(mount.route.Version, core.ApiV1ForTest), code)
+	name, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(mount.route), code)
 	return name
 }
 

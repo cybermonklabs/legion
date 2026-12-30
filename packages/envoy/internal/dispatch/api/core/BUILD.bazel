@@ -229,6 +229,7 @@ go_library(
         "item_blocks.go",
         "json_fault.go",
         "json_members.go",
+        "kept_refusal_replay.go",
         "legion_board.go",
         "legion_fence.go",
         "legion_issue.go",
@@ -582,12 +583,14 @@ go_test(
     size = "small",  # keep
     srcs = [
         "json_fault_test.go",
+        "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
         "refusal_site_test.go",
     ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
