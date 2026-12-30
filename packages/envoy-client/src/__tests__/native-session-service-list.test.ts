@@ -13,6 +13,7 @@ import {
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
+import { taskSubagentAddress } from "../task-subagent-address";
 
 describe("the list", () => {
   test("a resumed session without a list hears of one gap, and a new session of none", async () => {
@@ -83,19 +84,18 @@ describe("the list", () => {
 
   test("own names are left out without a word, and what is no topic or another's is refused", async () => {
     const { program } = bench();
-    const add = [
-      `notifications.agent.${SESSION}`,
-      `notifications.agent.subagent~${SESSION}~child`,
-      "notifications.agent.another-session",
-      "notifications.role.reviewer",
-      "not a topic",
-      A,
-    ];
+    const [own = [], others = []] = [SESSION, "another-session"].map((session) =>
+      [session, taskSubagentAddress(session, "child")].flatMap((address) => [
+        `notifications.agent.${address}`,
+        `notifications.agent.ACME.${address}`,
+      ])
+    );
+    const add = [...own, ...others, "notifications.role.reviewer", "not a topic", A];
     await program.list({ new_session: true });
     expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
       list: { topics: [A] },
       refused: [
-        { topic: "notifications.agent.another-session", reason: "name_of_another_session" },
+        ...others.map((topic) => ({ topic, reason: "name_of_another_session" })),
         { topic: "notifications.role.reviewer", reason: "private_lane" },
         { topic: "not a topic", reason: "not_a_topic" },
       ],
