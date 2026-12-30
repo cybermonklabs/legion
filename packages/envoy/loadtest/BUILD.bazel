@@ -4435,6 +4435,7 @@ exports_files(
         "cluster/failover.sh",
         "cluster/prewindow.sh",
         "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
         "cluster/readiness-residency.sql",
         "cluster/readiness-search.sql",
         "cluster/recall.sh",
