@@ -108,8 +108,8 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 		!strings.Contains(out, "  session: enrolled-session\n  reason: read the invoices") {
 		t.Fatalf("self: exit %d, stdout %q, stderr %q; want the grant with its session and reason", code, out, stderr)
 	}
-	if code, out, stderr := rig.as("malformed session", "grant", "revoke", grant); code != 0 {
-		t.Fatalf("revoke with ignored session: exit %d, stdout %q, stderr %q", code, out, stderr)
+	if code, out, stderr := rig.as(sessionB, "grant", "revoke", grant); code != 0 {
+		t.Fatalf("revoke with session B, which the enrollment's session overrides: exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
 	if _, _, live = rig.grantOf(next.RequestID); live {
 		t.Fatal("the revoked grant is still live")
