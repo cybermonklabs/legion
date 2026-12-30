@@ -404,9 +404,10 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 // notifications unchanged, whether its row's write or another of its writes failed; and a removal
 // cleans up removed rows older than one day while keeping younger ones.
 //
-//nolint:paralleltest // its upload rebuild rows each build a history of about a million items
+//nolint:paralleltest // its upload rebuild rows each load a history of about a million items
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
 	ctx := testwait.Context(t)
+	nearCap := makeNearCapHistory(t, "Before.\n")
 
 	newDocument := func(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
 		t.Helper()
@@ -573,7 +574,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 		issue := apitest.CreateArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "upload-rebuild.md", "Before.\n")
-		nearCap := makeNearCapHistory(t, "Before.\n")
 		if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 			t.Fatalf("seed near-cap history: %v", err)
 		}
@@ -1037,11 +1037,11 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		t.Run("upload rebuild", func(t *testing.T) {
 			eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
+				t.Parallel()
 				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 				installRollbackTriggers(t, database)
 				issue := apitest.CreateArtifactIssue(t, handler)
 				art := newDocument(t, handler, issue.Key, "rb-upload.md", "Before.\n")
-				nearCap := makeNearCapHistory(t, "Before.\n")
 				if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 					t.Fatalf("seed near-cap history: %v", err)
 				}
