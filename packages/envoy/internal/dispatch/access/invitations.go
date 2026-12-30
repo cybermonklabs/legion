@@ -31,6 +31,9 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 
 // PrepareInvitedMember rechecks direct listing and settles the first passkey sign-in under the
 // person row's lock. The caller must roll back when listing is absent. Later sign-ins keep the kind.
+// It takes that lock as a lock wait (store.ExecLockWaitTag), as SetMemberKind does: an owner write
+// holds the row for share (OwnerAllowed) through its whole transaction, whose own lock waits wait
+// past the role's default statement_timeout.
 func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	login := model.CanonicalLogin(email)
 	inserted, err := tx.Exec(ctx, `insert into people (email, member_kind) values ($1, $2)
@@ -52,9 +55,16 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, e
 			}
 		}
 	}
-	var kind model.MemberKind
-	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1 for update`, login).Scan(&kind); err != nil {
+	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for update`, login)
+	if err != nil {
 		return false, fmt.Errorf("lock an invited person: %w", err)
+	}
+	if locked.RowsAffected() == 0 {
+		return false, fmt.Errorf("lock an invited person: %w", pgx.ErrNoRows)
+	}
+	var kind model.MemberKind
+	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&kind); err != nil {
+		return false, fmt.Errorf("read an invited person's kind: %w", err)
 	}
 	listed, err := Listed(ctx, tx, login)
 	if err != nil {
