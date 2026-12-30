@@ -674,6 +674,9 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 		{"a commit beside the request's change", true, func(ctx context.Context) error {
 			return commits(write)(AsideFromRequest(ctx))
 		}},
+		{"a commit of work that outlives the request", true, func(ctx context.Context) error {
+			return commits(write)(WithoutAttempt(ctx))
+		}},
 		{"a rollback", true, func(ctx context.Context) error {
 			tx, err := begin(ctx, write)
 			if err != nil {
@@ -717,8 +720,13 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			t.Errorf("after %s the request's wait has a limit = %t, want %t", step.name, got, step.limited)
 		}
 	}
-	if turnRequestOf(AsideFromRequest(turnRequestContext(t))).limited() {
-		t.Error("a write beside the request's change has the request's limit")
+	for name, ctx := range map[string]context.Context{
+		"a write beside the request's change":       AsideFromRequest(turnRequestContext(t)),
+		"a write of work that outlives the request": WithoutAttempt(turnRequestContext(t)),
+	} {
+		if turnRequestOf(ctx).limited() {
+			t.Errorf("%s has the request's limit", name)
+		}
 	}
 }
 
