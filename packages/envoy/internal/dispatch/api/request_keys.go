@@ -1120,41 +1120,34 @@ func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-func storedAnswer(status int, body []byte) bool {
+func storedAnswer(answer *core.KeyedAnswer) bool {
+	status := answer.FinalStatus()
 	switch status {
 	case http.StatusForbidden:
-		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
-	case http.StatusServiceUnavailable:
-		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		return answer.RefusalCode() != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusConflict:
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
-		switch keptRefusalCode(body) {
-		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		switch answer.RefusalCode() {
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
+	case http.StatusServiceUnavailable:
+		return answer.RefusalCode() == contracts.CheckStatesUnsettled
 	}
 	return storedStatus(status)
-}
-
-func keptRefusalCode(body []byte) string {
-	var refusal core.ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
-		return ""
-	}
-	return refusal.Code
 }
 
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
 ) {
-	status := answer.FinalStatus()
-	if !storedAnswer(status, answer.Body.Bytes()) || !keepsAnswer {
+	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
+	status := answer.FinalStatus()
 	var response []byte
 	if !answer.Passed {
 		response = append([]byte{}, answer.Body.Bytes()...)
