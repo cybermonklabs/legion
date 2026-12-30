@@ -92,9 +92,24 @@ func (r pullRig) info(t *testing.T) *jetstream.ConsumerInfo {
 func (r pullRig) publish(t *testing.T, messages int) {
 	t.Helper()
 	for i := range messages {
-		if _, err := r.admin.Publish(testwait.Context(t), fmt.Sprintf("notifications.pull.%d", i), nil); err != nil {
-			t.Fatal(err)
-		}
+		r.publishOne(t, i)
+	}
+}
+
+func (r pullRig) publishOne(t *testing.T, i int) {
+	t.Helper()
+	if _, err := r.admin.Publish(testwait.Context(t), fmt.Sprintf("notifications.pull.%d", i), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r pullRig) publishToTheClient(t *testing.T, i int) {
+	t.Helper()
+	before := r.conn.Stats().InMsgs
+	r.publishOne(t, i)
+	testwait.Eventually(t, "the message in the client", func() bool { return r.conn.Stats().InMsgs > before })
+	if err := r.conn.Flush(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -324,7 +339,7 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 	entered, release := make(chan struct{}), make(chan struct{})
 	deliveries := make(chan string, 4)
 	twoAtOnce := readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(2)}}
-	r.publish(t, 2)
+	r.publish(t, 1)
 	r.read(t, twoAtOnce, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
@@ -341,10 +356,7 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 		deliveries <- fmt.Sprintf("%s, delivery %d", message.Subject(), metadata.NumDelivered)
 	})
 	testwait.Receive(t, "the first message", entered)
-	testwait.Eventually(t, "the second message sent", func() bool { return r.info(t).NumAckPending == 2 })
-	if err := r.conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	r.publishToTheClient(t, 1)
 	r.breaks(t, 1, r.conn)
 	close(release)
 	for i := range 2 {
@@ -514,12 +526,9 @@ func TestAReaderStopsWhileItsConnectionIsAway(t *testing.T) {
 			})
 			testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
 			if held {
-				r.publish(t, 2)
+				r.publish(t, 1)
 				testwait.Receive(t, "the first message", entered)
-				testwait.Eventually(t, "the second message sent", func() bool { return r.info(t).NumAckPending == 2 })
-				if err := r.conn.Flush(); err != nil {
-					t.Fatal(err)
-				}
+				r.publishToTheClient(t, 1)
 			}
 			r.proxy.Cut()
 			testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
