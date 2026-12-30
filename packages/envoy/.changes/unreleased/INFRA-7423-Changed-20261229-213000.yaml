@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Five steps that work on a pull request's head take no database connection while another write has that head: the mark on the head that an issue's new link leaves, the record of a merged pull request, the parking of link reads, the retirement of a staging half, and the write of a head's CI records. The last three let other writes go first for at most 5 s. The series `envoy_dispatch_background_*` count these three under the steps `link-read-parking`, `staging-half-retirement` and `ci-head-records`.
+time: 2026-12-29T21:30:00Z
+custom:
+  Issue: INFRA-7423
