@@ -103,9 +103,10 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// creates, the repair claims' calls (ConsumerRepairs), and the calls on the items that wait because
+// their receiver cannot be judged (WaitingItems). ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
-// holds no repair-bucket create and takes out the read of the names.
+// holds no repair-bucket create and no call on the waiting items, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -117,6 +118,10 @@ func ConsumerRepairs() []string {
 // connects as, publish session-access requests and subscribe to their replies: Edge on the subject
 // and the address of its own machine, each other one on those that every listener in the cluster
 // shares. Host and session grants reach neither.
+//
+// Listener and the listener variants built on it, but not Edge, reach the waiting items (bus.WaitingItemsBucket) and the
+// addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
+// that a host, a session, an edge or another service may not see, and no other grant here reads one or sees an answer.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -125,9 +130,10 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, WaitingItems()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.WaitingItemsReplyPrefix+">")
 	return built(grant)
 }
 
@@ -253,6 +259,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
+// Nor does it hold a call on the waiting items (WaitingItems) or the address of their answers, since an
+// edge server stands at a public address and an item can hold text of a project that it does not serve.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
@@ -362,6 +370,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
+	removed = append(removed, WaitingItems()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -433,6 +442,16 @@ func KVRead(bucket string) []string {
 		jsAPI + "STREAM.INFO." + stream,
 		jsAPI + "STREAM.MSG.GET." + stream,
 	}
+}
+
+// WaitingItems grants the calls on the waiting items (bus.WaitingItemsBucket): the stream's info, which counts the items
+// and lists their keys, the leader's read of one, the store of one and the delete of one. It holds no direct get, no
+// consumer and no purge, so each answer that carries an item's text goes to the asker's reply address alone.
+func WaitingItems() []string {
+	return append(KVRead(bus.WaitingItemsBucket),
+		kvSubjects+bus.WaitingItemsBucket+".>",
+		jsAPI+"STREAM.MSG.DELETE."+kvStream+bus.WaitingItemsBucket,
+	)
 }
 
 func ListenerState(machineID string) []string {

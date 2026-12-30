@@ -530,6 +530,9 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
+	if stream == kvStream+bus.WaitingItemsBucket {
+		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
+	}
 	return calls
 }
 
@@ -590,7 +593,7 @@ func writerFamilies() []writerFamily {
 // and privacy-answer buckets, the session consumers' records and the claims of a session
 // consumer's repair. A key write crosses as a service, so its stored acknowledgement answers it.
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
 }
 
 // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

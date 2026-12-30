@@ -43,6 +43,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"KV_envoy_privacy_answer":     "STORE",
+	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",

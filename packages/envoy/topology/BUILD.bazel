@@ -15,6 +15,7 @@ go_library(
         "intake.go",
         "stored_record_bytes.go",
         "topology.go",
+        "waiting_items.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
@@ -33,6 +34,7 @@ go_test(
         "fixed_infra-9512_live_test.go",
         "fixed_infra-9512_test.go",
         "topology_test.go",
+        "waiting_items_test.go",
     ],
     deps = [
         ":topology",

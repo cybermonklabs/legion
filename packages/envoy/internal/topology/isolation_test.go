@@ -180,6 +180,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
 		{Stream: "OBJ_envoy_intake_bodies"},
+		{Stream: "KV_envoy_waiting_items"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},

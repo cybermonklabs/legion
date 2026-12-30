@@ -230,6 +230,11 @@ func Declared() []Store {
 		intake[0],
 		intake[1],
 		{
+			Stream: waitingItemsStream(),
+			Owner:  "dispatch://INFRA-10021",
+			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of infra/docs/clustered-nats-hub.md, Sizing",
+		},
+		{
 			Stream: &nats.StreamConfig{
 				Name:       CICopiesStream,
 				Subjects:   []string{CICopiesSubjects},

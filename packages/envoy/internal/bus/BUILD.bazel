@@ -81,6 +81,7 @@ go_library(
         "subject_guard.go",
         "takeover.go",
         "testhooks.go",
+        "waiting_items.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
