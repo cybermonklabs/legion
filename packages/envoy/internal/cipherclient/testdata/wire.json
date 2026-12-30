@@ -1115,6 +1115,7 @@
           "access_token": "<broker-access-token-for-the-read-holder>",
           "token_type": "DPoP",
           "expires_in": 600,
+          "credential_id": "",
           "scope": "read person"
         }
       }
