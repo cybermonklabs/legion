@@ -119,6 +119,7 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 	for _, author := range []string{"system", "user"} {
 		t.Run(author, func(t *testing.T) {
 			original := dispatchFrame(t, "a comment on ALPHA-1 listing PRIV-2's move, by "+author)
+			stored := commentPayload(t, original)
 			full := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, original))
 			if full.action != framePass || !bytes.Equal(full.data(original), original) || !bytes.Contains(original, []byte(hidden)) {
 				t.Fatal("a token listing both projects did not receive the original")
@@ -128,7 +129,7 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 				t.Fatalf("the parent-only token did not receive the comment: %+v", limited)
 			}
 			data := limited.data(original)
-			got, stored := commentPayload(t, data), commentPayload(t, original)
+			got := commentPayload(t, data)
 			if len(got.ReferencesChanged) != 1 || got.ReferencesChanged[0].ID != "ALPHA-2" {
 				t.Fatalf("references_changed must keep the visible issue only: %+v", got.ReferencesChanged)
 			}
